@@ -5,7 +5,7 @@ from dataclasses import asdict
 
 from . import gifting, mission, warrant
 from .flow import Manual
-from .ledger import Ledger, exclusive
+from .ledger import Ledger, exclusive, needs_review
 from .vision import USER
 from .warrant import inside, unique
 
@@ -83,12 +83,25 @@ def validate(before, options):
 
 
 def stable(runner, read):
-    before, point = read(runner.observe())
-    runner.wait(0.3)
-    after, fresh = read(runner.observe())
-    if before != after or any(abs(x - y) > 4 for x, y in zip(point, fresh)):
-        raise Manual("目标或库存正在变化，已停止")
-    return before, fresh
+    # A loading overlay can leave both the old balance and button visible.
+    previous = None
+    for attempt in range(6):
+        if attempt:
+            runner.wait(0.3)
+        view = runner.observe()
+        if runner.last_state.mode != "ready":
+            previous = None
+            continue
+        current, point = read(view)
+        if previous is not None:
+            before, old_point = previous
+            if before != current or any(
+                abs(x - y) > 4 for x, y in zip(old_point, point)
+            ):
+                raise Manual("目标或库存正在变化，已停止")
+            return current, point
+        previous = current, point
+    raise Manual("页面仍在加载，未连续确认目标和库存，已停止")
 
 
 def craft(runner, book, task, mode, options, row):
@@ -118,7 +131,7 @@ def verify_craft(runner, book, row):
     if view.scene == "item_received":
         ensure(view)
         current = runner.observe()
-        if current.scene != "item_received":
+        if current.scene != "item_received" or runner.last_state.mode != "ready":
             raise Manual("结果页已切换，停止操作")
         ensure(current)
         pt = button(current, "点击空白区域关闭", 640, 664)
@@ -202,7 +215,10 @@ def review(runner, book, kind, task):
     frame = warrant.open_tab(runner, start, tab)
     rows = warrant.scan_tab(runner, frame, tab)
     book.reconcile([asdict(m) for m in rows])
-    if book.latest(kind)["state"] != "complete":
+    state = book.latest(kind)["state"]
+    if state == "expired":
+        raise Manual("已超过原纪事核对期限，旧操作保留为未核实")
+    if state != "complete":
         raise Manual("纪事尚未确认增加，保留原记录，不会重试消耗")
 
 
@@ -214,26 +230,52 @@ def run(runner, data, root=USER):
     task = data.get("mission")
     is_warrant = isinstance(task, dict) and task.get("tab") == "warrant"
     if task in (ESTATE, REFILL, warrant_rewards.TASK) or is_battle(task) or is_warrant:
-        if data.get("mode") != "check" or not runner.device.foreground():
+        archive = data.get("mode") == "archive"
+        if (
+            data.get("mode") not in ("check", "archive")
+            or not runner.device.foreground()
+        ):
             raise Manual("仅可在游戏前台核对这条记录")
         with exclusive(root):
             book = Ledger(data["serial"], runner.emit, root)
             row = book.latest(task["tab"])
             if (
                 not row
-                or row["state"] not in ("pending", "verified")
-                or row["task"] != task
-                or data.get("token")
-                and data["token"] != row["id"]
+                or not needs_review(row)
+                or not row.get("id")
+                or row.get("task") != task
+                or (
+                    (archive or data.get("token") or row["state"] == "complete")
+                    and data.get("token") != row["id"]
+                )
             ):
                 raise Manual("没有需要复核的记录")
-            if task == warrant_rewards.TASK:
-                warrant_rewards.review(runner, book, row)
+            if (archive or is_battle(task)) and (
+                not runner.serial or runner.serial != book.serial
+            ):
+                raise Manual("未匹配原设备，未更新记录")
+            if archive:
+                if task == warrant_rewards.TASK:
+                    warrant_rewards.archive(runner, book, row)
+                elif is_battle(task):
+                    from . import combat
+
+                    combat.archive(book, row)
+                else:
+                    raise Manual("请先核对上次结果，未归档")
                 return "done"
-            if is_warrant:
+            if task == warrant_rewards.TASK or is_warrant:
                 from . import warrant_claim
 
-                warrant_claim.review(runner, book, row)
+                previous = runner.task
+                try:
+                    runner.task = "warrant"
+                    if is_warrant:
+                        warrant_claim.review(runner, book, row)
+                    else:
+                        warrant_rewards.review(runner, book, row)
+                finally:
+                    runner.task = previous
                 return "done"
             if task == ESTATE:
                 from .estate import reconcile

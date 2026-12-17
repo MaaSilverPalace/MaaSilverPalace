@@ -7,8 +7,31 @@ from contextlib import contextmanager
 from datetime import datetime
 from uuid import uuid4
 
+from . import game_day
 from .flow import Manual
 from .vision import USER
+
+ACTIVITIES = ("craft", "gift", "coffee")
+
+
+def _current_activity(row, now):
+    # A receipt can update 'at' after reset. Keep the original preview window
+    # as well. The seasonal shop has no reliable season id, so limit automatic
+    # progress matching there to one game day.
+    tab = row["task"]["tab"]
+    at = datetime.fromisoformat(row["at"])
+    window = game_day.window(tab, now)
+    return at <= now and row.get("window") == window == game_day.window(tab, at)
+
+
+def needs_review(row):
+    """Include old battle receipts closed before the debit was confirmed."""
+    return row["state"] in ("pending", "verified") or (
+        row["kind"] == "battle"
+        and row["state"] == "complete"
+        and bool(row.get("claim"))
+        and row.get("matched") is False
+    )
 
 
 @contextmanager
@@ -56,20 +79,39 @@ class Ledger:
                 try:
                     data = json.loads(line)
                     if data["serial"] == self.serial and data["kind"] == kind:
+                        if (
+                            kind in ACTIVITIES
+                            and not data.get("replay")
+                            and "window" not in data
+                        ):
+                            # Older logs record a preview followed by updates.
+                            # Never infer the original period from a late update.
+                            if data["state"] == "preview":
+                                data["window"] = game_day.window(
+                                    data["task"]["tab"],
+                                    datetime.fromisoformat(data["at"]),
+                                )
+                            elif row and row["id"] == data["id"] and "window" in row:
+                                data["window"] = row["window"]
                         row = data
                 except (ValueError, KeyError, TypeError) as exc:
                     raise Manual("操作记录不完整，请先核对，已禁止再次执行") from exc
         return row
 
     def save(self, row, state, message, **fields):
+        now = datetime.now()
         event = {
             **row,
             **fields,
             "serial": self.serial,
-            "at": datetime.now().isoformat(timespec="seconds"),
+            "at": now.isoformat(timespec="seconds"),
             "state": state,
             "message": message,
         }
+        if state == "preview" and row["kind"] in ACTIVITIES and not row.get("replay"):
+            event["window"] = game_day.window(row["task"]["tab"], now)
+        if event["kind"] == "battle" and event.get("claim"):
+            event.setdefault("claim_at", row["at"] if row.get("claim") else event["at"])
         with self.path.open("ab") as stream:
             stream.write((json.dumps(event, ensure_ascii=False) + "\n").encode("utf-8"))
             stream.flush()
@@ -79,12 +121,14 @@ class Ledger:
 
     def preview(self, kind, task, before, summary, options, *, replay=False):
         previous = self.latest(kind)
-        if (
-            previous
-            and previous["state"] not in ("preview", "complete", "cancelled")
-            and not (
-                kind in ("warrant", "estate", "level")
-                and previous["state"] == "expired"
+        if previous and (
+            needs_review(previous)
+            or (
+                previous["state"] not in ("preview", "complete", "cancelled")
+                and not (
+                    previous["state"] == "expired"
+                    and kind in ("warrant", "estate", "level", "battle", *ACTIVITIES)
+                )
             )
         ):
             raise Manual("上次操作已进入执行阶段，请先核对结果，不会重发")
@@ -110,9 +154,16 @@ class Ledger:
             or row["task"] != task
         ):
             raise Manual("没有匹配的有效预览，不能再次提交")
-        age = (datetime.now() - datetime.fromisoformat(row["at"])).total_seconds()
+        now = datetime.now()
+        age = (now - datetime.fromisoformat(row["at"])).total_seconds()
         if not 0 <= age <= 180:
             raise Manual("预览已过期，请重新核对资源")
+        if (
+            kind in ACTIVITIES
+            and not row.get("replay")
+            and not _current_activity(row, now)
+        ):
+            raise Manual("纪事核对期限已过，请重新检查行令和预览")
         return row
 
     def boundary(self, row, runner, point, message):
@@ -124,13 +175,9 @@ class Ledger:
 
     def reconcile(self, items):
         """A fresh, independently scanned counter can finish an interrupted job."""
-        for kind in ("craft", "gift", "coffee"):
+        for kind in ACTIVITIES:
             old = self.latest(kind)
-            if (
-                not old
-                or old.get("replay")
-                or old["state"] in ("preview", "complete", "cancelled")
-            ):
+            if not old or old.get("replay") or not needs_review(old):
                 continue
             task = old["task"]
             hits = [
@@ -139,6 +186,9 @@ class Ledger:
                 if i["tab"] == task["tab"] and i["name"] == task["name"]
             ]
             if len(hits) != 1:
+                continue
+            if not _current_activity(old, datetime.now()):
+                self.save(old, "expired", "原纪事核对期限已过或无法确认，旧操作未核实")
                 continue
             from .warrant import ratio
 

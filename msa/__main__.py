@@ -170,9 +170,11 @@ def track(device, data):
             reason = (
                 "资源预览已生成"
                 if data["mode"] == "preview"
+                else "已归档未核实记录"
+                if data["mode"] == "archive"
                 else "资源记录已核对"
                 if data.get("mission", {}).get("tab")
-                in ("estate", "battle", "refill", "warrant")
+                in ("estate", "battle", "refill", "warrant", "level")
                 else "咖啡工坊单局记录已更新"
                 if data.get("mission", {}).get("tab") == "coffee"
                 else "操作结束，进度以纪事为准"

@@ -39,14 +39,15 @@ def _settled(book, since):
                     final[row["id"]] = row
     total = Counter()
     for row in final.values():
-        if row["state"] != "complete" or _local_time(row["at"]) < since:
+        if _local_time(row.get("claim_at", row["at"])) < since:
             continue
         if not screens.is_battle(row["task"]):
             continue
         if not row.get("claim"):
             continue
         if (
-            row.get("matched") is not True
+            row["state"] != "complete"
+            or row.get("matched") is not True
             or row.get("receipt") is not True
             or row["claim"]
             not in (

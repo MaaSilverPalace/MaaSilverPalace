@@ -338,7 +338,7 @@ def verify(runner, book, row):
     if changed(f):
         runner.wait(0.35)
         next_page = runner.observe()
-        if not changed(next_page):
+        if runner.last_state.mode != "ready" or not changed(next_page):
             raise Manual("赠礼余量还未稳定，请核对原纪事，不会再次赠送")
         book.save(
             row,

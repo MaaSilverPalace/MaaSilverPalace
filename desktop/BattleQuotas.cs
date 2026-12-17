@@ -215,15 +215,15 @@ public sealed partial class Workspace
     {
         farmCache=default;
         var claims=events.Where(e=>e.Kind=="battle").GroupBy(e=>(e.Serial,e.Id)).Select(g=>g.Last())
-            .Where(e=>e.State=="complete" && !string.IsNullOrEmpty(e.Claim) && e.Task.Tab=="battle" &&
+            .Where(e=>!string.IsNullOrEmpty(e.Claim) && e.Task.Tab=="battle" &&
                 ReferenceStages.Any(s=>PracticeSettings.Tiers.Skip(1).Any(t=>e.Task.Name==s.Name+"·"+t))).ToArray();
-        static bool Verified(ActivityEntry e) => e.Matched && e.Receipt &&
+        static bool Verified(ActivityEntry e) => e.State=="complete" && e.Matched && e.Receipt &&
             (e.Task.Name.StartsWith("永恒与瞬息·",StringComparison.Ordinal) ? e.Claim=="weekly" : e.Claim is "single" or "double");
-        unconfirmedClaims=claims.Where(e=>!Verified(e)).GroupBy(e=>e.Serial).ToDictionary(g=>g.Key,g=>g.Max(e=>e.At));
+        unconfirmedClaims=claims.Where(e=>!Verified(e)).GroupBy(e=>e.Serial).ToDictionary(g=>g.Key,g=>g.Max(e=>e.ClaimAt ?? e.At));
         var settled=claims.Where(Verified).ToArray();
         settledBattles=settled.GroupBy(e=>e.Serial).ToDictionary(g=>g.Key,g=>g.ToArray());
         clearedDrills=settled
-            .GroupBy(e=>(e.Serial,e.Task.Name.Split('·')[0])).ToDictionary(g=>g.Key,g=>g.Select(e=>e.At).ToArray());
+            .GroupBy(e=>(e.Serial,e.Task.Name.Split('·')[0])).ToDictionary(g=>g.Key,g=>g.Select(e=>e.ClaimAt ?? e.At).ToArray());
         try { farmPlans=ReadFarms(); farmError=""; }
         catch(Exception ex) when(LocalStore.StorageError(ex))
         { farmError="刷本计划读取失败，已暂停战斗"; }

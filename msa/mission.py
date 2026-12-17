@@ -116,6 +116,12 @@ def scene(view):
         and at("反应釜晶体", 597, 168)
         and at("货币", 999, 171)
     ):
+        if (
+            len(view.detail_icons) == 2
+            and view.single("item_focus")
+            and view.single("item_x")
+        ):
+            return "item_detail"
         return "coffee_item"
     if (
         at("结束经营", 638, 254)

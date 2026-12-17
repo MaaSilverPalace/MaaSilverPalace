@@ -1004,7 +1004,7 @@ class Vision:
                 from .warrant_rewards import read_drops
 
                 read_drops(result, screen, read_field)
-            elif result.scene == "item_detail":
+            elif result.scene in ("item_detail", "coffee_item"):
                 from . import warrant_items
 
                 warrant_items.enrich(result, screen)

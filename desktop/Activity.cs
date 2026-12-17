@@ -18,9 +18,11 @@ public sealed record ActivityEntry(string Kind, string Id, string Serial, DateTi
     string Message, JsonElement Before, JsonElement After, string? Progress, string? Status,
     bool Replay=false, int? Orders=null, int[]? Drops=null, CoffeeOrder[]? Receipts=null,
     Dictionary<string,int>? Loot=null, bool Matched=false, bool Receipt=false, string? Claim=null, int? WeeklyAfter=null,
-    string? Icon=null, string[]? Icons=null, string[]? Labels=null, int[]? Owned=null)
+    string? Icon=null, string[]? Icons=null, string[]? Labels=null, int[]? Owned=null,
+    [property: System.Text.Json.Serialization.JsonPropertyName("claim_at")] DateTime? ClaimAt=null)
 {
-    public bool Pending => State is "pending" or "verified";
+    public bool Pending => State is "pending" or "verified" ||
+        Kind=="battle" && State=="complete" && !string.IsNullOrEmpty(Claim) && !Matched;
     public string Label => Kind switch { "craft" => "合成", "gift" => "赠礼", "battle"=>"实战", "estate"=>"地产", "refill"=>"补充", "warrant"=>"行令",
         "level"=>"行录", "free"=>Task.Tab switch {"mail"=>"邮件","previous"=>"物品","opening" or "fortnight"=>"签到",_=>"免费奖励"}, _ => "咖啡工坊" };
 
@@ -65,7 +67,7 @@ public sealed record ActivityEntry(string Kind, string Id, string Serial, DateTi
             return new(At.ToString("MM/dd HH:mm"),Label,name,start.Length==0 ? "—" : start,
                 end.Length==0 ? "—" : end,diff?.ToString("+0;-0;0") ?? "—",
                 diff switch { >0 => "#16715B", <0 => "#A05A2D", _ => "#60728A" },
-                State=="expired" ? "未核实" : end.Length==0 ? "待核对" : derived ? "推算" : "实测",note);
+                State=="expired" ? "未核实" : end.Length==0 || (Pending && Kind=="battle") ? "待核对" : derived ? "推算" : "实测",note);
         }
         ResourceChange Pair(string name,string key) => Line(name,Read(Before,key),Read(After,key));
         if (Kind=="refill")
@@ -113,7 +115,7 @@ public sealed record ActivityEntry(string Kind, string Id, string Serial, DateTi
             yield return Pair("精力 · "+item,"have");
             if (Read(Before,"weekly") is {Length:>0} remaining)
                 yield return Line("周奖励次数",remaining,WeeklyAfter?.ToString() ?? Read(After,"weekly"));
-            if (Loot!=null)
+            if (Loot!=null && State!="expired")
                 foreach (var (name,count) in Loot.Where(pair=>pair.Value is >0 and <100000))
                     yield return new(At.ToString("MM/dd HH:mm"),Label,name,"—","—",$"+{count}","#16715B","结算",note);
             yield break;
@@ -175,7 +177,7 @@ public sealed partial class Workspace
         get => recipients.GetValueOrDefault(DeviceAddress,"灰姑娘");
         set
         {
-            if(value==null || !GiftPanel || Busy || NeedsCheck || value==GiftRecipient ||
+            if(value==null || !GiftPanel || !CanPreview || value==GiftRecipient ||
                !GiftChoices.Any(c=>c.Id==value)) return;
             recipients[DeviceAddress]=value;
             activePreview=null;
@@ -247,6 +249,9 @@ public sealed partial class Workspace
     public bool HasRunFilter => scopedRun!=null && scopedRun.Serial==HistorySerial;
     public bool ShowResourcePeriod => !HasRunFilter;
     public bool ShowResourceReview => PendingEntry!=null;
+    public bool ShowResourceArchive => PendingEntry is {Kind:"level"} ||
+        PendingEntry is {Kind:"battle",Claim.Length:>0} b &&
+        (b.After.ValueKind==JsonValueKind.Object || GameDayStart(b.ClaimAt ?? b.At)<day);
     public string ResourceReviewHint
     {
         get
@@ -254,6 +259,8 @@ public sealed partial class Workspace
             if(PendingEntry is not { } item) return "";
             var instruction=item.Kind switch
             {
+                "battle" when item.After.ValueKind==JsonValueKind.Object =>
+                    "请打开历练目录或对应难度页复查余额，周本还需核对次数。不会重新领奖。",
                 "battle" when item.Claim=="single" =>
                     "3 分钟内可从历练成功页核对掉落。已有结算凭据时可从主界面前往历练目录查余额。不会再次领取。",
                 "battle" => "请打开历练目录或对应难度页。周本需在对应难度页核对次数。不会重新进本。",
@@ -299,7 +306,7 @@ public sealed partial class Workspace
     private void FilterChanged()
     {
         Changed(nameof(HasRunFilter)); Changed(nameof(ShowResourcePeriod)); Changed(nameof(ShowResourceReview));
-        Changed(nameof(PendingEntry)); Changed(nameof(ResourceReviewHint));
+        Changed(nameof(PendingEntry)); Changed(nameof(ResourceReviewHint)); Changed(nameof(ShowResourceArchive));
         Changed(nameof(RunFilterHint)); Changed(nameof(ResourceSummary));
         Changed(nameof(ResourcePeriod)); Changed(nameof(ResourceSource));
         Changed(nameof(VisibleResources)); Changed(nameof(ResourceEmpty)); Changed(nameof(ResourceHint));

@@ -104,6 +104,7 @@ def test_recipe_guard_and_inventory(tmp_path):
     sent = []
     runner = SimpleNamespace(
         wait=lambda _: None,
+        last_state=SimpleNamespace(mode="ready"),
         observe=lambda: recipe(label="其他配方"),
         device=SimpleNamespace(tap=lambda *xy: sent.append(xy)),
     )

@@ -1,7 +1,5 @@
 """Collect only completed Chronicle rows. Never touches the level reward rail."""
 
-from datetime import timedelta
-
 from . import game_day, mission, screens, warrant
 from .flow import Manual
 from .ledger import Ledger, exclusive
@@ -75,10 +73,7 @@ def stats(info):
 def _window(tab, when=None):
     if tab == "season":
         return "season"
-    date = game_day.start(when).astimezone(game_day.CN).date()
-    if tab == "week":
-        date -= timedelta(days=date.weekday())
-    return date.isoformat()
+    return game_day.window(tab, when)
 
 
 def _verify(book, entry, rows, info):

@@ -249,7 +249,12 @@ def receipt(first, second):
 
 def record_receipt(book, row, first, second):
     proof = receipt(first, second)
-    if not proof or row["state"] != "pending" or row != book.latest("level"):
+    if (
+        not proof
+        or (not proof["drops"] and (first.rail_drops or second.rail_drops))
+        or row["state"] != "pending"
+        or row != book.latest("level")
+    ):
         raise Manual("行录物品回执不匹配，请核对原记录")
     text = "、".join(f"×{n}" for n in proof["drops"])
     return book.save(
@@ -265,11 +270,13 @@ def matches_receipt(row, view):
     """The quantity alone is insufficient if a saved icon is available."""
     from .free_rewards import stable_icon
 
-    if not row.get("drops"):
-        return True
-    if row["drops"] != [n for n, _ in view.rail_drops]:
+    if row.get("drops") == []:
+        return not view.rail_drops and not row.get("icons")
+    if row.get("drops") != [n for n, _ in view.rail_drops]:
         return False
-    icons = row.get("icons", [])
+    icons = row.get("icons")
+    if not isinstance(icons, list):
+        return False
     try:
         return len(icons) == len(view.rail_drops) and all(
             stable_icon(base64.b64decode(icon, validate=True), raw)
@@ -321,11 +328,45 @@ def verify_popup(runner, book, row, *, inspect_items=False):
         "未核实等级奖励弹窗，请查看收支记录",
         check=receipt_button,
     )
-    runner.wait(0.4)
-    second = runner.observe()
-    row = record_receipt(book, row, first, second)
+    # A quantity becoming visible is not the same as two contradictory
+    # receipts. Require a consecutive matching pair before saving or closing.
+    seen_drops = bool(first.rail_drops)
+    for _ in range(4):
+        runner.wait(0.4)
+        second = runner.observe()
+        if not receipt_button(second) or runner.last_state.mode != "ready":
+            raise Manual("行录物品弹窗已变化，未确认")
+        proof = receipt(first, second)
+        seen_drops = seen_drops or bool(second.rail_drops)
+        if proof and (proof["drops"] or not seen_drops):
+            row = record_receipt(book, row, first, second)
+            break
+        first = second
+    else:
+        raise Manual("行录物品数量或图标不一致，保留待核对记录")
     popup = not inspect_items or inspect_pair(runner, book, row)
     return finish(runner, book, book.latest("level"), popup=popup)
+
+
+def archive(runner, book, row):
+    """Explicit local disposition of an old, unverifiable rail. No navigation."""
+    if (
+        row != book.latest("level")
+        or row.get("task") != TASK
+        or row.get("state") not in ("pending", "verified")
+        or row.get("options") != {"claim_levels": True}
+    ):
+        raise Manual("无法匹配原行录记录，未归档")
+    current = stable(runner)
+    if current.balances() == row["before"]:
+        raise Manual("行录等级与经验未变化，请先核对上次结果，未归档")
+    runner.wait(0)
+    book.save(
+        row,
+        "expired",
+        "手动归档 · 行录等级或经验已变化，原领取未核实",
+        observed=current.balances(),
+    )
 
 
 def review(runner, book, row):
@@ -343,6 +384,8 @@ def review(runner, book, row):
         raise Manual("无法匹配原行录领取记录")
     runner.claim_started = True
     now = runner.observe()
+    if runner.last_state.mode != "ready":
+        raise Manual("正在等待行录画面稳定，未操作")
     if now.scene in ("reward", "item_detail"):
         age = (datetime.now() - datetime.fromisoformat(row["at"])).total_seconds()
         if not 0 <= age <= 180:

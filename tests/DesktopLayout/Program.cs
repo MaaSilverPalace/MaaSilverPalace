@@ -911,6 +911,28 @@ internal static class Program
         var reviewButton=(Button)warrantPage.FindName("ReviewResource");
         var beforePending=File.ReadAllBytes(ledger);
         var blank=JsonSerializer.SerializeToElement<object?>(null);
+        var oldPayout=payout with {Matched=false,ClaimAt=when,After=JsonSerializer.SerializeToElement(new {have="83/240"})};
+        WriteEvent(oldPayout);
+        if(vm.PendingEntry?.Id!="burn" || !vm.ShowResourceArchive || !vm.HasPending)
+            throw new InvalidOperationException("Legacy unmatched payment lost its review entry.");
+        WriteEvent(oldPayout with {State="expired"});
+        if(vm.HasPending || vm.ShowResourceArchive || vm.ResourceRows.Any(r=>r.ActionId=="burn" && r.Evidence!="未核实"))
+            throw new InvalidOperationException("Archived payment was counted as confirmed.");
+        var rail=new ActivityEntry("level","rail",vm.DeviceAddress,when,"verified",
+            new("level","行录等级奖励",""),"已有物品回执",JsonSerializer.SerializeToElement(new {item="行录等级奖励"}),
+            blank,null,null,Drops:[1,6],Receipt:true);
+        WriteEvent(rail);
+        if(!vm.ShowResourceArchive || vm.PendingEntry?.Id!="rail")
+            throw new InvalidOperationException("Missing explicit level archive.");
+        Save("resource-archive",874,523);
+        vm.ResourceSource=Array.IndexOf(vm.ResourceSources,"邮件");
+        if(vm.ShowResourceArchive) throw new InvalidOperationException("Filtered archive still available.");
+        vm.ResourceSource=0;
+        WriteEvent(rail with {State="expired"});
+        if(vm.ResourceRows.Any(r=>r.ActionId=="rail" && r.Evidence!="未核实"))
+            throw new InvalidOperationException("Archived level credited an unverified reward.");
+        File.WriteAllBytes(ledger,beforePending);
+        vm.RefreshActivities();
         WriteEvent(payout with {State="verified",Matched=false,After=blank});
         WriteEvent(income with {State="pending",At=when.AddSeconds(1),After=blank});
         if(vm.PendingEntry?.Id!="bonds" || !vm.HasPending || !vm.ShowResourceReview)

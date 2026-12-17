@@ -177,7 +177,12 @@ def fake_run(tmp_path):
     device = SimpleNamespace(
         foreground=lambda: True, tap=lambda *a: pytest.fail("unexpected tap")
     )
-    runner = SimpleNamespace(emit=book.emit, device=device, wait=lambda _: None)
+    runner = SimpleNamespace(
+        emit=book.emit,
+        device=device,
+        wait=lambda _: None,
+        last_state=SimpleNamespace(mode="ready"),
+    )
     return stage, book, row, runner
 
 
@@ -310,6 +315,7 @@ def test_execute_invalidates_changed_resource_or_stage(tmp_path):
     options = {"stage": stage.id, "reserve": 300, "allowFirst": True}
     runner = SimpleNamespace(
         emit=lambda *a, **k: None,
+        last_state=SimpleNamespace(mode="ready"),
         observe=lambda: menu(stage),
         wait=lambda _: None,
         device=SimpleNamespace(
@@ -410,6 +416,7 @@ def test_independent_shop_rejects_a_moving_or_changed_label():
     frames = iter([before, changed])
     r = SimpleNamespace(
         observe=lambda: next(frames),
+        last_state=SimpleNamespace(mode="ready"),
         wait=lambda s: None,
         device=SimpleNamespace(tap=lambda *p: calls.append(p)),
     )

@@ -228,6 +228,9 @@
       <Button x:Name="ReviewResource" DockPanel.Dock="Right" Style="{StaticResource InlineLink}" Click="RunActivity" Tag="check" Content="核对上次结果"
               ToolTip="{Binding ResourceReviewHint}" AutomationProperties.HelpText="{Binding ResourceReviewHint}"
               Visibility="{Binding ShowResourceReview,Converter={StaticResource VisibleWhenTrue}}" IsEnabled="{Binding CanReadWarrant}"/>
+      <Button x:Name="ArchiveResource" DockPanel.Dock="Right" Style="{StaticResource InlineLink}" Click="RunActivity" Tag="archive" Content="归档未核实"
+              ToolTip="仅归档当前待核对的记录，不计收益。行录等级或经验已变化时，请先打开行录页。"
+              Visibility="{Binding ShowResourceArchive,Converter={StaticResource VisibleWhenTrue}}" IsEnabled="{Binding CanReadWarrant}"/>
       <Button x:Name="ClearRunFilter" DockPanel.Dock="Left" Width="111" ToolTip="{Binding RunFilterHint}" Click="ClearRun"
               Visibility="{Binding HasRunFilter,Converter={StaticResource VisibleWhenTrue}}" AutomationProperties.Name="清除本次收支筛选">
        <StackPanel Orientation="Horizontal">

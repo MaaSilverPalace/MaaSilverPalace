@@ -10,3 +10,11 @@ def start(now=None):
     here = (now or datetime.now()).astimezone(CN)
     morning = (here - RESET).replace(hour=4, minute=0, second=0, microsecond=0)
     return morning.astimezone().replace(tzinfo=None)
+
+
+def window(tab, when=None):
+    """First server date of the current week, or the current game day."""
+    date = start(when).astimezone(CN).date()
+    if tab == "week":
+        date -= timedelta(days=date.weekday())
+    return date.isoformat()

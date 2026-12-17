@@ -6,12 +6,12 @@ import re
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 
-from . import energy, farming, rewards
+from . import energy, farming, game_day, rewards
 from . import screens as s
 from .combat_hud import Controls, mascot_attack, read_controls
 from .dungeons import GROUPS, energy_cost
 from .flow import GUIDE_PAGES, Manual
-from .ledger import Ledger, exclusive
+from .ledger import Ledger, exclusive, needs_review
 from .party import Party
 from .practice import LANDMARKS, local_view
 from .rotation import WAIT, Rotation
@@ -752,14 +752,31 @@ def stage(runner):
 
 def _recent(row):
     try:
-        age = datetime.now() - datetime.fromisoformat(row["at"])
-        return 0 <= age.total_seconds() <= 180
+        now = datetime.now()
+        paid = datetime.fromisoformat(row.get("claim_at", row["at"]))
+        recorded = datetime.fromisoformat(row["at"])
+        return paid <= recorded <= now and (now - paid).total_seconds() <= 180
     except (ValueError, TypeError, KeyError):
         return False
 
 
+def _same_day(row):
+    submitted = datetime.fromisoformat(row.get("claim_at", row["at"]))
+    now = datetime.now()
+    return submitted <= now and game_day.start(submitted) == game_day.start(now)
+
+
+def archive(book, row):
+    if not row.get("claim") or (row.get("matched") is not False and _same_day(row)):
+        raise Manual("请先核对上次结算，未归档")
+    book.save(row, "expired", "手动归档 · 领奖扣费未核实，保留原周期限制")
+
+
 def reconcile(runner, book, row, first=None):
     weekly = row["before"].get("weekly")
+    claimed = row.get("claim")
+    if claimed and not _same_day(row):
+        raise Manual("领奖时间异常或已跨游戏日，无法用当前余额核实旧扣费")
 
     def check(view=None):
         if view is None:
@@ -768,6 +785,7 @@ def reconcile(runner, book, row, first=None):
             view.guard
             or s.overlay(view)
             or view.scene not in ("training", "battle_stage")
+            or runner.last_state.mode == "wait"
         ):
             raise Manual("请打开历练目录或难度页核对精力")
         if weekly is not None and (
@@ -807,7 +825,6 @@ def reconcile(runner, book, row, first=None):
     ):
         raise Manual("精力读数不稳定，未更新记录")
     delta = int(before.split("/")[0]) - int(after.split("/")[0])
-    claimed = row.get("claim")
     cost = row["before"]["cost"]
     if (
         weekly is None
@@ -821,21 +838,33 @@ def reconcile(runner, book, row, first=None):
         raise Manual(
             "已确认结算，精力扣减尚未显示。请在历练目录稍后点「核对上次结果」，不会再次领奖"
         )
-    matched = bool(row.get("receipt") and claimed and cost - 1 <= delta <= cost)
+    matched = bool(
+        row.get("receipt") is True
+        and claimed
+        and rewards.COST.get(claimed) == cost
+        and (claimed == "weekly") == (weekly is not None)
+        and cost - 1 <= delta <= cost
+    )
     if weekly is not None:
         matched = matched and claimed == "weekly" and weekly == left + 1
     note = "结算已核实" if matched else "仅核对余额，未确认领奖"
     if weekly is not None:
         note += f" · 周奖励 {weekly} → {left}"
+    state = "complete"
+    if claimed and not matched:
+        state = "verified" if row.get("receipt") else "pending"
+        note += " · 扣费待复核"
     book.save(
         row,
-        "complete",
+        state,
         f"{note} · {before} → {after}",
         after={"have": after, **({"weekly": left} if weekly is not None else {})},
         matched=matched,
     )
     if claimed and not matched:
-        raise Manual("已记录余额，但奖励或扣费未能核实，请检查记录")
+        raise Manual(
+            "已记录余额，奖励或扣费仍待核实。可在历练目录或难度页再次核对，不会重新领奖"
+        )
     if weekly is not None and not claimed and weekly != left:
         raise Manual("周奖励次数发生变化，未确认结算，已停止")
     return after
@@ -851,7 +880,7 @@ def once(runner, settings, root):
     with exclusive(root):
         book = Ledger(runner.serial, runner.emit, root)
         previous = book.latest("battle")
-        if previous and previous["state"] in ("pending", "verified"):
+        if previous and needs_review(previous):
             raise Manual("上次历练尚未核账，请打开历练目录并在资源记录中核对")
         old = book.latest("refill")
         if old and old["state"] in ("pending", "verified"):
@@ -1026,6 +1055,8 @@ def review(runner, book, row, token):
         view = read(runner)
     if view.scene in ("training", "battle_stage"):
         return reconcile(runner, book, row, view)
+    if row.get("matched") is False:
+        raise Manual("上次扣费未核实，请打开历练目录或难度页，仅核对余额")
     # The process can end after the two loot reads and before the exit tap,
     # or after leaving the result but before the balance is visible. Only a
     # current, explicitly selected receipt may trigger either navigation.

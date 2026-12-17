@@ -635,8 +635,18 @@ public partial class MainWindow : Window
     {
         if(!vm.CanReadWarrant || device==null || device.Serial!=vm.DeviceAddress) return;
         var prior=vm.ResourceTab && !vm.ActivityPanel ? vm.PendingEntry : vm.CurrentActivity;
-        if (mode switch { "preview"=>!vm.CanPreview, "execute"=>!vm.CanCommit, "check"=>prior?.Pending!=true, _=>true }) return;
-        var task=mode=="check" ? prior!.Task : vm.ActivityTask!;
+        if (mode switch { "preview"=>!vm.CanPreview, "execute"=>!vm.CanCommit, "check"=>prior?.Pending!=true,
+            "archive"=>!vm.ResourceTab || vm.ActivityPanel || !vm.ShowResourceArchive || prior==null, _=>true }) return;
+        var task=mode is "check" or "archive" ? prior!.Task : vm.ActivityTask!;
+        if(mode=="archive")
+        {
+            var note=task.Tab=="level" ? "请先打开行录页。仅在等级或经验已变化时归档，后续任务可再次检查新奖励。"
+                : "原周期的刷本限制会保留。";
+            if(MessageBox.Show(this,$"将 {prior!.At:MM/dd HH:mm} 的「{task.Name}」归档为未核实？\n"+
+                "保留原记录，不计入已核实收益，归档后不能再次复核。\n"+note,
+                "归档未核实记录", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No)!=MessageBoxResult.Yes ||
+                !vm.CanReadWarrant || device?.Serial!=prior.Serial || vm.PendingEntry!=prior) return;
+        }
         object options=vm.CoffeePanel
             ? new { reserve=vm.ActivityReserve, stage=vm.ChosenStage.Id, allowFirst=vm.AllowFirst }
             : vm.GiftPanel ? new { reserve=vm.ActivityReserve, recipient=vm.GiftRecipient }
@@ -645,10 +655,11 @@ public partial class MainWindow : Window
         {
             op="activity", mode, serial=device.Serial, autoLaunch=false, fastCapture=vm.FastCapture, timing=vm.Timing,
             mission=new { tab=task.Tab, name=task.Name, progress=task.Progress },
-            token=mode is "execute" or "check" ? prior!.Id : "", activityOptions=options
+            token=mode is "execute" or "check" or "archive" ? prior!.Id : "", activityOptions=options
         };
         if(mode=="preview") vm.ShowActivitySettings(true);
         var message=mode switch { "preview"=>"正在读取目标和库存…", "execute"=>"正在执行单次任务…",
+            "archive"=>"正在归档未核实记录，不操作游戏…",
             "check" when task.Tab=="battle"=>"正在核对结算和精力，不会重新领奖…", _=>"仅核对库存和纪事…" };
         vm.NoteMission(message);
         var result=await Perform(message, ct=>worker.Request(request,e=>
@@ -660,6 +671,11 @@ public partial class MainWindow : Window
         if(result!="done")
             vm.NoteMission(result=="stopped" ? "操作已停止，请查看资源记录" :
                 lastError.Length>0 ? lastError : "未确认结果，请查看运行日志");
+        else if(mode=="archive")
+        {
+            vm.NoteMission("");
+            vm.Phase="已归档，原操作仍未核实";
+        }
         else
         {
             var replayNote=task.Tab=="coffee" && mode!="preview" ? vm.LatestCoffeeMessage : null;
