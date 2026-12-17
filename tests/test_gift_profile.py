@@ -3,7 +3,7 @@
 import pytest
 from PIL import Image, ImageDraw
 
-from msa import jobs, warrant
+from msa import gifting, jobs, warrant
 from msa.flow import Manual
 from msa.ledger import Ledger
 from msa.screens import BASE
@@ -154,6 +154,62 @@ def client(dev):
     r = configured(dev)
     r.serial = "test"
     return r
+
+
+@pytest.mark.parametrize("second", ["+200", "+100", ""])
+def test_shifted_gain_needs_both_crops_and_keeps_the_exact_item(second):
+    view = bag(OTHER, selected=True)
+    view.hits = [
+        h for h in view.hits if h.icon in ("", "close") and h.text != "示例礼物"
+    ]
+    view.hits.append(hit("自律机械貓咪玩偶", 266, 398))
+    image = Image.new("RGB", BASE)
+    draw = ImageDraw.Draw(image)
+    draw.point([(149, 554), (149, 569), (138, 562), (160, 562)], "white")
+    draw.point([(104, 565), (112, 568), (111, 575)], (240, 100, 100))
+    draw.point([(115, 613), (129, 614)], (140, 110, 240))
+    crops = {
+        (1094, 454, 26, 40): "3",
+        (1110, 218, 51, 28): "300/500",
+        (1068, 219, 43, 28): "2003",
+        (1060, 219, 44, 28): "+200",
+        (1059, 220, 45, 26): second,
+        (118, 590, 41, 25): "1/1",
+    }
+    gifting.add_fields(view, image, crops.__getitem__)
+    if second != "+200":
+        with pytest.raises(Manual, match="紫色礼物"):
+            gifting.selected(view)
+        return
+    before, _ = gifting.selected(view)
+    assert before["item"] == "自律机械猫咪玩偶"
+    assert before["trust"] == "300/500" and before["have"] == 1
+    assert before["person"] == OTHER and before["cost"] == 1
+
+
+def test_office_waits_for_visitor_actions_after_home_appears(tmp_path):
+    home = [icon("home_anchor", 1137, 49), icon("menu", 1188, 47)]
+    interaction = [*home, hit("互动", 721, 347)]
+    ready = View(BASE, [*interaction, hit("对话", 721, 410)])
+    routes = [
+        ((782, 442), [View(BASE, home), View(BASE, interaction), ready]),
+        ((721, 410), [talk(OTHER)]),
+        ((886, 383), [bag(OTHER)]),
+        ((123, 583), [bag(OTHER, selected=True)]),
+    ]
+
+    class Office(Replay):
+        def tap(self, x, y):
+            expected, self.frames = routes.pop(0)
+            assert (x, y) == expected
+            super().tap(x, y)
+
+    dev = Office(visit(OTHER))
+    request = dict(PREVIEW, activityOptions=dict(OPTIONS, recipient=OTHER))
+    runner = client(dev)
+    jobs.run(runner, request, tmp_path)
+    assert not routes and (1107, 663) not in dev.inputs
+    assert Ledger("test", runner.emit, tmp_path).latest("gift")["state"] == "preview"
 
 
 class Journey(Replay):

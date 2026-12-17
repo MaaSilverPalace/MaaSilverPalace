@@ -109,6 +109,13 @@ def add_fields(view, screen, read):
         ("gain", (1068, 219, 43, 28), r"\+\d{1,4}"),
     ]:
         text = read(rect)
+        # With a wider trust counter (e.g. 300/500), the gain shifts left
+        # and the original crop can read "2003" across the two fields.
+        if name == "gain" and len(selected) == 1 and not re.fullmatch(pattern, text):
+            rect = (1060, 219, 44, 28)
+            text = read(rect)
+            if text != read((1059, 220, 45, 26)):
+                continue
         if re.fullmatch(pattern, text):
             view.hits.append(Hit(text, rect, 1, name))
     if len(selected) == 1:
@@ -178,6 +185,9 @@ def selected(view):
         raise Manual("请核对角色与赠送界面")
     marks = [h.point for h in view.hits if h.icon == "gift_mark"]
     item = field(view, (254, 398, 90, 15), r"([\u4e00-\u9fff·]{2,14})")
+    # The same name can alternate between these two glyphs as the visitor moves.
+    if item == "自律机械貓咪玩偶":
+        item = "自律机械猫咪玩偶"
     amount = icon(view, "gift_amount")
     trust = icon(view, "trust")
     if (
@@ -243,15 +253,26 @@ def prepare(runner, target=""):
         visitor, pt = stable(runner, visit)
         name = visitor
         runner.device.tap(*pt)
+
+        def office_ready(f):
+            # The home HUD can appear before the visitor's actions.
+            return f.scene != "home" or (
+                not f.in_menu
+                and not screens.overlay(f)
+                and screens.at(f, "互动", 741, 347, 60, 22, 0.92)
+                and screens.at(f, "对话", 741, 410, 42, 16, 0.92)
+            )
+
         first = runner.until(
-            {"gift_talk", "gift_bag", "home"}, 55, "请等待事务所加载完成"
+            {"gift_talk", "gift_bag", "home"},
+            55,
+            "未确认访客，请走到对应访客旁，打开「对话」",
+            check=office_ready,
         )
         if first.scene == "home":
 
             def dialogue(f):
-                if f.scene != "home" or not any(
-                    h.text == "互动" and inside(h, (741, 347), 60, 22) for h in f.hits
-                ):
+                if f.scene != "home" or not office_ready(f):
                     raise Manual("请走到对应访客旁，打开「对话」")
                 return "对话", button(f, "对话", 741, 410)
 
