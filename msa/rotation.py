@@ -113,11 +113,12 @@ class Rotation:
                 return Move("普攻长按", "热能剑与蓄力提示均已亮起", hold=True)
             # Sugar regenerates at 2.5/s, up to 100. A flickering chevron
             # cannot authorize a second hold on its own.
-            if (
-                c.role == CYNTHIA
-                and self.charge(prev)
-                and (h.hold_timer is None or h.hold_timer - seconds >= 40)
+            if c.role == CYNTHIA and (
+                h.hold_timer is None or h.hold_timer - seconds >= 40
             ):
+                # Recheck a newly lit arrow before jumping or rotating away.
+                if not self.charge(prev):
+                    return WAIT
                 return Move("普攻长按", "普攻出现蓄力提示", hold=True)
 
         if c.role == DETECTIVE and self.chain:

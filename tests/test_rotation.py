@@ -165,6 +165,27 @@ def test_cynthia_needs_a_fresh_prompt_and_sugar_recovery_across_switches():
     assert act(r, ready, 51, seconds=139).hold
 
 
+@pytest.mark.parametrize("mode, switch", [("party", 157), ("burst", None)])
+def test_cynthia_checks_new_arrow_before_switch_or_jump(mode, switch):
+    r = Rotation(mode)
+    dim = Controls(CYNTHIA, skill=True, ultimate=False)
+    lit = replace(dim, attack_prompt=True, ultimate=True)
+    assert act(r, dim, 0) == BASIC
+    assert act(r, lit, 0.5, switch=switch) == WAIT
+    move = act(r, lit, 0.65, switch=switch)
+    assert move.name == "普攻长按" and move.hold
+
+
+def test_cynthia_fleeting_arrow_does_not_charge_or_delay_emergency_switch():
+    r = Rotation("party")
+    dim = Controls(CYNTHIA, skill=True)
+    lit = replace(dim, attack_prompt=True)
+    assert act(r, dim, 0) == BASIC
+    assert act(r, lit, 1) == WAIT
+    assert act(r, dim, 1.15).point == SKILL
+    assert act(r, lit, 5, switch=237, urgent=True).point == (1143, 237)
+
+
 def test_cynthia_attack_hold_never_holds_the_jump_button():
     r = Rotation("party")
     c = Controls(CYNTHIA, skill=True, attack_prompt=True)

@@ -498,6 +498,7 @@ def fight(runner, settings):
         if not hud or now - tick > 0.8:
             party.interrupt()
             rotation.interrupt()
+            pending_jump = None
             restored = None
             if now - last_seen >= 0.65 and now - last_full >= 0.85:
                 fr = runner.vision.read(image)

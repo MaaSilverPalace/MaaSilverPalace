@@ -463,6 +463,16 @@ def test_multi_kill_jump_pauses_input_until_confirmed(monkeypatch, confirmed):
     assert any("已击败 6/7" in msg for msg in messages) == confirmed
 
 
+def test_interrupted_jump_needs_two_fresh_frames(monkeypatch):
+    monkeypatch.setattr(combat, "scan", lambda _, f, **kw: f)
+    start = combat.Hud(0, 120, (1020, 540), total=7)
+    jump = replace(start, kills=6, seconds=119, attack=(1040, 570))
+    confirmed = replace(jump, attack=start.attack)
+    replay = Replay(start, jump, None, jump, confirmed, combat.Hud(7, total=7))
+    combat.fight(replay.runner(), Practice(mode="basic", interval_ms=300))
+    assert replay.actions == [("press", 1020, 540, 65)] * 2
+
+
 def test_disappearing_attack_only_extends_wait_for_same_battle(monkeypatch):
     view = panel(
         ("场内 · 退出标志", 91, 50, "battle_exit"),
