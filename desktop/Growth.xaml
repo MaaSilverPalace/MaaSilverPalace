@@ -1,0 +1,115 @@
+<UserControl x:Class="MSA.Growth"
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="clr-namespace:MSA"
+ FontFamily="{StaticResource UI}" FontSize="14" FontWeight="Normal" Foreground="{StaticResource Ink}">
+ <UserControl.Resources>
+  <Style x:Key="Choice" TargetType="RadioButton" BasedOn="{StaticResource ReportTab}">
+   <Setter Property="Margin" Value="0,0,24,0"/><Setter Property="FontSize" Value="14"/>
+   <EventSetter Event="Checked" Handler="Filter"/>
+  </Style>
+ </UserControl.Resources>
+ <Grid>
+  <Grid.RowDefinitions><RowDefinition Height="89"/><RowDefinition Height="11"/><RowDefinition/></Grid.RowDefinitions>
+  <Border Style="{StaticResource NightPanel}" Padding="21,0">
+   <Grid>
+    <Grid.ColumnDefinitions><ColumnDefinition Width="1.33*"/><ColumnDefinition Width="1*"/><ColumnDefinition Width="1.08*"/><ColumnDefinition Width="140"/></Grid.ColumnDefinitions>
+    <DockPanel LastChildFill="True">
+     <Grid Width="44" Height="44" Margin="0,0,14,0">
+      <Ellipse Fill="#0BFFFFFF" Stroke="#45F5D49A"/>
+      <local:Compass Width="31" Height="31"/>
+     </Grid>
+     <StackPanel VerticalAlignment="Center">
+      <TextBlock Foreground="White" FontSize="21" TextTrimming="CharacterEllipsis" ToolTip="{Binding TargetName}" local:Motion.Caption="{Binding TargetName}"/>
+      <TextBlock Foreground="#C1D2E7" FontSize="13" Margin="0,4,0,0" Text="{Binding TargetTime}"/>
+     </StackPanel>
+    </DockPanel>
+    <Border Grid.Column="1" BorderBrush="#34D4E7FF" BorderThickness="1,0,0,0" Padding="21,0,0,0" VerticalAlignment="Center">
+     <StackPanel ToolTip="{Binding EnergyHint}">
+      <TextBlock Text="最近精力" FontSize="13" Foreground="#CADCEF"/>
+      <StackPanel Orientation="Horizontal" Margin="0,3,0,0">
+       <TextBlock Foreground="#FFE1A6" FontSize="21" Text="{Binding EnergyNumber}"/>
+       <TextBlock Foreground="#CADCEF" FontSize="14" Text="{Binding EnergyMax}" Margin="5,6,0,0"/>
+      </StackPanel>
+     </StackPanel>
+    </Border>
+    <StackPanel Grid.Column="2" VerticalAlignment="Center" ToolTip="{Binding WeeklyHint}">
+     <TextBlock Text="周奖励剩余次数" FontSize="13" Foreground="#CADCEF"/>
+     <TextBlock Text="{Binding Weekly}" FontSize="21" Foreground="#FFF" Margin="0,3,0,0"/>
+    </StackPanel>
+    <Button x:Name="ReadGoal" Grid.Column="3" Style="{StaticResource GoldAction}" Click="Scan" IsEnabled="{Binding CanReadGrowth}"
+            ToolTip="请在游戏内打开历练的培养目标页。助手会滚动清单，读取后回到顶部。">
+     <StackPanel Orientation="Horizontal">
+      <TextBlock Text="&#xE72C;" Style="{StaticResource Symbol}" Margin="0,0,8,0" FontSize="15"/>
+      <TextBlock Text="{Binding GrowthButton}"/>
+     </StackPanel>
+    </Button>
+   </Grid>
+  </Border>
+  <Border Grid.Row="2" Style="{StaticResource Panel}" Padding="16,0">
+   <Grid>
+    <Grid.RowDefinitions><RowDefinition Height="45"/><RowDefinition Height="31"/><RowDefinition/><RowDefinition Height="41"/></Grid.RowDefinitions>
+    <DockPanel>
+     <Button DockPanel.Dock="Right" Style="{StaticResource InlineLink}" Click="Budget" Content="查看材料估算"/>
+     <StackPanel Orientation="Horizontal">
+      <RadioButton x:Name="All" Style="{StaticResource Choice}" Content="全部来源" Tag="all" GroupName="Materials" IsChecked="True"/>
+      <RadioButton x:Name="Stages" Style="{StaticResource Choice}" Content="常规副本" Tag="stage" GroupName="Materials"/>
+      <RadioButton Style="{StaticResource Choice}" Content="大世界" Tag="world" GroupName="Materials"/>
+      <RadioButton Style="{StaticResource Choice}" Content="每周奖励" Tag="weekly" GroupName="Materials"/>
+     </StackPanel>
+    </DockPanel>
+    <Border Grid.Row="1" Background="{StaticResource Quiet}" CornerRadius="4" Padding="9,0,11,0">
+     <Grid>
+      <Grid.ColumnDefinitions><ColumnDefinition Width="1.02*"/><ColumnDefinition Width="100"/><ColumnDefinition Width="1.36*"/><ColumnDefinition Width="84"/><ColumnDefinition Width="99"/></Grid.ColumnDefinitions>
+      <TextBlock Text="获取来源" Style="{StaticResource HeadingCell}"/>
+      <TextBlock Text="分类" Grid.Column="1" Style="{StaticResource HeadingCell}"/>
+      <TextBlock Text="材料或获取方式" Grid.Column="2" Style="{StaticResource HeadingCell}"/>
+      <TextBlock Text="单次精力" Grid.Column="3" HorizontalAlignment="Center" Style="{StaticResource HeadingCell}"/>
+      <TextBlock Text="计划" Grid.Column="4" HorizontalAlignment="Center" Style="{StaticResource HeadingCell}"/>
+     </Grid>
+    </Border>
+    <TextBlock Grid.Row="2" Style="{StaticResource Sub}" HorizontalAlignment="Center" Text="{Binding GrowthEmpty}"/>
+    <ScrollViewer x:Name="SourceList" Grid.Row="2" Margin="0,0,-10,0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+     <ItemsControl x:Name="SourceItems" Margin="0,0,10,0" ItemsSource="{Binding SourceRows}">
+      <ItemsControl.ItemTemplate>
+       <DataTemplate>
+        <Border Padding="9,0,11,0" BorderThickness="0,0,0,1" BorderBrush="{StaticResource Separator}" Height="39">
+         <Border.Style>
+          <Style TargetType="Border"><Setter Property="Background" Value="Transparent"/>
+           <Style.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="#F5F9FE"/></Trigger></Style.Triggers>
+          </Style>
+         </Border.Style>
+         <Grid>
+          <Grid.ColumnDefinitions><ColumnDefinition Width="1.02*"/><ColumnDefinition Width="100"/><ColumnDefinition Width="1.36*"/><ColumnDefinition Width="84"/><ColumnDefinition Width="99"/></Grid.ColumnDefinitions>
+          <DockPanel>
+           <Border Width="24" Height="24" CornerRadius="5" Background="{Binding Tint}" Margin="0,0,9,0">
+            <TextBlock Style="{StaticResource Symbol}" FontSize="14" Foreground="{Binding Accent}" Text="{Binding Symbol}"/>
+           </Border>
+           <TextBlock Text="{Binding Name}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip="{Binding Name}"/>
+          </DockPanel>
+          <TextBlock Grid.Column="1" Text="{Binding Category}" Foreground="{Binding Accent}" FontSize="13" VerticalAlignment="Center"/>
+          <TextBlock Grid.Column="2" Text="{Binding Material}" Style="{StaticResource Sub}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Material}"/>
+          <TextBlock Grid.Column="3" Text="{Binding Price}" VerticalAlignment="Center" HorizontalAlignment="Center" Typography.NumeralAlignment="Tabular"/>
+          <TextBlock Grid.Column="4" Text="仅查看" HorizontalAlignment="Center">
+           <TextBlock.Style><Style TargetType="TextBlock" BasedOn="{StaticResource Sub}">
+            <Style.Triggers><DataTrigger Binding="{Binding IsStage}" Value="True"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger></Style.Triggers>
+           </Style></TextBlock.Style>
+          </TextBlock>
+          <Button Grid.Column="4" Style="{StaticResource InlineLink}" Click="Add" Height="30" FontSize="13" Padding="7,2"
+             Visibility="{Binding IsStage,Converter={StaticResource VisibleWhenTrue}}" IsEnabled="{Binding DataContext.CanPlanGoal,RelativeSource={RelativeSource AncestorType=UserControl}}"
+             ToolTip="加入一次，不发起挑战">
+           <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE710;" Style="{StaticResource Symbol}" FontSize="11" Margin="0,0,5,0"/><TextBlock Text="加入计划"/></StackPanel>
+          </Button>
+         </Grid>
+        </Border>
+       </DataTemplate>
+      </ItemsControl.ItemTemplate>
+     </ItemsControl>
+    </ScrollViewer>
+    <DockPanel Grid.Row="3">
+     <TextBlock DockPanel.Dock="Right" Style="{StaticResource Sub}" Text="仅读取，不挑战或领奖" Margin="15,0,0,0"/>
+     <TextBlock local:Motion.Caption="{Binding GrowthNote}" Style="{StaticResource Sub}" Foreground="{StaticResource Link}" TextTrimming="CharacterEllipsis" ToolTip="{Binding GrowthNote}"/>
+    </DockPanel>
+   </Grid>
+  </Border>
+ </Grid>
+</UserControl>

@@ -1,0 +1,205 @@
+using Microsoft.Win32;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Controls;
+
+namespace MSA;
+
+public partial class MainWindow
+{
+    private Task<string> Scan(string address="", bool opening=false)
+    {
+        worker.PlayerPath=vm.Startup.ConsolePath;
+        if(vm.IsAdb) return ScanAdb(address);
+        return Perform("正在检测启动目标…",async ct=>
+        {
+            ResetDevice();
+            vm.ShowMission(null);
+            var result=await worker.Request(new { op="players",pc=vm.IsPc },e=>
+            {
+                if(e.Text("event")=="players")
+                    vm.SetPlayers(e.GetProperty("items").Deserialize<Player[]>(Workspace.JsonOptions) ?? []);
+                else if(e.Text("event")=="pc") vm.SetPC(e.Text("path"));
+                else Handle(e);
+            },ct);
+            if(result!="done") return result;
+            if(vm.IsPc)
+            {
+                vm.Log(vm.Phase);
+                return opening && vm.Startup.PcOnOpen && vm.HasLauncher ? LaunchPC(ct) : "done";
+            }
+            if(vm.PlayerChoice is not { } target)
+            {
+                vm.Phase=vm.PlayerHint;
+                vm.Log(vm.Phase,"warning");
+                if(vm.Players.Length>1) ShowConnection();
+                return "done";
+            }
+            if(opening && vm.Startup.Trigger==1) return await ConnectPlayer(target,ct,true);
+            if(target.Running && target.Serial.Length>0) return await ConnectPlayer(target,ct,false);
+            Standby(target);
+            return "done";
+        },vm.Startup.Timeout+60);
+    }
+
+    private void Standby(Player p)
+    {
+        vm.DeviceName=p.Name;
+        vm.Phase=p.Running ? "模拟器正在启动，请等待连接" :
+            vm.AutoBoot ? "已检测到模拟器，开始任务时自动启动" : "模拟器未运行，请点击「启动并连接」";
+        vm.Log(vm.Phase);
+        vm.Changed();
+    }
+
+    private async Task<string> ConnectPlayer(Player p,CancellationToken ct,bool launch,string? requiredSerial=null)
+    {
+        var seconds=launch ? vm.Startup.Timeout : 30;
+        ResetDevice();
+        vm.ShowMission(null);
+        vm.DeviceName=p.Name;
+        vm.Changed();
+        Device? connected=null;
+        var response=await worker.Request(new { op="boot",key=p.Key,seconds,launch },e=>
+        {
+            if(e.Text("event")=="connected" && e.Text("key")==p.Key && e.Text("serial").Length>0)
+                connected=new Device(e.Text("serial"),e.Text("name"));
+            else if(e.Text("event")=="boot")
+            {
+                vm.Phase=e.Text("message");
+                SetLiveText(vm.Phase);
+                vm.Changed();
+            }
+            else Handle(e);
+        },ct,launching:true);
+        ct.ThrowIfCancellationRequested();
+        if(response!="done") return response;
+        if(connected==null || vm.PlayerChoice?.Key!=p.Key) throw new InvalidDataException("启动结果与所选实例不一致。");
+        if(requiredSerial!=null && requiredSerial!=connected.Serial)
+            throw new InvalidDataException("实例地址与原任务绑定的设备不符，本次已停止，请重新绑定。");
+        var result=await ReadDevice(connected,ct);
+        if(result=="done") vm.PlayerConnected(p,connected.Serial);
+        return result;
+    }
+
+    private async void PlatformChanged(object sender,SelectionChangedEventArgs e)
+    {
+        if(!IsLoaded || vm.Busy || PlatformPicker.SelectedIndex is not (>=0 and <=2)) return;
+        int mode=PlatformPicker.SelectedIndex;
+        if(mode==vm.Startup.Platform) return;
+        vm.SaveStartup(vm.Startup with { Platform=mode });
+        ConnectionScroll.ScrollToTop();
+        await Scan();
+    }
+
+    private async void PlayerChanged(object sender,SelectionChangedEventArgs e)
+    {
+        if(!IsLoaded || vm.Busy || !vm.IsPlayer || PlayerPicker.SelectedItem is not Player p || p==vm.PlayerChoice) return;
+        await Perform("正在切换实例…",async ct=>
+        {
+            ResetDevice();
+            vm.ShowMission(null);
+            vm.PickPlayer(p);
+            if(p.Running && p.Serial.Length>0) return await ConnectPlayer(p,ct,false);
+            Standby(p);
+            return "done";
+        },60);
+    }
+
+    private void StartupEdited(object sender,SelectionChangedEventArgs e)
+    {
+        if(!IsLoaded || vm.Busy) return;
+        if(sender==TriggerPicker && TriggerPicker.SelectedIndex is >=0 and <=2)
+            vm.SaveStartup(vm.Startup with {Trigger=TriggerPicker.SelectedIndex});
+        if(sender==BootTimeout && BootTimeout.SelectedItem is int seconds)
+            vm.SaveStartup(vm.Startup with {Timeout=seconds});
+        if(!vm.Online && vm.IsPlayer && vm.PlayerChoice is { } p) Standby(p);
+    }
+
+    private void PcOnOpenChanged(object sender,RoutedEventArgs e) =>
+        vm.SaveStartup(vm.Startup with {PcOnOpen=PcOnOpen.IsChecked==true});
+
+    private async void BrowseProgram(object sender,RoutedEventArgs e)
+    {
+        if(vm.Busy) return;
+        var dialog=new OpenFileDialog
+        {
+            Title=vm.IsPc ? "选择白银之城国服启动器" : "选择模拟器管理程序",
+            Filter=vm.IsPc ? "国服启动器|Launcher.exe" :
+                "模拟器管理程序|MuMuManager.exe;ldconsole.exe;dnconsole.exe;NoxConsole.exe;memuc.exe;HD-Player.exe",
+            CheckFileExists=true,Multiselect=false
+        };
+        if(dialog.ShowDialog(this)!=true) return;
+        var path=dialog.FileName;
+        if(!Path.IsPathFullyQualified(path) || path.StartsWith(@"\\",StringComparison.Ordinal))
+        {
+            Fail("请选择本机安装目录中的程序。");
+            return;
+        }
+        if(vm.IsPc)
+        {
+            if(!IsLauncher(path)) { Fail("请选择白银之城国服目录下的 Launcher.exe。"); return; }
+            vm.SaveStartup(vm.Startup with { Launcher=path, PcOnOpen=false });
+        }
+        else
+        {
+            string[] names=["MuMuManager.exe","ldconsole.exe","dnconsole.exe","NoxConsole.exe","memuc.exe","HD-Player.exe"];
+            if(!names.Contains(Path.GetFileName(path),StringComparer.OrdinalIgnoreCase))
+            { Fail("请选择受支持的模拟器管理程序。"); return; }
+            vm.SaveStartup(vm.Startup with { ConsolePath=path,Instance="",LastSerial="" });
+        }
+        await Scan();
+    }
+
+    private async void ResetProgram(object sender,RoutedEventArgs e)
+    {
+        if(vm.Busy) return;
+        vm.SaveStartup(vm.IsPc ? vm.Startup with {Launcher="",PcOnOpen=false} :
+            vm.Startup with {ConsolePath="",Instance="",LastSerial=""});
+        await Scan();
+    }
+
+    private static bool IsLauncher(string path) => Path.IsPathFullyQualified(path) &&
+        !path.StartsWith(@"\\",StringComparison.Ordinal) &&
+        string.Equals(Path.GetFileName(path),"Launcher.exe",StringComparison.OrdinalIgnoreCase) && File.Exists(path);
+
+    private string LaunchPC(CancellationToken ct)
+    {
+        var path=vm.LauncherPath;
+        if(!vm.IsPc || !IsLauncher(path)) throw new FileNotFoundException("请先选择《白银之城》PC 国服启动器。");
+        ct.ThrowIfCancellationRequested();
+        bool running=false;
+        foreach(var candidate in Process.GetProcessesByName("Launcher"))
+        {
+            using var process=candidate;
+            try { running |= string.Equals(process.MainModule?.FileName,path,StringComparison.OrdinalIgnoreCase); }
+            catch(Exception ex) when(ex is Win32Exception or InvalidOperationException) { }
+        }
+        if(!running)
+        {
+            using var process=Process.Start(new ProcessStartInfo(path)
+            {
+                WorkingDirectory=Path.GetDirectoryName(path)!,UseShellExecute=false
+            }) ?? throw new IOException("无法打开国服启动器。");
+        }
+        vm.Phase=running ? "PC 国服启动器已在运行" : "已启动 PC 国服启动器";
+        vm.Log(vm.Phase,"ok");
+        return "done";
+    }
+
+    private Task<string> OpenPC()
+    {
+        if(!vm.HasLauncher) { ShowConnection(); return Task.FromResult("manual"); }
+        return Perform("正在打开 PC 国服启动器…",ct=>Task.FromResult(LaunchPC(ct)));
+    }
+
+    private async void StartTarget(object sender,RoutedEventArgs e)
+    {
+        if(vm.Busy) return;
+        if(vm.IsPc) await OpenPC();
+        else if(vm.IsPlayer && vm.PlayerChoice is { } p)
+            await Perform("正在连接模拟器…",ct=>ConnectPlayer(p,ct,true),vm.Startup.Timeout+45);
+    }
+}

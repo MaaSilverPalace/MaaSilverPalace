@@ -1,0 +1,4 @@
+maafw==6.0.0
+maaagentbinary==1.0.1
+numpy==2.5.5
+pillow==13.0.0

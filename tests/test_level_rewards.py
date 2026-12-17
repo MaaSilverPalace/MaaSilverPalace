@@ -1,0 +1,396 @@
+"""An earned rail is distinct from the paid preview and from Chronicle XP."""
+
+from dataclasses import replace
+
+import pytest
+from PIL import Image, ImageDraw
+
+from msa import jobs, warrant, warrant_items
+from msa import warrant_rewards as rail
+from msa.flow import Manual, TaskOptions
+from msa.ledger import Ledger
+from msa.screens import BASE
+from msa.vision import Hit, View
+from tests.test_msa import Replay, configured, hit, warrant_frame
+
+
+def icon(key, x, y, text=""):
+    return Hit(text, (x - 5, y - 5, 10, 10), 1, key)
+
+
+def book_view(ready=True):
+    page = warrant_frame("", "行录")
+    page.hits = page.hits[:7] + [
+        icon("warrant_log", 100, 210),
+        icon("warrant_close", 1185, 42),
+        hit("等级购买", 796, 142),
+    ]
+    if ready is not None:
+        page.hits.append(
+            icon("rail_collect", 819, 664, "一键收取")
+            if ready
+            else icon("rail_empty", 127, 96)
+        )
+    return page
+
+
+RGB = bytes(range(240)) * 20
+
+
+def reward(pair=False):
+    return View(
+        BASE,
+        [
+            hit("获得道具", 640, 194),
+            hit("解锁「真相的通途」可额外获取", 640, 412),
+            hit("解锁「真理的信标」", 495, 654),
+            hit("确认", 779, 654),
+            hit("680", 293, 551),
+            hit("20", 895, 553),
+        ],
+        rail_drops=((1, RGB), (6, RGB[::-1])) if pair else ((6, RGB),),
+    )
+
+
+def detail(idx):
+    return View(
+        BASE,
+        [
+            hit("道具详情", 294, 112),
+            hit("当前拥有数量", 379, 406),
+            hit("获得途径", 579, 355),
+            hit(["稳定剂", "本能的秘藏箱"][idx], 600, 169),
+            hit(["18", "22"][idx], 379, 435),
+            icon("item_x", 1047, 117),
+            icon("item_focus", warrant_items.SLOTS[idx], 639),
+        ],
+        detail_icons=(RGB, RGB[::-1]),
+    )
+
+
+class RailDevice(Replay):
+    def __init__(self, path, pair=False):
+        super().__init__(book_view())
+        self.pair = pair
+        self.book = Ledger("test", lambda *_a, **_k: None, path)
+
+    def tap(self, x, y):
+        self.inputs.append((x, y))
+        if (x, y) == rail.CLAIM:
+            assert self.book.latest("level")["state"] == "pending"
+            assert self.inputs.count(rail.CLAIM) == 1
+            self.frames = [reward(self.pair)]
+        elif (x, y) == (779, 654):
+            assert self.book.latest("level")["state"] == "verified"
+            self.frames = [book_view(False)]
+        elif self.pair and (x, y) in [(580, 297), (684, 639), (1047, 117)]:
+            self.frames = [
+                {
+                    (580, 297): detail(0),
+                    (684, 639): detail(1),
+                    (1047, 117): reward(True),
+                }[x, y]
+            ]
+        else:
+            raise AssertionError((x, y))
+
+
+def runner(d, enabled=True):
+    r = configured(d, {"claim_levels": enabled, "warrant_tabs": []})
+    r.serial = "test"
+    r.task = "warrant"
+    return r
+
+
+@pytest.mark.parametrize("pair", [False, True])
+def test_collect_once_verify_icons_inventory_and_no_repeat(tmp_path, pair):
+    d = RailDevice(tmp_path, pair)
+    assert warrant.run_warrant(runner(d, False), tmp_path)[0] == "done"
+    assert not d.inputs and not d.book.latest("level")
+    assert warrant.run_warrant(runner(d), tmp_path)[0] == "claimed"
+    row = d.book.latest("level")
+    assert (
+        row["state"] == "complete" and row["receipt"] and row["before"] == row["after"]
+    )
+    assert row["drops"] == ([1, 6] if pair else [6])
+    assert all(len(s) == 6400 for s in row["icons"])
+    if pair:
+        assert row["labels"] == ["稳定剂", "本能的秘藏箱"] and row["owned"] == [18, 22]
+    status, message = warrant.run_warrant(runner(d), tmp_path)
+    assert status == "empty" and "暂无等级奖励" in message
+    assert d.inputs == [rail.CLAIM] + (
+        [(580, 297), (684, 639), (1047, 117)] if pair else []
+    ) + [(779, 654)]
+    assert d.book.latest("level") == row
+
+
+def test_strict_claim_opt_in_and_button_proof(tmp_path):
+    assert not TaskOptions.parse({}).claim_levels
+    for wrong in [1, "true", None, {}]:
+        with pytest.raises(TypeError):
+            TaskOptions.parse({"claim_levels": wrong})
+    d = RailDevice(tmp_path)
+    for enabled, task, serial in [
+        (False, "warrant", "test"),
+        (True, "mail", "test"),
+        (True, "warrant", "other"),
+    ]:
+        r = runner(d, enabled)
+        r.task = task
+        r.serial = serial
+        with pytest.raises(Manual):
+            rail.submit(r, d.book, rail.inspect(book_view()))
+    assert not d.inputs
+    for bad in [
+        hit("购买等级", 819, 664),
+        hit("确认", 779, 654),
+        hit("是否消耗", 642, 348),
+        icon("rail_empty", 127, 96),
+        hit("其他设备登录", 640, 366),
+    ]:
+        v = book_view()
+        v.hits.append(bad)
+        assert not rail.inspect(v)
+    v = book_view()
+    v.hits[-1] = icon("rail_collect", 1077, 664, "一键收取")
+    assert not rail.inspect(v)
+
+
+@pytest.mark.parametrize(
+    "has_dot,black,first,second,expected",
+    [
+        (True, True, "一键收取", "一键收取", True),
+        (False, False, "", "", False),
+        (False, True, "一键收取", "一键收取", None),
+        (True, False, "一键收取", "一键收取", None),
+        (True, True, "一键收取", "一键购买", None),
+        (True, True, "", "一键收取", None),
+    ],
+)
+def test_label_dot_and_dark_strips_must_agree(has_dot, black, first, second, expected):
+    view = book_view(None)
+    img = Image.new("RGB", BASE, "white")
+    draw = ImageDraw.Draw(img)
+    if has_dot:
+        draw.ellipse((121, 90, 132, 101), fill="red")
+    if black:
+        draw.rectangle((700, 648, 926, 688), fill="black")
+    answers = iter([first, second])
+    rail.enrich(view, img, lambda _box: next(answers))
+    got = rail.inspect(view)
+    assert (got.ready if got else None) is expected
+
+
+def test_unrelated_confirm_nonmatching_amount_or_changed_icon_not_credited():
+    for text in (
+        "等级购买",
+        "购买",
+        "确认",
+        "取消",
+        "支付",
+        "补充精力",
+        "是否确认解锁",
+        "选择奖励",
+    ):
+        page = reward()
+        page.hits.append(hit(text, 430, 352))
+        assert not rail.receipt_button(page)
+    bad = reward()
+    bad.hits[3] = hit("确认", 495, 654)
+    assert not rail.receipt_button(bad)
+    for idx in range(4):
+        v = reward()
+        del v.hits[idx]
+        assert not rail.receipt_button(v)
+    assert rail.receipt(reward(), reward(True)) == {"drops": []}
+    assert rail.receipt(reward(), replace(reward(), rail_drops=((6, RGB[::-1]),))) == {
+        "drops": []
+    }
+
+
+def test_upper_band_only_and_no_uncertain_quantities():
+    view = reward()
+    img = Image.new("RGB", BASE)
+    draw = ImageDraw.Draw(img)
+    for x in (580, 700):
+        draw.rectangle((x - 4, 356, x + 4, 368), fill="white")
+    draw.rectangle((240, 542, 1020, 559), fill="white")
+    rail.read_drops(view, img, lambda b: "1" if b[0] < 640 else "6")
+    assert [v for v, _ in view.rail_drops] == [1, 6]
+    view.hits.append(hit("7", 700, 361))
+    rail.read_drops(view, img, lambda b: "1" if b[0] < 640 else "6")
+    assert not view.rail_drops
+
+
+def test_uncertain_submission_stays_pending_and_review_never_collects(tmp_path):
+    d = RailDevice(tmp_path)
+    r = runner(d)
+    p = rail.submit(r, d.book, rail.stable(r))
+    d.frames = [book_view(True)]
+    with pytest.raises(Manual):
+        warrant.run_warrant(runner(d), tmp_path)
+    req = {"mode": "check", "serial": "test", "mission": rail.TASK, "token": "other"}
+    with pytest.raises(Manual):
+        jobs.run(r, req, tmp_path)
+    assert d.inputs == [rail.CLAIM] and d.book.latest("level") == p
+    d.frames = [reward()]
+    assert jobs.run(r, dict(req, token=p["id"]), tmp_path) == "done"
+    assert d.book.latest("level")["state"] == "complete"
+    assert d.inputs == [rail.CLAIM, (779, 654)]
+    with pytest.raises(Manual):
+        jobs.run(r, dict(req, token=p["id"]), tmp_path)
+
+
+def test_missing_popup_or_changed_header_cannot_invent_credit(tmp_path):
+    d = RailDevice(tmp_path)
+    r = runner(d)
+    row = rail.submit(r, d.book, rail.stable(r))
+    d.frames = [book_view(False)]
+    d.frames[0].hits[2] = hit("6", 192, 125)
+    with pytest.raises(Manual):
+        rail.review(r, d.book, row)
+    assert d.book.latest("level") == row
+    d.frames = [book_view(False)]
+    with pytest.raises(Manual):
+        rail.review(r, d.book, row)
+    assert d.book.latest("level")["state"] == "expired"
+    assert d.inputs == [rail.CLAIM]
+
+
+def test_restart_at_receipt_recovers_previous_submission_without_resending(tmp_path):
+    d = RailDevice(tmp_path)
+    r = runner(d)
+    pending = rail.submit(r, d.book, rail.stable(r))
+    resumed = runner(d)
+    resumed.task = "enter"
+    assert resumed.enter("warrant")[0] == "done"
+    assert d.inputs == [rail.CLAIM]
+    resumed.task = "warrant"
+    assert warrant.run_warrant(resumed, tmp_path)[0] == "reconciled"
+    assert d.inputs == [rail.CLAIM, (779, 654)]
+    assert d.book.latest("level")["id"] == pending["id"]
+    assert d.book.latest("level")["state"] == "complete"
+
+
+def test_chronicle_level_up_is_claimed_in_the_same_pass(tmp_path):
+    from tests.test_chronicle import MovingList
+
+    class Combined(MovingList):
+        def __init__(self):
+            super().__init__()
+            self.pair = False
+            self.book = Ledger("test", lambda *_a, **_k: None, tmp_path)
+
+        def tap(self, x, y):
+            if x == 1054:
+                super().tap(x, y)
+                self.frames[0].hits.append(icon("warrant_book", 100, 126))
+                return
+            assert self.claimed == [0, 1]
+            if (x, y) == (100, 126):
+                self.inputs.append((x, y))
+                self.frames = [book_view()]
+            else:
+                RailDevice.tap(self, x, y)
+            if (x, y) != rail.CLAIM:
+                self.frames[0].hits[2:5] = [
+                    hit("6", 192, 125),
+                    hit("0/1000", 268, 134),
+                    hit("本周经验上限：4000/12000", 650, 134),
+                ]
+
+    d = Combined()
+    r = configured(
+        d, {"warrant_tabs": ["day"], "claim_warrant": True, "claim_levels": True}
+    )
+    r.serial, r.task = "test", "warrant"
+    assert warrant.run_warrant(r, tmp_path)[0] == "claimed"
+    assert d.claimed == [0, 1]
+    assert d.inputs.count(rail.CLAIM) == 1
+    assert d.book.latest("level")["state"] == "complete"
+
+
+@pytest.mark.parametrize(
+    "interrupted", ["pending", "receipt", "first_detail", "second_detail"]
+)
+def test_free_daily_can_resume_its_own_level_receipt_before_mail(
+    tmp_path, monkeypatch, interrupted
+):
+    from tests.test_msa import mail_menu, page
+
+    class Daily(RailDevice):
+        def tap(self, x, y):
+            if (x, y) == (1185, 42):
+                assert self.book.latest("level")["state"] == "complete"
+                self.frames = [
+                    mail_menu(icon("mail", 1019, 187), icon("warrant", 1060, 314))
+                ]
+            elif (x, y) == (1019, 187):
+                inbox = page("删除已读", "暂无可领取附件")
+                inbox.hits.append(icon("close", 1185, 42))
+                self.frames = [inbox]
+            elif (x, y) == (1060, 314):
+                self.frames = [book_view(False)]
+            else:
+                return super().tap(x, y)
+            self.inputs.append((x, y))
+
+    monkeypatch.setattr(rail, "USER", tmp_path)
+    d = Daily(tmp_path, True)
+    r = runner(d)
+    row = rail.submit(r, d.book, rail.stable(r))
+    if interrupted != "pending":
+        rail.record_receipt(d.book, row, reward(True), reward(True))
+    if interrupted.endswith("detail"):
+        d.frames = [detail(int(interrupted == "second_detail"))]
+    r = runner(d)
+    assert r.run(["mail", "warrant"]) == "done", d.events[-1]
+    assert d.events[-1][1]["status"] == "reconciled"
+    assert d.inputs == [rail.CLAIM] + (
+        [(1047, 117)] if interrupted.endswith("detail") else []
+    ) + [(779, 654), (1185, 42), (1019, 187), (1185, 42), (1060, 314)]
+    assert d.book.latest("level")["id"] == row["id"]
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        "unrelated",
+        "wrong_icon",
+        "changed_detail",
+        "unchecked",
+        "other_device",
+        "unselected",
+        "expired",
+    ],
+)
+def test_unrelated_or_unauthorized_popup_never_closed_by_daily(
+    tmp_path, monkeypatch, condition
+):
+    monkeypatch.setattr(rail, "USER", tmp_path)
+    d = RailDevice(tmp_path, True)
+    r = runner(d)
+    if condition != "unrelated":
+        row = rail.submit(r, d.book, rail.stable(r))
+        row = rail.record_receipt(d.book, row, reward(True), reward(True))
+        if condition == "wrong_icon":
+            d.frames[0].rail_drops = ((1, RGB[::-1]), (6, RGB))
+        elif condition == "changed_detail":
+            d.frames = [detail(1), detail(1), detail(0)]
+        elif condition == "expired":
+            import json
+
+            row["at"] = "2000-01-01T00:00:00"
+            with (tmp_path / "actions.jsonl").open("a", encoding="utf8") as f:
+                f.write(json.dumps(row) + "\n")
+    else:
+        d.frames = [reward(True)]
+    previous = d.inputs.copy()
+    r = runner(d, condition != "unchecked")
+    if condition == "other_device":
+        r.serial = "different"
+    assert (
+        r.run(["mail"] if condition == "unselected" else ["mail", "warrant"])
+        == "manual"
+    )
+    assert d.inputs == previous

@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <ApplicationIcon>App.ico</ApplicationIcon>
+    <Version>0.2.1</Version>
+    <Product>MSA · 白银之城助手</Product>
+    <AssemblyName>MSA</AssemblyName>
+    <RootNamespace>MSA</RootNamespace>
+    <Description>白银之城助手 · Android</Description>
+    <NuGetAudit>false</NuGetAudit>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="../assets/warrant_guides.json" LogicalName="MSA.warrant_guides.json"/>
+    <EmbeddedResource Include="../assets/coffee_stages.json" LogicalName="MSA.coffee_stages.json"/>
+    <EmbeddedResource Include="../assets/dungeons.json" LogicalName="MSA.dungeons.json"/>
+  </ItemGroup>
+</Project>

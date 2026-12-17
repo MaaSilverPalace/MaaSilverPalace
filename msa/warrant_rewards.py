@@ -1,0 +1,415 @@
+"""Free rewards on the Detective Warrant level rail, separate from Chronicle XP."""
+
+import base64
+import re
+from dataclasses import dataclass
+
+from . import screens, warrant
+from .flow import Manual
+from .ledger import Ledger, exclusive
+from .vision import USER, Hit
+
+TASK = {"tab": "level", "name": "行录等级奖励", "progress": ""}
+CLAIM = (819, 664)
+
+
+def enrich(view, image, read):
+    """Only the red dot on the rail (not the Chronicle tab) and the black collect button."""
+    if view.size != screens.BASE or view.scene != "warrant_book":
+        return
+    import numpy as np
+
+    tile = np.asarray(image.crop((120, 89, 134, 103)).convert("RGB")).astype(int)
+    r, g, b = tile.transpose(2, 0, 1)
+    dots = ((r > 175) & (r - g > 95) & (b < 100)).sum()
+
+    def shade(left, right):
+        block = image.crop((left, 652, right, 677)).convert("RGB")
+        return (np.asarray(block).max(axis=2) < 38).mean()
+
+    strips = (shade(715, 766), shade(874, 916))
+    labels = [
+        h
+        for h in view.hits
+        if not h.icon
+        and h.score >= 0.58
+        and 686 < h.point[0] < 950
+        and 632 < h.point[1] < 690
+    ]
+    if dots <= 4 and max(strips) < 0.22 and not labels:
+        view.hits.append(Hit("无等级奖励", (120, 89, 14, 14), 1, "rail_empty"))
+        return
+    if not 45 <= dots <= 145 or min(strips) < 0.90:
+        return
+    if len(labels) > 1 or any(
+        # At 854 px the first horizontal stroke can fall outside the
+        # detector rectangle. Both independent full labels below are mandatory.
+        not re.fullmatch("一?键收取", h.text)
+        or abs(h.point[0] - CLAIM[0]) > 20
+        or abs(h.point[1] - CLAIM[1]) > 10
+        for h in labels
+    ):
+        return
+    rect = (773, 647, 94, 35)
+    if read(rect) == "一键收取" and read((779, 651, 84, 27)) == "一键收取":
+        view.hits.append(Hit("一键收取", rect, 1, "rail_collect"))
+
+
+@dataclass(frozen=True)
+class Rail:
+    level: str
+    xp: str
+    weekly: str
+    ready: bool
+
+    def balances(self):
+        return {
+            "item": TASK["name"],
+            "level": self.level,
+            "xp": self.xp,
+            "weekly": self.weekly,
+        }
+
+
+def inspect(view):
+    if (
+        view.scene != "warrant_book"
+        or view.size != screens.BASE
+        or view.dark
+        or view.transition
+        or screens.overlay(view)
+        or not warrant.exit_button(view)
+        or not screens.at(view, "等级购买", 796, 142, 28, 12, 0.9)
+        or not view.single("warrant_log")
+        or any(
+            re.search(
+                "充值|购买等级|确认|取消|支付|兑换|解锁条件|选择奖励|返还|领取奖励|消耗|是否",
+                h.text,
+            )
+            for h in view.hits
+            if not h.icon and h.score >= 0.55
+        )
+    ):
+        return None
+    meta = warrant.metadata(view)
+    flags = [h for h in view.hits if h.icon in ("rail_collect", "rail_empty")]
+    if len(flags) != 1 or not all(meta[k] for k in ("level", "xp", "weekly")):
+        return None
+    mark = flags[0]
+    ready = mark.icon == "rail_collect"
+    if ready and (mark.text != "一键收取" or not warrant.inside(mark, CLAIM, 5, 5)):
+        return None
+    if not ready and not warrant.inside(mark, (127, 96), 3, 3):
+        return None
+    return Rail(meta["level"], meta["xp"], meta["weekly"], ready)
+
+
+def stable(runner):
+    previous = None
+    for _ in range(5):
+        page = runner.observe()
+        if page.scene != "warrant_book" or runner.last_state.mode != "ready":
+            raise Manual("未确认行录页，未收取等级奖励")
+        current = inspect(page)
+        if current and previous == current:
+            return current
+        previous = current
+        runner.wait(0.4)
+    raise Manual("等级、行录红点或一键收取按钮不明确，未点击")
+
+
+def submit(runner, book, state):
+    """Called with the resource lock held. Persist before the only collection input."""
+    if (
+        runner.options.claim_levels is not True
+        or runner.task != "warrant"
+        or not runner.serial
+        or runner.serial != book.serial
+        or not state.ready
+    ):
+        raise Manual("未启用行录等级奖励领取")
+    before = state.balances()
+    entry = book.preview(
+        "level",
+        TASK,
+        before,
+        f"行录 {state.level} 级 · 已确认一键收取",
+        {"claim_levels": True},
+        replay=True,
+    )
+    if inspect(runner.observe()) != state or runner.last_state.mode != "ready":
+        book.save(entry, "cancelled", "行录状态已变化，未提交")
+        raise Manual("行录状态已变化，未提交")
+    runner.wait(0)
+    runner.claim_started = True
+    return book.boundary(entry, runner, CLAIM, "已提交等级奖励收取，等待核对物品和行录")
+
+
+def receipt_button(view):
+    """Only the right-hand close button on this specific post-claim receipt."""
+    if (
+        view.scene != "reward"
+        or view.guard
+        or view.transition
+        or not screens.at(view, "获得道具", 640, 194, 18, 10, 0.93)
+        or not screens.at(view, "解锁「真相的通途」可额外获取", 640, 412, 26, 12)
+        or not screens.at(view, "解锁「真理的信标」", 495, 654, 24, 12)
+    ):
+        return None
+    button = screens.at(view, "确认", 779, 654, 14, 9, 0.94)
+    if button and not any(
+        not h.icon
+        and h is not button
+        and h.score >= 0.55
+        and (
+            re.search(
+                "购买|支付|是否|选择|取消|追加|兑换|消耗|重新|确认|确定|花费|充值|不足|补充|领取|登录|返回|重试|挑战|立即",
+                h.text,
+            )
+            or (
+                "解锁" in h.text
+                and h.text not in ("解锁「真理的信标」", "解锁「真相的通途」可额外获取")
+            )
+            or (
+                633 <= h.point[1] <= 686
+                and 652 <= h.point[0] <= 904
+                and not (h.point[0] >= 883 and h.text in ("。", "+", "·"))
+            )
+        )
+        for h in view.hits
+    ):
+        return button
+
+
+def read_drops(view, image, read):
+    """Read only the upper row. The second row is a locked paid-track preview."""
+    if not receipt_button(view) or image.size != screens.BASE:
+        return
+    import numpy as np
+    from PIL import Image
+
+    from .free_rewards import PREVIEW_SIZE
+
+    view.rail_drops = ()
+    strip = np.asarray(image.crop((120, 353, 1160, 373)).convert("RGB"))
+    y, x = np.where(strip.min(axis=2) > 155)
+    columns = np.unique(x)
+    groups = np.split(columns, np.where(np.diff(columns) > 16)[0] + 1)
+    if not len(columns) or len(groups) > 8:
+        return
+    drops = []
+    labels = [
+        h
+        for h in view.hits
+        if not h.icon and h.score >= 0.6 and abs(h.point[1] - 362) <= 10
+    ]
+    for i, group in enumerate(groups):
+        center = 640 + (2 * i + 1 - len(groups)) * 60
+        rows = y[(x >= group.min()) & (x <= group.max())]
+        width = int(group.max() - group.min()) + 1
+        if (
+            abs(120 + (int(group.min()) + int(group.max())) / 2 - center) > 4
+            or not 10 <= int(rows.max() - rows.min()) <= 15
+            or not 6 <= width <= 78
+        ):
+            return
+        half = max(12, (width + 13) // 2)
+        value = read((center - half, 353, half * 2, 20))
+        if (
+            not re.fullmatch("[1-9][0-9]{0,5}", value)
+            or not 6 * len(value) <= width <= 15 * len(value)
+            or read((center - half - 4, 353, half * 2 + 8, 19)) != value
+        ):
+            return
+        matches = [h for h in labels if abs(h.point[0] - center) <= 16]
+        if len(matches) > 1 or any(h.text != value for h in matches):
+            return
+        if matches:
+            labels.remove(matches[0])
+        icon = image.crop((center - 50, 251, center + 50, 351)).convert("RGB")
+        thumb = icon.resize((PREVIEW_SIZE, PREVIEW_SIZE), Image.Resampling.LANCZOS)
+        drops.append((int(value), thumb.tobytes()))
+    if not labels:
+        view.rail_drops = tuple(drops)
+
+
+def receipt(first, second):
+    from .free_rewards import stable_icon
+
+    if not receipt_button(first) or not receipt_button(second):
+        return None
+    counts = [n for n, _ in first.rail_drops]
+    if not counts or counts != [n for n, _ in second.rail_drops]:
+        return {"drops": []}
+    icons = [
+        stable_icon(a[1], b[1]) for a, b in zip(first.rail_drops, second.rail_drops)
+    ]
+    return {"drops": counts, "icons": icons} if all(icons) else {"drops": []}
+
+
+def record_receipt(book, row, first, second):
+    proof = receipt(first, second)
+    if not proof or row["state"] != "pending" or row != book.latest("level"):
+        raise Manual("行录物品回执不匹配，请核对原记录")
+    text = "、".join(f"×{n}" for n in proof["drops"])
+    return book.save(
+        row,
+        "verified",
+        "行录 · 已获得道具" + (" · " + text if text else ""),
+        receipt=True,
+        **proof,
+    )
+
+
+def matches_receipt(row, view):
+    """The quantity alone is insufficient if a saved icon is available."""
+    from .free_rewards import stable_icon
+
+    if not row.get("drops"):
+        return True
+    if row["drops"] != [n for n, _ in view.rail_drops]:
+        return False
+    icons = row.get("icons", [])
+    try:
+        return len(icons) == len(view.rail_drops) and all(
+            stable_icon(base64.b64decode(icon, validate=True), raw)
+            for icon, (_, raw) in zip(icons, view.rail_drops)
+        )
+    except (ValueError, TypeError):
+        return False
+
+
+def finish(runner, book, row, *, popup=False):
+    if (
+        row != book.latest("level")
+        or row["state"] != "verified"
+        or not row.get("receipt")
+    ):
+        raise Manual("缺少行录领取回执，不会重复提交")
+    if popup:
+        view = runner.observe()
+        button = receipt_button(view)
+        if (
+            not button
+            or runner.last_state.mode != "ready"
+            or not matches_receipt(row, view)
+        ):
+            raise Manual("物品弹窗已变化，未操作")
+        runner.wait(0)
+        runner.device.tap(*button.point)
+        runner.wait(0.8)
+        runner.until(
+            {"warrant_book"},
+            runner.timing.page_seconds,
+            "确认后未回到行录",
+            check=lambda v: bool((page := inspect(v)) and not page.ready),
+        )
+    after = stable(runner)
+    if after.ready or after.balances() != row["before"]:
+        raise Manual("行录、等级或经验有变化，未核实收取，不会重复点击")
+    note = row["message"] + " · 一键收取和红点已消失"
+    book.save(row, "complete", note, after=after.balances())
+    return True
+
+
+def verify_popup(runner, book, row, *, inspect_items=False):
+    from .warrant_items import inspect_pair
+
+    first = runner.until(
+        {"reward"},
+        runner.timing.page_seconds,
+        "未核实等级奖励弹窗，请查看收支记录",
+        check=receipt_button,
+    )
+    runner.wait(0.4)
+    second = runner.observe()
+    row = record_receipt(book, row, first, second)
+    popup = not inspect_items or inspect_pair(runner, book, row)
+    return finish(runner, book, book.latest("level"), popup=popup)
+
+
+def review(runner, book, row):
+    """Resume an interrupted receipt, never the collection input itself."""
+    from datetime import datetime
+
+    if (
+        not runner.serial
+        or book.serial != runner.serial
+        or row != book.latest("level")
+        or row.get("task") != TASK
+        or row.get("state") not in ("pending", "verified")
+        or row.get("options") != {"claim_levels": True}
+    ):
+        raise Manual("无法匹配原行录领取记录")
+    runner.claim_started = True
+    now = runner.observe()
+    if now.scene in ("reward", "item_detail"):
+        age = (datetime.now() - datetime.fromisoformat(row["at"])).total_seconds()
+        if not 0 <= age <= 180:
+            raise Manual("物品回执已超时或不符，请手动回到行录核对")
+        if now.scene == "item_detail":
+            from .warrant_items import resume_detail
+
+            now = resume_detail(runner, row, now)
+            if now.scene == "warrant_book":
+                return finish(runner, book, row)
+        if not receipt_button(now):
+            raise Manual("物品回执不符，请手动回到行录核对")
+        if row["state"] == "pending":
+            return verify_popup(runner, book, row)
+        return finish(runner, book, row, popup=True)
+    if now.scene not in {"home", *warrant.PAGES}:
+        raise Manual("请回到侦探行令核对等级奖励")
+    if now.scene != "warrant_book":
+        warrant.open_warrant(runner, [], scope="核对上次行录")
+    if row["state"] == "verified":
+        return finish(runner, book, row)
+    state = stable(runner)
+    if state.ready or state.balances() != row["before"]:
+        raise Manual("上次行录领取尚未核实，不会重复点击")
+    book.save(row, "expired", "已无可领取等级奖励，但未记录到原回执，物品待人工核对")
+    raise Manual("原回执缺失，未计入物品收支。当前已无可领取等级奖励")
+
+
+def resume(runner, root=None):
+    """Review before claiming any new XP, while the original header can still match."""
+    if (
+        not runner.serial
+        or runner.task != "warrant"
+        or runner.options.claim_levels is not True
+    ):
+        raise Manual("未授权此设备核对行录等级奖励")
+    root = USER if root is None else root
+    with exclusive(root):
+        book = Ledger(runner.serial, runner.emit, root)
+        previous = book.latest("level")
+        if previous and previous["state"] in ("pending", "verified"):
+            return review(runner, book, previous)
+    return False
+
+
+def run(runner, info, *, root=None):
+    if (
+        not runner.serial
+        or runner.task != "warrant"
+        or runner.options.claim_levels is not True
+    ):
+        raise Manual("未授权此设备领取行录等级奖励")
+    root = USER if root is None else root
+    with exclusive(root):
+        book = Ledger(runner.serial, runner.emit, root)
+        previous = book.latest("level")
+        if previous and previous["state"] in ("pending", "verified"):
+            return review(runner, book, previous)
+        warrant.open_warrant(runner, [])
+        state = stable(runner)
+        if any(
+            info.get(key) != getattr(state, key) for key in ("level", "xp", "weekly")
+        ):
+            raise Manual("行录等级或经验发生变化，请重新核对")
+        if not state.ready:
+            runner.log("行录 · 暂无可领取的等级奖励")
+            return False
+        entry = submit(runner, book, state)
+        runner.wait(0.85)
+        return verify_popup(runner, book, entry, inspect_items=True)

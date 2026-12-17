@@ -1,0 +1,197 @@
+"""Read training goals separately from the ordinary stage catalogue."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import asdict, dataclass
+
+from .dungeons import GROUPS
+
+STAGES = {
+    stage: (group["label"], material)
+    for group in GROUPS.values()
+    for stage, material in group["stages"].items()
+}
+WEEK = re.compile(r"本周剩余收取奖励次数[:：]?([0-9])/([1-9])")
+WORLD = re.compile(r"大世界击败[【\[]([\u4e00-\u9fff]{1,8})[】\]]类敌人后获取")
+
+
+@dataclass(frozen=True)
+class Source:
+    kind: str
+    name: str
+    category: str
+    material: str
+    cost: int | None = None
+    weekly: str = ""
+
+
+@dataclass(frozen=True)
+class GoalView:
+    name: str
+    rows: tuple[Source, ...]
+    positions: tuple[int, ...]
+    top: bool
+
+
+def growth_view(view) -> GoalView | None:
+    if view.size != (1280, 720) or view.scene != "training":
+        return None
+    labels = [(t.text, *t.point) for t in view.hits if not t.icon and t.score >= 0.86]
+    # The left tab is present on other pages too. Both the detail header and
+    # lower change-target control belong exclusively to the active goal.
+    if not (
+        any(t == "培养目标" and 75 < x < 194 and 162 < y < 200 for t, x, y in labels)
+        and any(
+            t == "培养还需获取资源" and 300 < x < 500 and 156 < y < 193
+            for t, x, y in labels
+        )
+        and any(
+            t == "更换培养目标" and 980 < x < 1180 and 586 < y < 635
+            for t, x, y in labels
+        )
+    ):
+        return None
+    names = [
+        t
+        for t, x, y in labels
+        if 82 < x < 212 and 200 <= y < 232 and re.fullmatch(r"[\u4e00-\u9fff·]{1,8}", t)
+    ]
+    if len(names) != 1:
+        return None
+    rows = []
+    positions = []
+    for label, x, y in sorted(labels, key=lambda p: p[2]):
+        if not (324 < x < 570 and 209 <= y < 551):
+            continue
+        if (
+            sum(
+                t == "前往" and 1060 < tx < 1160 and abs(ty - y) < 12
+                for t, tx, ty in labels
+            )
+            != 1
+        ):
+            continue
+        # Material stacks sit lower than the energy price. World rows may
+        # contain a stack directly beneath the usual price column.
+        prices = [
+            int(t)
+            for t, tx, ty in labels
+            if 957 < tx < 1018 and abs(ty - y) < 10 and re.fullmatch(r"[1-9]\d{0,2}", t)
+        ]
+        cost = prices[0] if len(prices) == 1 else None
+        counts = [
+            match
+            for t, tx, ty in labels
+            if 345 < tx < 550
+            and 30 <= y - ty <= 52
+            and (match := WEEK.fullmatch(t))
+            and int(match[1]) <= int(match[2])
+        ]
+        if label == "于采集区获取":
+            row = Source("world", "采集区", "大世界", "前往采集区获取")
+        elif monster := WORLD.fullmatch(label):
+            row = Source("world", monster[1], "大世界", f"击败「{monster[1]}」类敌人")
+        elif label == "告别与焚毁" or counts:
+            if label not in STAGES and label != "告别与焚毁":
+                continue
+            quota = f"{counts[0][1]}/{counts[0][2]}" if len(counts) == 1 else ""
+            row = Source("weekly", label, "每周奖励", "手法钻研核心材料", cost, quota)
+        elif label in STAGES:
+            category, material = STAGES[label]
+            row = Source("stage", label, category, material, cost)
+        else:
+            continue
+        positions.append(y)
+        rows.append(row)
+    top = any(t == "通用材料" and 305 < x < 390 and 198 < y < 214 for t, x, y in labels)
+    return GoalView(names[0], tuple(rows), tuple(positions), top)
+
+
+def same_page(a: GoalView, b: GoalView):
+    return (
+        a.name == b.name
+        and [r.name for r in a.rows] == [r.name for r in b.rows]
+        and all(abs(x - y) < 10 for x, y in zip(a.positions, b.positions))
+    )
+
+
+def scan_growth(runner):
+    """Explicit scan only. No taps, menu navigation or automatic launches."""
+    from .flow import Manual
+
+    target = ""
+    energy = ""
+
+    def read():
+        nonlocal energy
+        view = runner.observe()
+        frame = growth_view(view)
+        if (
+            not frame
+            or runner.last_state.key != "growth"
+            or (target and target != frame.name)
+        ):
+            raise Manual("请打开「待办事项 → 历练 → 培养目标」，并保持同一角色")
+        energy = runner.last_state.amount.removeprefix("精力 ") or energy
+        return frame
+
+    def move(page, up):
+        guard = read()
+        if not same_page(page, guard):
+            # A return swipe can coast for more than a second in MuMu.
+            # Permit settling within the same rows, never a different page.
+            runner.wait(0.42)
+            if [r.name for r in page.rows] != [
+                r.name for r in guard.rows
+            ] or not same_page(guard, read()):
+                raise Manual("培养清单发生变化，已停止滚动")
+        runner.device.scroll_growth(up)
+        runner.wait(1.15 if up else 1.65)
+        return read()
+
+    def rewind(page):
+        for _ in range(7):
+            if page.top:
+                return page
+            fresh = move(page, False)
+            if same_page(page, fresh):
+                return fresh
+            page = fresh
+        raise Manual("未能确认培养清单顶部，请手动检查")
+
+    current = read()
+    target = current.name
+    runner.log(f"正在核对{target}的培养来源")
+    page = rewind(current)
+    sources = {}
+    conflicts = set()
+    for _ in range(9):
+        for row in page.rows:
+            key = row.name
+            old = sources.get(key)
+            if old and old.cost and row.cost and old.cost != row.cost:
+                conflicts.add(key)
+            if (
+                not old
+                or (row.cost and not old.cost)
+                or (row.weekly and not old.weekly)
+            ):
+                sources[key] = row
+        runner.log(f"培养目标 · {target} · 已识别 {len(sources)} 个来源")
+        fresh = move(page, True)
+        if same_page(page, fresh):
+            break
+        page = fresh
+    else:
+        raise Manual("培养来源过多，未能确认清单末尾")
+    if not sources or conflicts:
+        raise Manual("未读到可靠的培养来源，请检查清单")
+    rewind(fresh)
+    runner.emit(
+        "growth",
+        name=target,
+        energy=energy,
+        sources=[asdict(r) for r in sources.values()],
+    )
+    return "done"

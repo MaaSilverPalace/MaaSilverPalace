@@ -1,0 +1,16 @@
+.local/
+.venv/
+.vs/
+.idea/
+**/bin/
+**/obj/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+*.pyc
+*.user
+*.log
+/debug/
+/out/
+/build/
+/user/

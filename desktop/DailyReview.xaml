@@ -1,0 +1,50 @@
+<Window x:Class="MSA.DailyReview" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="行令日常 · MSA" Width="498"
+ SizeToContent="Height" WindowStartupLocation="CenterOwner" ResizeMode="NoResize" ShowInTaskbar="False"
+ FontFamily="{StaticResource UI}" FontSize="14" FontWeight="Normal" Foreground="{StaticResource Ink}"
+ Background="{StaticResource Surface}" FocusManager.FocusedElement="{Binding ElementName=CancelRun}">
+ <Grid Background="{StaticResource Surface}">
+  <StackPanel Margin="20,16,20,18">
+   <DockPanel LastChildFill="True" Margin="0,0,0,10">
+    <Button x:Name="EditDaily" DockPanel.Dock="Right" Content="日常设置" Style="{StaticResource InlineLink}" Click="EditClick" Margin="0,0,-7,0"/>
+    <TextBlock Text="{Binding Heading}" FontSize="20" VerticalAlignment="Center"/>
+   </DockPanel>
+   <Border Style="{StaticResource Panel}" Padding="15,12">
+    <StackPanel>
+     <DockPanel Margin="0,0,0,7">
+      <TextBlock DockPanel.Dock="Right" Text="最多 30 精力" Foreground="#915814" VerticalAlignment="Center"/>
+      <StackPanel Orientation="Horizontal">
+       <TextBlock Style="{StaticResource Symbol}" Text="&#xE7FC;" Foreground="{StaticResource Link}" Margin="0,0,9,0"/>
+       <TextBlock Text="{Binding Target}" Style="{StaticResource Title}"/>
+      </StackPanel>
+     </DockPanel>
+     <TextBlock Style="{StaticResource Sub}" Text="{Binding Strategy}" Margin="0,0,0,9"/>
+     <TextBlock TextWrapping="Wrap" LineHeight="21" Text="{Binding RewardNotice}" />
+    </StackPanel>
+   </Border>
+   <DockPanel Margin="2,15,2,8" Visibility="{Binding ShowClaims,Converter={StaticResource VisibleWhenTrue}}">
+    <TextBlock DockPanel.Dock="Right" Text="只对本次生效" Style="{StaticResource Sub}"/>
+    <TextBlock Text="领取范围" Style="{StaticResource Title}"/>
+   </DockPanel>
+   <Border Style="{StaticResource Panel}" Padding="15,8,15,10" Visibility="{Binding ShowClaims,Converter={StaticResource VisibleWhenTrue}}">
+    <StackPanel>
+     <Grid>
+      <Grid.ColumnDefinitions><ColumnDefinition Width="134"/><ColumnDefinition/></Grid.ColumnDefinitions>
+      <CheckBox x:Name="Mail" Style="{StaticResource Check}" Content="邮件附件"/>
+      <CheckBox x:Name="Estate" Grid.Column="1" Style="{StaticResource Check}" Content="地产证券和古董币"/>
+     </Grid>
+     <CheckBox x:Name="Sign" Style="{StaticResource Check}" Content="{Binding SignCaption}"/>
+     <CheckBox x:Name="Warrant" Style="{StaticResource Check}" Content="{Binding WarrantCaption}"/>
+     <CheckBox x:Name="Levels" Style="{StaticResource Check}" Content="行录等级奖励 · 只收取已解锁的物品"/>
+     <TextBlock Style="{StaticResource Sub}" Text="未勾选的项目不领取。不购买等级或解锁付费行录。" TextWrapping="Wrap" Margin="0,6,0,0"/>
+    </StackPanel>
+   </Border>
+   <TextBlock Style="{StaticResource Sub}" Text="{Binding Scope}" TextWrapping="Wrap" Margin="2,10,0,17"/>
+   <DockPanel>
+    <Button DockPanel.Dock="Right" Width="88" Margin="8,0,0,0" Content="取消" IsCancel="True" x:Name="CancelRun"/>
+    <Button x:Name="StartDaily" DockPanel.Dock="Right" Width="112" Style="{StaticResource GoldAction}" Content="{Binding StartCaption}" Click="RunClick"/>
+    <TextBlock Style="{StaticResource Sub}" Text="{Binding Device}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Device}" Margin="1,0,8,0"/>
+   </DockPanel>
+  </StackPanel>
+ </Grid>
+</Window>

@@ -1,0 +1,327 @@
+"""The field interaction opens an offer. Only the final button spends energy."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+from . import energy
+from . import screens as s
+from .flow import Manual
+from .states import identify
+
+COST = {"single": 30, "double": 60, "weekly": 60}
+LABEL = {"single": "单倍", "double": "双倍", "weekly": "周奖励"}
+
+
+def selected(image):
+    import numpy as np
+
+    if image.size != s.BASE:
+        return None
+
+    def gold(y):
+        rgb = np.asarray(image.crop((920, y - 15, 950, y + 15)), dtype="int16")
+        r, g, b = rgb.transpose(2, 0, 1)
+        return ((r > 188) & (g > 160) & (r - b > 36)).sum()
+
+    first, second = gold(308), gold(420)
+    if 120 <= first <= 400 and second < 25:
+        return "single"
+    if 120 <= second <= 400 and first < 25:
+        return "double"
+    return None
+
+
+@dataclass(frozen=True)
+class Offer:
+    choice: str
+    energy: str
+    point: tuple[int, int] | None
+
+
+def inspect(runner):
+    for attempt in range(3):
+        start = runner.clock()
+        image = runner.device.screenshot()
+        view = runner.vision.read(image)
+        state = identify(view)
+        runner.report(state)
+        if state.key != "battle_claim" or not s.reward_prompt(view):
+            raise Manual("未核实单倍、双倍和领取按钮，未提交")
+        choice = selected(image)
+        have = s.energy(view)
+        if have:
+            energy.balance(have)
+        if choice and have and runner.clock() - start <= 3:
+            return Offer(
+                choice, have, s.at(view, "领取奖励", 782, 544, 18, 9, 0.95).point
+            )
+        if attempt < 2:
+            runner.log("领奖档位或余额仍在刷新，重新读取，不点击")
+            runner.wait(0.24)
+    raise Manual("未核实精力余额或选中档位，未提交")
+
+
+def stable(runner, settings):
+    first = inspect(runner)
+    runner.wait(0.22)
+    second = inspect(runner)
+    if (
+        first.choice == second.choice
+        and first.point == second.point
+        and energy.gained_one(first.energy, second.energy)
+    ):
+        runner.log("精力增加 1 点，重新确认原档位和余额")
+        first = second
+        runner.wait(0.22)
+        second = inspect(runner)
+    if (
+        first.choice != second.choice
+        or first.energy != second.energy
+        or max(abs(a - b) for a, b in zip(first.point, second.point)) > 5
+    ):
+        raise Manual("领奖页面正在变化，未提交")
+    if (
+        not COST[settings.reward] + settings.reserve
+        <= int(second.energy.split("/")[0])
+        <= 240
+    ):
+        raise Manual("领取后低于精力预留值，不会补充")
+    return second
+
+
+def select(runner, settings):
+    if settings.reward == "weekly":
+        raise Manual("周本不使用普通历练的奖励选项")
+    offer = stable(runner, settings)
+    if offer.choice != settings.reward:
+        runner.wait(0)
+        runner.device.tap(934, 420 if settings.reward == "double" else 308)
+        runner.wait(0.65)
+        updated = stable(runner, settings)
+        if updated.choice != settings.reward or (
+            updated.energy != offer.energy
+            and not energy.gained_one(offer.energy, updated.energy)
+        ):
+            raise Manual("档位切换未核实，未点击领取")
+        return updated
+    return offer
+
+
+def weekly_result(runner, row, settings):
+    left = row["before"].get("weekly")
+    if (
+        not getattr(runner, "allow_weekly", False)
+        or left not in (1, 2, 3)
+        or row["before"]["cost"] != 60
+        or settings.refill
+        or settings.reward != "weekly"
+        or row["progress"] != "1/1"
+    ):
+        raise Manual("未确认周本预算和剩余次数，未提交")
+
+    def verify():
+        view = runner.vision.read(runner.device.screenshot())
+        state = identify(view)
+        runner.report(state)
+        if state.key == "battle_success" and s.victory(view):
+            return Offer("weekly", row["before"]["have"], None)
+        button = s.weekly_offer(view)
+        have = s.energy(view)
+        if (
+            state.key != "weekly_claim"
+            or not button
+            or not have.endswith("/240")
+            or not settings.reserve + 60 <= int(have.split("/")[0]) <= 240
+            or not s.at(
+                view, rf"本周可收取奖励次数[：:]{left}/3", 640, 332, 275, 140, 0.94
+            )
+        ):
+            raise Manual("未核对周奖励、60 精力和本周次数，未点击领取")
+        return Offer("weekly", have, button.point)
+
+    first = verify()
+    runner.wait(0.25)
+    offer = verify()
+    if offer != first:
+        raise Manual("周本结算画面发生变化，未提交")
+    return offer
+
+
+def submit(runner, book, row, settings):
+    # Caller holds the ledger lock from entry through settlement.
+    if (
+        row.get("state") != "verified"
+        or not re.fullmatch(r"([1-9]\d?)/\1", row.get("progress", ""))
+        or not s.is_battle(row.get("task"))
+        or row.get("claim")
+        or book.latest("battle") != row
+    ):
+        raise Manual("本次战斗没有可提交的奖励记录")
+    weekly = row["task"]["name"].startswith("永恒与瞬息·")
+    if weekly != (settings.reward == "weekly"):
+        raise Manual("副本与奖励类型不符，未领取")
+    offer = weekly_result(runner, row, settings) if weekly else select(runner, settings)
+    cost = COST[settings.reward]
+    runner.wait(0)
+    mode = LABEL[offer.choice]
+    pending = book.save(
+        row,
+        "pending",
+        f"{mode}领奖 · 提交前精力 {offer.energy} · 消耗 {cost}",
+        claim=offer.choice,
+        entry=row["before"]["have"],
+        before={
+            **row["before"],
+            "item": row["task"]["name"],
+            "have": offer.energy,
+            "cost": cost,
+        },
+        options={
+            **row["options"],
+            "reward": settings.reward,
+            "reserve": settings.reserve,
+        },
+    )
+    runner.wait(0)
+    if offer.point:
+        runner.device.tap(*offer.point)
+    return pending
+
+
+def quantities(vision, image, view):
+    from .combat import line
+
+    if not s.victory(view):
+        return {}
+    # In tier I the bonus and base drops have independent rolls. Never multiply
+    # one row, and never assign item names to an unknown grid.
+    doubles = [s.at(view, "双倍", x, 289, 12, 9) for x in (360, 483, 606, 728)]
+    if all(doubles):
+        centers = [(x, 398) for x in (325, 448, 571, 695, 817, 941)] + [
+            (325, 536),
+            (448, 536),
+        ]
+    elif not any(doubles) and "双倍" not in {h.text for h in view.hits}:
+        first = s.at(view, "1600", 448, 398, 145, 46)
+        if not first:
+            return {}
+        x, y = first.point
+        centers = [(x + i * 123, y) for i in range(4)]
+    else:
+        return {}
+    numbers = []
+    for x, y in centers:
+        token = line(vision, image, (x - 31, y - 11, x + 31, y + 14))
+        if not token.isdecimal() or not 0 < int(token) < 10000:
+            return {}
+        numbers.append(int(token))
+    for i in range(0, len(numbers), 4):
+        if (
+            numbers[i] != 1600
+            or numbers[i + 3] != 150
+            or not all(1 <= n <= 20 for n in numbers[i + 1 : i + 3])
+        ):
+            return {}
+    names = ("盎司", "《万物研究》进阶篇", "《万物研究》入门篇", "声望")
+    return {name: sum(numbers[i::4]) for i, name in enumerate(names)}
+
+
+def single_loot(vision, image, view, task):
+    """Only label a calibrated stage, tier and single-payout layout."""
+    from .combat import line
+
+    if (
+        not s.victory(view)
+        or not s.at(view, "150", 756, 466, 14, 9)
+        or not s.at(view, "消耗[：:]30", 851, 620, 18, 10)
+        or any(h.text == "双倍" for h in view.hits)
+    ):
+        return {}
+    if task == s.battle_task("二阶", "燃烧实验"):
+        x, coins, amount, material = 509, 632, 2300, "潜质突破材料 · 燃烧"
+    elif task == s.battle_task("一阶", "燃烧实验"):
+        x, coins, amount, material = 509, 632, 1600, "潜质突破材料 · 燃烧"
+    elif task == s.battle_task("一阶", "英雄的道路"):
+        x, coins, amount, material = 632, 509, 1600, "手法钻研材料 · 英雄"
+    else:
+        return {}
+    if not s.at(view, str(amount), coins, 467, 14, 9):
+        return {}
+    qty = line(vision, image, (x - 31, 456, x + 31, 482))
+    if not re.fullmatch(r"[1-9]\d?", qty):
+        return {}
+    return {material: int(qty), "盎司": amount, "声望": 150}
+
+
+def finish(runner, book, pending, *, review=False):
+    saved = (
+        review
+        and pending["state"] == "verified"
+        and pending.get("receipt") is True
+        and pending.get("claim") == "single"
+        and bool(pending.get("loot"))
+    )
+    if (
+        not pending.get("claim")
+        or (pending["state"] != "pending" and not saved)
+        or pending != book.latest("battle")
+    ):
+        raise Manual("没有待核对的领奖记录")
+    previous = None
+    deadline = runner.clock() + 22
+    while runner.clock() < deadline:
+        runner.wait(0.48)
+        image = runner.device.screenshot()
+        view = runner.vision.read(image)
+        state = identify(view)
+        runner.report(state)
+        button = s.victory(view)
+        if state.key != "battle_success" or not button:
+            if review:
+                raise Manual("核对时结算画面发生变化，未退出历练")
+            previous = None
+            if state.key not in (
+                "unknown",
+                "black",
+                "battle_claim",
+                "weekly_claim",
+                "world_loading",
+            ):
+                break
+            continue
+        if ("双倍" in {h.text for h in view.hits}) != (pending["claim"] == "double"):
+            raise Manual("结算档位与选择不一致，未操作")
+        # Keep unknown layouts unlabelled. Require two identical observations.
+        items = {}
+        if pending.get("task") == s.BATTLE:
+            items = quantities(runner.vision, image, view)
+        elif pending["claim"] == "single":
+            items = single_loot(runner.vision, image, view, pending.get("task"))
+        if review and not items:
+            raise Manual("未能核对上次单倍结算的掉落清单，未退出历练")
+        if saved and items != pending["loot"]:
+            raise Manual("掉落与上次记录不符，未退出历练")
+        if (
+            previous is None
+            or previous[0] != items
+            or max(abs(a - b) for a, b in zip(previous[1], button.point)) > 5
+        ):
+            previous = (items, button.point)
+            continue
+        message = "历练成功 · " + (
+            "、".join(f"{k} +{n}" for k, n in items.items()) or "物品数量待核对"
+        )
+        # Keep the original receipt and timestamp if the previous process
+        # already persisted them. A review never generates a second credit.
+        result = (
+            pending
+            if saved
+            else book.save(pending, "verified", message, loot=items, receipt=True)
+        )
+        runner.wait(0)
+        runner.device.tap(*button.point)
+        runner.wait(1.2)
+        return result
+    raise Manual("等待结算超时，请核对奖励，不会重发领取")

@@ -1,0 +1,72 @@
+param([switch]$SkipEngine, [switch]$IncludeLocalData)
+$ErrorActionPreference = 'Stop'
+$env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
+$env:DOTNET_NOLOGO = '1'
+$env:DOTNET_GENERATE_ASPNET_CERTIFICATE = 'false'
+Push-Location $PSScriptRoot
+try {
+    $dotnet = 'dotnet'
+    if (Test-Path -LiteralPath '.local\dotnet\dotnet.exe') {
+        $dotnet = "$PSScriptRoot\.local\dotnet\dotnet.exe"
+        $env:DOTNET_ROOT = "$PSScriptRoot\.local\dotnet"
+        $env:DOTNET_CLI_HOME = "$PSScriptRoot\.local\cli"
+    }
+    $target = "$PSScriptRoot\out\MSA"
+    New-Item -ItemType Directory -Force -Path $target | Out-Null
+    & $dotnet publish desktop\MSA.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -o $target
+    if ($LASTEXITCODE -ne 0) {throw 'Desktop build failed.'}
+
+    if (!$SkipEngine) {
+        if (!(Test-Path '.venv\Scripts\pyinstaller.exe')) {
+            uv venv --allow-existing --python 3.12
+            uv pip install --python .venv\Scripts\python.exe -r requirements-dev.txt
+            if ($LASTEXITCODE -ne 0) { throw 'Dependency setup failed.' }
+        }
+        $work = "$PSScriptRoot\.local\pack"
+        New-Item -ItemType Directory -Force -Path $work | Out-Null
+        & .venv\Scripts\pyinstaller.exe --clean --noconfirm --noupx --console --onedir --name MSA.Engine --icon "$PSScriptRoot\desktop\App.ico" --log-level WARN --workpath "$work\work" --distpath "$work\dist" --specpath $work --paths $PSScriptRoot --add-data "$PSScriptRoot\assets;assets" --add-data "$PSScriptRoot\.venv\Lib\site-packages\maa\bin;maa\bin" --copy-metadata MaaFw --copy-metadata pillow --copy-metadata numpy --copy-metadata strenum "$PSScriptRoot\msa\__main__.py"
+        if ($LASTEXITCODE -ne 0) { throw 'Worker build failed.' }
+        New-Item -ItemType Directory -Force -Path "$target\engine" | Out-Null
+        Copy-Item -Path "$work\dist\MSA.Engine\*" -Destination "$target\engine" -Recurse -Force
+    }
+
+    if (Test-Path 'README.md') { Copy-Item -LiteralPath 'README.md' -Destination "$target\README.md" }
+    New-Item -ItemType Directory -Force -Path "$target\docs" | Out-Null
+    Copy-Item -LiteralPath 'docs\capability-audit.md','docs\dungeon-routes.md','docs\automation.md','docs\combat-roles.md','docs\ui-and-combat.md' -Destination "$target\docs"
+    # The portable distribution includes the compiled engine, not a source tree.
+    foreach ($guideName in 'automation.md', 'ui-and-combat.md') {
+        $guidePath = Join-Path "$target\docs" $guideName
+        $guide = [IO.File]::ReadAllText($guidePath)
+        $guide = $guide -replace '\[([^\]]+)\]\(\.\./(?:desktop|msa|tests|assets)/[^)]+\)', '$1'
+        [IO.File]::WriteAllText($guidePath, $guide, [Text.UTF8Encoding]::new($false))
+    }
+    if (Test-Path -LiteralPath 'docs\preview') {
+        New-Item -ItemType Directory -Force -Path "$target\docs\preview" | Out-Null
+        Get-ChildItem -LiteralPath 'docs\preview' -Filter '*.png' -File | Copy-Item -Destination "$target\docs\preview" -Force
+        if (Test-Path -LiteralPath 'docs\preview\motion.mp4') {
+            Copy-Item -LiteralPath 'docs\preview\motion.mp4' -Destination "$target\docs\preview" -Force
+        }
+    }
+    if ($IncludeLocalData -and (Test-Path -LiteralPath 'user')) {
+        # Seed this computer's portable copy once. Never replace calibrated icons or history.
+        $store = Join-Path $target 'user'
+        New-Item -ItemType Directory -Force -Path "$store\templates" | Out-Null
+        foreach ($file in Get-ChildItem -File -LiteralPath 'user') {
+            if ($file.Name -notmatch '^(settings|history|dungeons)\.json$|^observations.*\.jsonl$') { continue }
+            $destination = Join-Path $store $file.Name
+            if (!(Test-Path -LiteralPath $destination)) { Copy-Item -LiteralPath $file.FullName -Destination $destination }
+        }
+        if (Test-Path -LiteralPath 'user\templates') {
+            foreach ($icon in Get-ChildItem -LiteralPath 'user\templates' -File -Filter '*.png') {
+                $meta = [IO.Path]::ChangeExtension($icon.FullName, '.json')
+                $dest = Join-Path "$store\templates" $icon.Name
+                if (!(Test-Path -LiteralPath $meta) -or (Test-Path -LiteralPath $dest) -or (Test-Path -LiteralPath ([IO.Path]::ChangeExtension($dest,'.json')))) { continue }
+                Copy-Item -LiteralPath $icon.FullName,$meta -Destination "$store\templates"
+            }
+        }
+    }
+    Write-Output "Built $target\MSA.exe"
+}
+finally {
+    Pop-Location
+}

@@ -1,0 +1,8 @@
+[
+  {"Id":"intro", "Name":"入门指南",       "Goal":250, "RewardCost":4, "ListX":143, "ListY":181, "TitleX":569, "PriceX":694},
+  {"Id":"cups",  "Name":"小杯、中杯、大杯？","Goal":350, "RewardCost":4, "ListX":188, "ListY":270, "TitleX":641, "PriceX":859},
+  {"Id":"milk",  "Name":"奶与咖的交织",    "Goal":450, "RewardCost":6, "ListX":162, "ListY":359, "TitleX":601, "PriceX":760},
+  {"Id":"syrup", "Name":"苦中亦有甜",      "Goal":550, "RewardCost":6, "ListX":151, "ListY":447, "TitleX":585, "PriceX":727},
+  {"Id":"bold",  "Name":"大胆的新尝试",    "Goal":600, "RewardCost":15,"ListX":162, "ListY":537, "TitleX":603, "PriceX":754},
+  {"Id":"challenge","Name":"一点小小的挑战","Goal":750, "RewardCost":15,"ListX":178, "ListY":626, "TitleX":620, "PriceX":787}
+]

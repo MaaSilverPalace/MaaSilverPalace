@@ -1,0 +1,106 @@
+<Window x:Class="MSA.TodayReport" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="今日简报 · MSA" Width="540"
+ SizeToContent="Height" WindowStartupLocation="CenterOwner" ResizeMode="NoResize" ShowInTaskbar="False"
+ FontFamily="{StaticResource UI}" FontSize="14" FontWeight="Normal" Foreground="{StaticResource Ink}"
+ Background="{StaticResource Surface}" PreviewKeyDown="ReportKey">
+ <Window.Resources>
+  <Style x:Key="BriefValue" TargetType="TextBlock">
+   <Setter Property="FontSize" Value="18"/>
+   <Setter Property="Margin" Value="0,3,0,0"/>
+   <Setter Property="Foreground" Value="#25496D"/>
+   <Setter Property="Typography.NumeralAlignment" Value="Tabular"/>
+  </Style>
+ </Window.Resources>
+ <Grid Background="{StaticResource Surface}">
+  <StackPanel Margin="18,12,18,13">
+   <DockPanel Margin="1,0,1,9">
+    <TextBlock Text="今日简报" DockPanel.Dock="Left" FontSize="20" VerticalAlignment="Center"/>
+    <TextBlock Text="{Binding BriefDate}" Style="{StaticResource Sub}" HorizontalAlignment="Right"/>
+   </DockPanel>
+   <Border Style="{StaticResource Panel}" Padding="17,7,6,7">
+    <UniformGrid Rows="1" Columns="4">
+     <StackPanel>
+      <TextBlock Text="当日纪事" Style="{StaticResource Sub}"/>
+      <TextBlock Text="{Binding DailyMeter}" Style="{StaticResource BriefValue}"/>
+     </StackPanel>
+     <StackPanel>
+      <TextBlock Text="当日已领" Style="{StaticResource Sub}"/>
+      <TextBlock Text="{Binding BriefClaimed}" Style="{StaticResource BriefValue}"/>
+     </StackPanel>
+     <StackPanel>
+      <TextBlock Text="战斗结算" Style="{StaticResource Sub}"/>
+      <TextBlock Text="{Binding BriefBattles}" Style="{StaticResource BriefValue}"/>
+     </StackPanel>
+     <StackPanel>
+      <TextBlock Text="精力消耗" Style="{StaticResource Sub}"/>
+      <TextBlock Text="{Binding BriefSpent}" Style="{StaticResource BriefValue}"/>
+     </StackPanel>
+    </UniformGrid>
+   </Border>
+   <Border Style="{StaticResource Panel}" Margin="0,9,0,0" Padding="13,5">
+    <ItemsControl ItemsSource="{Binding BriefTasks}">
+     <ItemsControl.ItemTemplate>
+      <DataTemplate>
+       <Grid Height="29" ToolTip="{Binding RowHint}" Background="Transparent">
+        <Grid.ColumnDefinitions>
+         <ColumnDefinition Width="20"/><ColumnDefinition Width="77"/><ColumnDefinition/><ColumnDefinition Width="74"/>
+        </Grid.ColumnDefinitions>
+        <TextBlock Text="{Binding Symbol}" Style="{StaticResource Symbol}" Foreground="{StaticResource Link}" FontSize="15"/>
+        <TextBlock Grid.Column="1" Text="{Binding Label}" VerticalAlignment="Center" Margin="8,0,0,0"/>
+        <TextBlock Grid.Column="2" Text="{Binding TodayDescription}" Style="{StaticResource Sub}" TextTrimming="CharacterEllipsis" Margin="6,0,3,0"/>
+        <Border Grid.Column="3" CornerRadius="4" MinWidth="60" Padding="7,3" HorizontalAlignment="Right" Background="{Binding PlanFill}" VerticalAlignment="Center">
+         <TextBlock Text="{Binding PlanState}" FontSize="12" Foreground="{Binding PlanColor}" HorizontalAlignment="Center"/>
+        </Border>
+       </Grid>
+      </DataTemplate>
+     </ItemsControl.ItemTemplate>
+    </ItemsControl>
+   </Border>
+   <Border Style="{StaticResource Panel}" Margin="0,9,0,0" Padding="14,4,12,8">
+    <StackPanel>
+     <DockPanel>
+      <Button x:Name="OpenDetails" Content="查看明细" Style="{StaticResource InlineLink}" DockPanel.Dock="Right" Click="Navigate" Tag="resources" Margin="0,0,-6,0"
+         ToolTip="查看今天的资源变化。有待核对记录时优先查看待核对项。"/>
+      <TextBlock Text="今日累计收益" Style="{StaticResource Title}" ToolTip="{Binding DailyLoot}"/>
+     </DockPanel>
+     <ScrollViewer Margin="0,2,0,0" MaxHeight="88" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+      <Grid>
+       <ItemsControl x:Name="Totals" ItemsSource="{Binding BriefTotals}">
+        <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="2"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+        <ItemsControl.ItemTemplate>
+         <DataTemplate>
+          <DockPanel Margin="0,0,19,0" Height="22" Background="Transparent" ToolTip="{Binding Hint}">
+           <TextBlock Text="{Binding Value}" DockPanel.Dock="Right" Style="{StaticResource Sub}" Foreground="{Binding Color}" Margin="8,0,0,0"/>
+           <TextBlock Text="{Binding Name}" Style="{StaticResource Sub}" TextTrimming="CharacterEllipsis"/>
+          </DockPanel>
+         </DataTemplate>
+        </ItemsControl.ItemTemplate>
+       </ItemsControl>
+       <TextBlock Text="{Binding BriefEmpty}" TextWrapping="Wrap" Margin="0,2">
+        <TextBlock.Style>
+         <Style TargetType="TextBlock" BasedOn="{StaticResource Sub}">
+          <Setter Property="Visibility" Value="Collapsed"/>
+          <Style.Triggers><DataTrigger Binding="{Binding ElementName=Totals,Path=HasItems}" Value="False"><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers>
+         </Style>
+        </TextBlock.Style>
+       </TextBlock>
+      </Grid>
+     </ScrollViewer>
+    </StackPanel>
+   </Border>
+   <TextBlock Text="{Binding BriefNote}" Margin="2,6,0,10" TextWrapping="Wrap">
+    <TextBlock.Style>
+     <Style TargetType="TextBlock" BasedOn="{StaticResource Sub}">
+      <Style.Triggers><DataTrigger Binding="{Binding BriefPending}" Value="True"><Setter Property="Foreground" Value="#97591B"/></DataTrigger></Style.Triggers>
+     </Style>
+    </TextBlock.Style>
+   </TextBlock>
+   <DockPanel>
+    <Button DockPanel.Dock="Right" Width="82" Margin="8,0,0,0" Content="关闭" Click="Dismiss"/>
+    <Button DockPanel.Dock="Right" Width="92" Content="任务中心" Tag="tasks" Click="Navigate"/>
+    <Button DockPanel.Dock="Right" Style="{StaticResource InlineLink}" Content="运行记录" Tag="records" Click="Navigate" Margin="0,0,6,0"/>
+    <TextBlock Text="{Binding BriefDevice}" Style="{StaticResource Sub}" TextTrimming="CharacterEllipsis" ToolTip="{Binding BriefDevice}" Margin="2,0,4,0"/>
+   </DockPanel>
+  </StackPanel>
+ </Grid>
+</Window>

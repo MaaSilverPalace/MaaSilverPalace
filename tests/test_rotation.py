@@ -1,0 +1,263 @@
+"""Offline decision tests. No ADB, live account, or recorded screenshots required."""
+
+from dataclasses import replace
+
+import numpy as np
+import pytest
+from PIL import Image
+
+from msa.combat_hud import (
+    CINDER,
+    CYNTHIA,
+    DETECTIVE,
+    SKILL,
+    ULTIMATE,
+    Controls,
+    _bullets,
+    _flame,
+    _gravity,
+    read_controls,
+)
+from msa.party import Party
+from msa.rotation import BASIC, WAIT, Rotation
+
+
+def act(r, c, t, seconds=None, **kwargs):
+    seconds = 180 - int(t) if seconds is None else seconds
+    move = r.choose(c, t, seconds, **kwargs)
+    if move != WAIT:
+        r.sent(move, c, t, seconds)
+    return move
+
+
+def test_detective_ammo_short_combo_and_basic_followup():
+    r = Rotation("burst")
+    d = Controls(DETECTIVE, skill=True, rounds=6)
+    assert act(r, d, 0) == BASIC
+    assert [
+        act(r, replace(d, rounds=n), t / 2).name for t, n in enumerate([6, 5, 4, 3], 1)
+    ] == ["技能", "技能", "技能", "普攻"]
+    assert act(r, replace(d, rounds=0), 3) == BASIC
+    assert act(r, replace(d, rounds=None), 4) == BASIC
+    assert act(r, d, 5).point == SKILL
+    assert act(r, d, 5.5) == BASIC
+
+
+def test_detective_follows_third_shot_before_spending_gravity():
+    r = Rotation("party")
+    d = Controls(DETECTIVE, skill=True, rounds=6)
+    act(r, d, 0)
+    for i in range(3):
+        assert act(r, replace(d, rounds=6 - i), (i + 1) / 2).point == SKILL
+    full = replace(d, rounds=3, gravity_full=True)
+    follow = act(r, full, 2, switch=157)
+    assert follow.name == "普攻" and not follow.hold and "第三段" in follow.reason
+    assert act(r, full, 2.5).name == "技能长按"
+
+
+def test_detective_long_only_at_full_gravity_and_no_repeated_holds():
+    d = Controls(DETECTIVE, skill=True, rounds=3)
+    r = Rotation("burst")
+    act(r, d, 0)
+    assert act(r, d, 0.4).name == "技能"
+    full = replace(d, gravity_full=True, rounds=2)
+    a = act(r, full, 0.9)
+    assert a.hold and a.point == SKILL
+    assert act(r, full, 1.2) == WAIT
+    assert not act(r, full, 5).hold
+    act(r, d, 5.5)
+    act(r, d, 6)
+    assert act(r, full, 7).hold
+
+
+def test_cinder_sweep_heat_and_quench():
+    r = Rotation("party")
+    c = Controls(CINDER, skill=True)
+    assert act(r, c, 0) == act(r, c, 0.5) == BASIC
+    assert act(r, replace(c, fuel_ready=True), 1).point == SKILL
+    assert act(r, c, 1.6) == WAIT
+    assert act(r, replace(c, heat_full=True), 2.2) == BASIC
+    hot = replace(c, heat_full=True, attack_prompt=True)
+    assert act(r, hot, 3) == WAIT
+    charged = act(r, hot, 3.5)
+    assert charged.hold and charged.point is None
+    ult = replace(c, ultimate=True)
+    act(r, ult, 5)
+    assert act(r, ult, 5.5, seconds=174).point == ULTIMATE
+    # Cold frames can re-arm the detector, but neither the finisher nor a
+    # routine switch should be sent while the 12s state is still running.
+    act(r, replace(c, ultimate=False), 8)
+    act(r, replace(c, ultimate=False), 9)
+    act(r, ult, 10)
+    assert act(r, ult, 40, seconds=163, switch=157) == BASIC
+    assert act(r, ult, 41, seconds=162, switch=157) == BASIC
+    assert act(r, ult, 42, seconds=161).point == ULTIMATE
+    assert act(r, ult, 43, seconds=160, switch=237, urgent=True).point == (1143, 237)
+
+
+def test_cinder_never_charges_inside_quench_even_if_prompt_stays_visible():
+    r = Rotation("party")
+    c = Controls(CINDER, ultimate=True)
+    act(r, c, 0)
+    assert act(r, c, 1).point == ULTIMATE
+    hot = replace(c, heat_full=True, attack_prompt=True, skill=True, fuel_ready=True)
+    assert act(r, hot, 2) == act(r, hot, 9, switch=237) == BASIC
+    assert act(r, hot, 13) == BASIC
+    assert act(r, hot, 14).name == "普攻长按"
+
+
+@pytest.mark.parametrize(
+    "attack",
+    [
+        "00044100 33741600 03742650 14777883 05789650 15644620 00678410 00021001",
+        "00033100 33741600 03641550 14766772 05688550 15632620 00677410 00021001",
+    ],
+)
+def test_cynthia_mascot_outlasts_the_arrow_and_allows_only_verified_moves(attack):
+    from msa.combat_hud import mascot_attack
+
+    frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+
+    def glyph(x, y, side, layout):
+        for k, digit in enumerate(layout.replace(" ", "")):
+            xx = x + (k % 8 - 4) * side
+            yy = y + (k // 8 - 4) * side
+            block = frame[yy : yy + side, xx : xx + side]
+            block[np.arange(side**2).reshape(side, side) < int(digit) * side**2 / 9] = (
+                250
+            )
+
+    glyph(1020, 540, 10, attack)
+    assert mascot_attack(Image.fromarray(frame))
+    frame[470:489, 1013:1026] = 250
+    assert not read_controls(Image.fromarray(frame)).role
+    glyph(
+        895,
+        453,
+        8,
+        "00000000 00000000 17476400 04798710 06776800 18967924 14564740 05010000",
+    )
+    c = read_controls(Image.fromarray(frame))
+    assert c.role == CYNTHIA and c.attack_prompt and c.skill
+    r = Rotation("party")
+    assert act(r, c, 0) == BASIC
+    assert act(r, c, 0.5).hold
+    frame[470:489, 1013:1026] = 0
+    dim = read_controls(Image.fromarray(frame))
+    assert dim.role == CYNTHIA and not dim.attack_prompt and dim.ultimate is False
+    assert act(r, dim, 2).point == SKILL
+    assert act(r, dim, 5) == BASIC
+    frame[421:485, 863:927] = 0
+    assert mascot_attack(Image.fromarray(frame))
+    assert not read_controls(Image.fromarray(frame)).role
+
+
+def test_cynthia_needs_a_fresh_prompt_and_sugar_recovery_across_switches():
+    r = Rotation("party")
+    ready = Controls(CYNTHIA, attack_prompt=True)
+    act(r, ready, 0)
+    assert act(r, ready, 1).hold
+    act(r, Controls(CYNTHIA), 3)
+    act(r, Controls(CYNTHIA), 4)
+    act(r, Controls(DETECTIVE), 6)
+    act(r, ready, 11)
+    assert not act(r, ready, 50, seconds=140).hold
+    assert act(r, ready, 51, seconds=139).hold
+
+
+def test_cynthia_attack_hold_never_holds_the_jump_button():
+    r = Rotation("party")
+    c = Controls(CYNTHIA, skill=True, attack_prompt=True)
+    act(r, c, 0)
+    m = act(r, c, 0.5)
+    assert m.hold and m.point is None
+    m = act(r, c, 1.4)
+    assert not m.hold and m.point == SKILL
+    assert act(r, c, 2) == WAIT
+    assert act(r, c, 3) == WAIT
+    assert act(r, c, 4) == BASIC
+    assert act(r, c, 7).point == SKILL
+
+
+@pytest.mark.parametrize("role", [CINDER, DETECTIVE, CYNTHIA])
+def test_ultimate_requires_ready_spent_ready_per_role(role):
+    r = Rotation("skills")
+    ready = Controls(role, ultimate=True)
+    off = replace(ready, ultimate=False)
+    assert act(r, ready, 0) == BASIC
+    assert act(r, ready, 0.5).point == ULTIMATE
+    r.interrupt()
+    assert act(r, ready, 4) == BASIC
+    assert act(r, ready, 20) == BASIC
+    act(r, off, 21)
+    act(r, ready, 22)
+    assert act(r, ready, 23) == BASIC
+    act(r, off, 24)
+    act(r, off, 25)
+    assert act(r, ready, 26) == BASIC
+    assert act(r, ready, 27).point == ULTIMATE
+
+
+def test_same_health_role_change_cannot_inherit_a_combo():
+    r = Rotation("burst")
+    d = Controls(DETECTIVE, skill=True, rounds=5)
+    act(r, d, 0)
+    assert act(r, d, 0.5).point == SKILL
+    c = Controls(CINDER, skill=True, heat_full=True, attack_prompt=True)
+    assert act(r, c, 0.9) == BASIC
+    assert act(r, Controls(), 1.4) == BASIC
+    assert act(r, c, 1.9) == BASIC
+    assert act(r, c, 2.4).name == "普攻长按"
+
+
+def test_modes_never_increase_authority():
+    c = Controls(DETECTIVE, skill=True, gravity_full=True, rounds=2, ultimate=True)
+    r = Rotation("basic")
+    assert all(act(r, c, t, switch=157, urgent=True) == BASIC for t in range(7))
+    r = Rotation("skills")
+    assert all(not act(r, c, t, switch=157, urgent=True).hold for t in range(7))
+    r = Rotation("burst")
+    assert act(r, c, 0) == BASIC
+    assert act(r, c, 1, switch=157, urgent=True).name == "技能长按"
+
+
+def test_reactor_needs_two_frames_and_living_portrait(monkeypatch):
+    monkeypatch.setattr("msa.party.reserves", lambda image: (157,))
+    party = Party()
+    hp = "900/1000"
+    party.observe(hp, 0)
+    assert party.candidate(None, hp, 4, reactor=True) is None
+    party.interrupt()
+    assert party.candidate(None, hp, 4.5, reactor=True) is None
+    assert party.candidate(None, hp, 5, reactor=True) == 157
+    party.sent(157, 5)
+    assert party.observe("", 5.5) == "wait"
+    assert party.observe("", 15) == "timeout"
+
+
+def test_local_resource_readers():
+    bar = np.zeros((61, 281, 3), dtype=np.int16)
+    for i in range(6):
+        assert _bullets(bar) == i
+        bar[30:36, 12 + i * 15 : 20 + i * 15] = 250
+    assert _bullets(bar) == 6
+    bar[30:36, 27:35] = 0
+    assert _bullets(bar) is None
+    bar[49:53, 10:235] = [179, 162, 245]
+    assert not _gravity(bar)
+    bar[49:53, 235:270] = [179, 162, 245]
+    assert _gravity(bar)
+    bar[:] = 0
+    bar[44:48, 45:120] = [245, 170, 68]
+    assert _flame(bar) == (True, False)
+    for x in (42, 70, 99, 118, 176, 196, 224, 252):
+        bar[8:38, x : x + 3] = [255, 175, 42]
+    assert _flame(bar) == (True, False)
+    bar[8:38, 145:151] = [255, 175, 42]
+    assert _flame(bar) == (True, True)
+
+
+def test_blank_tinted_and_bright_effects_do_not_identify_a_role():
+    for color in ["white", "black", "#ee6437", "#893cd9", "#8b8fc2"]:
+        assert read_controls(Image.new("RGB", (1280, 720), color)) == Controls()
+    assert read_controls(Image.new("RGB", (640, 360))) == Controls()

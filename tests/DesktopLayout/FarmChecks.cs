@@ -1,0 +1,122 @@
+using System.IO;
+using System.Text.Json;
+using MSA;
+
+internal static class FarmChecks
+{
+    internal static void Run(string store)
+    {
+        static void Check(bool value,string message)
+        {
+            if(!value) throw new InvalidOperationException(message);
+        }
+
+        const string serial="test-farm";
+        static Workspace Fresh() => new() { DeviceAddress=serial,Online=true };
+        var state=Fresh();
+        var drill=state.FarmStages.Single(s=>s.Name=="实战锻炼");
+        var manual=state.FarmStages.Single(s=>s.Name=="资金筹集");
+        var imported=new Workspace { Online=true, DeviceAddress="import-stage" };
+        imported.AddStage(drill);
+        imported.AddStage(drill);
+        imported.AddStage(manual);
+        imported.AddFarm(manual,4);
+        imported.ImportFarm();
+        Check(imported.FarmLines is [{Limit:4},{Limit:2}] && !imported.CanImportFarm,
+            "Import overwrote a goal or lost the requested number of runs.");
+        var timer=new PracticeSettings(Rounds:8,Tier:2);
+        Check(!state.FarmInEffect && state.EffectiveBattle(timer)==timer,"Old settings should not create a plan.");
+        state.AddFarm(drill,4);
+        state.AddFarm(manual,3);
+        state.AddFarm(drill,1);
+        Check(state.FarmLines is [{Limit:4},{Limit:3}] && state.FarmEnabled,"Initial goals not persisted.");
+        var stale=Fresh();
+        state.ChangeFarm(state.FarmLines[1].Goal,"up");
+        stale.FarmEnabled=false;
+        Check(stale.FarmEnabled && stale.OptionFeedback.Contains("其他窗口"),"Stale write changed a plan.");
+        Check(state.EffectiveBattle(timer)?.Rounds==7 && state.BattleName=="资金筹集" &&
+            state.BattleSequence(4) is ["资金筹集","资金筹集","资金筹集","实战锻炼"],"Wrong dungeon authorized.");
+        state.ChangeFarm(state.FarmLines[0].Goal,"limit",1);
+        state.ChangeFarm(state.FarmLines[0].Goal,"mark");
+        Check(state.EffectiveBattle(timer)==(timer with {Rounds=4}),"Manual record did not advance to drill.");
+        state.ChangeFarm(state.FarmLines[0].Goal,"undo");
+        Check(state.EffectiveBattle(timer)?.Rounds==5 && state.BattleName=="资金筹集","Undo did not restore outstanding goal.");
+        state.ChangeFarm(state.FarmLines[0].Goal,"down");
+        Check(state.BattleSequence(5)[4]=="资金筹集","New order lost.");
+        var rev=state.FarmRevision;
+        state.ConfigureFarm(state.FarmLines[0].Goal,7,"party");
+        state.ConfigureFarm(state.FarmLines[0].Goal,1,"lesson");
+        Check(state.FarmRevision==rev,"Invalid rules persisted.");
+        state.ConfigureFarm(state.FarmLines[0].Goal,0,"party");
+        state.ConfigureFarm(state.FarmLines[1].Goal,1,null);
+        state=Fresh();
+        var confirm=state.ConfirmBattle(state.EffectiveBattle(timer)!);
+        Check(state.FarmRevision!=rev && state.NextTier=="最高已解锁" &&
+            confirm.Contains("实战锻炼 × 4 · 最高已解锁 · 多角色轮换") &&
+            confirm.Contains("资金筹集 × 1 · 一阶 · 技能轮换") && confirm.Contains("最多 240 精力"),
+            "Incorrect per-stage confirmation or limit. "+confirm);
+        state.ConfigureFarm(state.FarmLines[0].Goal,null,null);
+        Check(!Fresh().FarmLines[0].Custom && state.FarmLines[1].Goal.Tier==1,"Reset leaked to another dungeon.");
+        state.ChangeFarm(state.FarmLines[1].Goal,"remove");
+        var weekly=new Workspace { DeviceAddress="test-weekly",Online=true };
+        weekly.AddFarm(weekly.FarmStages.Single(s=>s.Category=="重案回顾"));
+        weekly.AddFarm(drill);
+        var mixed=weekly.EffectiveBattle(timer with { Reward="single",Mode="party",Refill=true })!;
+        Check(mixed is {Rounds:2,WeeklyRounds:1,Maximum:90,Cost:60,Valid:true} &&
+            Workspace.Forecast(mixed,90,weekly.BattleSequence(2)) is { Runs:2, Weekly:1,Singles:1, Left:0 } &&
+            Workspace.Forecast(mixed,25,weekly.BattleSequence(2)) is { Runs:0,Restored:0 },"Invalid weekly budget.");
+        var log=Path.Combine(store,"actions.jsonl");
+        var backup=File.ReadAllBytes(log);
+        var path=Path.Combine(store,"battle-plans.json");
+        var saved=File.ReadAllBytes(path);
+        try
+        {
+            void Append(string id, string device,bool clear,string mode="single")
+            {
+                var entry=new ActivityEntry("battle",id,device,DateTime.Now.AddSeconds(-1),"complete",
+                    new("battle","实战锻炼·二阶",""),"核对余额",
+                    JsonSerializer.SerializeToElement(new {item="实战锻炼·二阶",have="180/240",cost=mode=="single"?30:60}),
+                    JsonSerializer.SerializeToElement(new {have="120/240"}),null,null,
+                    Loot:new(){{"盎司",2300}},Matched:clear,Receipt:clear,Claim:clear ? mode : null);
+                File.AppendAllText(log, JsonSerializer.Serialize(entry)+Environment.NewLine);
+            }
+            Append("double",serial,true,"double");
+            Append("double",serial,true,"double");
+            Append("single",serial,true);
+            Append("lost",serial,false);
+            Append("different","another",true);
+            state=Fresh();
+            Check(state.FarmLines[0] is { Done:2, Left:2, CanUndo:false },"Wrong accounting of wins, retries or defeats.");
+            Check(state.ResourceHint.Contains("2 局 · 消耗 90 精力") &&
+                state.DailyLoot?.Contains(4600.ToString("N0"))==true,"Daily spending must count each verified payout once.");
+            Check(state.EffectiveBattle(timer) is {Rounds:2,Maximum:120,Tier:2},"Saved plan lost across restart.");
+            Check(state.EffectiveBattle(timer with {Rounds=1})?.Rounds==1,"Plan expanded per-run cap.");
+            state.ChangeFarm(state.FarmLines[0].Goal,"mark");
+            Check(state.EffectiveBattle(timer)?.Rounds==1 && Fresh().FarmLines[0].Done==3,"Lost manual record after restart.");
+            state.CheckCalendar(DateTime.Now.AddDays(1));
+            Check(state.DailyLoot==null,"Daily loot shown on another day.");
+            Check(state.FarmLines[0].Done==0 && state.EffectiveBattle(timer)?.Rounds==4,"Daily reset failed.");
+            state.FarmPeriod=1;
+            Check(state.FarmLines[0].Done==3 && Fresh().FarmPeriod==1,"Cumulative mode lost progress.");
+            state.CheckCalendar(DateTime.Now);
+            state.ChangeFarm(state.FarmLines[0].Goal,"mark");
+            Check(state.EffectiveBattle(timer)==null && !state.CanStartBattle,"Exceeded quota.");
+            state.RestartFarm();
+            Check(Fresh().FarmLines[0].Done==0 && state.ResourceRows.Length>0,"Reset removed resource history or retained old wins.");
+            var pending=new ActivityEntry("battle","uncertain",serial,DateTime.Now.AddSeconds(1),"complete",
+                new("battle","实战锻炼·一阶",""),"结算未知",JsonSerializer.SerializeToElement(new {cost=30}),
+                JsonSerializer.SerializeToElement(new {have="39/240"}),null,null,Claim:"single");
+            File.AppendAllText(log,JsonSerializer.Serialize(pending)+Environment.NewLine);
+            Check(Fresh().EffectiveBattle(timer)==null,"Ambiguous reward let the plan run again.");
+            state.DeviceAddress="unrelated";
+            Check(!state.FarmEnabled && !state.HasFarmGoals,"Plan leaked across devices.");
+            File.WriteAllText(path,"{");
+            Check(Fresh().EffectiveBattle(timer)==null,"Broken file granted permission to spend.");
+        }
+        finally
+        {
+            File.WriteAllBytes(log,backup);
+            File.WriteAllBytes(path,saved);
+        }
+    }
+}

@@ -1,0 +1,303 @@
+import json
+from datetime import datetime, timedelta
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+
+from msa import combat, farming, game_day, screens
+from msa.flow import Manual
+from msa.ledger import Ledger
+from msa.practice import Practice
+
+
+def goal(name="实战锻炼", cap=3, *marks):
+    return {"Category": "日常筹备", "Name": name, "Limit": cap, "Marks": list(marks)}
+
+
+@pytest.fixture
+def route(tmp_path):
+    now = datetime.now()
+    plan = {
+        "Revision": str(uuid4()),
+        "Enabled": True,
+        "Daily": True,
+        "Since": (now - timedelta(days=3)).isoformat(),
+        "Goals": [goal()],
+    }
+    root = tmp_path / "battle-plans.json"
+
+    def save():
+        root.write_text(json.dumps({"S": plan}), encoding="utf-8")
+
+    save()
+    book = Ledger("S", lambda *a, **k: None, tmp_path)
+
+    def credit(uid, mode="double", device="S", days=0, verified=True, stage="实战锻炼"):
+        event = {
+            "serial": device,
+            "id": uid,
+            "kind": "battle",
+            "state": "complete",
+            "at": (now - timedelta(days=days)).isoformat(),
+            "task": screens.battle_task("二阶", stage),
+            "matched": verified,
+            "claim": mode,
+            "receipt": verified,
+        }
+        with book.path.open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(event) + "\n")
+
+    def left():
+        return farming.allowance(book, plan["Revision"], now)
+
+    return SimpleNamespace(
+        save=save, root=root, plan=plan, credit=credit, book=book, left=left, now=now
+    )
+
+
+def test_game_day_is_not_reset_by_local_midnight(route):
+    def local(day, hour):
+        return (
+            datetime(2026, 12, day, hour, tzinfo=game_day.CN)
+            .astimezone()
+            .replace(tzinfo=None)
+        )
+
+    route.plan["Since"] = local(16, 4).isoformat()
+    route.plan["Goals"] = [
+        goal("实战锻炼", 2, local(16, 23).isoformat(), local(17, 0).isoformat())
+    ]
+    route.save()
+    epoch = local(17, 4)
+    assert game_day.start(local(17, 0)) == local(16, 4)
+    with pytest.raises(farming.LimitReached):
+        farming.allowance(
+            route.book, route.plan["Revision"], epoch - timedelta(seconds=1)
+        )
+    assert farming.allowance(route.book, route.plan["Revision"], epoch) == 2
+    route.plan["Daily"] = False
+    route.save()
+    with pytest.raises(farming.LimitReached):
+        farming.allowance(route.book, route.plan["Revision"], epoch)
+
+
+def test_tiers_and_multipliers_share_one_limit(route):
+    route.credit("yesterday", days=1)
+    route.credit("a", "single")
+    route.credit("b")
+    route.credit("b")
+    route.credit("lost", None, verified=False)
+    route.credit("other", device="T")
+    assert route.left() == 1
+    route.plan["Daily"] = False
+    route.save()
+    with pytest.raises(farming.LimitReached, match="已完成"):
+        route.left()
+    route.plan["Enabled"] = False
+    route.save()
+    assert route.left() is None
+    assert farming.allowance(Ledger("T", None, route.book.root), None) is None
+
+
+def test_stage_order_and_shared_run_limit(route):
+    route.plan["Goals"] = [
+        goal("资金筹集", 1),
+        goal("实战锻炼", 3, route.now.isoformat()),
+    ]
+    route.save()
+    assert route.left() == 3
+    assert farming.sequence(farming.pending(route.book, route.plan["Revision"]), 3) == [
+        "资金筹集",
+        "实战锻炼",
+        "实战锻炼",
+    ]
+    route.plan["Goals"][0]["Marks"].append(route.now.isoformat())
+    route.save()
+    assert route.left() == 2
+    route.plan["Goals"] = []
+    route.save()
+    with pytest.raises(farming.LimitReached, match="为空"):
+        route.left()
+
+
+@pytest.mark.parametrize("bad", [0, 100, True, "3", None, 3.0])
+def test_reject_incorrect_limits(route, bad):
+    route.plan["Goals"] = [goal("实战锻炼", bad)]
+    route.save()
+    with pytest.raises(Manual, match="无法核对"):
+        route.left()
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"Tier": True},
+        {"Tier": 7},
+        {"Tier": -1},
+        {"Tier": "2"},
+        {"Tier": 1.5},
+        {"Mode": ""},
+        {"Mode": "lesson"},
+        {"Mode": []},
+    ],
+)
+def test_reject_incorrect_stage_settings(route, bad):
+    route.plan["Goals"][0].update(bad)
+    route.save()
+    with pytest.raises(Manual, match="无法核对"):
+        route.left()
+
+
+def test_no_replay_of_unsettled_claim(route):
+    route.credit("missing", verified=False)
+    with pytest.raises(Manual, match="尚未核实"):
+        route.left()
+
+
+def test_revision_and_damaged_plan_fail_closed(route):
+    stale = route.plan["Revision"]
+    route.plan["Revision"] = str(uuid4())
+    route.save()
+    with pytest.raises(Manual, match="变更"):
+        farming.allowance(route.book, stale)
+    route.root.write_text("{}", encoding="utf-8")
+    with pytest.raises(Manual, match="变更"):
+        route.left()
+    for bad in ("{", "null", "[]"):
+        route.root.write_text(bad, encoding="utf-8")
+        with pytest.raises(Manual, match="无法核对"):
+            route.left()
+
+
+def test_named_credits_and_confirmed_route(route, monkeypatch):
+    route.plan["Goals"] = [
+        dict(goal("资金筹集", 2), Tier=2, Mode="party"),
+        dict(goal("动机分析", 1), Tier=0),
+        goal("实战锻炼", 3),
+    ]
+    route.save()
+    route.credit("funds", stage="资金筹集")
+    route.credit("unrelated", stage="英雄的道路")
+    runner = SimpleNamespace(
+        serial="S",
+        farm_revision=route.plan["Revision"],
+        emit=lambda *a, **kw: None,
+        wait=lambda t: None,
+        log=lambda t: None,
+        stabilizer_used=False,
+        farm_targets=["实战锻炼"],
+    )
+    settings = Practice(
+        mode="skills", tier=1, reward="single", rounds=3, cap=90, reserve=30
+    )
+    with pytest.raises(Manual, match="进度已变更"):
+        combat.run_battles(runner, settings, route.book.root)
+    runner.farm_targets = ["资金筹集", "动机分析", "实战锻炼"]
+    seen = []
+    applied = []
+
+    def run(current, cfg, root):
+        current.battle_name = next(
+            iter(farming.pending(route.book, current.farm_revision))
+        )
+        assert current.battle_name == current.expected_name
+        current.round_cost = 30
+        seen.append(current.battle_name)
+        applied.append((cfg.tier, cfg.mode))
+        assert (cfg.reward, cfg.rounds, cfg.cap, cfg.reserve, cfg.refill) == (
+            "single",
+            3,
+            90,
+            30,
+            False,
+        )
+        route.credit("win" + str(len(seen)), mode="single", stage=current.battle_name)
+        return "已核账", "100/240"
+
+    monkeypatch.setattr(combat, "once", run)
+    assert combat.run_battles(runner, settings, route.book.root)[0] == "done"
+    assert seen == runner.farm_targets and route.left() == 2
+    assert applied == [(2, "party"), (0, "skills"), (1, "skills")]
+
+
+def test_locate_uses_first_unfinished_stage_override(route, monkeypatch):
+    from msa import combat_nav
+
+    route.plan["Goals"] = [goal("资金筹集", 1), dict(goal(), Tier=2)]
+    route.save()
+    route.credit("done", stage="资金筹集")
+    runner = SimpleNamespace(
+        serial="S", farm_revision=route.plan["Revision"], emit=None
+    )
+    monkeypatch.setattr(combat_nav, "locate", lambda r, t: (r.battle_name, t))
+    assert combat.operate(
+        runner, Practice(mode="basic", tier=1), "locate", route.book.root
+    ) == ("done", ("实战锻炼", 2))
+
+
+def test_weekly_requires_explicit_foreground_consent(route):
+    route.plan["Goals"] = [dict(goal("永恒与瞬息", 1), Category="重案回顾")]
+    route.save()
+    runner = SimpleNamespace(
+        serial="S",
+        farm_revision=route.plan["Revision"],
+        vision=SimpleNamespace(
+            templates={"battle_exit", "battle_attack", "battle_prize"}
+        ),
+        log=lambda t: None,
+        emit=lambda *a, **k: None,
+        wait=lambda t: None,
+        farm_targets=["永恒与瞬息"],
+        allow_weekly=False,
+    )
+    with pytest.raises(Manual, match="未确认使用周奖励"):
+        combat.run_battles(
+            runner, Practice(mode="party", reward="auto"), route.book.root
+        )
+    assert not route.book.path.exists()
+
+
+def test_budget_and_timer_cannot_expand_limit(route, monkeypatch):
+    route.credit("one")
+    route.credit("two")
+    runner = SimpleNamespace(
+        serial="S",
+        farm_revision=route.plan["Revision"],
+        emit=lambda *a, **kw: None,
+        wait=lambda s: None,
+        log=lambda msg: None,
+        stabilizer_used=False,
+    )
+    inputs = []
+
+    def once(runner, settings, root):
+        inputs.append((settings.rounds, runner.battle_budget))
+        runner.round_cost = 60
+        route.credit("three")
+        return "核对通过", "180/240"
+
+    monkeypatch.setattr(combat, "once", once)
+    battle = Practice(mode="skills", rounds=8, reward="auto")
+    assert combat.run_battles(runner, battle, route.book.root)[0] == "done"
+    assert inputs == [(1, 60)]
+    # A separate launch with enough stamina cannot issue another fight.
+    assert combat.run_battles(runner, battle, route.book.root)[0] == "quota"
+    assert len(inputs) == 1
+
+
+def test_second_window_consumes_last_round_before_lock(route):
+    runner = SimpleNamespace(
+        serial="S",
+        farm_revision=route.plan["Revision"],
+        vision=SimpleNamespace(
+            templates={"battle_exit", "battle_attack", "battle_prize"}
+        ),
+        emit=lambda *a, **kw: None,
+    )
+    route.plan["Goals"] = [goal("实战锻炼", 1)]
+    route.save()
+    assert route.left() == 1
+    route.credit("concurrent")
+    with pytest.raises(farming.LimitReached):
+        combat.once(runner, Practice(mode="skills"), route.book.root)

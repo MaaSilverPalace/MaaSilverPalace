@@ -1,0 +1,183 @@
+"""Inspect the city estate. Its milestone is an unrelated purchase target."""
+
+from datetime import datetime
+from itertools import pairwise
+
+from . import game_day
+from .flow import Manual
+from .ledger import Ledger, exclusive
+from .screens import ESTATE, income
+from .states import State
+from .vision import USER
+
+
+def checked(runner):
+    return income(runner.observe())
+
+
+def leave(runner, screen):
+    if not income(screen):
+        raise Manual("请关闭地产详情后回到菜单")
+    runner.wait(0.25)
+    if not checked(runner):
+        raise Manual("地产页面已变化，未关闭")
+    runner.device.tap(1185, 42)
+    runner.report(State("estate_leaving", "正在离开城市地产", "wait"))
+    runner.wait(1)
+    runner.until(
+        {"home"},
+        max(36, runner.timing.page_seconds),
+        "等待离开城市地产超时",
+        transition="离开地产",
+    )
+
+
+def _missed(row, samples):
+    # A tap can miss while the page settles. Retry only while
+    # a successful collection would still be inside its five-minute cooldown.
+    age = (datetime.now() - datetime.fromisoformat(row["at"])).total_seconds()
+    return (
+        row.get("attempt", 1) == 1
+        and 8 <= age < 240
+        and len(samples) == 6
+        and all(
+            info and info.ready and info.balances() == row["before"] and info.production
+            for info in samples
+        )
+        and all(
+            0 <= b - a <= limit
+            for first, second in pairwise(samples)
+            for a, b, limit in zip(first.production, second.production, (100, 8))
+        )
+        and samples[-1].production[0] > samples[0].production[0]
+    )
+
+
+def _archive_stale(book, row, first, second, *, review):
+    # A later harvest cannot prove an earlier deposit. Preserve it as unknown.
+    # In an unattended run only a different game day may start a new harvest.
+    submitted = datetime.fromisoformat(row["at"])
+    if (
+        (datetime.now() - submitted).total_seconds() < 300
+        or (not review and game_day.start(submitted) >= game_day.start())
+        or not first
+        or not second
+        or not first.ready
+        or not second.ready
+        or not first.production
+        or not second.production
+        or first.balances() != second.balances()
+        or book.latest("estate") != row
+    ):
+        return None
+    note = "上次地产收取结果未核实，已过冷却且有新收益，不补记到账"
+    book.save(row, "expired", note)
+    return note
+
+
+def reconcile(runner, book, row, *, collect=False):
+    # A review from the records panel is always read-only. Use wallet deltas
+    # for receipts, never the estimates in the building's production panel.
+    before = row["before"]
+    previous = None
+    samples = []
+    for _ in range(6):
+        runner.wait(0.55)
+        result = checked(runner)
+        samples.append(result)
+        if not collect and len(samples) >= 2:
+            note = _archive_stale(book, row, samples[-2], result, review=True)
+            if note:
+                return note
+        if not result or result.ready:
+            previous = None
+            continue
+        delta = (result.bonds - before["bonds"], result.coins - before["coins"])
+        if min(delta) >= 0 and max(delta) > 0 and delta == previous:
+            message = f"地产收益已核对 · 证券 +{delta[0]:,} · 古董币 +{delta[1]:,}"
+            book.save(
+                row, "complete", message, after=result.balances(), cooldown=result.wait
+            )
+            return message
+        previous = delta
+    if collect and _missed(row, samples) and book.latest("estate") == row:
+        runner.wait(0)
+        runner.claim_started = True
+        row = book.save(
+            row, "pending", "余额未变且产出持续增加，重试收益区一次", attempt=2
+        )
+        runner.device.tap(301, 119)
+        return reconcile(runner, book, row)
+    raise Manual("未核对到冷却和余额增加，请在城市地产页核对记录，不会重复收取")
+
+
+def run(runner, root=USER):
+    scene = runner.until(
+        {"home", "estate"}, runner.timing.page_seconds, "请回到游戏菜单或城市地产"
+    )
+    if scene.scene == "home":
+        if not scene.in_menu:
+            runner.press(scene, "menu", "菜单")
+        elif not scene.single("estate"):
+            runner.log("菜单已打开，等待识别地产入口")
+        if not scene.single("estate"):
+            scene = runner.until(
+                {"home"},
+                runner.timing.page_seconds,
+                "未识别地产入口",
+                check=lambda v: v.in_menu and v.single("estate"),
+                transition="菜单",
+            )
+        runner.press(scene, "estate", "地产")
+        runner.report(State("estate_loading", "正在进入城市地产", "wait"))
+        runner.wait(1.0)
+        scene = runner.until(
+            {"estate"},
+            max(40, runner.timing.page_seconds),
+            "未确认城市地产",
+            transition="进入地产",
+        )
+    info = income(scene)
+    if not info:
+        raise Manual("未确认地产余额或领取状态")
+    if not runner.options.claim_estate:
+        if info.ready:
+            return "available", info.summary + " · 可领取，仅检查"
+        return "empty", info.summary + " · " + info.wait + " 后可收取"
+    if not runner.serial:
+        raise Manual("未确认设备，未收取收益")
+    with exclusive(root):
+        book = Ledger(runner.serial, runner.emit, root)
+        last = book.latest("estate")
+        if (
+            last
+            and last["state"] == "pending"
+            and (
+                not info.ready
+                or game_day.start(datetime.fromisoformat(last["at"]))
+                >= game_day.start()
+                or not _archive_stale(book, last, info, checked(runner), review=False)
+            )
+        ):
+            return "done", reconcile(runner, book, last, collect=True)
+        if info.wait:
+            return "empty", "收益冷却中 · " + info.wait + " 后可领取"
+        runner.wait(0.25)
+        again = checked(runner)
+        if (
+            not again
+            or not again.ready
+            or again.balances() != info.balances()
+            or max(abs(x - y) for x, y in zip(again.ready, info.ready)) > 6
+        ):
+            raise Manual("地产余额或入口发生变化，未收取收益")
+        row = book.preview(
+            "estate", ESTATE, info.balances(), info.summary, {}, replay=True
+        )
+        runner.wait(0)
+        runner.claim_started = True
+        # The gold label can sit just above the actual hit area. Prefer the
+        # centre of the income panel only if both frames identify its fields.
+        point = (301, 119) if info.production and again.production else again.ready
+        row = book.boundary(row, runner, point, "已提交收取，等待核对两项余额")
+        return "done", reconcile(runner, book, row, collect=True)

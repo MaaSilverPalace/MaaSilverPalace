@@ -1,0 +1,575 @@
+"""Fixed, normalized game panels. Keep positional checks separate from runner input."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+from .dungeons import GROUP_BY_NAME, energy_cost
+
+BASE = (1280, 720)
+DRILL = "实战锻炼"
+TIERS = ("最高已解锁", "一阶", "二阶", "三阶", "四阶", "五阶", "六阶")
+REFILL = {"tab": "refill", "name": "稳定剂", "progress": ""}
+
+
+def battle_task(level, name=DRILL):
+    if level not in TIERS[1:] or name not in GROUP_BY_NAME:
+        raise ValueError("未确认计划副本和难度")
+    return {"tab": "battle", "name": name + "·" + level, "progress": ""}
+
+
+def is_battle(task):
+    if not isinstance(task, dict) or not isinstance(task.get("name"), str):
+        return False
+    name, _, level = task["name"].rpartition("·")
+    return (
+        name in GROUP_BY_NAME
+        and level in TIERS[1:]
+        and task == battle_task(level, name)
+    )
+
+
+STAGE = "实战锻炼·一阶"
+BATTLE = {"tab": "battle", "name": STAGE, "progress": ""}
+ESTATE = {"tab": "estate", "name": "城市地产", "progress": ""}
+GOAL = re.compile(r"击败所有敌人[：:]?(\d{1,2})/([1-9]\d?)")
+CLOCK = re.compile(r"(0[0-5])[:：]([0-5]\d)[.。]\d{2}$")
+NUMBER = r"(?:[1-9]\d{0,2}(?:,\d{3})+|0|[1-9]\d{0,8})"
+
+
+def at(view, pattern, x, y, dx=18, dy=10, threshold=0.90):
+    if view.size != BASE or view.dark:
+        return None
+    hits = [
+        h
+        for h in view.hits
+        if not h.icon
+        and h.score >= threshold
+        and abs(h.point[0] - x) <= dx
+        and abs(h.point[1] - y) <= dy
+        and re.fullmatch(pattern, h.text)
+    ]
+    return hits[0] if len(hits) == 1 else None
+
+
+def value(view, pattern, *area):
+    hit = at(view, pattern, *area)
+    return hit.text if hit else ""
+
+
+def update_restart(view):
+    """The game's one-button update notice, not a generic confirmation."""
+    if (
+        view.guard
+        or len([h for h in view.hits if not h.icon and h.score >= 0.52]) != 3
+        or not at(view, "提示", 643, 238, 15, 10, 0.94)
+        or not at(view, r"更新已完成[，,]请重新启动游戏[。.]?", 640, 356, 20, 12, 0.95)
+    ):
+        return None
+    return at(view, "确认", 643, 504, 16, 10, 0.95)
+
+
+def amount(view, x, y, dx=35):
+    text = value(view, NUMBER, x, y, dx, 9, 0.87)
+    return int(text.replace(",", "")) if text else None
+
+
+def overlay(view, *, estate=False):
+    # The assistance reminder on the right is distinct from both the income
+    # control and a reward pop-up. Ignore only that exact inline reminder.
+    reminder = at(view, "协助完成[，,]可领取奖励", 1040, 130, 26, 9) if estate else None
+    return view.guard or any(
+        not h.icon
+        and h is not reminder
+        and h.score >= 0.6
+        and re.search(
+            r"确认|取消|立即购买|支付|补充精力|是否|重新挑战|立即领取|领取奖励|消耗精力不足|再来一次|返回登录|获得道具|(?<!可)获得奖励",
+            h.text,
+        )
+        for h in view.hits
+    )
+
+
+def estate_header(view):
+    return bool(
+        at(view, "城市地产", 161, 43)
+        and at(view, "计划阶段", 639, 115)
+        and at(view, "里程碑", 122, 213)
+        and not overlay(view, estate=True)
+    )
+
+
+@dataclass(frozen=True)
+class Income:
+    bonds: int
+    coins: int
+    ready: tuple[int, int] | None
+    wait: str
+    production: tuple[int, int] | None = None
+
+    def balances(self):
+        return {"item": "城市地产", "bonds": self.bonds, "coins": self.coins}
+
+    @property
+    def summary(self):
+        return f"证券 {self.bonds:,} · 古董币 {self.coins:,}"
+
+
+def income(view):
+    if not estate_header(view):
+        return None
+    bonds, coins = amount(view, 900, 40, 25), amount(view, 1026, 40, 26)
+    ready = at(view, "当前可领取", 324, 85, 16, 7, 0.95)
+    cooldown = value(view, r"[0-5]\d[:：][0-5]\d后可领取收益", 292, 84, 29, 9, 0.85)
+    if bonds is None or coins is None or bool(ready) == bool(cooldown):
+        return None
+    production = None
+    if ready:
+        left, right = amount(view, 180, 120, 36), amount(view, 353, 120, 28)
+        if (
+            left
+            and right
+            and at(view, r"\+\d+/分钟", 123, 154, 32, 8, 0.86)
+            and at(view, r"\+\d+/分钟", 342, 154, 32, 8, 0.86)
+        ):
+            production = left, right
+    return Income(
+        bonds,
+        coins,
+        ready.point if ready else None,
+        cooldown[:5].replace("：", ":"),
+        production,
+    )
+
+
+def energy(view):
+    labels = [
+        h.text.rstrip("+＋")
+        for h in view.hits
+        if not h.icon
+        and h.score >= 0.90
+        and (955 <= h.point[0] <= 1090 or 1125 <= h.point[0] <= 1168)
+        and 28 <= h.point[1] <= 52
+        and re.fullmatch(r"(?:0|[1-9]\d{0,3})/[1-9]\d{1,3}[+＋]?", h.text)
+    ]
+    return labels[0] if view.size == BASE and len(labels) == 1 else ""
+
+
+def reward_energy_hint(view):
+    # The circular plus button can leave a stray arc on the OCR line.
+    # Keep it out of general balance parsing. Only a matching crop may confirm it.
+    if energy(view) or not reward_prompt(view):
+        return None
+    rows = [
+        h
+        for h in view.hits
+        if not h.icon
+        and h.score >= 0.6
+        and 955 <= h.point[0] <= 1168
+        and 28 <= h.point[1] <= 52
+        and "/" in h.text
+    ]
+    if len(rows) == 1:
+        return at(view, r"(?:0|[1-9]\d{0,2})/240[(（]", 1143, 41, 18, 10, 0.90)
+
+
+def refill_detail(view):
+    line = value(
+        view, r"消耗\d{1,4}(?:稳定剂|反应釜晶体)补充\d{1,3}精力", 640, 399, 24, 12
+    )
+    remaining = value(view, r"今日还可补充\d+次", 640, 419, 27, 10)
+    stock = amount(view, 580, 343, 15)
+    crystals = amount(view, 700, 343, 15)
+    count = f"稳定剂 {stock} · 晶体 {crystals}" if None not in (stock, crystals) else ""
+    return " · ".join(filter(None, (line, remaining, count)))
+
+
+def world_reward_label(view):
+    """One interaction at the world HUD position, never a claim dialog."""
+    if (
+        not view.guard
+        and sum(h.text == "领取奖励" for h in view.hits if not h.icon) == 1
+        and not any(
+            re.search("确认|取消|消耗|放弃|补充|购买|支付|是否|开启历练", h.text)
+            for h in view.hits
+            if not h.icon
+        )
+    ):
+        return at(view, "领取奖励", 757, 379, 13, 9, 0.95)
+
+
+def reward_button(view):
+    if view.scene == "home" and not view.in_menu and view.single("menu"):
+        return world_reward_label(view)
+
+
+def reward_prompt(view):
+    return bool(
+        not view.guard
+        and at(view, "领取奖励", 295, 151)
+        and at(view, "可消耗精力领取对应奖励[，,]请确认是否领取", 479, 220, 30, 11)
+        and at(view, "消耗[x×X]30获取奖励", 506, 308, 24, 12, 0.94)
+        and at(view, "消耗[x×X]60获取2倍奖励", 520, 419, 24, 12, 0.94)
+        and at(view, "放弃奖励", 496, 544)
+        and at(view, "领取奖励", 782, 544, 18, 9, 0.95)
+        and not any(re.search("补充|购买|支付|充值|不足", h.text) for h in view.hits)
+    )
+
+
+def weekly_offer(view):
+    # Never route the single/double dialog through the weekly button.
+    if (
+        view.guard
+        or not energy(view)
+        or not at(view, "领取奖励", 295, 151)
+        or not at(view, r"本周可收取奖励次数[：:][1-3]/3", 640, 332, 275, 140, 0.94)
+        or not at(
+            view, r"消耗(?:精力)?[：:x×X]60(?:获取奖励)?", 640, 332, 265, 140, 0.95
+        )
+        or not at(view, "放弃奖励", 496, 544, 18, 9, 0.95)
+        or any(
+            re.search(
+                "补充|购买|支付|充值|不足|双倍|2倍|晶体|稳定剂|重试|再来|道具|额外",
+                h.text,
+            )
+            for h in view.hits
+        )
+    ):
+        return None
+    return at(view, "领取奖励", 782, 544, 18, 9, 0.95)
+
+
+def victory(view):
+    if (
+        not view.guard
+        and not any(re.search("确认|取消|是否|支付|补充", h.text) for h in view.hits)
+        and at(view, "历练成功", 639, 190, 24, 13)
+        and at(view, "获得", 639, 226)
+        and at(view, "再来一次", 851, 663, 15, 10)
+    ):
+        return at(view, "退出历练", 427, 663, 15, 10, 0.94)
+
+
+def _name_at(view, x, dx):
+    if view.size != BASE or view.dark:
+        return ""
+    matches = [
+        hit.text
+        for hit in view.hits
+        if not hit.icon
+        and hit.score >= 0.88
+        and hit.text in GROUP_BY_NAME
+        and abs(hit.point[0] - x) <= dx
+        and abs(hit.point[1] - 42) <= 13
+    ]
+    return matches[0] if len(matches) == 1 else ""
+
+
+def stage_name(view):
+    return _name_at(view, 163, 29)
+
+
+def map_name(view):
+    return _name_at(view, 877, 45)
+
+
+def map_action(view, name):
+    if (
+        not name
+        or map_name(view) != name
+        or view.guard
+        or not at(view, "可获得奖励[：:]?", 853, 483, 32, 12, 0.86)
+        or not at(view, rf"消耗精力[：:]{energy_cost(name)}", 1001, 607, 25, 12, 0.88)
+    ):
+        return None
+    fast = at(view, "快速移动", 1002, 663, 18, 10, 0.94)
+    pin = (
+        at(view, "前往", 890, 663, 18, 10, 0.94)
+        if at(view, "追踪|取消追踪", 1107, 663, 33)
+        else None
+    )
+    return (fast or pin) if bool(fast) != bool(pin) else None
+
+
+def pin_confirm(view):
+    return travel_confirmation(
+        view, r"是否快速移动到距离最近的思维图钉处并追踪目标[?？]"
+    )
+
+
+def closer_confirm(view):
+    return travel_confirmation(
+        view, r"当前位置更接近目标点[，,]是否确认使用快速移动[?？]"
+    )
+
+
+def travel_confirmation(view, prompt):
+    if (
+        view.guard
+        or view.dark
+        or len(
+            [
+                h
+                for h in view.hits
+                if not h.icon and h.score >= 0.55 and h.point[1] < 683
+            ]
+        )
+        != 4
+        or not at(view, "提示", 640, 256)
+        or not at(view, prompt, 635, 349, 18, 12, 0.95)
+        or not at(view, "取消", 496, 443, 15, 10, 0.94)
+    ):
+        return None
+    return at(view, "确认", 782, 442, 15, 10, 0.95)
+
+
+def weekly_left(view):
+    text = value(view, r"本周可收取奖励次数[：:][0-3]/3", 157, 88, 32, 10, 0.9)
+    return int(text[-3]) if text else None
+
+
+def squad_button(view):
+    if (
+        view.guard
+        or overlay(view)
+        or not view.single("close")
+        or not at(view, "搭档", 143, 44, 18, 10, 0.93)
+        or not at(view, "快速编队", 795, 663, 21, 10, 0.93)
+        or any(
+            re.search("花费|精力|消耗|道具|晶体|购买", h.text)
+            for h in view.hits
+            if not h.icon
+        )
+    ):
+        return None
+    return at(view, "开始战斗", 1076, 663, 16, 10, 0.95)
+
+
+def enemies(view):
+    # The description above this section wraps to a stage-dependent height.
+    return at(view, "敌方情报", 896, 291, 18, 104)
+
+
+def tier(view):
+    name = stage_name(view)
+    if name and enemies(view):
+        text = value(
+            view, re.escape(name) + r"·?[一二三四五六]阶", 931, 91, 32, 13, 0.85
+        )
+        return text[-2:] if text else ""
+    return ""
+
+
+def entrance(view, expected="一阶", name=DRILL):
+    level = tier(view)
+    enemy = r"阅历[1-9]\d{0,2}"
+    if name == DRILL:
+        enemy = {"一阶": "阅历5", "二阶": "阅历29"}.get(level, enemy)
+    if (
+        view.guard
+        or overlay(view)
+        or not name
+        or name != stage_name(view)
+        or (GROUP_BY_NAME[name] == "cases" and weekly_left(view) is None)
+        or not level
+        or level != expected
+        or not at(view, enemy, 923, enemies(view).point[1] + 67, 22, 11)
+        or not at(view, rf"消耗[：:]{energy_cost(name)}", 1039, 617, 18, 8, 0.94)
+    ):
+        return None
+    return at(view, "进入历练", 1038, 663, 17, 9, 0.95)
+
+
+def combat_tip(view):
+    if view.guard or overlay(view) or view.size != BASE:
+        return None
+    if at(view, "蓝光攻击", 400, 107, 20, 12, 0.94):
+        if blue_intro(view):
+            return view.single("blue_next")
+        if at(
+            view,
+            r"发动更加强力的攻击[，,]以打断敌人的攻击[。.]?",
+            635,
+            505,
+            25,
+            10,
+            0.92,
+        ):
+            return at(view, "确定", 640, 663, 14, 10, 0.95)
+        return None
+    if not at(view, "红光攻击", 400, 107, 20, 12, 0.94):
+        return None
+    if not at(
+        view,
+        r"敌人预备攻击时出现红光[，,]意味着本次攻击无法被化解[，,]需点击[“\x22]闪避按钮[”\x22]进行闪避[。.]",
+        629,
+        505,
+        35,
+        12,
+        0.9,
+    ):
+        return None
+    return at(view, "确定", 640, 663, 14, 10, 0.95)
+
+
+def blue_intro(view):
+    return at(view, "蓝光攻击", 400, 107, 20, 12, 0.94) and at(
+        view,
+        r"敌人预备攻击时出现蓝光[，,]意味着本次攻击可被打断[。.]?",
+        637,
+        505,
+        30,
+        10,
+        0.92,
+    )
+
+
+def tip_step(view):
+    if not combat_tip(view):
+        return ""
+    if blue_intro(view):
+        return "蓝光攻击 · 下一页"
+    if at(view, "蓝光攻击", 400, 107, 20, 12, 0.94):
+        return "蓝光攻击 · 确定"
+    return "红光攻击 · 确定"
+
+
+def goal_meter(view):
+    hit = at(view, GOAL, 178, 223, 24, 13, 0.85)
+    if hit:
+        count, total = map(int, GOAL.fullmatch(hit.text).groups())
+        if count <= total:
+            return count, total
+
+
+def goal(view):
+    meter = goal_meter(view)
+    return meter[0] if meter else None
+
+
+def defeat(view):
+    # This is the end-of-party results panel, not a mid-fight revive offer.
+    if (
+        overlay(view)
+        or not at(view, "战斗失败", 639, 190, 22, 12, 0.95)
+        or not at(view, "提示", 640, 247)
+        or not all(
+            at(view, label, x, 518)
+            for label, x in (
+                ("角色阅历", 402),
+                ("动机", 560),
+                ("演绎", 717),
+                ("手法", 877),
+            )
+        )
+        or any(
+            re.search(
+                r"消耗|不足|晶体|稳定剂|使用|购买|花费|付费|道具|精力|复活|重试|再战|[0-9]",
+                h.text,
+            )
+            for h in view.hits
+            if not h.icon and not (h.point[1] > 684 and h.point[0] < 325)
+        )
+    ):
+        return None
+    return at(view, "复苏", 640, 663, 14, 9, 0.96)
+
+
+def weekly_exit(view):
+    # The 60-point retry is a separate control on the right. Only exit.
+    if (
+        overlay(view)
+        or not energy(view)
+        or not at(view, "战斗失败", 639, 190, 22, 12, 0.95)
+        or not at(view, "提示", 640, 247)
+        or not at(view, "重试", 852, 662, 14, 9, 0.94)
+        or not at(view, r"消耗[：:]60", 851, 620, 20, 10, 0.92)
+        or not all(
+            at(view, t, x, 503)
+            for t, x in (("角色阅历", 401), ("动机", 560), ("演绎", 717), ("手法", 876))
+        )
+    ):
+        return None
+    return at(view, "退出历练", 427, 663, 15, 10, 0.95)
+
+
+def scene(view):
+    if view.size != BASE or view.dark:
+        return ""
+    if at(view, "选择精力补充方式", 375, 200, 25, 12, 0.82):
+        return "energy_refill"
+    if at(view, r"是否开启辅助化解.*", 640, 347, 80, 28, 0.82):
+        return "battle_assist"
+    if at(view, "战斗失败", 639, 190, 22, 12, 0.90):
+        return "battle_defeat"
+    if estate_header(view):
+        return "estate"
+    if tier(view):
+        return "battle_stage"
+    if map_action(view, map_name(view)):
+        return "battle_map"
+    if pin_confirm(view):
+        return "battle_pin"
+    if closer_confirm(view):
+        return "battle_closer"
+    if combat_tip(view):
+        return "battle_tip"
+    if squad_button(view):
+        return "battle_squad"
+    if view.single("battle_exit") and goal(view) is not None:
+        return "battle_goal"
+    return ""
+
+
+def unlocked_tier(view, image):
+    """Check all six rows, including the selected row and the contiguous lock icons."""
+    import numpy as np
+
+    selected = tier(view)
+    if (
+        not selected
+        or image.size != BASE
+        or overlay(view)
+        or not entrance(view, selected, stage_name(view))
+    ):
+        return 0
+    gray = np.asarray(image.convert("L"))
+    highest = 0
+    seen_lock = False
+    for i, name in enumerate(TIERS[1:], 1):
+        y = tier_row(stage_name(view), i)
+        bright = float(gray[y - 10 : y + 10, 242:285].mean())
+        pixels = gray[y - 12 : y + 15, 294:320]
+        lock = int((pixels > 48).sum())
+        if name == selected:
+            if bright < 125 or lock < 520:
+                return 0
+        elif bright > 52:
+            return 0
+        elif 115 <= lock <= 365 and pixels.max() < 165:
+            seen_lock = True
+            continue
+        elif lock > 18:
+            return 0
+        if seen_lock:
+            return 0
+        highest = i
+    return highest
+
+
+def tier_row(name, level):
+    return (136 if GROUP_BY_NAME[name] == "cases" else 110) + (level - 1) * 68
+
+
+def stabilizer_selected(image):
+    if image.size != BASE:
+        return False
+    import numpy as np
+
+    gray = np.asarray(image.convert("L"))
+
+    def border(x):
+        return int((gray[225:355, x : x + 4] > 160).sum())
+
+    return min(border(523), border(634)) > 120 and max(border(643), border(752)) < 45

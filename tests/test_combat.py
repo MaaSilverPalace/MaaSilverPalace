@@ -1,0 +1,1576 @@
+"""Offline contract tests. No live game or calibrated account assets required."""
+
+from dataclasses import asdict, replace
+from datetime import datetime, timedelta
+from types import SimpleNamespace
+
+import pytest
+from PIL import Image, ImageDraw
+
+from msa import combat, combat_nav, estate, rewards, screens
+from msa.combat_hud import CINDER, CYNTHIA, DETECTIVE, Controls
+from msa.dungeons import GROUP_BY_NAME, GROUPS, energy_cost
+from msa.flow import Manual, Runner, TaskOptions, plan
+from msa.ledger import Ledger, exclusive
+from msa.party import Party, reserves
+from msa.practice import Practice
+from msa.states import identify
+from msa.viewport import Viewport
+from msa.vision import Hit, View, split_training_buttons, verify_stage_energy
+
+
+def hit(text, x, y, icon=""):
+    return Hit(text, (x - 6, y - 6, 12, 12), 1, icon)
+
+
+def panel(*rows):
+    return View((1280, 720), [hit(*row) for row in rows])
+
+
+def offer():
+    return panel(
+        ("领取奖励", 295, 151),
+        ("可消耗精力领取对应奖励，请确认是否领取", 479, 220),
+        ("消耗x30获取奖励", 506, 308),
+        ("消耗x60获取2倍奖励", 520, 419),
+        ("放弃奖励", 496, 544),
+        ("领取奖励", 782, 544),
+        ("121/240+", 1151, 39),
+    )
+
+
+def stage():
+    return panel(
+        ("实战锻炼", 163, 44),
+        ("敌方情报", 896, 284),
+        ("阅历5", 923, 351),
+        ("实战锻炼·一阶", 928, 91),
+        ("进入历练", 1038, 663),
+        ("消耗：30", 1039, 617),
+        ("119/240+", 1055, 40),
+    )
+
+
+def test_stage_energy_needs_matching_crops_and_unambiguous_entrance():
+    page = stage()
+    page.hits[-1] = replace(page.hits[-1], text="86/240+", score=0.885)
+    assert not screens.energy(page)
+    cases = ("conflict", "empty", "duplicate", "confirm", "price", "moved", "ok")
+    for condition in cases:
+        view = replace(page, hits=list(page.hits))
+        second = {"conflict": "36/240", "empty": ""}.get(condition, "86/240")
+        reads = iter(["86/240", second])
+        if condition == "duplicate":
+            view.hits.append(replace(hit("36/240", 1151, 40), score=0.82))
+        elif condition == "confirm":
+            view.hits.append(hit("确认", 640, 500))
+        elif condition == "price":
+            view.hits.pop(-2)
+        elif condition == "moved":
+            view.hits[-1] = replace(hit("86/240+", 1151, 40), score=0.885)
+        verify_stage_energy(view, lambda box, reads=reads: next(reads))
+        assert screens.energy(view) == ("86/240" if condition == "ok" else "")
+
+
+def board(ready=True):
+    return panel(
+        ("城市地产", 161, 43),
+        ("计划阶段", 639, 115),
+        ("里程碑", 122, 213),
+        ("购买流动沙龙", 200, 249),
+        ("可获得奖励", 122, 300),
+        ("当前可领取", 324, 85) if ready else ("04：58后可领取收益", 292, 84),
+        ("28,879" if ready else "61,332", 897, 40),
+        ("114,734" if ready else "115,816", 1026, 40),
+    )
+
+
+class Replay:
+    def __init__(self, *frames):
+        self.frames = iter(frames)
+        self.t = 0
+        self.actions = []
+        self.templates = {
+            "battle_exit": True,
+            "battle_attack": True,
+            "battle_prize": True,
+        }
+
+    def wait(self, seconds=0):
+        self.t += seconds + 0.01
+
+    def foreground(self):
+        return True
+
+    def screenshot(self):
+        return next(self.frames)
+
+    def read(self, view):
+        return view
+
+    def tap(self, *args):
+        self.actions.append(("tap", *args))
+
+    def gesture(self, *args):
+        self.actions.append(("gesture", *args))
+
+    def short_press(self, *args):
+        self.actions.append(("press", *args))
+
+    def runner(self, claim=True):
+        return Runner(
+            self,
+            self,
+            lambda *a, **k: None,
+            self.wait,
+            lambda: self.t,
+            serial="test",
+            options=TaskOptions(claim_estate=claim),
+        )
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("mode", "auto"),
+        ("seconds", True),
+        ("seconds", 180),
+        ("burst_ms", 0),
+        ("reserve", -1),
+        ("reserve", True),
+        ("rounds", True),
+        ("rounds", 0),
+        ("rounds", 9),
+        ("rounds", 1.5),
+        ("reward", "stop"),
+        ("reward", "triple"),
+        ("auto_refill", True),
+    ],
+)
+def test_bad_settings(key, value):
+    with pytest.raises(ValueError):
+        Practice.parse({**asdict(Practice()), key: value})
+
+
+def test_scope_and_legacy_settings():
+    assert (
+        Practice.parse({"presses": 8, "hold_ms": 65, "interval_ms": 500}) == Practice()
+    )
+    with pytest.raises(ValueError):
+        plan(["practice"])
+    assert plan(["battle", "estate", "sign"]) == ["enter", "sign", "estate", "battle"]
+    with pytest.raises(TypeError):
+        TaskOptions.parse({"claim_estate": 1})
+    assert not TaskOptions.parse({}).claim_estate
+    replay = Replay()
+    for intent in ["lesson", "fight", "fight_single"]:
+        with pytest.raises(Manual):
+            combat.operate(
+                replay.runner(), Practice(mode="basic", reward="double"), intent
+            )
+    assert not replay.actions
+
+
+def test_entrance_and_reserve(tmp_path):
+    v = stage()
+    v.unlocked_tier = 1
+    assert identify(v).key == "battle_stage"
+    assert screens.entrance(v).point == (1038, 663)
+    replay = Replay(v, v, v)
+    with pytest.raises(Manual, match="预留"):
+        combat.once(
+            replay.runner(),
+            Practice(mode="skills", reward="double", reserve=60),
+            tmp_path,
+        )
+    assert not replay.actions
+    for i, new in [
+        (2, "阅历29"),
+        (3, "实战锻炼·二阶"),
+        (4, "快速挑战"),
+        (5, "消耗：60"),
+    ]:
+        bad = stage()
+        bad.hits[i] = replace(bad.hits[i], text=new)
+        assert not screens.entrance(bad)
+    v.hits.append(hit("取消", 500, 540))
+    assert not screens.entrance(v)
+
+
+def test_world_vs_confirmation():
+    fr = panel(("菜单", 1188, 47, "menu"), ("领取奖励", 757, 379))
+    assert identify(fr).key == "battle_arrived"
+    assert screens.reward_button(fr)
+    p = offer()
+    assert identify(p).key == "battle_claim" and not screens.reward_button(p)
+    for i in range(6):
+        bad = offer()
+        del bad.hits[i]
+        assert not screens.reward_prompt(bad)
+    p.hits.append(hit("确认购买", 540, 400))
+    assert not screens.reward_prompt(p)
+
+
+@pytest.mark.parametrize("extra", ["确认", "取消", "开启历练", "领取奖励", "消耗精力"])
+def test_reward_beam_needs_a_unique_non_spending_prompt(extra):
+    v = panel(("领取奖励", 758, 378))
+    assert screens.world_reward_label(v) and not screens.reward_button(v)
+    v.hits.append(hit(extra, 500, 540))
+    assert not screens.world_reward_label(v)
+
+
+def test_plus_arc_needs_independent_numeric_crop():
+    v = offer()
+    v.hits[-1] = hit("87/240(", 1143, 40)
+    assert not screens.energy(v)
+    assert screens.reward_energy_hint(v) == v.hits[-1]
+    v.hits.append(hit("87/240(", 1100, 40))
+    assert not screens.reward_energy_hint(v)
+    v.hits.pop()
+    del v.hits[0]
+    assert not screens.reward_energy_hint(v)
+
+
+def test_radio_buttons():
+    image = Image.new("RGB", (1280, 720))
+    assert rewards.selected(image) is None
+    draw = ImageDraw.Draw(image)
+    for y in [308, 420]:
+        draw.ellipse((925, y - 10, 945, y + 10), fill=(230, 200, 125))
+        assert rewards.selected(image) == ("single" if y == 308 else None)
+    draw.rectangle((920, 293, 950, 323), fill="black")
+    assert rewards.selected(image) == "double"
+
+
+def test_unchanged_proposal_or_stop(monkeypatch):
+    a = rewards.Offer("single", "121/240", (782, 544))
+    for second in [
+        replace(a, energy="120/240"),
+        replace(a, point=(500, 544)),
+        replace(a, choice="double"),
+    ]:
+        samples = iter((a, second))
+        monkeypatch.setattr(
+            rewards, "inspect", lambda _, samples=samples: next(samples)
+        )
+        with pytest.raises(Manual):
+            rewards.stable(Replay().runner(), Practice())
+
+
+def test_double_switch_never_falls_back(monkeypatch):
+    a = rewards.Offer("single", "121/240", (782, 544))
+    monkeypatch.setattr(rewards, "inspect", lambda _: a)
+    replay = Replay()
+    with pytest.raises(Manual, match="预留"):
+        rewards.select(replay.runner(), Practice(reward="double", reserve=90))
+    assert not replay.actions
+    with pytest.raises(Manual, match="切换"):
+        rewards.select(replay.runner(), Practice(reward="double"))
+    assert replay.actions == [("tap", 934, 420)]
+
+
+def test_natural_regeneration_needs_a_second_matching_offer(monkeypatch):
+    single = rewards.Offer("single", "121/240", (782, 544))
+    gained = replace(single, energy="122/240")
+    for third in (
+        gained,
+        replace(gained, energy="123/240"),
+        replace(gained, choice="double"),
+    ):
+        replay = Replay()
+        samples = iter([single, gained, third])
+        monkeypatch.setattr(
+            rewards, "inspect", lambda _, samples=samples: next(samples)
+        )
+        if third == gained:
+            assert rewards.stable(replay.runner(), Practice()) == gained
+        else:
+            with pytest.raises(Manual):
+                rewards.stable(replay.runner(), Practice())
+        assert not replay.actions
+
+
+@pytest.mark.parametrize("second", ["fresh", "slow", "guard"])
+def test_late_claim_frame_is_discarded_before_input(monkeypatch, second):
+    frames = [offer(), offer(), offer()]
+    if second == "guard":
+        frames[1].hits.append(hit("是否补充精力", 550, 420))
+    replay = Replay(*frames)
+    delays = iter([3.21, 0.6 if second == "fresh" else 3.35, 3.15])
+
+    def read(img):
+        replay.wait(next(delays))
+        return img
+
+    replay.read = read
+    monkeypatch.setattr(rewards, "selected", lambda _: "single")
+    if second == "fresh":
+        assert rewards.inspect(replay.runner()).energy == "121/240"
+    else:
+        with pytest.raises(Manual):
+            rewards.inspect(replay.runner())
+    assert not replay.actions
+
+
+def test_post_battle_directory_waits_for_actual_debit(tmp_path):
+    book = Ledger("test", lambda *a, **k: None, tmp_path)
+    draft = book.preview(
+        "battle", screens.BATTLE, {"have": "119/240", "cost": 30}, "", {}, replay=True
+    )
+    receipt = book.save(draft, "verified", "", receipt=True, claim="single")
+    after = stage()
+    after.hits[-1] = hit("90/240+", 1055, 40)
+    replay = Replay(stage(), stage(), stage(), after, after)
+    assert combat.reconcile(replay.runner(), book, receipt) == "90/240"
+    assert not replay.actions and book.latest("battle")["matched"]
+
+
+def test_stage_regeneration_keeps_original_single_budget(monkeypatch, tmp_path):
+    first = stage()
+    first.unlocked_tier = 2
+    second = stage()
+    second.unlocked_tier = 2
+    second.hits[-1] = hit("120/240+", 1055, 40)
+    rp = Replay(first, first, second, second)
+    r = rp.runner()
+    r.battle_budget = 30
+
+    def record(_, book, row, settings):
+        assert settings.reward == "single" and row["before"]["cost"] == 30
+        assert row["before"]["have"] == "120/240"
+        return "ready", ""
+
+    monkeypatch.setattr(combat, "finish_round", record)
+    assert combat.once(
+        r, Practice(mode="skills", tier=1, reward="single", cap=30), tmp_path
+    ) == ("ready", "")
+    assert rp.actions == [("tap", 1038, 663)]
+
+
+def test_claim_only_once_even_on_interruption(tmp_path, monkeypatch):
+    book = Ledger("test", lambda *a, **k: None, tmp_path)
+    settings = Practice(mode="skills", reward="double")
+    row = book.preview(
+        "battle", screens.BATTLE, {"have": "119/240"}, "", asdict(settings), replay=True
+    )
+    row = book.save(row, "verified", "10/10", progress="10/10")
+    replay = Replay()
+    monkeypatch.setattr(
+        rewards, "inspect", lambda _: rewards.Offer("double", "121/240", (782, 544))
+    )
+
+    def interrupted(*point):
+        assert book.latest("battle")["state"] == "pending"
+        raise RuntimeError("cable")
+
+    replay.tap = interrupted
+    with exclusive(tmp_path):
+        with pytest.raises(RuntimeError, match="cable"):
+            rewards.submit(replay.runner(), book, row, settings)
+        with pytest.raises(Manual):
+            rewards.submit(replay.runner(), book, row, settings)
+    with pytest.raises(Manual, match="核账"):
+        combat.once(replay.runner(), settings, tmp_path)
+    assert not replay.actions
+
+
+def test_drops_are_two_independent_rows(monkeypatch):
+    view = panel(
+        ("历练成功", 639, 190),
+        ("获得", 639, 226),
+        ("再来一次", 851, 663),
+        ("退出历练", 427, 663),
+        *(("双倍", x, 289) for x in (360, 483, 606, 728)),
+    )
+    assert identify(view).key == "battle_success"
+    counts = iter(["1600", "4", "6", "150", "1600", "4", "7", "150"])
+    monkeypatch.setattr(combat, "line", lambda *args: next(counts))
+    assert rewards.quantities(None, None, view) == {
+        "盎司": 3200,
+        "《万物研究》进阶篇": 8,
+        "《万物研究》入门篇": 13,
+        "声望": 300,
+    }
+    view.hits.pop()
+    assert not rewards.quantities(None, None, view)
+
+
+def test_flame_two_single_loot_does_not_leak_to_other_tiers(monkeypatch):
+    v = panel(
+        ("历练成功", 639, 190),
+        ("获得", 639, 226),
+        ("再来一次", 851, 663),
+        ("退出历练", 427, 663),
+        ("150", 756, 466),
+        ("2300", 632, 466),
+        ("消耗：30", 851, 619),
+    )
+    monkeypatch.setattr(combat, "line", lambda *args: "2")
+    task = screens.battle_task("二阶", "燃烧实验")
+    assert rewards.single_loot(None, None, v, task) == {
+        "潜质突破材料 · 燃烧": 2,
+        "盎司": 2300,
+        "声望": 150,
+    }
+    for other in [
+        screens.battle_task("一阶", "燃烧实验"),
+        screens.battle_task("二阶", "凝结实验"),
+    ]:
+        assert not rewards.single_loot(None, None, v, other)
+    v.hits.append(hit("双倍", 510, 290))
+    assert not rewards.single_loot(None, None, v, task)
+
+
+def test_blue_tip_two_steps_require_the_exact_description_and_active_button():
+    first = panel(
+        ("蓝光攻击", 401, 106),
+        ("敌人预备攻击时出现蓝光，意味着本次攻击可被打断", 637, 505),
+    )
+    assert not screens.combat_tip(first)
+    first.hits.append(hit("下一页", 1034, 305, "blue_next"))
+    assert identify(first).key == "battle_tip"
+    assert screens.combat_tip(first).point == (1034, 305)
+    end = panel(
+        ("蓝光攻击", 402, 107),
+        ("发动更加强力的攻击，以打断敌人的攻击", 635, 505),
+        ("确定", 639, 661),
+    )
+    assert identify(end).key == "battle_tip" and screens.tip_step(
+        end
+    ) != screens.tip_step(first)
+    assert screens.combat_tip(end).point == (639, 661)
+    end.hits.append(hit("确认购买", 680, 388))
+    assert not screens.combat_tip(end)
+    first.hits.pop(1)
+    assert not screens.combat_tip(first)
+
+
+@pytest.mark.parametrize("confirmed", [False, True])
+def test_multi_kill_jump_pauses_input_until_confirmed(monkeypatch, confirmed):
+    monkeypatch.setattr(combat, "scan", lambda _, f, **kw: f)
+    replay = Replay(
+        combat.Hud(0, 120, (1020, 540), total=7),
+        combat.Hud(6, 119, (1040, 570), total=7),
+        combat.Hud(6 if confirmed else 0, 119, (1020, 540), total=7),
+        combat.Hud(7, total=7),
+    )
+    runner = replay.runner()
+    messages = []
+    runner.log = messages.append
+    counts = combat.fight(runner, Practice(mode="basic"))
+    assert counts["普攻"] == 2
+    assert replay.actions == [("press", 1020, 540, 65)] * 2
+    assert any("已击败 6/7" in msg for msg in messages) == confirmed
+
+
+def test_disappearing_attack_only_extends_wait_for_same_battle(monkeypatch):
+    view = panel(
+        ("场内 · 退出标志", 91, 50, "battle_exit"),
+        ("击败所有敌人：6/7", 174, 224),
+    )
+    values = {582: "02:05.17", 600: "333/1558"}
+    monkeypatch.setattr(combat, "line", lambda v, im, box: values.get(box[0], ""))
+    check = combat.same_encounter
+    assert check(None, None, view, 6, 7, 130, 5)
+    assert not check(None, None, view, 2, 7, 130, 5)
+    assert not check(None, None, view, 6, 9, 130, 5)
+    assert not check(None, None, view, 6, 7, 100, 5)
+    assert not check(None, None, view, 6, 7, 160, 5)
+    for key in list(values):
+        text = values.pop(key)
+        assert not check(None, None, view, 6, 7, 130, 5)
+        values[key] = text
+    view.hits.append(hit("确认购买", 780, 480))
+    assert not check(None, None, view, 6, 7, 130, 5)
+
+
+def test_recovery_needs_a_living_consistent_pair():
+    live = combat.Hud(6, 125, (1020, 540), "333/1558", 7)
+    previous = (live, 1)
+    assert combat.restored_pair(
+        previous, replace(live, seconds=124, hp="272/1558"), 1.4
+    )
+    assert not combat.restored_pair(previous, live, 3)
+    for frame in [
+        replace(live, hp="0/1558"),
+        replace(live, hp=""),
+        replace(live, hp="3513/3513"),
+        replace(live, kills=5),
+        replace(live, seconds=126),
+        replace(live, seconds=110),
+        replace(live, total=8),
+        replace(live, attack=(500, 500)),
+    ]:
+        assert not combat.restored_pair(previous, frame, 1.4)
+
+
+@pytest.mark.parametrize("gap,confirmed", [(11, True), (11, False), (20, True)])
+def test_recovery_waits_without_taps_and_cannot_extend_forever(
+    monkeypatch, gap, confirmed
+):
+    stable = combat.Hud(6, 130, (1020, 540), "658/1558", 7)
+    after = replace(stable, seconds=120, hp="333/1558")
+    broken = panel(
+        ("场内 · 退出标志", 91, 50, "battle_exit"), ("击败所有敌人：6/7", 174, 224)
+    )
+    monkeypatch.setattr(combat, "scan", lambda _, f, **kw: None if f is broken else f)
+    monkeypatch.setattr(combat, "same_encounter", lambda *a: confirmed)
+    monkeypatch.setattr(
+        combat, "read_controls", lambda _: Controls(CYNTHIA, skill=True, ultimate=True)
+    )
+    # The simulated clock advances 0.10 s per failed HUD read.
+    replay = Replay(
+        stable, *([broken] * (gap * 10)), after, after, combat.Hud(7, total=7)
+    )
+    r = replay.runner()
+    messages = []
+    r.log = messages.append
+    if gap < 18 and confirmed:
+        combat.fight(r, Practice(mode="burst"))
+        assert replay.actions == [("press", 1020, 540, 65)] * 2
+        assert any("本局已恢复" in msg for msg in messages)
+    else:
+        with pytest.raises(Manual, match="不重新进本"):
+            combat.fight(r, Practice(mode="burst"))
+        assert replay.actions == [("press", 1020, 540, 65)]
+
+
+def test_ending_or_time_jump_blocks_input(monkeypatch):
+    for end in (
+        combat.Hud(10),
+        combat.Hud(1, 89, (1020, 540)),
+        combat.Hud(5, 135, (1020, 540)),
+    ):
+        frames = (combat.Hud(2, 90, (1020, 540)), end)
+        monkeypatch.setattr(combat, "scan", lambda _, f, **kw: f)
+        replay = Replay(*frames)
+        if end.kills == 10:
+            combat.fight(replay.runner(), Practice(mode="basic"))
+        else:
+            with pytest.raises(Manual):
+                combat.fight(replay.runner(), Practice(mode="basic"))
+        assert replay.actions == [("press", 1020, 540, 65)]
+
+
+@pytest.mark.parametrize(
+    "controls,button",
+    [
+        (Controls(DETECTIVE, skill=True, gravity_full=True), (895, 453)),
+        (Controls(CINDER, attack_prompt=True, heat_full=True), (1020, 540)),
+        (Controls(CYNTHIA, attack_prompt=True), (1020, 540)),
+    ],
+)
+def test_burst_requires_another_fresh_frame(monkeypatch, controls, button):
+    monkeypatch.setattr(combat, "read_controls", lambda _: controls)
+    monkeypatch.setattr(combat, "scan", lambda _, f, **kw: f)
+    h = combat.Hud(1, 95, (1020, 540))
+    for first in [(h,), (h, h)]:
+        replay = Replay(*first, combat.Hud(10))
+        combat.fight(replay.runner(), Practice(mode="burst", burst_ms=900))
+        assert replay.actions[0] == ("press", 1020, 540, 65)
+        assert replay.actions[1:] == (
+            [("gesture", *button, *button, 900)] if len(first) == 2 else []
+        )
+
+
+def test_merged_price_requires_separate_matching_controls_on_one_card():
+    view = panel(
+        ("待办事项", 155, 31),
+        ("历练", 144, 52),
+        ("日常筹备", 137, 267, "daily"),
+        ("行装整顿", 124, 290, "equipment"),
+        ("燃烧实验", 547, 184),
+    )
+    joined = Hit("30前往", (445, 285, 144, 27), 0.99)
+    view.hits.append(joined)
+    controls = {(468, 286, 36, 25): "30", (533, 284, 55, 28): "前往"}
+
+    def read(rect):
+        return Hit(controls[rect], rect)
+
+    for key, text in (("price", "60"), ("button", "确认")):
+        rect = list(controls)[0 if key == "price" else 1]
+        old, controls[rect] = controls[rect], text
+        split_training_buttons(view, read)
+        assert joined in view.hits and not combat_nav.card(view, "燃烧实验")
+        controls[rect] = old
+    view.hits.append(hit("60", 492, 298))
+    split_training_buttons(view, read)
+    assert joined in view.hits
+    view.hits.pop()
+    split_training_buttons(view, read)
+    assert joined not in view.hits
+    assert combat_nav.card(view, "燃烧实验").point == (560, 298)
+    assert not combat_nav.card(view, "凝结实验")
+
+
+@pytest.mark.parametrize("name", tuple(GROUP_BY_NAME))
+def test_plan_selects_only_named_destination_and_cost(name):
+    group = GROUPS[GROUP_BY_NAME[name]]
+    grid = group["layout"] == "grid"
+    cost = energy_cost(name)
+    title = panel(
+        ("待办事项", 155, 31),
+        ("历练", 144, 52),
+        ("日常筹备", 137, 267, "daily"),
+        ("行装整顿", 124, 290, "equipment"),
+        (name, 505, 182),
+        (str(cost), 447 if grid else 627, 296 if grid else 182),
+        ("前往", 527 if grid else 555, 296 if grid else 612),
+    )
+    assert combat_nav.card(title, name)
+    title.hits[-2] = hit("90", *title.hits[-2].point)
+    assert not combat_nav.card(title, name)
+    target = panel(
+        (name, 876, 42),
+        ("可获得奖励：", 853, 483),
+        (f"消耗精力：{cost}", 1001, 607),
+        ("前往", 890, 663),
+        ("追踪", 1107, 663),
+    )
+    assert screens.map_action(target, name).text == "前往"
+    replay = Replay()
+    with pytest.raises(Manual, match="快速移动"):
+        combat_nav.travel_to(replay.runner(), target, name)
+    assert not replay.actions and replay.t == 0
+    target.hits[-2:] = [hit("快速移动", 1002, 663)]
+    assert screens.map_action(target, name).text == "快速移动"
+    target.hits[2] = hit("消耗精力：99", 1001, 607)
+    assert not screens.map_action(target, name)
+    gate = panel(
+        (name, 163, 42),
+        ("敌方情报", 896, 308),
+        ("阅历32", 923, 375),
+        (name + "·三阶", 928, 91),
+        ("进入历练", 1038, 663),
+        (f"消耗：{cost}", 1039, 617),
+        ("119/240+", 1055, 40),
+    )
+    if cost == 60:
+        assert not screens.entrance(gate, "三阶", name)
+        gate.hits.append(hit("本周可收取奖励次数：3/3", 157, 88))
+    assert screens.entrance(gate, "三阶", name)
+    assert not screens.entrance(gate, "一阶", name)
+    assert not screens.entrance(gate, "三阶", "其他副本")
+    assert screens.is_battle(screens.battle_task("三阶", name))
+
+
+def test_direct_travel_rechecks_label_before_tap(monkeypatch):
+    from msa import route
+
+    name = "燃烧实验"
+    target = panel(
+        (name, 876, 42),
+        ("可获得奖励：", 853, 483),
+        ("消耗精力：30", 1001, 607),
+        ("快速移动", 1002, 663),
+    )
+    monkeypatch.setattr(combat_nav, "wait_for", lambda *args: None)
+    monkeypatch.setattr(route, "seek_gate", lambda runner, gate: gate)
+    replay = Replay(target)
+    assert combat_nav.travel_to(replay.runner(), target, name) == name
+    assert replay.actions == [("tap", 1002, 663)]
+    changed = panel(("前往", 890, 663), ("追踪", 1107, 663))
+    replay = Replay(changed)
+    with pytest.raises(Manual, match="没有点击"):
+        combat_nav.travel_to(replay.runner(), target, name)
+    assert not replay.actions
+
+
+@pytest.mark.parametrize("start", ["nearby", "gate", "difficulty"])
+def test_no_direct_travel_can_start_near_the_planned_gate(start):
+    name = "凶手的执意"
+    menu = ("菜单", 1188, 47, "menu")
+    nearby = panel(menu, (name, 553, 160), ("手法积累", 553, 182))
+    gate = panel(menu, ("开启历练", 756, 379))
+    difficulty = stage()
+    difficulty.unlocked_tier = 1
+    difficulty.hits[0] = hit(name, 163, 44)
+    difficulty.hits[3] = hit(name + "·一阶", 928, 91)
+    replay = Replay(
+        *([nearby] * 3 if start == "nearby" else []),
+        *([gate] * 2 if start != "difficulty" else []),
+        difficulty,
+    )
+    runner = replay.runner()
+    runner.battle_name = name
+    assert name + "一阶" in combat_nav.locate(runner)
+    expected = []
+    if start == "nearby":
+        expected.append(("gesture", 225, 570, 225, 438, 1180))
+    if start != "difficulty":
+        expected.append(("tap", 756, 379))
+    assert replay.actions == expected
+
+
+def test_nearby_approach_stops_when_label_disappears_or_repeats():
+    from msa.route import seek_gate
+
+    menu = ("菜单", 1188, 47, "menu")
+    name = "凶手的执意"
+    nearby = panel(menu, (name, 553, 160), ("手法积累", 553, 182))
+    other = panel(menu, (name, 553, 160), ("日常筹备", 553, 182))
+    for remaining, steps in (([other], 1), ([nearby] * 7, 4)):
+        replay = Replay(nearby, nearby, *remaining)
+        with pytest.raises(Manual, match="入口"):
+            seek_gate(replay.runner(), name)
+        assert replay.actions == [("gesture", 225, 570, 225, 438, 1180)] * steps
+        assert replay.t < 10
+
+
+def test_travel_confirmations_are_not_interchangeable():
+    v = panel(
+        ("当前位置更接近目标点，是否确认使用快速移动？", 635, 349),
+        ("提示", 640, 256),
+        ("取消", 496, 443),
+        ("确认", 782, 443),
+    )
+    assert screens.closer_confirm(v) and not screens.pin_confirm(v)
+    v.hits.append(hit("购买", 340, 365))
+    assert not screens.closer_confirm(v)
+
+
+def test_auto_switch_after_zero_needs_two_living_frames(monkeypatch):
+    monkeypatch.setattr(combat, "scan", lambda _, frame, **kw: frame)
+
+    def human(life):
+        return combat.Hud(0, 145, (1020, 540), life, 7)
+
+    replay = Replay(
+        human("20/1558"),
+        human("0/1558"),
+        human(""),
+        human("4070/4070"),
+        human("3999/4070"),
+        combat.Hud(7, total=7),
+    )
+    counts = combat.fight(replay.runner(), Practice(mode="basic"))
+    assert counts["普攻"] == 2
+    assert replay.actions == [("press", 1020, 540, 65)] * 2
+    party = Party()
+    assert party.observe("0/1558", 2) == "wait"
+    assert party.observe("0/1558", 12) == "timeout"
+
+
+def test_switch_requires_stable_portraits_and_skips_gray_reserve():
+    im = Image.new("RGB", (1280, 720))
+    draw = ImageDraw.Draw(im)
+    for y, color in [(157, "#fcbd71"), (237, "#737373")]:
+        draw.rectangle((1118, y - 22, 1170, y + 22), fill=color)
+        draw.rectangle((1118, y - 22, 1170, y - 12), fill="white")
+        draw.rectangle((1118, y + 28, 1170, y + 30), fill="white")
+    assert reserves(im) == (157,)
+    party = Party()
+    assert party.observe("245/3513", 4) == "ready"
+    assert not party.candidate(im, "245/3513", 4)
+    assert party.candidate(im, "245/3513", 5) == 157
+    party.sent(157, 5)
+    assert party.observe("245/3513", 5.4) == "wait"
+    assert party.observe("4070/4070", 5.9) == "wait"
+    assert party.observe("3999/4070", 6.4) == "changed"
+    assert not party.candidate(im, "3999/4070", 7)
+    assert not party.candidate(im, "3999/4070", 9)
+    combat.validate(Practice(mode="party"), "fight_single")
+
+
+def test_weekly_spend_needs_separate_evidence(tmp_path):
+    dialog = panel(
+        ("本周可收取奖励次数：3/3", 550, 265),
+        ("领取奖励", 295, 151),
+        ("消耗精力：60", 466, 320),
+        ("放弃奖励", 496, 544),
+        ("领取奖励", 782, 544),
+        ("120/240+", 1151, 39),
+    )
+    cfg = Practice(mode="party", reward="weekly")
+    book = Ledger("test", lambda *a, **kw: None, tmp_path)
+    base = {
+        "id": "one",
+        "kind": "battle",
+        "task": screens.battle_task("一阶", "永恒与瞬息"),
+        "progress": "1/1",
+        "options": {},
+        "before": {"have": "120/240", "cost": 60, "weekly": 3},
+    }
+    row = book.save(base, "verified", "核实奖励")
+    sim = Replay(dialog, dialog)
+    runner = sim.runner()
+    with pytest.raises(Manual):
+        rewards.submit(runner, book, row, cfg)
+    assert not sim.actions
+    runner.allow_weekly = True
+    with pytest.raises(Manual):
+        rewards.submit(runner, book, row, Practice(mode="basic"))
+    assert not sim.actions
+    assert not screens.weekly_offer(offer())
+    pending = rewards.submit(runner, book, row, cfg)
+    assert sim.actions == [("tap", 782, 544)]
+    assert pending["before"]["weekly"] == 3
+    receipt = book.save(pending, "verified", "结算", receipt=True)
+    stage_view = panel(
+        ("永恒与瞬息", 163, 42),
+        ("敌方情报", 896, 308),
+        ("阅历32", 923, 375),
+        ("永恒与瞬息·一阶", 928, 91),
+        ("进入历练", 1038, 663),
+        ("消耗：60", 1039, 617),
+        ("60/240+", 1055, 40),
+        ("本周可收取奖励次数：2/3", 157, 88),
+    )
+    assert (
+        combat.reconcile(Replay(stage_view, stage_view).runner(), book, receipt)
+        == "60/240"
+    )
+    final = book.latest("battle")
+    assert final["matched"] and final["after"]["weekly"] == 2
+    stage_view.hits[-1] = hit("本周可收取奖励次数：3/3", 157, 88)
+    with pytest.raises(Manual):
+        combat.reconcile(Replay(stage_view, stage_view).runner(), book, receipt)
+    assert not book.latest("battle")["matched"]
+
+
+def test_approach_stops_at_field_button(monkeypatch):
+    start = panel(("菜单", 1188, 47, "menu"), ("18m", 773, 194))
+    end = panel(("菜单", 1188, 47, "menu"), ("领取奖励", 757, 379))
+    monkeypatch.setattr(combat_nav, "marker", lambda *a: (773, 168))
+    replay = Replay(start, start, end, end, offer())
+    combat_nav.follow(replay.runner())
+    assert replay.actions == [("gesture", 225, 570, 248, 460, 1650), ("tap", 757, 379)]
+
+
+def test_estate_cooldown_and_manual_mode(tmp_path):
+    for frame, enabled, result in [
+        (board(), False, "available"),
+        (board(False), False, "empty"),
+        (board(False), True, "empty"),
+    ]:
+        rp = Replay(frame)
+        assert estate.run(rp.runner(enabled), tmp_path)[0] == result
+        assert not rp.actions
+    frame = board()
+    frame.hits.append(hit("是否购买", 300, 400))
+    assert not screens.income(frame)
+
+
+def test_estate_assist_is_an_independent_indicator():
+    frame = board()
+    frame.hits.append(hit("协助完成，可领取奖励", 1040, 129))
+    assert screens.income(frame).ready == (324, 85)
+    assert screens.overlay(frame)
+    frame.hits.append(hit("领取奖励", 638, 484))
+    assert not screens.income(frame)
+    frame = board()
+    frame.hits.append(hit("协助完成，可领取奖励", 639, 300))
+    assert not screens.income(frame)
+
+
+def test_income_only_from_wallet_difference(tmp_path):
+    rp = Replay(board(), board(), board(False), board(False))
+    assert "32,453" in estate.run(rp.runner(), tmp_path)[1]
+    assert rp.actions == [("tap", 324, 85)]
+    latest = Ledger("test", None, tmp_path).latest("estate")
+    assert latest["state"] == "complete"
+    assert latest["after"]["coins"] - latest["before"]["coins"] == 1082
+
+
+def earning(delta=0):
+    view = board()
+    view.hits.extend(
+        [
+            hit(f"{32_452 + delta:,}", 179, 119),
+            hit("1,082", 353, 120),
+            hit("+117/分钟", 123, 155),
+            hit("+2/分钟", 342, 153),
+        ]
+    )
+    return view
+
+
+def test_income_prefers_the_hit_area_below_the_gold_label(tmp_path):
+    rp = Replay(earning(), earning(3), board(False), board(False))
+    assert "32,453" in estate.run(rp.runner(), tmp_path)[1]
+    assert rp.actions == [("tap", 301, 119)]
+
+
+def test_estate_waits_for_menu_text_after_closing_sign_in(tmp_path):
+    from tests.test_msa import mail_menu
+
+    waiting = mail_menu()
+    ready = mail_menu(hit("地产", 970, 414))
+    rp = Replay(waiting, waiting, ready, ready, board(False))
+    assert estate.run(rp.runner(), tmp_path)[0] == "empty"
+    assert rp.actions == [("tap", 970, 414)]
+
+
+def test_dropped_estate_tap_is_recovered_at_most_once(tmp_path, monkeypatch):
+    now = datetime.now()
+    monkeypatch.setattr(
+        estate,
+        "datetime",
+        type("Clock", (datetime,), {"now": lambda: now + timedelta(seconds=20)}),
+    )
+    rp = Replay(
+        earning(),
+        earning(),
+        *(earning(i) for i in range(6)),
+        board(False),
+        board(False),
+    )
+    assert "1,082" in estate.run(rp.runner(), tmp_path)[1]
+    assert rp.actions == [("tap", 301, 119)] * 2
+    latest = Ledger("test", None, tmp_path).latest("estate")
+    assert latest["state"] == "complete" and latest["attempt"] == 2
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "review",
+        "already",
+        "old",
+        "early",
+        "stale",
+        "decrease",
+        "missing",
+        "changed",
+        "overlay",
+    ],
+)
+def test_no_estate_retry_without_conclusive_evidence(tmp_path, reason):
+    rp = Replay()
+    book = Ledger("test", lambda *a, **k: None, tmp_path)
+    row = book.preview(
+        "estate", screens.ESTATE, screens.income(earning()).balances(), "", {}
+    )
+    row = book.save(row, "pending", "", attempt=2 if reason == "already" else 1)
+    age = {"old": 300, "early": 1}.get(reason, 20)
+    row["at"] = (datetime.now() - timedelta(seconds=age)).isoformat()
+    frames = [earning(i if reason != "stale" else 0) for i in range(6)]
+    if reason == "decrease":
+        frames[3] = earning(0)
+    if reason == "missing":
+        frames[3] = board()
+    if reason == "changed":
+        frames[3] = board(False)
+    if reason == "overlay":
+        frames[3].hits.append(hit("确认", 618, 526))
+    rp = Replay(*frames)
+    book.latest = lambda _: row
+    with pytest.raises(Manual, match="冷却"):
+        estate.reconcile(rp.runner(), book, row, collect=reason != "review")
+    assert not rp.actions
+
+
+def old_harvest(tmp_path, age):
+    import json
+
+    book = Ledger("test", lambda *a, **k: None, tmp_path)
+    row = book.preview(
+        "estate", screens.ESTATE, screens.income(earning()).balances(), "", {}
+    )
+    row.update(state="pending", at=(datetime.now() - age).isoformat())
+    with book.path.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(row) + "\n")
+    return book, row
+
+
+def test_late_estate_review_never_invents_a_deposit(tmp_path):
+    book, row = old_harvest(tmp_path, timedelta(hours=2))
+    rp = Replay(earning(), earning(2))
+    assert "未核实" in estate.reconcile(rp.runner(), book, row)
+    updated = book.latest("estate")
+    assert updated["state"] == "expired" and "after" not in updated and not rp.actions
+
+
+def test_yesterdays_interruption_does_not_lock_today(tmp_path):
+    import json
+
+    book, old = old_harvest(tmp_path, timedelta(days=1))
+    rp = Replay(earning(), earning(2), earning(4), board(False), board(False))
+    assert "32,453" in estate.run(rp.runner(), tmp_path)[1]
+    assert rp.actions == [("tap", 301, 119)]
+    assert any(
+        e["state"] == "expired" and e["id"] == old["id"]
+        for e in map(json.loads, book.path.read_text("utf-8").splitlines())
+    )
+    current = book.latest("estate")
+    assert current["state"] == "complete" and current["id"] != old["id"]
+
+
+def test_aged_estate_interruption_still_needs_new_harvest_proof(tmp_path):
+    book, row = old_harvest(tmp_path, timedelta(days=1))
+    rp = Replay(*([board()] * 8))
+    with pytest.raises(Manual, match="未核对"):
+        estate.run(rp.runner(), tmp_path)
+    assert not rp.actions and book.latest("estate") == row
+
+
+def test_both_refills_are_preview_only():
+    def page(choice):
+        return panel(
+            ("选择精力补充方式", 375, 200),
+            (choice, 640, 399),
+            ("取消", 495, 544),
+            ("确认", 782, 544),
+            ("115/240", 1050, 40),
+            ("6", 580, 343),
+            ("62", 700, 343),
+        )
+
+    directory = SimpleNamespace(
+        scene="training",
+        size=(1280, 720),
+        hits=[hit("115/240+", 1007, 39)],
+        dark=False,
+        guard="",
+    )
+    first = page("消耗1稳定剂补充60精力")
+    second = page("消耗60反应釜晶体补充60精力")
+    assert (
+        "稳定剂 6" in identify(first).amount and "反应釜晶体" in identify(second).amount
+    )
+    assert identify(first).mode == "manual"
+    directory.find = lambda *a, **k: []
+    replay = Replay(directory, directory, first, first, second, second, directory)
+    assert "已取消" in combat_nav.refill(replay.runner())
+    assert replay.actions == [("tap", 1049, 41), ("tap", 700, 281), ("tap", 495, 544)]
+
+
+def test_single_choice_never_switches_or_reissues(monkeypatch, tmp_path):
+    settings = Practice(mode="basic", reward="single", reserve=90)
+    book = Ledger("test", lambda *a, **k: None, tmp_path)
+    rp = Replay()
+    runner = rp.runner()
+    monkeypatch.setattr(
+        rewards, "inspect", lambda _: rewards.Offer("single", "121/240", (782, 544))
+    )
+    row = book.preview(
+        "battle", screens.BATTLE, {"have": "119/240"}, "", asdict(settings), replay=True
+    )
+    row = book.save(row, "verified", "10/10", progress="10/10")
+    pending = rewards.submit(runner, book, row, settings)
+    assert pending["before"]["cost"] == 30
+    assert pending["before"]["have"] == "121/240"
+    with pytest.raises(Manual):
+        rewards.submit(runner, book, row, settings)
+    assert rp.actions == [("tap", 782, 544)]
+
+
+def test_only_verified_exit_not_retry(monkeypatch, tmp_path):
+    book = Ledger("test", lambda *a, **k: None, tmp_path)
+    view = panel(
+        ("历练成功", 639, 190),
+        ("获得", 639, 226),
+        ("再来一次", 851, 663),
+        ("退出历练", 427, 663),
+    )
+    rp = Replay(view, view)
+    row = book.preview(
+        "battle", screens.BATTLE, {"have": "121/240", "cost": 30}, "", {}, replay=True
+    )
+    row = book.save(row, "pending", "", claim="single", progress="10/10")
+    monkeypatch.setattr(rewards, "quantities", lambda *args: {"盎司": 1600})
+    row = rewards.finish(rp.runner(), book, row)
+    assert row["receipt"] and rp.actions == [("tap", 427, 663)]
+    v = stage()
+    v.hits[-1] = hit("91/240+", 1055, 40)
+    rp = Replay(v, v)
+    assert combat.reconcile(rp.runner(), book, row) == "91/240"
+    assert not rp.actions and book.latest("battle")["matched"]
+
+
+@pytest.mark.parametrize(
+    "settings, intent",
+    [
+        (None, "fight_single"),
+        (Practice(), "fight_single"),
+        (Practice(mode="basic"), None),
+        (Practice(mode="skills", reward="double"), "fight_single"),
+        (Practice(mode="skills", reward="double", reserve=190), "fight_double"),
+        (Practice(mode="burst", rounds=9), "fight_single"),
+    ],
+)
+def test_queue_requires_explicit_settings_before_enter(settings, intent):
+    replay = Replay()
+    with pytest.raises(ValueError):
+        replay.runner().run(["mail", "battle"], battle=settings, intent=intent)
+    assert not replay.actions
+
+
+@pytest.mark.parametrize(
+    "balances,reserve,requested,expected",
+    [
+        ([121, 61, 1], 0, 2, 2),
+        ([121, 61], 10, 5, 2),
+        ([59], 0, 4, 1),
+        ([180, 120, 60, 0], 0, 8, 4),
+        ([150, 90, 30], 30, 8, 3),
+    ],
+)
+def test_queue_reenters_only_after_verified_balance(
+    monkeypatch, balances, reserve, requested, expected
+):
+    replay = Replay(stage())
+    rounds = []
+
+    def once(runner, settings, root):
+        assert runner.task == "battle"
+        runner.round_cost = 60
+        rounds.append(runner.round_number)
+        return "已核账", f"{balances[len(rounds) - 1]}/240"
+
+    monkeypatch.setattr(combat, "once", once)
+    config = Practice(mode="burst", reward="double", reserve=reserve, rounds=requested)
+    assert (
+        replay.runner().run(["battle"], battle=config, intent="fight_double") == "done"
+    )
+    assert rounds == list(range(1, expected + 1))
+    assert not replay.actions
+
+
+def test_queue_failure_does_not_retry_or_continue(monkeypatch):
+    replay = Replay(stage())
+    rounds = []
+
+    def once(runner, settings, root):
+        rounds.append(runner.round_number)
+        if runner.round_number == 2:
+            raise Manual("核账失败")
+        runner.round_cost = 30
+        return "已核账", "150/240"
+
+    monkeypatch.setattr(combat, "once", once)
+    assert (
+        replay.runner().run(
+            ["battle"], battle=Practice(mode="basic", rounds=4), intent="fight_single"
+        )
+        == "manual"
+    )
+    assert rounds == [1, 2]
+    assert not replay.actions
+
+
+def test_estate_handoff_to_combat_goes_straight_to_guide(monkeypatch, tmp_path):
+    city = panel(("菜单", 1188, 47, "menu"))
+    menu = panel(("邮件", 500, 531, "mail"), ("待办事项", 304, 315))
+    # Enter on the estate page. The task finds income on cooldown and closes
+    # the page before starting the battle. No category sweep is needed.
+    guide = panel(
+        ("待办事项", 150, 30),
+        ("历练", 149, 55),
+        ("城中漫游", 172, 114),
+        ("历练", 412, 114),
+        ("作战范式", 651, 114),
+        ("195/240+", 985, 40),
+        ("日常筹备", 135, 267),
+        ("潜质探索", 135, 348),
+        ("行装整顿", 135, 429),
+    )
+    replay = Replay(*([board(False)] * 4 + [city] * 3 + [menu] * 2 + [guide]))
+    runner = replay.runner()
+    original = estate.run
+    monkeypatch.setattr(estate, "run", lambda active: original(active, tmp_path))
+
+    def transition(active, settings, root):
+        assert active.task == "battle" and active.round_number == 1
+        assert combat_nav.training(active).scene == "training"
+        active.round_cost = 30
+        return "已核账", "60/240"
+
+    monkeypatch.setattr(combat, "once", transition)
+    assert (
+        runner.run(
+            ["battle", "estate"], battle=Practice(mode="basic"), intent="fight_single"
+        )
+        == "done"
+    )
+    assert replay.actions == [("tap", 1185, 42), ("tap", 1188, 47), ("tap", 304, 315)]
+
+
+def test_no_extra_round_after_stop(monkeypatch):
+    replay = Replay(stage())
+    runner = replay.runner()
+
+    def stop_if_completed(seconds):
+        if runner.round_number:
+            raise InterruptedError
+
+    completed = []
+
+    def once(active, settings, root):
+        completed.append(active.round_number)
+        active.round_cost = 30
+        return "核账通过", "100/240"
+
+    runner.wait = stop_if_completed
+    monkeypatch.setattr(combat, "once", once)
+    with pytest.raises(InterruptedError):
+        runner.run(
+            ["battle"], battle=Practice(mode="skills", rounds=2), intent="fight_single"
+        )
+    assert completed == [1]
+
+
+def defeat_page():
+    return panel(
+        ("战斗失败", 638, 190),
+        ("提示", 640, 247),
+        ("角色阅历", 401, 518),
+        ("动机", 560, 518),
+        ("演绎", 717, 518),
+        ("手法", 876, 518),
+        ("复苏", 640, 663),
+        ("60ms", 256, 702),
+    )
+
+
+def test_only_free_end_screen_can_leave():
+    view = defeat_page()
+    assert identify(view).key == "battle_defeat" and screens.defeat(view).point == (
+        640,
+        663,
+    )
+    for text in ["消耗晶体", "10", "确认", "购买", "取消", "使用道具"]:
+        changed = defeat_page()
+        changed.hits.append(hit(text, 640, 525))
+        assert not screens.defeat(changed)
+        replay = Replay(changed)
+        with pytest.raises(Manual):
+            combat_nav.stable_tap(replay.runner(), view, screens.defeat, "复苏")
+        assert not replay.actions
+
+
+def test_defeat_reconciles_does_not_reenter(monkeypatch, tmp_path):
+    gate = stage()
+    gate.unlocked_tier = 1
+    city = panel(("菜单", 1188, 47, "menu"))
+    replay = Replay(gate, gate, gate, defeat_page(), defeat_page(), city, gate, gate)
+
+    def lose(*args):
+        raise combat.Defeated("失败")
+
+    monkeypatch.setattr(combat, "fight", lose)
+    monkeypatch.setattr(combat_nav, "training", lambda runner: None)
+    result, message = combat.run_battles(
+        replay.runner(), Practice(mode="skills", rounds=3), tmp_path
+    )
+    assert result == "failed" and "未领奖" in message
+    assert replay.actions == [("tap", 1038, 663), ("tap", 640, 663)]
+    row = Ledger("test", None, tmp_path).latest("battle")
+    assert (
+        row["state"] == "complete"
+        and row["defeated"]
+        and not row["matched"]
+        and not row.get("claim")
+    )
+
+
+def test_insufficient_preflight_skips_travel(monkeypatch, tmp_path):
+    guide = panel(
+        ("待办事项", 150, 30),
+        ("历练", 149, 55),
+        ("城中漫游", 172, 114),
+        ("历练", 412, 114),
+        ("作战范式", 651, 114),
+        ("20/240+", 985, 40),
+        ("日常筹备", 135, 267),
+        ("潜质探索", 135, 348),
+        ("行装整顿", 135, 429),
+    )
+    replay = Replay(guide, guide, guide)
+    result, reason = combat.run_battles(
+        replay.runner(), Practice(mode="skills", reward="auto"), tmp_path
+    )
+    assert result == "limited" and "未前往" in reason and not replay.actions
+
+
+def test_close_difficulty_only_if_reconfirmed():
+    gate = stage()
+    gate.hits.append(hit("退出", 1185, 42, "close"))
+    city = panel(("菜单", 1188, 47, "menu"))
+    for other in (gate, city):
+        replay = Replay(gate, other, city)
+        r = replay.runner()
+        r.battle_tier = "一阶"
+        if other is gate:
+            combat_nav.close_difficulty(r)
+            assert replay.actions == [("tap", 1185, 42)]
+        else:
+            with pytest.raises(Manual):
+                combat_nav.close_difficulty(r)
+            assert not replay.actions
+
+
+def test_free_check_can_leave_a_verified_difficulty_without_entering():
+    gate = stage()
+    gate.hits.append(hit("退出", 1185, 42, "close"))
+    home = panel(("菜单", 1188, 47, "menu"))
+    replay = Replay(gate, gate, gate, home)
+    runner = replay.runner()
+    runner.task = "enter"
+    assert runner.enter("mail")[0] == "done"
+    assert replay.actions == [("tap", 1185, 42)]
+    direct = Replay(gate)
+    runner = direct.runner()
+    runner.task = "enter"
+    assert runner.enter("battle")[0] == "done"
+    assert not direct.actions
+
+
+@pytest.mark.parametrize("risk", ["confirmation", "wrong_close", "bad_price", "map"])
+def test_daily_never_dismisses_an_unverified_entrance(risk):
+    gate = stage()
+    gate.hits.append(hit("退出", 1130 if risk == "wrong_close" else 1185, 42, "close"))
+    if risk == "confirmation":
+        gate.hits.append(hit("确认", 782, 544))
+    if risk == "bad_price":
+        gate.hits[5] = hit("消耗：60", 1039, 617)
+    if risk == "map":
+        gate = panel(
+            ("燃烧实验", 876, 42),
+            ("可获得奖励：", 853, 483),
+            ("消耗精力：30", 1001, 607),
+            ("快速移动", 1002, 663),
+        )
+    replay = Replay(gate, gate, gate)
+    assert replay.runner().run(["mail"]) == "manual"
+    assert not replay.actions
+
+
+def test_failed_check_keeps_manual_result_but_continues_other_dailies():
+    menu = panel(("城中大事", 532, 522, "events"))
+    replay = Replay(*([menu] * 4))
+    runner = replay.runner()
+    events = []
+    runner.emit = lambda k, **kw: events.append((k, kw))
+    ran = []
+
+    def run_daily(task):
+        ran.append(task)
+        if task == "mail":
+            raise Manual("找不到邮箱")
+        return "done", "已检查"
+
+    runner._daily = run_daily
+    assert runner.run(["mail", "sign"]) == "manual"
+    assert ran == ["mail", "sign"] and not replay.actions
+    assert [
+        (e["task"], e["status"])
+        for k, e in events
+        if k == "task" and e["status"] != "running"
+    ] == [("enter", "done"), ("mail", "manual"), ("sign", "done")]
+
+
+@pytest.mark.parametrize("submitted", [False, True])
+def test_confirmed_battle_after_daily_requires_clean_handoff(monkeypatch, submitted):
+    home = panel(("菜单", 1188, 47, "menu"))
+    replay = Replay(*([home] * 4))
+    runner = replay.runner()
+    calls = []
+
+    def run_daily(task):
+        assert task == "estate"
+        runner.claim_started = submitted
+        raise Manual("未读到地产")
+
+    def battle(r, settings):
+        calls.append(settings)
+        return "done", "已完成"
+
+    runner._daily = run_daily
+    monkeypatch.setattr(combat, "run_battles", battle)
+    settings = Practice(mode="basic", tier=2, rounds=1, cap=30)
+    assert (
+        runner.run(["estate", "battle"], battle=settings, intent="fight_single")
+        == "manual"
+    )
+    assert calls == ([] if submitted else [settings])
+    assert not replay.actions
+
+
+@pytest.mark.parametrize("risk", ["submitted", "moved", "dialog", "foreign"])
+def test_daily_recovery_requires_unchanged_safe_page(risk):
+    home = panel(("菜单", 1188, 47, "menu"))
+    other = {
+        "submitted": home,
+        "moved": panel(("菜单", 1070, 40, "menu")),
+        "dialog": offer(),
+        "foreign": stage(),
+    }[risk]
+    replay = Replay(home, home, other)
+    runner = replay.runner()
+    ran = []
+
+    def run_daily(task):
+        ran.append(task)
+        runner.claim_started = risk == "submitted"
+        raise Manual("需要核对")
+
+    runner._daily = run_daily
+    assert runner.run(["mail", "sign"]) == "manual"
+    assert ran == ["mail"] and not replay.actions
+
+
+def test_small_hud_requires_matching_fraction_never_fabricates_victory(monkeypatch):
+    small = Image.new("RGB", (854, 480))
+    im = Viewport.detect(small).image(small)
+    assert not combat.small_goal(None, Image.new("RGB", screens.BASE), "", None)
+    outputs = {32: "6/7", 28: ""}
+    monkeypatch.setattr(combat, "line", lambda v, crop, box: outputs[crop.width])
+    for bad in ("击败所有敌人：110", "击败所有敌人：07", "击败所有政人：67"):
+        assert combat.small_goal(None, im, bad, None) is None
+    assert combat.small_goal(None, im, "击败所有敌人：67", None).groups() == ("6", "7")
+    for mismatch in ("", "67", "617", "0/7", "6/17", "6/7次"):
+        outputs[32] = mismatch
+        assert combat.small_goal(None, im, "击败所有敌人：67", None) is None
+    for goal in ("7/7", "1/1", "0/10", "6/5", "6/0"):
+        outputs[32] = goal
+        text = "击败所有敌人：" + goal.replace("/", "")
+        assert combat.small_goal(None, im, text, None) is None
+    outputs[28] = "6/7"
+    assert combat.small_goal(None, im, "击败所有敌人：67", None)
+
+
+def test_fading_objective_requires_prior_total_full_title_and_numeric_slashes(
+    monkeypatch,
+):
+    small = Image.new("RGB", (854, 480))
+    im = Viewport.detect(small).image(small)
+    outputs = ["7/7", "击败所有敌人：7/7"]
+
+    def read(v, crop, box, *, threshold=0.85):
+        if box[0]:
+            assert threshold >= 0.95
+            return outputs[0]
+        return outputs[1]
+
+    monkeypatch.setattr(combat, "line", read)
+    text = "击败所有敌人：77"
+    assert combat.fading_finish(None, im, text, 7)
+    assert combat.fading_finish(None, im, "击败所有敌人：717", 7)
+    assert not combat.fading_finish(None, im, "击败所有敌人：67", 7)
+    assert not combat.fading_finish(None, im, "击败所有政人：77", 7)
+    for total in (0, 1, 6, 10, 17):
+        assert not combat.fading_finish(None, im, text, total)
+    for bad in ("77", "6/7", "7/17", "717", ""):
+        outputs[:] = [bad, "击败所有敌人：7/7"]
+        assert not combat.fading_finish(None, im, text, 7)
+        outputs[:] = ["7/7", "击败所有敌人：" + bad]
+        assert not combat.fading_finish(None, im, text, 7)
+
+
+def test_stable_meter_needs_slash_and_can_only_reconfirm_known_progress():
+    small = Image.new("RGB", (854, 480))
+    im = Viewport.detect(small).image(small)
+    text = "击败所有敌人：67"
+    assert not combat.same_meter(im, text, text, 6, 7)
+    ImageDraw.Draw(im).line((233, 219, 228, 234), fill="white", width=2)
+    assert combat.same_meter(im, text, text, 6, 7)
+    assert not combat.same_meter(im, text, "击败所有敌人：07", 6, 7)
+    assert not combat.same_meter(im, text, text, 5, 7)
+    assert not combat.same_meter(im, text, text, 6, 8)
+    assert not combat.same_meter(im, text, text, -1, 0)
+    end = "击败所有敌人：77"
+    assert not combat.same_meter(im, end, end, 7, 7)
+    im.paste("black", (224, 219, 238, 226))
+    assert not combat.same_meter(im, text, text, 6, 7)
+    im.paste("white", (224, 219, 238, 236))
+    assert not combat.same_meter(im, text, text, 6, 7)
+
+
+def test_life_skips_impossible_values_and_recovers_from_scaled_border(monkeypatch):
+    im = Image.new("RGB", screens.BASE)
+    values = {600: "4070/4010", 604: "4070/4070"}
+    monkeypatch.setattr(combat, "line", lambda v, im, box: values.get(box[0], ""))
+    assert combat.health_text(None, im, False) == "4070/4070"
+    small = Image.new("RGB", (960, 540))
+    im = Viewport.detect(small).image(small)
+    values.update({610: "4070/4080", 602: "4070/40701"})
+    assert not combat.health_text(None, im, True)
+    values[609] = "4070/4070"
+    assert combat.health_text(None, im, True) == "4070/4070"
+    values.clear()
+    values[609] = "0/4070"
+    assert combat.health_text(None, im, True) == "0/4070"
+
+
+def test_alternate_hud_needs_all_markers_and_health(monkeypatch):
+    # Compact synthetic masks, no game art. The alternate path still needs all
+    # panels, a numeric life bar, an objective and a running battle clock.
+    import numpy as np
+
+    a = np.zeros((720, 1280, 3), dtype=np.uint8)
+    for (x, y, side), cells in [
+        ((91, 50, 8), [0, 24, 21, 24, 21, 17, 64, 40, 1, 21, 64, 39, 0, 0, 39, 11]),
+        (
+            (1143, 456, 16),
+            [27, 55, 66, 27, 70, 0, 222, 69, 46, 26, 185, 46, 0, 71, 82, 0],
+        ),
+        (
+            (1143, 611, 16),
+            [2, 28, 62, 84, 7, 46, 157, 94, 6, 117, 57, 0, 56, 60, 55, 8],
+        ),
+        (
+            (1020, 540, 20),
+            [15, 0, 43, 108, 44, 23, 127, 49, 43, 152, 15, 0, 106, 43, 42, 18],
+        ),
+    ]:
+        for k, n in enumerate(cells):
+            for i in range(n):
+                a[
+                    y + (k // 4 - 2) * side + i // side,
+                    x + (k % 4 - 2) * side + i % side,
+                ] = (218, 196, 136) if x == 91 else (255, 255, 255)
+    im = Image.fromarray(a)
+    assert combat.alternate_controls(im)
+    for x, y in [(91, 50), (1143, 456), (1143, 611), (1020, 540)]:
+        masked = im.copy()
+        masked.paste("black", (x - 40, y - 40, x + 40, y + 40))
+        assert not combat.alternate_controls(masked)
+    assert not combat.alternate_controls(Image.new("RGB", screens.BASE, "white"))
+    monkeypatch.setattr(combat, "local_view", lambda *a: panel())
+    values = {96: "击败所有敌人：0/10", 582: "01:31.58", 600: "3257/4070"}
+    monkeypatch.setattr(combat, "line", lambda v, im, box: values.get(box[0], ""))
+    assert combat.scan(None, im) == combat.Hud(0, 91, (1020, 540), "3257/4070")
+    for key in list(values):
+        text = values.pop(key)
+        assert combat.scan(None, im) is None
+        values[key] = text
+    values.update(
+        {
+            96: "击败所有敌人：27",
+            93: "击败所有敌人：2/7",
+            582: "01:31.58100",
+            598: "01:31.58",
+        }
+    )
+    assert combat.scan(None, im) == combat.Hud(2, 91, (1020, 540), "3257/4070", 7)
+    values[85] = "击败所有敌人：0/7"
+    assert combat.scan(None, im).kills == 2
+    del values[85]
+    for bad in ("击败所有敌人：7/7", "击败所有敌人：2/1", "击败所有敌人：27", ""):
+        values[93] = bad
+        assert combat.scan(None, im) is None
+    values[96] = "击败所有敌人：110"
+    values[93] = "击败所有敌人：1/1"
+    assert combat.scan(None, im) is None
+    values.update({96: "击败所有敌人：0/77", 93: "击败所有敌人：0/7", 214: "0/7"})
+    assert combat.scan(None, im).total == 7
+    for bad in ["7/7", "0/77", "0/1", ""]:
+        values[214] = bad
+        assert combat.scan(None, im) is None
+
+
+def test_transition_is_wait_only():
+    from msa.vision import transition_card
+
+    im = Image.new("RGB", screens.BASE)
+    draw = ImageDraw.Draw(im)
+    for x in (325, 380, 475, 607, 790):
+        draw.line((x, 265, x, 455), fill="white")
+    assert not transition_card(im)
+    draw.line((872, 265, 872, 455), fill="white")
+    assert transition_card(im)
+    page = panel()
+    page.transition = True
+    assert identify(page).key == "world_loading" and identify(page).mode == "wait"
