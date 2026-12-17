@@ -493,10 +493,76 @@ def normalized(image: Image.Image) -> Image.Image:
     )
 
 
+# Templates relevant once full-frame OCR already identifies a specific scene.
+# Scenes not listed here ("unknown", "home", combat HUD) still scan all templates.
+SCENE_TEMPLATES: dict[str, frozenset[str]] = {
+    "manual": frozenset(),
+    "black": frozenset(),
+    "world_loading": frozenset(),
+    "portrait": frozenset(),
+    "combat_article": frozenset(),
+    "sign_showcase": frozenset(),
+    "reward": frozenset(),
+    "item_received": frozenset(),
+    "item_detail": frozenset(),
+    "coffee_result": frozenset(),
+    "coffee_clear": frozenset(),
+    "coffee_item": frozenset(),
+    "coffee_exit": frozenset(),
+    "coffee_heat": frozenset(),
+    "coffee_beans": frozenset(),
+    "coffee_mix": frozenset(),
+    "coffee_map": frozenset(),
+    "cards_map": frozenset(),
+    "battle_defeat": frozenset(),
+    "battle_assist": frozenset(),
+    "battle_pin": frozenset(),
+    "battle_map": frozenset(),
+    "energy_refill": frozenset(),
+    "battle_stage": frozenset({"close"}),
+    "battle_goal": frozenset({"battle_exit", "battle_attack"}),
+    "warrant_book": frozenset({"close", "warrant_close", "warrant_log", "warrant_book"}),
+    "warrant_log": frozenset({"close", "warrant_close", "warrant_log", "warrant_book"}),
+    "warrant_preview": frozenset(
+        {"close", "warrant_close", "warrant_log", "warrant_book"}
+    ),
+    "profile_gift": frozenset(),
+    "gift_grid": frozenset(),
+    "gift_visit": frozenset(),
+    "gift_talk": frozenset(),
+    "gift_locked": frozenset({"close"}),
+    "gift_bag": frozenset({"close"}),
+    "gift_selected": frozenset({"close"}),
+    "estate": frozenset({"close"}),
+    "coffee_menu": frozenset({"close"}),
+    "materials_craft": frozenset({"close"}),
+    "city_events": frozenset({"close"}),
+    "city_tasks": frozenset({"close"}),
+    "inventory": frozenset({"close"}),
+    "training": frozenset({"close"}),
+    "tutorial": frozenset({"close"}),
+    "guide": frozenset({"close"}),
+    "mailbox": frozenset({"close", "mail_context"}),
+    "signin": frozenset({"close", "sign", "sign_take"}),
+    "event_list": frozenset({"close", "sign", "sign_take"}),
+    "title": frozenset({"start"}),
+    "title_loading": frozenset({"start"}),
+}
+
+
 def as_bgr(image: Image.Image):
     import numpy as np
 
-    return np.asarray(image.convert("RGB"))[:, :, ::-1].copy()
+    cached = getattr(image, "info", {}).get("msa_bgr")
+    if (
+        isinstance(cached, np.ndarray)
+        and cached.dtype == np.uint8
+        and cached.shape == (image.height, image.width, 3)
+        and cached.flags.c_contiguous
+    ):
+        return cached
+    rgb = image if image.mode == "RGB" else image.convert("RGB")
+    return np.ascontiguousarray(np.asarray(rgb)[:, :, ::-1])
 
 
 def transition_card(screen):
@@ -694,8 +760,36 @@ def estate_fields(view, read):
             view.hits.append(Hit(value, box))
 
 
+def _provider_candidates(preference: str | None = None) -> list[tuple[str, str]]:
+    mode = (preference or os.getenv("MSA_VISION_EP", "auto")).strip().lower()
+    if mode == "cpu":
+        return [("cpu", "use_cpu")]
+    if mode == "directml":
+        return [("directml", "use_directml"), ("cpu", "use_cpu")]
+    if os.name == "nt":
+        return [("auto", "use_auto_ep"), ("directml", "use_directml"), ("cpu", "use_cpu")]
+    return [("auto", "use_auto_ep"), ("cpu", "use_cpu")]
+
+
+def _load_resource(resource_factory, bundle: Path, preference: str | None = None):
+    for name, method_name in _provider_candidates(preference):
+        resource = resource_factory()
+        setter = getattr(resource, method_name, None)
+        if not callable(setter):
+            continue
+        try:
+            if not setter():
+                continue
+            if resource.post_bundle(bundle).wait().succeeded:
+                return resource, name
+        except Exception:
+            if name == "cpu":
+                raise
+    raise RuntimeError("OCR 模型加载失败，请检查 assets/resource。")
+
+
 class Vision:
-    def __init__(self):
+    def __init__(self, *, provider: str | None = None):
         from maa.controller import CustomController
         from maa.define import LoggingLevelEnum
         from maa.resource import Resource
@@ -714,10 +808,9 @@ class Vision:
         Tasker.set_stdout_level(LoggingLevelEnum.Off)
         Tasker.set_log_dir("")
         Tasker.set_save_on_error(False)
-        self.resource = Resource()
-        self.resource.use_cpu()
-        if not self.resource.post_bundle(ASSETS / "resource").wait().succeeded:
-            raise RuntimeError("OCR 模型加载失败，请检查 assets/resource。")
+        self.resource, self.provider = _load_resource(
+            Resource, ASSETS / "resource", provider
+        )
         controller = ReadOnly()
         self.tasker = Tasker()
         if not controller.post_connection().wait().succeeded or not self.tasker.bind(
@@ -870,11 +963,11 @@ class Vision:
         from maa.pipeline import JOCR, JRecognitionType, JTemplateMatch
 
         screen = normalized(image)
-        if screen.convert("L").getextrema()[1] < 12:
+        data = as_bgr(screen)
+        if int(data[:, :, 1].max()) < 21 and screen.convert("L").getextrema()[1] < 12:
             return View(image.size, [], True)
         if transition_card(screen):
             return View(image.size, [], transition=True)
-        data = as_bgr(screen)
         scale = image.height / screen.height
 
         def raw(box):
@@ -930,9 +1023,13 @@ class Vision:
         # The translucent menu can lose contrast in daylight. Only relax that
         # one template, after independently recognizing both home anchors.
         mail_ambiguous = False
+        pre_scene = view.scene
+        allowed_templates = SCENE_TEMPLATES.get(pre_scene)
         for key in sorted(self.templates, key=lambda k: k == "menu"):
             if key == "battle_prize":
                 continue  # Scanned in the world, only after this run reached 10/10.
+            if allowed_templates is not None and key not in allowed_templates:
+                continue
             x1, y1, x2, y2, width, height = self.templates[key]
             if screen.size != (width, height):
                 continue
@@ -958,7 +1055,8 @@ class Vision:
                 ):
                     continue
                 hits.append(Hit(ICONS[key], raw(match.box), match.score, key))
-        self.daylight_menu(screen, hits, raw)
+        if allowed_templates is None:
+            self.daylight_menu(screen, hits, raw)
         result = View(image.size, hits)
         if (
             screen.size == (1280, 720)
