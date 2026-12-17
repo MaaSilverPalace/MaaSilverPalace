@@ -176,10 +176,14 @@ def _adb_socket_shell(
 
     def open_transport():
         sock = socket.create_connection((host, target_port), timeout=timeout)
-        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        sock.settimeout(timeout)
-        _adb_send(sock, f"host:transport:{serial}")
-        ok, reason = _adb_status(sock)
+        try:
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            sock.settimeout(timeout)
+            _adb_send(sock, f"host:transport:{serial}")
+            ok, reason = _adb_status(sock)
+        except (OSError, EOFError, ValueError):
+            sock.close()
+            raise
         if not ok:
             sock.close()
             return None, reason
@@ -196,13 +200,13 @@ def _adb_socket_shell(
             return ""
         raise DeviceError(reason[:180] or "ADB 操作失败，请重新检测设备。")
 
-    started = False
+    # A lost OKAY is indistinguishable from a lost command. From the first
+    # shell write onward only an explicit FAIL permits another transport.
     try:
         with sock:
             _adb_send(sock, f"shell,v2:{command}")
             ok, _ = _adb_status(sock)
             if ok:
-                started = True
                 stdout: list[bytes] = []
                 stderr: list[bytes] = []
                 exit_code: int | None = None
@@ -225,9 +229,11 @@ def _adb_socket_shell(
                         stderr.append(payload)
                     elif pkt_id == 3 and payload:
                         exit_code = payload[0]
-                if exit_code is None and not allow_fail:
+                if exit_code is None:
+                    if allow_fail:
+                        return ""
                     raise DeviceError("ADB 连接中断，请重新检测设备。")
-                if exit_code not in (None, 0) and not allow_fail:
+                if exit_code != 0 and not allow_fail:
                     err = b"".join(stderr).decode("utf-8", "replace").strip()
                     raise DeviceError(err[:180] or "ADB 操作失败，请重新检测设备。")
                 return (
@@ -241,11 +247,9 @@ def _adb_socket_shell(
     except TimeoutError as exc:
         raise DeviceError("设备响应超时，请检查模拟器是否已完成启动。") from exc
     except (OSError, EOFError, ValueError) as exc:
-        if started:
-            if allow_fail:
-                return ""
-            raise DeviceError("ADB 连接中断，请重新检测设备。") from exc
-        return None
+        if allow_fail:
+            return ""
+        raise DeviceError("ADB 指令结果未知，已停止重发，请核对设备。") from exc
 
     # Fallback to shell v1 only for allow_fail commands (e.g. older adb servers).
     if not allow_fail:
@@ -274,7 +278,7 @@ def _adb_socket_shell(
     except TimeoutError as exc:
         raise DeviceError("设备响应超时，请检查模拟器是否已完成启动。") from exc
     except (OSError, EOFError, ValueError):
-        return None
+        return ""
 
 
 class Android:
@@ -306,6 +310,7 @@ class Android:
             )
             if reply is not None:
                 return reply
+            self.check()
         return execute([*self.args, "shell", *args], **kwargs)
 
     def foreground(self) -> bool:

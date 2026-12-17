@@ -305,3 +305,17 @@ Windows x64 需要 .NET 10 SDK、uv 和可用的 ADB。脚本优先使用项目�
 `-SkipEngine` 只重新发布桌面端。`-IncludeLocalData` 会将本机已有的设置、校准模板和记录补入本机发布目录，跳过同名数据。常规构建不会清空已有个人数据，若要创建干净的分发版，请使用新的输出目录。
 
 开发时可在 `assets/rules.json` 和 `assets/states.json` 调整识别规则，在 `assets/dungeons.json` 扩展副本名称及材料对照。改动后需重新打包执行器。
+
+### 快速识别（源码运行）
+
+默认 `auto` 使用 MaaFramework。可在 Windows x64 的源码环境中启用 `fast`，用 DirectML 批量识别归一化后的 1280 × 720 画面。缺少可选依赖、模型初始化失败或快速推理异常时，执行器会回到常规识别。未适配的尺寸也使用常规识别。
+
+```powershell
+uv pip install --python .venv\Scripts\python.exe -r requirements-fast.txt
+$env:MSA_VISION_EP = "fast"
+.\.venv\Scripts\python.exe tools\benchmark_vision.py --provider fast --rounds 5 ".\截图目录"
+```
+
+将 `.\截图目录` 换成本机 PNG 目录，使用已有模板时请设置 `MSA_DATA` 指向含有 `templates` 的用户目录。程序预热后报告每帧平均值、中位数和 95 分位耗时。初始化单独计时，读取文件、截图和游戏等待不在帧耗时内。加 `--hud` 可测战斗局部识别，用 `--provider auto` 可对照常规模式。
+
+从同一 PowerShell 窗口启动源码版桌面端即可继承设置。设置 `$env:MSA_VISION_EP = "auto"` 可恢复默认模式。若本机 ADB 服务不兼容直连，可设置 `$env:MSA_ADB_DIRECT = "0"` 使用命令行。

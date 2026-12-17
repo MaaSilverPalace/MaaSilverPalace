@@ -6,7 +6,7 @@ import json
 import os
 import re
 import unicodedata
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from PIL import Image, ImageStat
@@ -153,6 +153,15 @@ class View:
 
     @property
     def guard(self) -> str:
+        # Multiple scene checks inspect the same frame. Hit objects are
+        # frozen, but enrichment can append or replace any element.
+        hits = tuple(self.hits)
+        if hits != getattr(self, "_guard_hits", None):
+            self._guard_reason = self._check_guard()
+            self._guard_hits = hits
+        return self._guard_reason
+
+    def _check_guard(self):
         for key, reason in [
             ("agreement", "请手动阅读并处理用户协议与隐私政策"),
             ("login", "请在模拟器中完成登录或身份验证"),
@@ -299,6 +308,22 @@ class View:
 
     @property
     def scene(self) -> str:
+        inputs = (
+            self.size,
+            self.dark,
+            self.transition,
+            self.active_warrant,
+            self.unlocked_tier,
+            self.stabilizer_selected,
+            self.detail_icons,
+            tuple(self.hits),
+        )
+        if inputs != getattr(self, "_scene_inputs", None):
+            self._scene_name = self._classify()
+            self._scene_inputs = inputs
+        return self._scene_name
+
+    def _classify(self):
         if self.guard:
             return "manual"
         if self.dark:
@@ -521,7 +546,9 @@ SCENE_TEMPLATES: dict[str, frozenset[str]] = {
     "energy_refill": frozenset(),
     "battle_stage": frozenset({"close"}),
     "battle_goal": frozenset({"battle_exit", "battle_attack"}),
-    "warrant_book": frozenset({"close", "warrant_close", "warrant_log", "warrant_book"}),
+    "warrant_book": frozenset(
+        {"close", "warrant_close", "warrant_log", "warrant_book"}
+    ),
     "warrant_log": frozenset({"close", "warrant_close", "warrant_log", "warrant_book"}),
     "warrant_preview": frozenset(
         {"close", "warrant_close", "warrant_log", "warrant_book"}
@@ -562,7 +589,9 @@ def as_bgr(image: Image.Image):
     ):
         return cached
     rgb = image if image.mode == "RGB" else image.convert("RGB")
-    return np.ascontiguousarray(np.asarray(rgb)[:, :, ::-1])
+    return np.frombuffer(rgb.tobytes("raw", "BGR"), dtype=np.uint8).reshape(
+        rgb.height, rgb.width, 3
+    )
 
 
 def transition_card(screen):
@@ -767,7 +796,11 @@ def _provider_candidates(preference: str | None = None) -> list[tuple[str, str]]
     if mode == "directml":
         return [("directml", "use_directml"), ("cpu", "use_cpu")]
     if os.name == "nt":
-        return [("auto", "use_auto_ep"), ("directml", "use_directml"), ("cpu", "use_cpu")]
+        return [
+            ("auto", "use_auto_ep"),
+            ("directml", "use_directml"),
+            ("cpu", "use_cpu"),
+        ]
     return [("auto", "use_auto_ep"), ("cpu", "use_cpu")]
 
 
@@ -789,7 +822,19 @@ def _load_resource(resource_factory, bundle: Path, preference: str | None = None
 
 
 class Vision:
-    def __init__(self, *, provider: str | None = None):
+    def _disable_batch(self, error):
+        # Native inference bindings expose several unrelated exception types.
+        # Surface programming errors rather than silently hiding them.
+        module = type(error).__module__.split(".")[0]
+        if module not in {"cv2", "onnx", "onnxruntime", "google"} and not isinstance(
+            error, (ImportError, OSError, RuntimeError, ValueError)
+        ):
+            raise error
+        self._batch = None
+        self.fallback = type(error).__name__
+
+    @staticmethod
+    def _engine(provider):
         from maa.controller import CustomController
         from maa.define import LoggingLevelEnum
         from maa.resource import Resource
@@ -808,15 +853,29 @@ class Vision:
         Tasker.set_stdout_level(LoggingLevelEnum.Off)
         Tasker.set_log_dir("")
         Tasker.set_save_on_error(False)
-        self.resource, self.provider = _load_resource(
-            Resource, ASSETS / "resource", provider
-        )
+        resource, selected = _load_resource(Resource, ASSETS / "resource", provider)
         controller = ReadOnly()
-        self.tasker = Tasker()
-        if not controller.post_connection().wait().succeeded or not self.tasker.bind(
-            self.resource, controller
+        tasker = Tasker()
+        if not controller.post_connection().wait().succeeded or not tasker.bind(
+            resource, controller
         ):
             raise RuntimeError("MaaFramework 图像控制器初始化失败。")
+        return tasker, resource, selected
+
+    def __init__(self, *, provider: str | None = None):
+        self.tasker, self.resource, self.provider = self._engine(provider)
+        self._line_engine = None
+        self._batch = None
+        self._patterns = {}
+        self.fallback = ""
+        mode = (provider or os.getenv("MSA_VISION_EP", "auto")).strip().lower()
+        if mode == "fast":
+            try:
+                from .batch_ocr import BatchOCR
+
+                self._batch = BatchOCR(ASSETS / "resource" / "model" / "ocr")
+            except Exception as exc:  # noqa: BLE001 - filtered by _disable_batch
+                self._disable_batch(exc)
         self.templates = {}
         self.edges = {}
         self.menu_icons = {}
@@ -825,7 +884,9 @@ class Vision:
             path = USER / "templates" / (key + ".png")
             if path.is_file() and path.with_suffix(".json").is_file():
                 with Image.open(path) as icon:
-                    if self.resource.override_image(path.name, as_bgr(icon)):
+                    pattern = as_bgr(icon)
+                    if self.resource.override_image(path.name, pattern):
+                        self._patterns[path.name] = pattern
                         self.templates[key] = json.loads(
                             path.with_suffix(".json").read_text()
                         )
@@ -949,15 +1010,78 @@ class Vision:
             Hit(ICONS["menu"], raw((x, y, r - x, b - y)), scores["menu"], "menu")
         )
 
+    @property
+    def backend(self):
+        return "fast" if self._batch is not None else self.provider
+
     def recognize(self, kind, params, data):
-        job = self.tasker.post_recognition(kind, params, data).wait()
+        from maa.pipeline import JOCR, JTemplateMatch
+
+        left = top = 0
+        if (
+            isinstance(params, (JTemplateMatch, JOCR))
+            and isinstance(params.roi, tuple)
+            and len(params.roi) == 4
+            and not any(params.roi_offset)
+        ):
+            x, y, w, h = params.roi
+            if 0 <= x < x + w <= data.shape[1] and 0 <= y < y + h <= data.shape[0]:
+                # Pass only the pixels requested by the caller across the
+                # native boundary. Return matches in original frame coordinates.
+                left, top = x, y
+                data = data[y : y + h, x : x + w].copy()
+                params = replace(params, roi=(0, 0, 0, 0))
+        matches = None
+        if self._batch is not None:
+            try:
+                if isinstance(params, JOCR) and params == JOCR(
+                    only_rec=params.only_rec, threshold=params.threshold
+                ):
+                    matches = self._batch.read(
+                        data, line=params.only_rec, threshold=params.threshold
+                    )
+                elif (
+                    isinstance(params, JTemplateMatch)
+                    and len(params.template) == 1
+                    and params.method == 5
+                    and not params.green_mask
+                    and params.roi == (0, 0, 0, 0)
+                    and (pattern := self._patterns.get(params.template[0])) is not None
+                ):
+                    matches = self._batch.match(data, pattern, params.threshold[0])
+            except Exception as exc:  # noqa: BLE001 - filtered by _disable_batch
+                # Recover on the same frame. Never reuse a previous result or
+                # leave a partially read list of controls after a device loss.
+                self._disable_batch(exc)
+        if matches is None:
+            matches = self._maa(kind, params, data)
+        if left or top:
+            for match in matches:
+                x, y, w, h = match.box
+                match.box = [left + x, top + y, w, h]
+        return matches
+
+    def _maa(self, kind, params, data):
+        from maa.pipeline import JOCR
+
+        tasker = self.tasker
+        if isinstance(params, JOCR) and params.only_rec and self.provider != "cpu":
+            # Keep the GPU's single-line input shape independent of the
+            # variable batches created by full-screen text detection.
+            if self._line_engine is None:
+                try:
+                    self._line_engine = self._engine(self.provider)
+                except RuntimeError:
+                    self._line_engine = (self.tasker, self.resource, self.provider)
+            tasker = self._line_engine[0]
+        job = tasker.post_recognition(kind, params, data).wait()
         try:
             result = job.get()
             if not result or not result.nodes or not result.nodes[0].recognition:
                 raise RuntimeError("MaaFramework 未返回识别结果。")
             return result.nodes[0].recognition.filtered_results
         finally:
-            self.tasker.clear_cache()
+            tasker.clear_cache()
 
     def read(self, image: Image.Image) -> View:
         from maa.pipeline import JOCR, JRecognitionType, JTemplateMatch

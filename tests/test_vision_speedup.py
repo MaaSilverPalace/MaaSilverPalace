@@ -17,6 +17,8 @@ from msa.adb import Android, DeviceError, _adb_socket_shell
 from msa.vision import (
     ICONS,
     SCENE_TEMPLATES,
+    Hit,
+    View,
     Vision,
     _load_resource,
     _provider_candidates,
@@ -24,7 +26,12 @@ from msa.vision import (
 )
 
 
-def _fake_resource(succeed_on: set[str], *, fail_setter: set[str] = frozenset(), raise_on: set[str] = frozenset()):
+def _fake_resource(
+    succeed_on: set[str],
+    *,
+    fail_setter: set[str] = frozenset(),
+    raise_on: set[str] = frozenset(),
+):
     calls: list[str] = []
 
     class FakeResource:
@@ -67,7 +74,9 @@ def test_provider_selection_and_cpu_fallback(monkeypatch):
     assert chosen == "auto"
     assert calls == ["set:auto", "bundle:auto"]
 
-    factory, calls = _fake_resource({"cpu"}, fail_setter={"auto"}, raise_on={"directml"})
+    factory, calls = _fake_resource(
+        {"cpu"}, fail_setter={"auto"}, raise_on={"directml"}
+    )
     _, chosen = _load_resource(factory, Path("dummy"), "auto")
     assert chosen == "cpu"
     assert "bundle:cpu" in calls
@@ -103,9 +112,125 @@ def test_as_bgr_reuses_valid_cached_buffer_and_handles_modes():
     assert tuple(converted[0, 0]) == (10, 20, 30)
 
 
+def test_scene_and_guard_follow_same_frame_enrichment():
+    box = (625, 186, 30, 16)
+    frame = View((1280, 720), [Hit("获得道具", box)])
+    assert frame.scene == "reward" and not frame.guard
+    frame.hits[0] = Hit("用户协议与隐私政策", box)
+    assert frame.scene == "manual" and frame.guard
+    frame.hits[0] = Hit("获得道具", box)
+    assert not frame.guard and frame.scene == "reward"
+    frame.transition = True
+    assert frame.scene == "world_loading"
+    frame.dark = True
+    assert frame.scene == "black"
+
+
 def test_scene_templates_only_reference_known_icons():
     for scene, allowed in SCENE_TEMPLATES.items():
         assert allowed <= set(ICONS), f"Unknown icon in SCENE_TEMPLATES[{scene!r}]"
+
+
+def test_roi_uses_original_coordinates_and_falls_back_on_same_frame():
+    from maa.pipeline import JOCR, JRecognitionType
+
+    v = Vision.__new__(Vision)
+    v.provider = "auto"
+    v.fallback = ""
+    pixels = np.arange(20 * 40 * 3, dtype=np.uint8).reshape(20, 40, 3)
+    requests = []
+
+    def batch(data, **kwargs):
+        requests.append(data)
+        raise RuntimeError("simulated device loss")
+
+    def original(kind, params, data):
+        requests.append(data)
+        assert kind == JRecognitionType.OCR and params.only_rec
+        assert not any(params.roi) and data.flags.c_contiguous
+        return [SimpleNamespace(box=[0, 0, 5, 6])]
+
+    v._batch = SimpleNamespace(read=batch)
+    v._maa = original
+    params = JOCR(roi=(10, 8, 5, 6), only_rec=True)
+    hits = v.recognize(JRecognitionType.OCR, params, pixels)
+    assert hits[0].box == [10, 8, 5, 6]
+    assert requests[0] is requests[1] and np.array_equal(
+        requests[0], pixels[8:14, 10:15]
+    )
+    assert params.roi == (10, 8, 5, 6)
+    assert v.backend == "auto" and v.fallback == "RuntimeError"
+    pixels.fill(0)
+    v.recognize(JRecognitionType.OCR, params, pixels)
+    assert len(requests) == 3 and not requests[-1].any()
+
+
+def test_single_line_recognition_keeps_one_separate_tasker():
+    from maa.pipeline import JOCR, JRecognitionType
+
+    v = Vision.__new__(Vision)
+    v.provider = "auto"
+    v._batch = v._line_engine = None
+    events = []
+
+    def fake_tasker(name):
+        def post(kind, params, data):
+            events.append(name)
+            rec = SimpleNamespace(filtered_results=[])
+            result = SimpleNamespace(nodes=[SimpleNamespace(recognition=rec)])
+            return SimpleNamespace(wait=lambda: SimpleNamespace(get=lambda: result))
+
+        return SimpleNamespace(
+            post_recognition=post, clear_cache=lambda: events.append("clear")
+        )
+
+    def engine(provider):
+        events.append("initialize")
+        return fake_tasker("line"), object(), provider
+
+    v.tasker = fake_tasker("full")
+    v._engine = engine
+    for single in (False, True, False, True):
+        v.recognize(
+            JRecognitionType.OCR, JOCR(only_rec=single), np.zeros((10, 20, 3), np.uint8)
+        )
+    assert events == [
+        "full",
+        "clear",
+        "initialize",
+        "line",
+        "clear",
+        "full",
+        "clear",
+        "line",
+        "clear",
+    ]
+
+
+def test_fast_read_is_optional_and_does_not_guess_on_ambiguous_icons():
+    batch = pytest.importorskip("msa.batch_ocr", exc_type=ImportError)
+    rng = np.random.default_rng(1)
+    data = rng.integers(0, 256, size=(64, 96, 3), dtype=np.uint8)
+    tpl = data[10:26, 20:36].copy()
+    assert batch.BatchOCR.match(data, tpl, 0.92)[0].box == [20, 10, 16, 16]
+    data[30:46, 50:66] = tpl
+    assert batch.BatchOCR.match(data, tpl, 0.92) is None
+    assert batch.BatchOCR.match(data[:10], tpl, 0.92) is None
+    assert batch.BatchOCR.match(np.zeros_like(data), tpl, 0.92) == []
+    assert (
+        batch.BatchOCR.__new__(batch.BatchOCR).read(data, line=False, threshold=0.5)
+        is None
+    )
+
+
+def test_batch_decode_keeps_repeated_digits_separated_by_ctc_blank():
+    batch = pytest.importorskip("msa.batch_ocr", exc_type=ImportError)
+    keys = ["", "1", "0"]
+    ids = np.array([1, 1, 0, 1, 2, 2, 0])
+    scores = np.array([0.97, 0.01, 0.0, 0.99, 0.95, 0.1, 0.0])
+    text, score = batch._decode(ids, scores, keys)
+    assert text == "110" and score == pytest.approx(0.97)
+    assert batch._decode(ids * 0, scores, keys) == ("", 0)
 
 
 def test_vision_read_prunes_irrelevant_templates(monkeypatch):
@@ -146,7 +271,9 @@ def test_vision_read_prunes_irrelevant_templates(monkeypatch):
     # Frame that OCR leaves as "unknown" (must scan all templates and daylight_menu)
     seen_templates.clear()
     daylight_calls.clear()
-    reward_ocr[:] = [SimpleNamespace(text="无关文案", box=(100, 100, 80, 20), score=0.99)]
+    reward_ocr[:] = [
+        SimpleNamespace(text="无关文案", box=(100, 100, 80, 20), score=0.99)
+    ]
     view2 = v.read(img)
     assert view2.scene == "unknown"
     assert set(seen_templates) == {k + ".png" for k in v.templates}
@@ -241,7 +368,9 @@ def test_adb_socket_shell_v2_focus_and_errors(monkeypatch):
             out = f"  mCurrentFocus=Window{{123 u0 {adb.PACKAGE}/.Main}}\r\n".encode()
             conn.sendall(_v2_packet(1, out) + _v2_packet(3, bytes([0])))
         elif body == "fail_cmd":
-            conn.sendall(_v2_packet(2, b"permission denied\n") + _v2_packet(3, bytes([1])))
+            conn.sendall(
+                _v2_packet(2, b"permission denied\n") + _v2_packet(3, bytes([1]))
+            )
         elif body == "drop_mid":
             conn.sendall(_v2_packet(1, b"partial"))
             # Close without exit packet
@@ -264,13 +393,50 @@ def test_adb_socket_shell_v2_focus_and_errors(monkeypatch):
         with pytest.raises(DeviceError, match="连接中断"):
             phone.shell("drop_mid")
         assert cli_calls == []
-        assert phone.shell("drop_mid", allow_fail=True) == "partial"
+        assert phone.shell("drop_mid", allow_fail=True) == ""
 
         missing = Android("127.0.0.1:16999")
         missing._adb_port = server.port
         assert missing.foreground() is False
         with pytest.raises(DeviceError, match="device not found"):
             missing.shell("wm", "size")
+
+
+@pytest.mark.parametrize("ack", [b"", b"OK", b"????"])
+def test_lost_shell_ack_never_replays_input(monkeypatch, ack):
+    def disconnect(conn, recv_cmd, log):
+        log.append(recv_cmd(conn))
+        conn.sendall(b"OKAY")
+        log.append(recv_cmd(conn))
+        if ack:
+            conn.sendall(ack)
+
+    monkeypatch.setattr(adb, "adb_path", lambda: "fake_adb")
+    monkeypatch.setattr(adb, "execute", lambda *a, **k: pytest.fail("duplicate input"))
+    with _MockAdbServer(disconnect) as server:
+        phone = Android("test")
+        phone._adb_port = server.port
+        with pytest.raises(DeviceError, match="结果未知"):
+            phone.shell("input", "tap", "580", "297")
+        assert server.requests == ["host:transport:test", "shell,v2:input tap 580 297"]
+
+
+def test_partial_focus_cannot_authorize_input(monkeypatch):
+    def disconnect(conn, recv_cmd, log):
+        log.append(recv_cmd(conn))
+        conn.sendall(b"OKAY")
+        log.append(recv_cmd(conn))
+        line = f"mCurrentFocus=Window{{1 u0 {adb.PACKAGE}/.Game}}".encode()
+        conn.sendall(b"OKAY" + _v2_packet(1, line))
+
+    monkeypatch.setattr(adb, "adb_path", lambda: "fake_adb")
+    monkeypatch.setattr(adb, "execute", lambda *a, **k: pytest.fail("unexpected CLI"))
+    with _MockAdbServer(disconnect) as server:
+        phone = Android("test")
+        phone._adb_port = server.port
+        with pytest.raises(adb.FocusLost):
+            phone.tap(580, 297)
+        assert len(server.requests) == 2
 
 
 def test_adb_socket_fallback_to_v1_and_cli(monkeypatch):
@@ -290,7 +456,9 @@ def test_adb_socket_fallback_to_v1_and_cli(monkeypatch):
 
     monkeypatch.setattr("msa.adb.adb_path", lambda: "fake_adb")
     cli_calls = []
-    monkeypatch.setattr("msa.adb.execute", lambda args, **k: cli_calls.append(args) or "cli_ok")
+    monkeypatch.setattr(
+        "msa.adb.execute", lambda args, **k: cli_calls.append(args) or "cli_ok"
+    )
 
     with _MockAdbServer(handle_v1_only) as server:
         phone = Android("127.0.0.1:16416")

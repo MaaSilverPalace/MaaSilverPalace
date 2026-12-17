@@ -71,7 +71,7 @@ def connect_mumu(root: Path, adb: str, serial: str, execute):
         if image is None or image.ndim != 3 or image.shape[2] != 3:
             raise ValueError("增强截图尺寸不匹配")
         bgr = np.ascontiguousarray(image, dtype=np.uint8)
-        frame = Image.fromarray(bgr[:, :, ::-1], "RGB")
+        frame = Image.frombytes("RGB", (bgr.shape[1], bgr.shape[0]), bgr, "raw", "BGR")
         frame.info["msa_bgr"] = bgr
         return frame
 
