@@ -1,4 +1,4 @@
-param([switch]$SkipEngine, [switch]$IncludeLocalData, [switch]$Fast)
+param([switch]$SkipEngine, [switch]$IncludeLocalData, [switch]$Fast = $true)
 $ErrorActionPreference = 'Stop'
 $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
 $env:DOTNET_NOLOGO = '1'
@@ -11,8 +11,7 @@ try {
         $env:DOTNET_ROOT = "$PSScriptRoot\.local\dotnet"
         $env:DOTNET_CLI_HOME = "$PSScriptRoot\.local\cli"
     }
-    $bundle = if ($Fast) { 'MSA-Fast' } else { 'MSA' }
-    $target = Join-Path "$PSScriptRoot\out" $bundle
+    $target = "$PSScriptRoot\out\MSA"
     New-Item -ItemType Directory -Force -Path $target | Out-Null
     & $dotnet publish desktop\MSA.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -o $target
     if ($LASTEXITCODE -ne 0) {throw 'Desktop build failed.'}
@@ -23,7 +22,7 @@ try {
             uv pip install --python .venv\Scripts\python.exe -r requirements-dev.txt
             if ($LASTEXITCODE -ne 0) { throw 'Dependency setup failed.' }
         }
-        # Keep the normal build independent of optional packages in the developer's venv.
+        # An explicit -Fast:$false omits DirectML even if installed in the venv.
         $visionArgs = @('--exclude-module', 'msa.batch_ocr')
         $work = "$PSScriptRoot\.local\pack"
         if ($Fast) {

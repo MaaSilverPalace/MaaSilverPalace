@@ -312,11 +312,11 @@ Windows x64 需要 .NET 10 SDK、uv 和可用的 ADB。脚本优先使用项目�
 
 ### 快速识别
 
-使用 PowerShell 执行 `.\build.ps1 -Fast` 可以把快速版单独打包到 `out\MSA-Fast`，原来的 `out\MSA` 保留。快速版默认启用 DirectML。启动任务后可在运行日志中查看是否启用成功。
+执行 `.\build.ps1` 后，直接运行 `out\MSA\MSA.exe`。发布版默认启用 DirectML 快速识别，任务日志显示「图像识别 · DirectML 快速模式」即表示初始化成功。配置、校准模板、定时和账本沿用 `out\MSA\user`，设置过 `MSA_DATA` 时优先使用指定目录。
 
-如需沿用现有配置、校准模板、定时和账本，先退出旧版，再双击仓库根目录的 `Start-Fast.cmd`。此入口优先沿用 `MSA_DATA`，其次使用已有的 `out\MSA\user`。两个版本共用数据时请勿同时运行。直接打开 `out\MSA-Fast\MSA.exe` 且没有设置 `MSA_DATA` 时，使用快速版自己的 `user` 目录。
+旧命令 `.\build.ps1 -Fast` 和 `Start-Fast.cmd` 仍然可用，均指向同一发布目录。需要排除可选识别依赖时可用 `.\build.ps1 -Fast:$false`。更新前请退出 MSA。
 
-标准版和源码默认使用 MaaFramework 的 `auto` 模式。可在 Windows x64 的源码环境中启用 `fast`，用 DirectML 批量识别归一化后的 1280 × 720 画面。缺少可选依赖、模型初始化失败或快速推理异常时，执行器会回到常规识别。未适配的尺寸也使用常规识别。
+直接运行 Python 源码时默认使用 MaaFramework 的 `auto` 模式。可在 Windows x64 的源码环境中启用 `fast`，用 DirectML 批量识别归一化后的 1280 × 720 画面。缺少可选依赖、模型初始化失败或快速推理异常时，执行器会回到常规识别。未适配的尺寸也使用常规识别。
 
 ```powershell
 uv pip install --python .venv\Scripts\python.exe -r requirements-fast.txt

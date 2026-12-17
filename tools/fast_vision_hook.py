@@ -1,4 +1,4 @@
-"""PyInstaller runtime hook used only by the opt-in DirectML build."""
+"""Prefer DirectML in the packaged app while respecting an explicit override."""
 
 import os
 
