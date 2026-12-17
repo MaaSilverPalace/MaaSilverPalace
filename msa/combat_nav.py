@@ -476,6 +476,24 @@ def waypoint(vision, img, view):
     return None
 
 
+def confirm_distance(runner, goal):
+    """Recheck an apparent lost tens digit without moving or clicking."""
+    _, x, y, n = goal
+    for _ in range(2):
+        runner.wait(0.22)
+        image = runner.device.screenshot()
+        fresh = waypoint(runner.vision, image, runner.vision.read(image))
+        if (
+            not fresh
+            or fresh[0] != "walk"
+            or fresh[3] != n
+            or abs(fresh[1] - x) > 9
+            or abs(fresh[2] - y) > 9
+        ):
+            return False
+    return True
+
+
 def follow(runner):
     deadline = runner.clock() + 100
     last = None
@@ -483,6 +501,7 @@ def follow(runner):
     bearings = 0
     tilted = False
     aligned = False
+    corrected = False
     backwards = 0
     distance = 31
     steps = 0
@@ -564,12 +583,33 @@ def follow(runner):
                 duration = 900 if near <= 2 else 510
             else:
                 stalls = stalls + 1 if n >= distance else 0
-                if n > distance + 1 or stalls >= 2:
+                if stalls >= 2:
                     break
+                # A leading 1 can disappear in the glow. For a centred
+                # marker only, confirm twice more and take one short step.
+                if n > distance + 1:
+                    if not (
+                        not corrected
+                        and distance < 10 <= n < 20
+                        and 7 <= n - distance <= 10
+                        and abs(x - 640) <= 150
+                        and confirm_distance(runner, goal)
+                    ):
+                        break
+                    corrected = True
+                    runner.log(f"奖励距离 {distance} → {n} 米，复核后小步靠近")
+                    duration = 480
+                else:
+                    duration = (
+                        1650
+                        if n >= 15
+                        else 1850
+                        if n >= 10
+                        else 1100
+                        if n >= 6
+                        else 480
+                    )
                 distance = n
-                duration = (
-                    1650 if n >= 15 else 1850 if n >= 10 else 1100 if n >= 6 else 480
-                )
             runner.report(
                 State(
                     "battle_walk",

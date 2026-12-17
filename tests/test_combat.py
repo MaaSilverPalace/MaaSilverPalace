@@ -545,6 +545,56 @@ def test_recovery_waits_without_taps_and_cannot_extend_forever(
         assert replay.actions == [("press", 1020, 540, 65)]
 
 
+@pytest.mark.parametrize("evidence", ["live", "dead", "wrong_clock", "expired"])
+def test_flickering_new_progress_allows_waiting_only(monkeypatch, evidence):
+    start = combat.Hud(1, 174, (1020, 540), "3513/3513", 7)
+    partial = replace(start, kills=2, seconds=167)
+    if evidence == "dead":
+        partial = replace(partial, hp="0/3513")
+    elif evidence == "wrong_clock":
+        partial = replace(partial, seconds=82)
+    after = replace(start, kills=3, seconds=164)
+    missing = panel()
+    monkeypatch.setattr(combat, "scan", lambda _, f, **kw: None if f is missing else f)
+    replay = Replay(
+        start,
+        *([missing] * 72),
+        partial,
+        missing,
+        partial,
+        *([missing] * (54 if evidence == "expired" else 28)),
+        after,
+        after,
+        combat.Hud(7, total=7),
+    )
+    if evidence == "live":
+        combat.fight(replay.runner(), Practice(mode="basic"))
+        assert replay.actions == [("press", 1020, 540, 65)] * 2
+    else:
+        with pytest.raises(Manual, match="不重新进本"):
+            combat.fight(replay.runner(), Practice(mode="basic"))
+        assert replay.actions == [("press", 1020, 540, 65)]
+
+
+@pytest.mark.parametrize("glitch", ["clock", "kills", "repeat", "unconfirmed"])
+def test_one_bad_read_pauses_until_two_fresh_living_huds(monkeypatch, glitch):
+    monkeypatch.setattr(combat, "scan", lambda _, f, **kw: f)
+    start = combat.Hud(6, 126, (1020, 540), "3448/3513", 7)
+    bad = replace(start, kills=0) if glitch == "kills" else replace(start, seconds=166)
+    after = replace(start, seconds=125, hp="3424/4070")
+    end = combat.Hud(7, total=7)
+    if glitch == "repeat":
+        replay = Replay(start, bad, bad)
+        with pytest.raises(Manual, match="回退"):
+            combat.fight(replay.runner(), Practice(mode="basic"))
+        assert replay.actions == [("press", 1020, 540, 65)]
+        return
+    replay = Replay(start, bad, after, end if glitch == "unconfirmed" else after, end)
+    combat.fight(replay.runner(), Practice(mode="basic"))
+    expected = 1 if glitch == "unconfirmed" else 2
+    assert replay.actions == [("press", 1020, 540, 65)] * expected
+
+
 def test_ending_or_time_jump_blocks_input(monkeypatch):
     for end in (
         combat.Hud(10),
@@ -918,6 +968,29 @@ def test_stuck_corner_marker_cannot_trigger_repeated_camera_swipes(monkeypatch):
     with pytest.raises(Manual, match="不会重开"):
         combat_nav.follow(replay.runner())
     assert replay.actions == [("gesture", 735, 309, 642, 309, 365)]
+
+
+@pytest.mark.parametrize("reading", [12, 6, 19, None])
+def test_apparent_missing_tens_digit_needs_fresh_reward_marker(monkeypatch, reading):
+    def distance(n):
+        return panel(("菜单", 1188, 47, "menu"), (f"{n}m", 618, 196))
+
+    close = distance(3)
+    far = distance(reading or 12)
+    end = panel(("菜单", 1188, 47, "menu"), ("领取奖励", 757, 379))
+    missing = panel(("确认购买", 640, 420))
+    monkeypatch.setattr(combat_nav, "marker", lambda *a: (618, 170))
+    replay = Replay(
+        close, close, far, far, far if reading else missing, far, end, end, offer()
+    )
+    short_step = ("gesture", 225, 570, 221, 460, 480)
+    if reading == 12:
+        combat_nav.follow(replay.runner())
+        assert replay.actions == [short_step, short_step, ("tap", 757, 379)]
+    else:
+        with pytest.raises(Manual):
+            combat_nav.follow(replay.runner())
+        assert replay.actions == [short_step]
 
 
 def test_reward_marker_never_steers_through_menu_gate_or_popup(monkeypatch):

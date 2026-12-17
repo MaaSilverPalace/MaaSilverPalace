@@ -395,6 +395,11 @@ def same_encounter(vision, image, view, progress, total, remaining, gap):
     )
 
 
+def living_hud(hud):
+    hp = re.fullmatch(r"([1-9]\d{0,3})/([1-9]\d{2,3})", hud.hp)
+    return bool(hud.attack and hp and int(hp[1]) <= int(hp[2]))
+
+
 def restored_pair(first, current, now):
     """Require two matching living HUDs after a long interruption."""
     if not first:
@@ -402,15 +407,13 @@ def restored_pair(first, current, now):
     earlier, when = first
     return (
         0 < now - when <= 1.5
-        and current.attack is not None
         and current.attack == earlier.attack
         and current.kills == earlier.kills
         and current.total == earlier.total
         and 0 <= earlier.seconds - current.seconds <= 2
         and current.hp.partition("/")[2] == earlier.hp.partition("/")[2]
-        and all(
-            re.fullmatch(r"[1-9]\d{0,3}/[1-9]\d{2,3}", h.hp) for h in (earlier, current)
-        )
+        and living_hud(earlier)
+        and living_hud(current)
     )
 
 
@@ -422,6 +425,7 @@ def fight(runner, settings):
     prev = -1
     pending_jump = None
     restored = None
+    rollback = False
     last_confirmed = None
     loading = 0
     runner.battle_total = 0
@@ -607,10 +611,27 @@ def fight(runner, settings):
             runner.wait(0.08)
             continue
         if hud.kills < prev or hud.seconds > remaining + 1:
-            raise Manual("战斗进度或倒计时回退，停止输入")
-        recovering = not weekly and prev >= 0 and gap >= 4
+            if weekly or rollback or not living_hud(hud):
+                raise Manual("战斗进度或倒计时回退，停止输入")
+            # Discard an isolated contradictory read. Do not replace the
+            # previous trusted progress or the clock with these values.
+            rollback = True
+            pending_jump = restored = None
+            party.interrupt()
+            rotation.interrupt()
+            runner.log(
+                f"暂停输入，复核击败数和倒计时 · {prev}/{hud.total}、{remaining} 秒"
+                f" → {hud.kills}/{hud.total}、{hud.seconds} 秒"
+            )
+            runner.wait(0.12)
+            continue
+        recovering = not weekly and prev >= 0 and (gap >= 4 or rollback)
         if recovering:
             if not restored_pair(restored, hud, now):
+                # Kills can advance while a cut-in hides the controls. A
+                # fresh full HUD may extend the bounded wait, never a tap.
+                if living_hud(hud) and 0 <= remaining - hud.seconds <= gap + 3:
+                    last_confirmed = now
                 restored = (hud, now)
                 runner.report(
                     State(
@@ -628,6 +649,7 @@ def fight(runner, settings):
             # combos. Restart with a basic attack, never the last requested move.
             party = Party(last_switch=now - active_since, next_slot=party.next_slot)
             rotation.interrupt()
+            rollback = False
             last_role = ""
             runner.log(f"本局已恢复 · 核对两帧后继续 · 中断 {gap:.1f} 秒")
         restored = last_confirmed = None
