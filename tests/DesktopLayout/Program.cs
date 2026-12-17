@@ -19,6 +19,11 @@ internal static class Program
         var app = new App();
         Application.LoadComponent(app, new Uri("/MSA;component/App.xaml", UriKind.Relative));
         if (app.StartupUri != null) throw new InvalidOperationException("Unexpected startup window.");
+        if(Environment.GetEnvironmentVariable("MSA_DIALOG_TEST")=="1")
+        {
+            DialogChecks.CheckModal();
+            return;
+        }
         var window = new MainWindow();
         var frame = (Grid)window.Content;
         var vm = (Workspace)window.DataContext;
@@ -65,11 +70,7 @@ internal static class Program
             body.UpdateLayout();
             if(body.ActualHeight>523 || body.ActualHeight<330)
                 throw new InvalidOperationException($"Bad report height {body.ActualHeight}");
-            var result=new RenderTargetBitmap(524,(int)Math.Ceiling(body.ActualHeight),96,96,PixelFormats.Pbgra32);
-            result.Render(body);
-            var encoder=new PngBitmapEncoder();
-            encoder.Frames.Add(BitmapFrame.Create(result));
-            using(var file=File.Create(Path.Combine(output,name+".png")))encoder.Save(file);
+            DialogChecks.Save(dialog,output,name);
             string? route=null;
             dialog.NavigateRequested+=target=>route=target;
             ((Button)dialog.FindName("OpenDetails")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -152,6 +153,7 @@ internal static class Program
         SelectRule(0,3);
         SelectRule(1,4);
         Save("task-farm");
+        DialogChecks.Run(vm,output);
         if(FirstFarm<TextBlock>("Rules").Text!="二阶 · 多角色轮换" || vm.FarmLines[0].Done!=1)
             throw new InvalidOperationException("Failed to configure a single dungeon.");
         var menu=RowMenu();
@@ -203,11 +205,7 @@ internal static class Program
         preview.UpdateLayout();
         if(preview.ActualHeight>495 || ((Button)dailyReview.FindName("CancelRun")).IsCancel!=true)
             throw new InvalidOperationException("Confirmation cannot fit the minimum window or be cancelled.");
-        var dailyBitmap=new RenderTargetBitmap(482,(int)Math.Ceiling(preview.ActualHeight),96,96,PixelFormats.Pbgra32);
-        dailyBitmap.Render(preview);
-        var encoderReview=new PngBitmapEncoder();
-        encoderReview.Frames.Add(BitmapFrame.Create(dailyBitmap));
-        using(var outputFile=File.Create(Path.Combine(output,"daily-review.png"))) encoderReview.Save(outputFile);
+        DialogChecks.Save(dailyReview,output,"daily-review");
         dailyReview.Close();
         var trial=new DailyReview(vm,vm.Options with {ClaimWarrant=true},vm.DailyBattle,vm.DailyStage,true);
         ((CheckBox)trial.FindName("Warrant")).IsChecked=true;
@@ -222,11 +220,7 @@ internal static class Program
         trialPanel.UpdateLayout();
         if(trialPanel.ActualHeight>350 || ((Button)trial.FindName("StartDaily")).Content as string!="挑战一局")
             throw new InvalidOperationException($"Single-stage confirmation is not usable ({trialPanel.ActualHeight}, {((Button)trial.FindName("StartDaily")).Content}).");
-        var trialBitmap=new RenderTargetBitmap(482,(int)Math.Ceiling(trialPanel.ActualHeight),96,96,PixelFormats.Pbgra32);
-        trialBitmap.Render(trialPanel);
-        var trialEncoder=new PngBitmapEncoder();
-        trialEncoder.Frames.Add(BitmapFrame.Create(trialBitmap));
-        using(var outputFile=File.Create(Path.Combine(output,"single-stage.png"))) trialEncoder.Save(outputFile);
+        DialogChecks.Save(trial,output,"single-stage");
         trial.Close();
         vm.ClaimWarrant=true;
         Save("daily-drill");

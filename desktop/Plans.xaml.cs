@@ -11,8 +11,9 @@ public partial class Plans : UserControl
     private void UseGoal(object sender,RoutedEventArgs e)
     {
         if(DataContext is not Workspace vm || !vm.CanUseGoal) return;
-        if(MessageBox.Show(Window.GetWindow(this), vm.GoalHint+"。\n这会替换并启用当前设备的刷本计划，保留已记局数、难度和策略。普通本按单倍，周本每局 60 精力。不会直接开打。",
-            "导入刷本计划",MessageBoxButton.OKCancel,MessageBoxImage.Question,MessageBoxResult.Cancel)==MessageBoxResult.OK && vm.ApplyMaterialPlan())
+        if(new ActionDialog("材料估算", "替换并启用当前设备的刷本计划？",
+            vm.GoalHint+"。\n同名副本保留已记局数、难度和策略。普通本按单倍领奖，周本每局 60 精力。导入后不会立即开打。",
+            "导入计划").Ask(this) && vm.ApplyMaterialPlan())
             ShowCharge();
     }
 
@@ -37,11 +38,7 @@ public partial class Plans : UserControl
     {
         if (DataContext is not Workspace vm) return;
         if (vm.TimerEnabled && vm.TimerBattleSelected && (vm.TimerDaily ? vm.DailyBattle : vm.Practice).Valid &&
-            MessageBox.Show(Window.GetWindow(this), vm.TimerDaily ?
-                vm.DailyTimerConfirmation + "\n\n按以上配置保存并启用定时吗？" :
-                vm.Practice.Confirmation +
-                "\n\n每次触发以本次参数为默认值。顺序、单独设置的难度和策略跟随当前设备的刷本计划。遇到周本时停止，不使用周奖励。保存并启用吗？",
-                "定时自动战斗", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
+            !ActionDialog.Timer(vm).Ask(this))
             return;
         vm.SaveTimer(DateTime.Now);
     }

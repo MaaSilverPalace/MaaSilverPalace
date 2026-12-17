@@ -1,13 +1,11 @@
 <Window x:Class="MSA.DailyReview" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
- xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="行令日常 · MSA" Width="498"
- SizeToContent="Height" WindowStartupLocation="CenterOwner" ResizeMode="NoResize" ShowInTaskbar="False"
- FontFamily="{StaticResource UI}" FontSize="14" FontWeight="Normal" Foreground="{StaticResource Ink}"
- Background="{StaticResource Surface}" FocusManager.FocusedElement="{Binding ElementName=CancelRun}">
- <Grid Background="{StaticResource Surface}">
-  <StackPanel Margin="20,16,20,18">
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="行令日常" Width="512"
+ Style="{StaticResource DialogWindow}" WindowStartupLocation="CenterOwner" FocusManager.FocusedElement="{Binding ElementName=CancelRun}">
+ <Grid>
+  <StackPanel Margin="20,6,20,18">
    <DockPanel LastChildFill="True" Margin="0,0,0,10">
     <Button x:Name="EditDaily" DockPanel.Dock="Right" Content="日常设置" Style="{StaticResource InlineLink}" Click="EditClick" Margin="0,0,-7,0"/>
-    <TextBlock Text="{Binding Heading}" FontSize="20" VerticalAlignment="Center"/>
+    <TextBlock Text="{Binding Heading}" Style="{StaticResource DialogHeading}"/>
    </DockPanel>
    <Border Style="{StaticResource Panel}" Padding="15,12">
     <StackPanel>

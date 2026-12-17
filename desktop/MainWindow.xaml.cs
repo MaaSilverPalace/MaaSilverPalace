@@ -642,9 +642,9 @@ public partial class MainWindow : Window
         {
             var note=task.Tab=="level" ? "请先打开行录页。仅在等级或经验已变化时归档，后续任务可再次检查新奖励。"
                 : "原周期的刷本限制会保留。";
-            if(MessageBox.Show(this,$"将 {prior!.At:MM/dd HH:mm} 的「{task.Name}」归档为未核实？\n"+
-                "保留原记录，不计入已核实收益，归档后不能再次复核。\n"+note,
-                "归档未核实记录", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No)!=MessageBoxResult.Yes ||
+            if(!new ActionDialog("资源记录", "归档为未核实？",
+                $"{prior!.At:MM/dd HH:mm} · {task.Name}\n保留原记录，不计入已核实收益。"+note,
+                "归档记录", DialogTone.Destructive, "归档后不能再次复核。").Ask(this) ||
                 !vm.CanReadWarrant || device?.Serial!=prior.Serial || vm.PendingEntry!=prior) return;
         }
         object options=vm.CoffeePanel
@@ -860,9 +860,7 @@ public partial class MainWindow : Window
         {
             var expected = device.Serial;
             if (chosenStage==null && scheduledBattle == null &&
-                (MessageBox.Show(this, vm.ConfirmBattle(battle) +
-                    "\n\n开始本次运行吗？", "自动战斗 · "+vm.BattleName,
-                    MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes
+                (!ActionDialog.Battle(vm,battle).Ask(this)
                  || active != null || device?.Serial != expected || vm.IsPc || closing))
             {
                 if (active == null && !closing) StartMonitor();
@@ -935,7 +933,7 @@ public partial class MainWindow : Window
         if(sender is not Button {DataContext:Record entry} || !entry.HasResources) return;
         if(!vm.FilterRun(entry))
         {
-            MessageBox.Show(this,"请先选回这条记录对应的设备。","本次收支",MessageBoxButton.OK,MessageBoxImage.Information);
+            new ActionDialog("本次收支", "当前设备与记录不符", "请先切换到这条记录对应的设备。").Ask(this);
             return;
         }
         WarrantNav.IsChecked=true;
@@ -1069,8 +1067,9 @@ public partial class MainWindow : Window
         var key = (string)role.Tag;
         var replace = File.Exists(Path.Combine(Worker.UserFolder, "templates", key + ".png"));
         var action = replace ? "替换" : "保存";
-        if (MessageBox.Show(this, $"将选区{action}为「{role.Content}」？\n后续运行会根据此模板识别并操作。", "确认本机模板",
-                MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
+        if (!new ActionDialog("本机模板", $"{action}「{role.Content}」？",
+                "后续运行将使用当前选区识别并操作。", action+"模板",
+                replace ? DialogTone.Destructive : DialogTone.Normal).Ask(this)) return;
         var outcome = await Perform("正在验证模板…", ct =>
             worker.Request(new { op = "calibrate", key, png, box }, Handle, ct));
         if (outcome == "done") Scene.Text = "模板已保存   ·   " + Scene.Text;

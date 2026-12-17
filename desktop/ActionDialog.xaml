@@ -1,0 +1,53 @@
+<Window x:Class="MSA.ActionDialog" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Style="{StaticResource DialogWindow}"
+ WindowStartupLocation="CenterOwner" Language="zh-CN" Width="462"
+ AutomationProperties.Name="{Binding Text,ElementName=Heading}" AutomationProperties.HelpText="{Binding Text,ElementName=Message}">
+ <Window.Resources>
+  <Style x:Key="Destructive" TargetType="Button" BasedOn="{StaticResource Action}">
+   <Style.Resources>
+    <SolidColorBrush x:Key="AccentButtonBackground" Color="#AD3E36"/>
+    <SolidColorBrush x:Key="AccentButtonBackgroundPointerOver" Color="#C34B40"/>
+    <SolidColorBrush x:Key="AccentButtonBackgroundPressed" Color="#932E28"/>
+   </Style.Resources>
+  </Style>
+ </Window.Resources>
+ <Grid>
+  <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+  <Border Background="White" BorderBrush="{StaticResource Line}" BorderThickness="0,1" Padding="21,17,21,20">
+   <StackPanel>
+    <DockPanel Margin="0,0,0,9">
+     <Border x:Name="Cost" DockPanel.Dock="Right" Background="#FFF4DE" CornerRadius="5" VerticalAlignment="Center"
+             Margin="12,0,0,0" Padding="9,4" Visibility="Collapsed">
+      <TextBlock x:Name="Limit" Foreground="#885410" FontSize="13"/>
+     </Border>
+     <TextBlock x:Name="Heading" Style="{StaticResource DialogHeading}"/>
+    </DockPanel>
+    <ScrollViewer x:Name="Details" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="0">
+     <ScrollViewer.Style>
+      <Style TargetType="ScrollViewer">
+       <Setter Property="IsTabStop" Value="False"/>
+       <Style.Triggers>
+        <Trigger Property="ComputedVerticalScrollBarVisibility" Value="Visible">
+         <Setter Property="IsTabStop" Value="True"/>
+        </Trigger>
+       </Style.Triggers>
+      </Style>
+     </ScrollViewer.Style>
+     <StackPanel>
+      <TextBlock x:Name="Message" TextWrapping="Wrap" LineHeight="23" Foreground="#40556D"/>
+      <Border x:Name="Notice" Background="#FFF4DE" CornerRadius="6" Margin="0,12,0,0" Padding="11,8" Visibility="Collapsed">
+       <DockPanel>
+        <TextBlock Style="{StaticResource Symbol}" Text="&#xE7BA;" Foreground="#945E16" VerticalAlignment="Top" Margin="0,3,9,0"/>
+        <TextBlock x:Name="Note" Foreground="#784A0B" TextWrapping="Wrap" LineHeight="21" FontSize="13"/>
+       </DockPanel>
+      </Border>
+     </StackPanel>
+    </ScrollViewer>
+   </StackPanel>
+  </Border>
+  <StackPanel Grid.Row="1" Orientation="Horizontal" HorizontalAlignment="Right" Margin="20,14,20,16">
+   <Button x:Name="Accept" Style="{StaticResource Action}" MinWidth="96" Padding="16,4" Click="AcceptClick"/>
+   <Button x:Name="Cancel" Width="88" Height="34" Content="取消" Margin="10,0,0,0" IsCancel="True" IsDefault="True"/>
+  </StackPanel>
+ </Grid>
+</Window>

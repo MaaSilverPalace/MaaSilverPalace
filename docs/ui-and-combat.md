@@ -56,6 +56,6 @@ MaaEnd 的[协议空间流程](https://github.com/MaaEnd/MaaEnd/blob/713b7cf8520
 - [状态识别](../msa/states.py)给出教程状态、说明和持续时间。任务执行器遇到该状态会停下，不把教程当作可操作战斗。[普攻练习](../msa/practice.py)独立运行，只对侦探定制训练中的普攻教学发出短按。
 - [实战锻炼](automation.md#12-月-16-日验收)由任务队列的「自动战斗」执行，也可单独运行。多角色轮换、技能轮换、实战普攻和[角色蓄力](combat-roles.md)共享目标识别与奖励处理，各次输入前重新检查场内标志。早期版本一阶已实测通关。二阶已验证选阶和进入，修正角色图标识别后尚未再次挑战。
 - 「燃烧实验」二阶的两局结算和中断恢复见[副本路线](dungeon-routes.md)。每个副本的难度和策略可在「刷本计划」行末菜单里分别指定。
-- [离线界面测试](../tests/DesktopLayout/Program.cs)只用示例数据和 WPF 视图渲染。预览不包含 Windows 标题栏，示例数值不代表真实账号。
+- [离线界面测试](../tests/DesktopLayout/Program.cs)使用示例数据渲染 WPF 界面，包含 MSA 弹窗的标题栏和操作按钮。示例数值不代表真实账号。
 
-在项目根目录运行 `dotnet run --project tests/DesktopLayout/DesktopLayout.csproj` 可离线检查和生成预览，输出目录为 `.local/layout`。这个测试不调用识别执行器。桌面端和 Python 端都已改动，发布时需要同时构建两者。
+在项目根目录运行 `dotnet run --project tests/DesktopLayout/DesktopLayout.csproj` 可离线检查和生成预览，输出目录为 `.local/layout`。设置环境变量 `MSA_DIALOG_TEST=1` 后运行同一命令，会在独立空窗口中[检查弹窗焦点、回车、Esc、关闭和确认操作](../tests/DesktopLayout/DialogChecks.cs)。两种测试都不调用识别执行器。

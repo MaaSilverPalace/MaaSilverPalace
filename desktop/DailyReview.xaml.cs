@@ -34,7 +34,7 @@ public partial class DailyReview : Window
         WarrantCaption="行令纪事 · "+string.Join("、",workspace.WarrantChoices
             .Where(t=>options.WarrantTabs?.Contains(t.Id)==true).Select(t=>t.Label));
         InitializeComponent();
-        if(single) Title="单次挑战 · MSA";
+        if(single) Title="单次挑战";
         DataContext=this;
         Mail.IsChecked=original.ClaimMail;
         Estate.IsChecked=original.ClaimEstate;
