@@ -126,6 +126,38 @@ def test_scene_and_guard_follow_same_frame_enrichment():
     assert frame.scene == "black"
 
 
+def test_live_benchmark_excludes_warmup_and_stops_on_focus_loss(monkeypatch):
+    from tools import benchmark_vision as bench
+
+    monkeypatch.setattr(adb, "adb_path", lambda: "unused")
+    device = Android("test")
+    monkeypatch.setattr(bench, "Android", lambda serial: device)
+    monkeypatch.setattr(device, "info", lambda: {"foreground": True})
+    frame = Image.new("RGB", (1280, 720))
+    monkeypatch.setattr(adb, "connect_mumu", lambda *a: lambda: frame)
+    monkeypatch.setattr(
+        adb, "execute", lambda *a, **kw: pytest.fail("unexpected ADB input")
+    )
+    focus = iter([True] * 10 + [True, False])
+    monkeypatch.setattr(device, "foreground", lambda: next(focus))
+    reads = []
+
+    def read(image):
+        reads.append(image)
+        return View(image.size, [], dark=True)
+
+    vision = SimpleNamespace(read=read)
+    result = bench.live(vision, "test", 2)
+    assert len(reads) == 5
+    assert result["states"] == {"black": 2}
+    assert all(
+        result[k]["frames"] == 2 for k in ("capture", "recognition", "end_to_end")
+    )
+    with pytest.raises(adb.FocusLost):
+        bench.live(vision, "test", 1)
+    assert len(reads) == 5
+
+
 def test_scene_templates_only_reference_known_icons():
     for scene, allowed in SCENE_TEMPLATES.items():
         assert allowed <= set(ICONS), f"Unknown icon in SCENE_TEMPLATES[{scene!r}]"

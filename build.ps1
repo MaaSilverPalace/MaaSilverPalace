@@ -1,4 +1,4 @@
-param([switch]$SkipEngine, [switch]$IncludeLocalData)
+param([switch]$SkipEngine, [switch]$IncludeLocalData, [switch]$Fast)
 $ErrorActionPreference = 'Stop'
 $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
 $env:DOTNET_NOLOGO = '1'
@@ -11,7 +11,8 @@ try {
         $env:DOTNET_ROOT = "$PSScriptRoot\.local\dotnet"
         $env:DOTNET_CLI_HOME = "$PSScriptRoot\.local\cli"
     }
-    $target = "$PSScriptRoot\out\MSA"
+    $bundle = if ($Fast) { 'MSA-Fast' } else { 'MSA' }
+    $target = Join-Path "$PSScriptRoot\out" $bundle
     New-Item -ItemType Directory -Force -Path $target | Out-Null
     & $dotnet publish desktop\MSA.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -o $target
     if ($LASTEXITCODE -ne 0) {throw 'Desktop build failed.'}
@@ -22,9 +23,17 @@ try {
             uv pip install --python .venv\Scripts\python.exe -r requirements-dev.txt
             if ($LASTEXITCODE -ne 0) { throw 'Dependency setup failed.' }
         }
+        # Keep the normal build independent of optional packages in the developer's venv.
+        $visionArgs = @('--exclude-module', 'msa.batch_ocr')
         $work = "$PSScriptRoot\.local\pack"
+        if ($Fast) {
+            uv pip install --python .venv\Scripts\python.exe -r requirements-fast.txt
+            if ($LASTEXITCODE -ne 0) { throw 'Fast OCR dependency setup failed.' }
+            $visionArgs = @('--runtime-hook', "$PSScriptRoot\tools\fast_vision_hook.py")
+            $work = "$PSScriptRoot\.local\pack-fast"
+        }
         New-Item -ItemType Directory -Force -Path $work | Out-Null
-        & .venv\Scripts\pyinstaller.exe --clean --noconfirm --noupx --console --onedir --name MSA.Engine --icon "$PSScriptRoot\desktop\App.ico" --log-level WARN --workpath "$work\work" --distpath "$work\dist" --specpath $work --paths $PSScriptRoot --add-data "$PSScriptRoot\assets;assets" --add-data "$PSScriptRoot\.venv\Lib\site-packages\maa\bin;maa\bin" --copy-metadata MaaFw --copy-metadata pillow --copy-metadata numpy --copy-metadata strenum "$PSScriptRoot\msa\__main__.py"
+        & .venv\Scripts\pyinstaller.exe --clean --noconfirm --noupx --console --onedir --name MSA.Engine --icon "$PSScriptRoot\desktop\App.ico" --log-level WARN --workpath "$work\work" --distpath "$work\dist" --specpath $work --paths $PSScriptRoot --add-data "$PSScriptRoot\assets;assets" --add-data "$PSScriptRoot\.venv\Lib\site-packages\maa\bin;maa\bin" --copy-metadata MaaFw --copy-metadata pillow --copy-metadata numpy --copy-metadata strenum @visionArgs "$PSScriptRoot\msa\__main__.py"
         if ($LASTEXITCODE -ne 0) { throw 'Worker build failed.' }
         New-Item -ItemType Directory -Force -Path "$target\engine" | Out-Null
         Copy-Item -Path "$work\dist\MSA.Engine\*" -Destination "$target\engine" -Recurse -Force

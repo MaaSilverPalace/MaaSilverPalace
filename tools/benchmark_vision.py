@@ -1,8 +1,9 @@
-"""Replay local PNG frames. No device, inputs, ledger or OCR text output."""
+"""Time PNG replay or read-only game captures. No taps, ledger or OCR text output."""
 
 import argparse
 import json
 import sys
+from collections import Counter
 from pathlib import Path
 from time import perf_counter
 
@@ -11,7 +12,9 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from msa import combat
-from msa.viewport import Viewport
+from msa.adb import Android, DeviceError
+from msa.states import identify
+from msa.viewport import ScreenDevice, Viewport
 from msa.vision import Vision
 
 
@@ -31,39 +34,99 @@ def stats(samples):
     }
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("images", nargs="+", type=Path)
-    parser.add_argument(
-        "--provider", choices=["auto", "directml", "cpu", "fast"], default="fast"
-    )
-    parser.add_argument("--rounds", type=int, default=3)
-    parser.add_argument("--hud", action="store_true", help="Measure combat.scan only")
-    args = parser.parse_args()
-    paths = [
-        png
-        for arg in args.images
-        for png in (sorted(arg.glob("*.png")) if arg.is_dir() else [arg])
-    ]
-    if not paths or args.rounds < 1:
-        parser.error("Provide PNG files and at least one measured round.")
-    started = perf_counter()
-    vision = Vision(provider=args.provider)
-    startup = (perf_counter() - started) * 1000
-    measure = (lambda frame: combat.scan(vision, frame)) if args.hud else vision.read
+def replay(vision, paths, rounds, hud):
+    measure = (lambda frame: combat.scan(vision, frame)) if hud else vision.read
     all_times, recognized = [], []
     # Stream in small groups so a recorded run need not fit in RAM.
     for start in range(0, len(paths), 32):
         frames = [load(p) for p in paths[start : start + 32]]
-        for turn in range(args.rounds + 1):
+        for turn in range(rounds + 1):
             for frame in frames:
                 before = perf_counter()
                 result = measure(frame)
                 elapsed = (perf_counter() - before) * 1000
                 if turn:
                     all_times.append(elapsed)
-                    if args.hud and result is not None:
+                    if hud and result is not None:
                         recognized.append(elapsed)
+    return {
+        "images": len(paths),
+        "mode": "hud" if hud else "full",
+        "all": stats(all_times),
+        "recognized_hud": stats(recognized) if recognized else None,
+    }
+
+
+def live(vision, serial, rounds):
+    raw = Android(serial)
+    if not raw.info()["foreground"]:
+        raise DeviceError("请先将游戏切到前台。")
+    raw.prefer_mumu()
+    device = ScreenDevice(raw)
+    grabs, reads, totals = [], [], []
+    states = Counter()
+    warmup = 3
+    for i in range(warmup + rounds):
+        start = perf_counter()
+        frame = (
+            device.screenshot()
+        )  # Includes both foreground checks and normalization.
+        captured = perf_counter()
+        view = vision.read(frame)
+        recognized = perf_counter()
+        state = identify(view)
+        end = perf_counter()
+        if i >= warmup:
+            grabs.append((captured - start) * 1000)
+            reads.append((recognized - captured) * 1000)
+            totals.append((end - start) * 1000)
+            states[state.key] += 1
+    return {
+        "mode": "live",
+        "warmup": warmup,
+        "capture": stats(grabs),
+        "recognition": stats(reads),
+        "end_to_end": stats(totals),
+        "states": states,
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("images", nargs="*", type=Path)
+    parser.add_argument(
+        "--live", metavar="SERIAL", help="Read an already connected device"
+    )
+    parser.add_argument(
+        "--provider", choices=["auto", "directml", "cpu", "fast"], default="fast"
+    )
+    parser.add_argument("--rounds", type=int, default=3)
+    parser.add_argument(
+        "--hud", action="store_true", help="Measure combat.scan on PNGs"
+    )
+    args = parser.parse_args()
+    if args.live is not None and (not args.live or args.images or args.hud):
+        parser.error("Use --live SERIAL without PNGs or --hud.")
+    paths = [
+        png
+        for arg in args.images
+        for png in (sorted(arg.glob("*.png")) if arg.is_dir() else [arg])
+    ]
+    if not (paths or args.live) or args.rounds < 1:
+        parser.error(
+            "Provide PNG files or --live SERIAL and at least one measured round."
+        )
+    started = perf_counter()
+    vision = Vision(provider=args.provider)
+    startup = (perf_counter() - started) * 1000
+    try:
+        measurements = (
+            live(vision, args.live, args.rounds)
+            if args.live
+            else replay(vision, paths, args.rounds, args.hud)
+        )
+    except DeviceError as exc:
+        parser.error(str(exc))
     print(
         json.dumps(
             {
@@ -71,11 +134,8 @@ def main():
                 "fallback": vision.fallback,
                 "startup_ms": round(startup, 2),
                 "templates": len(vision.templates),
-                "images": len(paths),
                 "rounds": args.rounds,
-                "mode": "hud" if args.hud else "full",
-                "all": stats(all_times),
-                "recognized_hud": stats(recognized) if recognized else None,
+                **measurements,
             },
             indent=2,
         )
