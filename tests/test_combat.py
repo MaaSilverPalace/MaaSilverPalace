@@ -687,6 +687,54 @@ def test_direct_travel_rechecks_label_before_tap(monkeypatch):
     assert not replay.actions
 
 
+def travel_panel(x=1002):
+    return panel(
+        ("燃烧实验", 876, 42),
+        ("可获得奖励：", 853, 483),
+        ("消耗精力：30", 1001, 607),
+        ("快速移动", x, 663),
+    )
+
+
+def test_travel_waits_for_two_stable_reads_after_animation(monkeypatch):
+    from msa import route
+
+    monkeypatch.setattr(route, "seek_gate", lambda runner, gate: gate)
+    partial = travel_panel()
+    partial.hits.pop()
+    home = panel(("菜单", 1188, 47, "menu"))
+    replay = Replay(
+        travel_panel(1017), partial, travel_panel(1016), travel_panel(1014), home
+    )
+    assert (
+        combat_nav.travel_to(replay.runner(), travel_panel(), "燃烧实验") == "燃烧实验"
+    )
+    assert replay.actions == [("tap", 1014, 663)]
+
+
+@pytest.mark.parametrize(
+    "risk", ["target", "cost", "duplicate_cost", "popup", "pin", "never_settles"]
+)
+def test_travel_does_not_retry_an_unsafe_or_moving_button(risk):
+    frame = travel_panel(1017)
+    if risk == "target":
+        frame.hits[0] = hit("实战锻炼", 876, 42)
+    elif risk == "cost":
+        frame.hits[2] = hit("消耗精力：60", 1001, 607)
+    elif risk == "duplicate_cost":
+        frame.hits.append(hit("消耗精力：60", 1001, 607))
+    elif risk == "popup":
+        frame.hits.append(hit("确认购买", 645, 442))
+    elif risk == "pin":
+        frame.hits[-1:] = [hit("前往", 890, 663), hit("追踪", 1107, 663)]
+    replay = Replay(*([frame, travel_panel()] * 20))
+    with pytest.raises(Manual, match="没有点击"):
+        combat_nav.travel_to(replay.runner(), travel_panel(), "燃烧实验")
+    assert not replay.actions and replay.t < 5
+    if risk != "never_settles":
+        assert replay.t < 0.5
+
+
 @pytest.mark.parametrize("start", ["nearby", "gate", "difficulty"])
 def test_no_direct_travel_can_start_near_the_planned_gate(start):
     name = "凶手的执意"
@@ -846,6 +894,41 @@ def test_approach_stops_at_field_button(monkeypatch):
     replay = Replay(start, start, end, end, offer())
     combat_nav.follow(replay.runner())
     assert replay.actions == [("gesture", 225, 570, 248, 460, 1650), ("tap", 757, 379)]
+
+
+@pytest.mark.parametrize("x,dest", [(279, 642), (1001, 828)])
+def test_reward_near_corner_needs_a_pair_then_reacquires(monkeypatch, x, dest):
+    home = panel(("菜单", 1188, 47, "menu"))
+    end = panel(("菜单", 1188, 47, "menu"), ("领取奖励", 757, 379))
+    markers = iter([(x, 194), None, (x, 194), (x, 194), (196, 264), (196, 264)])
+    monkeypatch.setattr(combat_nav, "marker", lambda *a: next(markers))
+    replay = Replay(*([home] * 6), end, end, offer())
+    combat_nav.follow(replay.runner())
+    assert replay.actions == [
+        ("gesture", 735, 309, dest, 309, 365),
+        ("gesture", 735, 309, 444, 309, 570),
+        ("tap", 757, 379),
+    ]
+
+
+def test_stuck_corner_marker_cannot_trigger_repeated_camera_swipes(monkeypatch):
+    home = panel(("菜单", 1188, 47, "menu"))
+    monkeypatch.setattr(combat_nav, "marker", lambda *a: (279, 194))
+    replay = Replay(*([home] * 8))
+    with pytest.raises(Manual, match="不会重开"):
+        combat_nav.follow(replay.runner())
+    assert replay.actions == [("gesture", 735, 309, 642, 309, 365)]
+
+
+def test_reward_marker_never_steers_through_menu_gate_or_popup(monkeypatch):
+    monkeypatch.setattr(combat_nav, "marker", lambda *a: (279, 194))
+    for other in [
+        ("邮件", 78, 248, "mail"),
+        ("开启历练", 756, 379),
+        ("确认购买", 740, 544),
+    ]:
+        view = panel(("菜单", 1188, 47, "menu"), other)
+        assert combat_nav.waypoint(None, None, view) is None
 
 
 def test_estate_cooldown_and_manual_mode(tmp_path):

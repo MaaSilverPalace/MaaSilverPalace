@@ -56,21 +56,31 @@ def wait_for(runner, keys, seconds=15, *, check=None):
     raise Manual(f"未核实目标页面，已停止 · {runner.last_state.summary}")
 
 
-def stable_tap(runner, first, which, label):
+def stable_tap(runner, first, which, label, *, settling=None):
     def checked(view):
         if view.size != s.BASE or view.dark or view.guard or s.overlay(view):
-            return None
+            raise Manual("未确认" + label + "，没有点击")
         return which(view)
 
     a = checked(first)
-    runner.wait(0.22)
-    b = checked(read(runner))
-    if not a or not b or max(abs(x - y) for x, y in zip(a.point, b.point)) > 8:
-        raise Manual("未确认" + label + "，没有点击")
-    runner.wait(0)
-    runner.device.tap(*b.point)
-    runner.log("已点击" + label)
-    runner.wait(1.45)
+    # Only an explicitly recognised loading panel may extend the read window.
+    # The tap itself is never retried.
+    for attempt in range(9 if settling else 1):
+        runner.wait(0.22)
+        view = read(runner)
+        b = checked(view)
+        if a and b and max(abs(x - y) for x, y in zip(a.point, b.point)) <= 8:
+            runner.wait(0)
+            runner.device.tap(*b.point)
+            runner.log("已点击" + label)
+            runner.wait(1.45)
+            return
+        if not settling or not settling(view):
+            break
+        if not attempt:
+            runner.log(label + "尚未稳定，等待连续两帧确认")
+        a = b
+    raise Manual("未确认" + label + "，没有点击")
 
 
 def card(view, name):
@@ -137,11 +147,16 @@ def travel_to(runner, view, name):
     if action.text != "快速移动":
         raise Manual(f"「{name}」没有快速移动，请靠近目标沙漏或在该副本难度页重新运行")
 
+    def settling(v):
+        return s.map_target(v, name) and not any(
+            h.text in ("追踪", "取消追踪", "前往") for h in v.hits
+        )
+
     def same(v):
         hit = s.map_action(v, name)
-        return hit if hit and hit.text == action.text else None
+        return hit if hit and hit.text == action.text and settling(v) else None
 
-    stable_tap(runner, view, same, name + " · 快速移动")
+    stable_tap(runner, view, same, name + " · 快速移动", settling=settling)
     runner.report(State("battle_travel", "等待到达" + name, "wait"))
     wait_for(runner, {"home"}, 55)
     if name == s.DRILL:
@@ -429,6 +444,7 @@ def waypoint(vision, img, view):
         return ("arrived", *button.point, 0)
     if (
         identify(view).key != "home"
+        or view.in_menu
         or not view.single("menu")
         or s.overlay(view)
         or s.at(view, "开启历练", 756, 379)
@@ -442,6 +458,10 @@ def waypoint(vision, img, view):
         return ("behind", x, y, 0)
     if 195 <= y <= 505 and (x >= 1070 or x <= 210):
         return ("rotate", x, y, 1 if x > 640 else -1)
+    # A projected reward icon can sit just below the minimap, between the
+    # side arrow and the central distance label. Only adjust the camera here.
+    if 150 <= y <= 340 and (210 < x < 300 or 980 < x < 1070):
+        return ("align", x, y, 1 if x > 640 else -1)
     if 300 <= x <= 980 and 90 <= y <= 340:
         hit = s.at(view, r"\d{1,2}m", x, y + 26, 12, 9, 0.80)
         text = hit.text if hit else line(vision, img, (x - 24, y + 15, x + 24, y + 39))
@@ -462,6 +482,7 @@ def follow(runner):
     rotations = near = stalls = 0
     bearings = 0
     tilted = False
+    aligned = False
     backwards = 0
     distance = 31
     steps = 0
@@ -497,7 +518,13 @@ def follow(runner):
             runner.wait(1.45)
             wait_for(runner, {"battle_claim"}, 8)
             return
-        if kind == "behind":
+        if kind == "align":
+            if aligned:
+                break
+            aligned = True
+            runner.report(State("battle_turn", "微调视角，重新确认奖励标记", "wait"))
+            runner.device.gesture(735, 309, 735 + n * 93, 309, 365)
+        elif kind == "behind":
             backwards += 1
             if backwards > 3:
                 break

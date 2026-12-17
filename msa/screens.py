@@ -274,13 +274,17 @@ def map_name(view):
     return _name_at(view, 877, 45)
 
 
+def map_target(view, name):
+    """The title and a single matching cost must survive a panel transition."""
+    if not name or view.guard or map_name(view) != name:
+        return False
+    cost = value(view, r"消耗精力[：:]\d+", 1001, 607, 25, 12, 0.88)
+    return cost.replace("：", ":") == f"消耗精力:{energy_cost(name)}"
+
+
 def map_action(view, name):
-    if (
-        not name
-        or map_name(view) != name
-        or view.guard
-        or not at(view, "可获得奖励[：:]?", 853, 483, 32, 12, 0.86)
-        or not at(view, rf"消耗精力[：:]{energy_cost(name)}", 1001, 607, 25, 12, 0.88)
+    if not map_target(view, name) or not at(
+        view, "可获得奖励[：:]?", 853, 483, 32, 12, 0.86
     ):
         return None
     fast = at(view, "快速移动", 1002, 663, 18, 10, 0.94)
