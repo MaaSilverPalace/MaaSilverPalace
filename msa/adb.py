@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import struct
 import subprocess
 from datetime import datetime
@@ -123,20 +124,193 @@ def discover(address: str = "") -> list[dict]:
     return items
 
 
+def _adb_server_port() -> int:
+    raw = os.getenv("ANDROID_ADB_SERVER_PORT", "5037").strip()
+    return int(raw) if raw.isdecimal() and 1 <= int(raw) <= 65535 else 5037
+
+
+def _recv_exact(sock: socket.socket, size: int) -> bytes:
+    chunks = bytearray()
+    while len(chunks) < size:
+        part = sock.recv(size - len(chunks))
+        if not part:
+            raise EOFError("unexpected EOF from adb server")
+        chunks.extend(part)
+    return bytes(chunks)
+
+
+def _adb_send(sock: socket.socket, command: str) -> None:
+    payload = command.encode("utf-8")
+    if len(payload) > 0xFFFF:
+        raise ValueError("ADB command too long")
+    sock.sendall(f"{len(payload):04x}".encode("ascii") + payload)
+
+
+def _adb_status(sock: socket.socket) -> tuple[bool, str]:
+    status = _recv_exact(sock, 4)
+    if status == b"OKAY":
+        return True, ""
+    if status == b"FAIL":
+        length = int(_recv_exact(sock, 4).decode("ascii"), 16)
+        reason = _recv_exact(sock, length).decode("utf-8", "replace").strip()
+        return False, reason
+    raise OSError(f"unexpected adb status: {status!r}")
+
+
+def _adb_socket_shell(
+    serial: str,
+    command: str,
+    *,
+    timeout: int = 10,
+    allow_fail: bool = False,
+    host: str = "127.0.0.1",
+    port: int | None = None,
+) -> str | None:
+    """Run an adb shell command directly over the adb server TCP protocol.
+
+    Returns None only when the command could not be dispatched (e.g. adb server
+    not yet running or unsupported shell,v2), allowing a safe fallback to adb CLI
+    without ever duplicating an already-started command.
+    """
+    target_port = _adb_server_port() if port is None else port
+
+    def open_transport():
+        sock = socket.create_connection((host, target_port), timeout=timeout)
+        try:
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            sock.settimeout(timeout)
+            _adb_send(sock, f"host:transport:{serial}")
+            ok, reason = _adb_status(sock)
+        except (OSError, EOFError, ValueError):
+            sock.close()
+            raise
+        if not ok:
+            sock.close()
+            return None, reason
+        return sock, ""
+
+    try:
+        sock, reason = open_transport()
+    except TimeoutError as exc:
+        raise DeviceError("设备响应超时，请检查模拟器是否已完成启动。") from exc
+    except (OSError, EOFError, ValueError):
+        return None
+    if sock is None:
+        if allow_fail:
+            return ""
+        raise DeviceError(reason[:180] or "ADB 操作失败，请重新检测设备。")
+
+    # A lost OKAY is indistinguishable from a lost command. From the first
+    # shell write onward only an explicit FAIL permits another transport.
+    try:
+        with sock:
+            _adb_send(sock, f"shell,v2:{command}")
+            ok, _ = _adb_status(sock)
+            if ok:
+                stdout: list[bytes] = []
+                stderr: list[bytes] = []
+                exit_code: int | None = None
+                while True:
+                    hdr = bytearray()
+                    while len(hdr) < 5:
+                        part = sock.recv(5 - len(hdr))
+                        if not part:
+                            break
+                        hdr.extend(part)
+                    if not hdr:
+                        break
+                    if len(hdr) < 5:
+                        raise EOFError("truncated shell,v2 packet header")
+                    pkt_id, size = struct.unpack("<BI", hdr)
+                    payload = _recv_exact(sock, size) if size else b""
+                    if pkt_id == 1:
+                        stdout.append(payload)
+                    elif pkt_id == 2:
+                        stderr.append(payload)
+                    elif pkt_id == 3 and payload:
+                        exit_code = payload[0]
+                if exit_code is None:
+                    if allow_fail:
+                        return ""
+                    raise DeviceError("ADB 连接中断，请重新检测设备。")
+                if exit_code != 0 and not allow_fail:
+                    err = b"".join(stderr).decode("utf-8", "replace").strip()
+                    raise DeviceError(err[:180] or "ADB 操作失败，请重新检测设备。")
+                return (
+                    b"".join(stdout)
+                    .decode("utf-8", "replace")
+                    .replace("\r\n", "\n")
+                    .strip()
+                )
+    except DeviceError:
+        raise
+    except TimeoutError as exc:
+        raise DeviceError("设备响应超时，请检查模拟器是否已完成启动。") from exc
+    except (OSError, EOFError, ValueError) as exc:
+        if allow_fail:
+            return ""
+        raise DeviceError("ADB 指令结果未知，已停止重发，请核对设备。") from exc
+
+    # Fallback to shell v1 only for allow_fail commands (e.g. older adb servers).
+    if not allow_fail:
+        return None
+    try:
+        sock, _ = open_transport()
+        if sock is None:
+            return ""
+        with sock:
+            _adb_send(sock, f"shell:{command}")
+            ok, _ = _adb_status(sock)
+            if not ok:
+                return None
+            chunks: list[bytes] = []
+            while True:
+                part = sock.recv(4096)
+                if not part:
+                    break
+                chunks.append(part)
+            return (
+                b"".join(chunks)
+                .decode("utf-8", "replace")
+                .replace("\r\n", "\n")
+                .strip()
+            )
+    except TimeoutError as exc:
+        raise DeviceError("设备响应超时，请检查模拟器是否已完成启动。") from exc
+    except (OSError, EOFError, ValueError):
+        return ""
+
+
 class Android:
     def __init__(self, serial: str, check=lambda: None):
         self.check = check
         if not re.fullmatch(r"[a-zA-Z0-9_.:\-]+", serial) or serial.startswith("-"):
             raise DeviceError("请选择一台已连接的安卓设备。")
+        self.serial = serial
         self.args = [adb_path(), "-s", serial]
         self._capture = None
         self._try_mumu = False
         self._display_size = None
+        self._adb_host = "127.0.0.1"
+        self._adb_port: int | None = None
+        self._use_socket = os.getenv("MSA_ADB_DIRECT", "1").strip() != "0"
 
     def prefer_mumu(self):
         self._try_mumu = True
 
     def shell(self, *args: str, **kwargs) -> str:
+        if self._use_socket and not kwargs.get("binary", False):
+            reply = _adb_socket_shell(
+                self.serial,
+                " ".join(args),
+                timeout=kwargs.get("timeout", 10),
+                allow_fail=kwargs.get("allow_fail", False),
+                host=self._adb_host,
+                port=self._adb_port,
+            )
+            if reply is not None:
+                return reply
+            self.check()
         return execute([*self.args, "shell", *args], **kwargs)
 
     def foreground(self) -> bool:

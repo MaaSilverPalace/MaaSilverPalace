@@ -1,0 +1,5 @@
+-r requirements.txt
+# Optional Windows DirectML batch reader for the bundled PP-OCR models.
+onnx==1.23.2
+onnxruntime-directml==1.24.4
+opencv-python-headless==5.1.0.95

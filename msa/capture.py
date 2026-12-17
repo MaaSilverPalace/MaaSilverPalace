@@ -62,13 +62,17 @@ def connect_mumu(root: Path, adb: str, serial: str, execute):
         return None
 
     def read():
+        import numpy as np
+
         job = controller.post_screencap().wait()
         if not job.succeeded:
             raise RuntimeError("MuMu 增强截图失败")
         image = job.get()
         if image is None or image.ndim != 3 or image.shape[2] != 3:
             raise ValueError("增强截图尺寸不匹配")
-        height, width, _ = image.shape
-        return Image.frombytes("RGB", (width, height), image.tobytes(), "raw", "BGR")
+        bgr = np.ascontiguousarray(image, dtype=np.uint8)
+        frame = Image.frombytes("RGB", (bgr.shape[1], bgr.shape[0]), bgr, "raw", "BGR")
+        frame.info["msa_bgr"] = bgr
+        return frame
 
     return read

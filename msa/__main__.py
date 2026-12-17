@@ -102,6 +102,10 @@ def track(device, data):
 
     try:
         vision = Vision()
+        if vision.backend == "fast":
+            emit("log", message="图像识别 · DirectML 快速模式")
+        elif vision.fallback:
+            emit("log", message=f"快速模式不可用，已切回 MaaFramework · {vision.fallback}")
         if data.get("fastCapture", True) is True:
             device.prefer_mumu()
         device = ScreenDevice(device)
