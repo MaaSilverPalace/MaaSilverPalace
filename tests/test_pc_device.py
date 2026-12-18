@@ -137,7 +137,8 @@ def test_pc_screen_maps_menu_taps_scroll_and_combat_separately():
     screen.tap(200, 320)
     raw.channel.click.assert_called_once_with(300, 480)
     screen.scroll_warrant(True)
-    assert raw.channel.drag.call_count == 1
+    raw.channel.drag.assert_called_once_with(1102, 776, 1102, 525, 400)
+    raw.channel.hold.assert_not_called()
     world_motion(screen, 225, 570, 225, 430, 400)
     raw.channel.hold.assert_called_once_with([ord("W")], 400)
     screen.combat_action(BASIC, 65)

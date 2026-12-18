@@ -14,17 +14,25 @@ COST = {"single": 30, "double": 60, "weekly": 60}
 LABEL = {"single": "单倍", "double": "双倍", "weekly": "周奖励"}
 
 
-def selected(image):
+def selected(image, *, pc=False):
     import numpy as np
 
     if image.size != s.BASE:
         return None
 
     def gold(y):
-        rgb = np.asarray(image.crop((920, y - 15, 950, y + 15)), dtype="int16")
+        x = 876 if pc else 935
+        rgb = np.asarray(image.crop((x - 15, y - 15, x + 15, y + 15)), dtype="int16")
         r, g, b = rgb.transpose(2, 0, 1)
         return ((r > 188) & (g > 160) & (r - b > 36)).sum()
 
+    if pc:
+        first, second = gold(318), gold(408)
+        if 105 <= first <= 220 and second < 15:
+            return "single"
+        if 105 <= second <= 220 and first < 15:
+            return "double"
+        return None
     first, second = gold(308), gold(420)
     if 120 <= first <= 400 and second < 25:
         return "single"
@@ -49,13 +57,13 @@ def inspect(runner):
         runner.report(state)
         if state.key != "battle_claim" or not s.reward_prompt(view):
             raise Manual("未核实单倍、双倍和领取按钮，未提交")
-        choice = selected(image)
+        choice = selected(image, pc=True) if view.pc else selected(image)
         have = s.energy(view)
         if have:
             energy.balance(have)
         if choice and have and runner.clock() - start <= 3:
             return Offer(
-                choice, have, s.at(view, "领取奖励", 782, 544, 18, 9, 0.95).point
+                choice, have, s.claim_button(view).point
             )
         if attempt < 2:
             runner.log("领奖档位或余额仍在刷新，重新读取，不点击")
@@ -97,7 +105,10 @@ def select(runner, settings):
     offer = stable(runner, settings)
     if offer.choice != settings.reward:
         runner.wait(0)
-        runner.device.tap(934, 420 if settings.reward == "double" else 308)
+        if getattr(runner.device, "is_pc", False) is True:
+            runner.device.tap(876, 408 if settings.reward == "double" else 318)
+        else:
+            runner.device.tap(934, 420 if settings.reward == "double" else 308)
         runner.wait(0.65)
         updated = stable(runner, settings)
         if updated.choice != settings.reward or (
@@ -198,7 +209,11 @@ def quantities(vision, image, view):
     # In tier I the bonus and base drops have independent rolls. Never multiply
     # one row, and never assign item names to an unknown grid.
     doubles = [s.at(view, "双倍", x, 289, 12, 9) for x in (360, 483, 606, 728)]
-    if all(doubles):
+    if view.pc:
+        if any("双倍" in h.text for h in view.hits):
+            return {}
+        centers = [(x, 441) for x in (487, 584, 682, 781)]
+    elif all(doubles):
         centers = [(x, 398) for x in (325, 448, 571, 695, 817, 941)] + [
             (325, 536),
             (448, 536),
@@ -213,7 +228,10 @@ def quantities(vision, image, view):
         return {}
     numbers = []
     for x, y in centers:
-        token = line(vision, image, (x - 31, y - 11, x + 31, y + 14))
+        if view.pc:
+            token = s.value(view, r"[1-9]\d{0,3}", x, y, 16, 9, .93)
+        else:
+            token = line(vision, image, (x - 31, y - 11, x + 31, y + 14))
         if not token.isdecimal() or not 0 < int(token) < 10000:
             return {}
         numbers.append(int(token))

@@ -178,6 +178,38 @@ def _flame(bar):
     return bool(ready), bool(swords[4] > 145 and min(swords) > 20)
 
 
+def pc_controls(image):
+    """Read the PC E and Q glyphs, which are separate from the attack input."""
+    if image.size != BASE:
+        return Controls()
+    for shift in (0,40):
+        controls = _pc_buttons(image,shift)
+        if controls.role:
+            return controls
+    return Controls()
+
+
+def _pc_buttons(image, x):
+    skill = _shape(np.asarray(image.crop((1188+x, 570, 1220+x, 602))))
+    ultimate = np.asarray(
+        image.crop((1109+x, 628, 1151+x, 670)).resize((80, 80)), dtype=np.int16
+    )
+    candidates = [
+        role for role in _SHAPES
+        if _distance(skill, role, 1) < 0.067
+    ]
+    if len(candidates) != 1:
+        return Controls()
+    role = candidates[0]
+    ready = _ultimate(ultimate, role)
+    if role == CINDER:
+        fuel = np.asarray(image.crop((565, 650, 640, 655)), dtype=np.int16)
+        r, g, b = fuel.transpose(2, 0, 1)
+        enough = ((r > 176) & (g > 103) & (r - b > 65)).mean() > .92
+        return Controls(role, True, ready, fuel_ready=bool(enough))
+    return Controls(role, True, ready)
+
+
 def read_controls(image):
     if image.size != BASE:
         return Controls()

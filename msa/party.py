@@ -28,6 +28,31 @@ def reserves(image):
     return tuple(result)
 
 
+def pc_reserves(image):
+    """Require a lit portrait and its matching numbered keycap in the PC wheel."""
+    import numpy as np
+
+    if image.size != (1280, 720):
+        return ()
+    result = []
+    for slot, x, y, key_x, key_y, strokes in (
+        (157, 81, 609, 72, 625, ((7, 4), (6, 6), (5, 8), (6, 10))),
+        (237, 150, 657, 141, 675, ((8, 3), (7, 5), (9, 7), (8, 9))),
+    ):
+        portrait = np.asarray(image.crop((x - 15, y - 15, x + 15, y + 15)))
+        cap = np.asarray(
+            image.crop((key_x - 7, key_y - 7, key_x + 8, key_y + 7)).convert("L")
+        )
+        if (
+            (portrait.max(2) - portrait.min(2)).mean() > 20
+            and (portrait.min(2) > 180).sum() > 15
+            and (cap < 82).sum() > 82
+            and sum(cap[j, i] > 115 for i, j in strokes) >= 3
+        ):
+            result.append(slot)
+    return tuple(result)
+
+
 @dataclass
 class Party:
     maximum: int = 0
@@ -82,12 +107,12 @@ class Party:
             self.requested = None
         return "ready"
 
-    def candidate(self, image, hp, elapsed, *, reactor=False):
+    def candidate(self, image, hp, elapsed, *, reactor=False, pc=False):
         if not hp or self.down is not None or self.requested is not None:
             self.seen = ()
             self.reactor_seen = False
             return None
-        slots = reserves(image)
+        slots = pc_reserves(image) if pc else reserves(image)
         stable = [y for y in slots if y in self.seen]
         self.seen = slots
         charged = self.reactor_seen and reactor

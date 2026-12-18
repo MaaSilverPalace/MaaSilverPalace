@@ -1,4 +1,4 @@
-"""Bounded, feedback-driven task runner. Only the ADB transport can send input."""
+"""Bounded, feedback-driven task runner for Android and the PC client."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from collections import Counter
 from dataclasses import dataclass, replace
 from time import monotonic, sleep
 
-from . import screens, warrant
+from . import pc_ui, screens, warrant
 from .adb import DeviceError, FocusLost
 from .probes import home_visible, menu_visible, wait_for_arrival
 from .states import State, identify, inactive
@@ -227,7 +227,7 @@ class Runner:
             )
         self.report(state)
         if state.mode == "manual":
-            raise Manual(state.label + "，请在模拟器中手动处理")
+            raise Manual(state.label + "，请在游戏中手动处理")
         return view
 
     @property
@@ -447,12 +447,18 @@ class Runner:
             raise Manual("识别结果超出画面范围")
         if key in {"mail_all", "sign_take"}:
             self.claim_started = True
-        if key == "menu" and getattr(self.device, "is_pc", False) is True:
+        pc = getattr(self.device, "is_pc", False) is True
+        if pc and key == "menu":
+            from .pc_hud import world_anchor
+
+            if not world_anchor(view) or not world_anchor(fresh):
+                raise Manual("未核实 PC 主城操作提示，未按 Esc")
             self.device.back()
+            self.log("已按 Esc 打开 PC 菜单")
         else:
             self.device.tap(x, y)
+            self.log("已点击" + label)
         self.sent[action] += 1
-        self.log("已点击" + label)
         self.wait(self.timing.post_tap_ms / 1000)
         return fresh
 
@@ -504,6 +510,8 @@ class Runner:
 
     def enter(self, next_task, *, recovering=False, before_warrant=False):
         if not self.device.foreground():
+            if getattr(self.device, "is_pc", False) is True:
+                raise FocusLost("PC 游戏不在前台，请切回游戏后再运行")
             if not recovering:
                 self.report(inactive(self.device))
             if not self.auto_launch:
@@ -614,6 +622,8 @@ class Runner:
         # reach their final positions. Only check a calibrated close icon.
         if not (view.find("mail_empty") or view.single("mail_all", bottom=0.42)):
             return False
+        if view.pc:
+            return bool(pc_ui.exit_anchor(view))
         templates = getattr(self.vision, "templates", None)
         box = templates.get("close") if isinstance(templates, dict) else None
         if not box or len(box) != 6 or tuple(box[4:]) != view.size:
@@ -948,6 +958,19 @@ class Runner:
             from .estate import leave
 
             leave(self, screen)
+        elif screen.pc and screen.scene in (
+            {"mailbox", "event_list", "signin"} | GUIDE_PAGES | set(warrant.PAGES)
+        ):
+            anchor = pc_ui.exit_anchor(screen)
+            self.wait(0.25)
+            fresh = self.observe()
+            if not anchor or self.last_state.mode != "ready" or not stable(
+                screen, anchor, fresh, pc_ui.exit_anchor(fresh)
+            ):
+                raise Manual("PC 页面未稳定，未按 Esc")
+            self.device.back()
+            self.log("已按 Esc 返回 PC 菜单")
+            self._wait_closed("PC 页面", "未确认已返回 PC 菜单")
         elif screen.scene in warrant.PAGES:
             if not warrant.exit_button(screen):
                 raise Manual("未确认侦探行令关闭图标")

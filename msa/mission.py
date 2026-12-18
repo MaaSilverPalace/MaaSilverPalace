@@ -284,23 +284,24 @@ def target(view, row):
         if not t.icon
         and t.score >= 0.92
         and t.text == row.name
-        and 516 < t.point[0] < 810
-        and 221 < t.point[1] < 546
+        and ((310 < t.point[0] < 660 and 254 < t.point[1] < 523) if view.pc
+             else (516 < t.point[0] < 810 and 221 < t.point[1] < 546))
     ]
     if len(titles) != 1:
         raise Manual("无法唯一确认纪事标题")
     y = titles[0].point[1]
+    center = (1126, y + 17) if view.pc else (1055, y + 20)
     buttons = [
         t
         for t in view.hits
         if not t.icon
-        and inside(t, (1055, y + 20), 23, 12)
+        and inside(t, center, 23, 12)
         and t.score >= 0.93
         and t.text == "前往"
     ]
     if len(buttons) > 1 or any(
         t.point[0] > 950
-        and abs(t.point[1] - y - 20) < 34
+        and abs(t.point[1] - center[1]) < 34
         and re.search("领|购买|解锁|确认", t.text)
         for t in view.hits
     ):

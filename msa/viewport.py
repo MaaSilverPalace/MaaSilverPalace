@@ -132,13 +132,25 @@ class ScreenDevice:
         self.raw.gesture(*self.point(x, y), *self.point(xx, yy), ms)
 
     def scroll_warrant(self, up, *, compact=False):
+        if getattr(self.raw, "is_pc", False) is True:
+            # A wheel message can succeed without moving the PC list. Drag the
+            # empty centre of the card, keeping at least one overlapping row.
+            top = 393 if compact else 350
+            self.gesture(735, 517 if up else top, 735, top if up else 517, 400)
+            return
         end = (409 if compact else 335) if up else 532
         self.gesture(756, 526 if up else 317, 756, end, 680)
 
     def scroll_growth(self, up):
+        if getattr(self.raw, "is_pc", False) is True:
+            self.gesture(696, 493 if up else 252, 696, 345 if up else 485, 420)
+            return
         self.gesture(697, 465 if up else 265, 697, 320 if up else 546, 730)
 
     def scroll_training(self, size):
         if size != BASE:
             raise ValueError("历练画面未适配")
+        if getattr(self.raw, "is_pc", False) is True:
+            self.gesture(710, 542, 710, 290, 400)
+            return
         self.gesture(704, 553, 704, 340, 400)

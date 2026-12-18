@@ -17,6 +17,10 @@ def enrich(view, image, read):
     """Only the red dot on the rail (not the Chronicle tab) and the black collect button."""
     if view.size != screens.BASE or view.scene != "warrant_book":
         return
+    if view.pc:
+        from .pc_warrant import rail
+
+        return rail(view, image, read)
     import numpy as np
 
     tile = np.asarray(image.crop((120, 89, 134, 103)).convert("RGB")).astype(int)
@@ -61,6 +65,7 @@ class Rail:
     xp: str
     weekly: str
     ready: bool
+    point: tuple[int, int] = CLAIM
 
     def balances(self):
         return {
@@ -79,7 +84,7 @@ def inspect(view):
         or view.transition
         or screens.overlay(view)
         or not warrant.exit_button(view)
-        or not screens.at(view, "等级购买", 796, 142, 28, 12, 0.9)
+        or not screens.at(view, "等级购买", *( (919, 181) if view.pc else (796, 142) ), 28, 12, 0.9)
         or not view.single("warrant_log")
         or any(
             re.search(
@@ -97,6 +102,15 @@ def inspect(view):
         return None
     mark = flags[0]
     ready = mark.icon == "rail_collect"
+    if view.pc:
+        from .pc_warrant import BADGE
+
+        x, y = mark.point
+        if ready and (mark.text != "一键收取" or not (540 < x < 937 and abs(y-658) < 10)):
+            return None
+        if not ready and mark.box != BADGE:
+            return None
+        return Rail(meta["level"], meta["xp"], meta["weekly"], ready, mark.point)
     if ready and (mark.text != "一键收取" or not warrant.inside(mark, CLAIM, 5, 5)):
         return None
     if not ready and not warrant.inside(mark, (127, 96), 3, 3):
@@ -142,7 +156,7 @@ def submit(runner, book, state):
         raise Manual("行录状态已变化，未提交")
     runner.wait(0)
     runner.claim_started = True
-    return book.boundary(entry, runner, CLAIM, "已提交等级奖励收取，等待核对物品和行录")
+    return book.boundary(entry, runner, state.point, "已提交等级奖励收取，等待核对物品和行录")
 
 
 def receipt_button(view):

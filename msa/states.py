@@ -145,7 +145,7 @@ def identify(view: View) -> State:
         )
     if key == "battle_stage":
         have = screens.energy(view)
-        price = screens.value(view, r"消耗[：:]\d+", 1039, 617)
+        price = screens.stage_price(view)
         return State(
             key,
             screens.stage_name(view) + " · " + screens.tier(view),
@@ -155,7 +155,7 @@ def identify(view: View) -> State:
                     None,
                     (
                         "精力 " + have if have else "",
-                        "标价 " + price[3:] if price else "",
+                        "标价 " + price.text[3:] if price else "",
                         f"本周剩余 {n}/3"
                         if (n := screens.weekly_left(view)) is not None
                         else "",

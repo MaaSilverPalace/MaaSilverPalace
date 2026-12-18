@@ -25,12 +25,24 @@ def inside(hit, pos, dx=24, dy=17):
     return hit.score >= 0.84 and abs(x - pos[0]) < dx and abs(y - pos[1]) < dy
 
 
+def button_position(view, key):
+    if view.pc:
+        from .pc_warrant import BUTTONS as pc_buttons
+
+        return pc_buttons[key]
+    return BUTTONS[key]
+
+
 def exit_button(view):
     """The shared and Warrant-specific templates can both match the same X."""
     from . import screens
 
     if view.scene not in PAGES or screens.overlay(view):
         return None
+    if view.pc:
+        from .pc_ui import exit_anchor
+
+        return exit_anchor(view)
     hits = [h for h in view.hits if h.icon in ("close", "warrant_close")]
     if not hits or any(not inside(h, BUTTONS["warrant_close"], 12, 10) for h in hits):
         return None
@@ -43,14 +55,16 @@ def exit_button(view):
 
 
 def page(view):
+    title = (97, 32) if view.pc else (154, 30)
+    subtitle = (100, 52) if view.pc else (160, 54)
     if view.size != (1280, 720) or not any(
-        t.text == "侦探行令" and inside(t, (154, 30), 40, 11) for t in view.hits
+        t.text == "侦探行令" and inside(t, title, 40, 11) for t in view.hits
     ):
         return ""
     matches = [
         k
         for k, name in PAGES.items()
-        if any(t.text == name and inside(t, (160, 54), 48, 11) for t in view.hits)
+        if any(t.text == name and not t.icon and inside(t, subtitle, 48, 11) for t in view.hits)
     ]
     return matches[0] if len(matches) == 1 else ""
 
@@ -67,6 +81,10 @@ def _highlighted_tab(image):
 
 def enrich(view, image, recognize):
     """Read ambiguous digits with a small ROI. Identify the actual highlighted tab."""
+    if view.pc:
+        from .pc_warrant import enrich as pc_enrich
+
+        return pc_enrich(view, image, recognize)
     from .vision import Hit
 
     kind = page(view)
@@ -190,23 +208,26 @@ def unique(values):
 
 def metadata(view):
     labels = [t for t in view.hits if t.score >= 0.78]
+    xp_pos = (116, 175) if view.pc else (273, 134)
+    remain_pos = (90, 657) if view.pc else (240, 663)
     level = unique(
         t.text
         for t in labels
-        if inside(t, (192, 125), 32, 26) and re.fullmatch(r"[1-9]\d{0,2}", t.text)
+        if (t.icon == "warrant_level" if view.pc else inside(t, (192, 125), 32, 26))
+        and re.fullmatch(r"[1-9]\d{0,2}", t.text)
     )
-    xp = unique(ratio(t.text) for t in labels if inside(t, (273, 134), 66, 18))
+    xp = unique(ratio(t.text) for t in labels if inside(t, xp_pos, 66, 18))
     weekly = unique(
         ratio(t.text.removeprefix("本周经验上限").lstrip(":："))
         for t in labels
         if t.text.startswith("本周经验上限")
-        and 475 < t.point[0] < 1020
-        and 116 < t.point[1] < 151
+        and (700 < t.point[0] < 1080 and 158 < t.point[1] < 192 if view.pc
+             else 475 < t.point[0] < 1020 and 116 < t.point[1] < 151)
     )
     remaining = unique(
         m[1].replace("小", "").replace("时", "小时")
         for t in labels
-        if inside(t, (240, 663), 115, 23)
+        if inside(t, remain_pos, 115, 23)
         and (
             m := re.fullmatch(
                 r"剩余时间[:：]((?:\d{1,3}天)?(?:\d{1,2}小?时)?(?:\d{1,2}分)?)", t.text
@@ -229,12 +250,12 @@ def metadata(view):
 def anchors(view):
     return sorted(
         [
-            (re.sub(r"^完成任务[一—–－-]{1,3}", "完成任务 · ", h.text), y)
+            (re.sub(r"^完成任务[一—–－-]{1,3}", "完成任务 · ", h.text), h.point[1])
             for h in view.hits
             if not h.icon
             and h.score >= 0.82
-            and 516 < h.point[0] < 810
-            and 221 < (y := h.point[1]) < 546
+            and ((310 < h.point[0] < 660 and 254 < h.point[1] < 523) if view.pc
+                 else (516 < h.point[0] < 810 and 221 < h.point[1] < 546))
             and 3 <= len(h.text) <= 42
             and re.search(r"[\u4e00-\u9fff]{2}", h.text)
             and not re.search(r"UID|\d{9,}|账号|手机号|验证码", h.text, re.IGNORECASE)
@@ -247,8 +268,8 @@ def meters(view, y):
     return [
         ratio(t.text)
         for t in view.hits
-        if 520 < t.point[0] < 660
-        and abs(t.point[1] - y - 48) < 14
+        if (320 < t.point[0] < 425 if view.pc else 520 < t.point[0] < 660)
+        and abs(t.point[1] - y - (40 if view.pc else 48)) < 14
         and t.score >= 0.72
         and ratio(t.text)
     ]
@@ -271,8 +292,8 @@ def missions(view):
         button = unique(
             t.text
             for t in view.hits
-            if 992 < t.point[0] < 1120
-            and abs(t.point[1] - y - 20) < 13
+            if (1080 < t.point[0] < 1170 if view.pc else 992 < t.point[0] < 1120)
+            and abs(t.point[1] - y - (17 if view.pc else 20)) < 13
             and t.score >= 0.82
             and t.text in ("已领取", "前往", "进行中", "领取", "可领取", "已完成")
         )
@@ -350,11 +371,12 @@ def walk_tab(runner, view, tab, *, compact=False):
         # stable pair avoids scrolling over the buttons before each receipt.
         rows = missions(v)
         positions = anchors(v)
+        top, step = (270, 76) if v.pc else (255, 95)
         if (
             len(positions) == 4
             and progress(rows)
             and rows == missions(view)
-            and all(abs(y - 255 - i * 95) < 12 for i, (_, y) in enumerate(positions))
+            and all(abs(y - top - i * step) < 12 for i, (_, y) in enumerate(positions))
         ):
             yield v
             return
@@ -518,7 +540,7 @@ def inspect(runner, tabs, *, claim=False, root=None) -> Inspection:
     view, info = open_warrant(runner, tabs)
     found = []
     claimed = 0
-    if claim and not pending and set(tabs) == set(TABS):
+    if claim and not view.pc and not pending and set(tabs) == set(TABS):
         from . import screens
         from .flow import stable
 

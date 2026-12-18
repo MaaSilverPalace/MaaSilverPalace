@@ -21,7 +21,10 @@ def leave(runner, screen):
     runner.wait(0.25)
     if not checked(runner):
         raise Manual("地产页面已变化，未关闭")
-    runner.device.tap(1185, 42)
+    if screen.pc:
+        runner.device.back()
+    else:
+        runner.device.tap(1185, 42)
     runner.report(State("estate_leaving", "正在离开城市地产", "wait"))
     runner.wait(1)
     runner.until(
@@ -101,7 +104,8 @@ def reconcile(runner, book, row, *, collect=False):
             )
             return message
         previous = delta
-    if collect and _missed(row, samples) and book.latest("estate") == row:
+    if (collect and getattr(runner.device, "is_pc", False) is not True
+            and _missed(row, samples) and book.latest("estate") == row):
         runner.wait(0)
         runner.claim_started = True
         row = book.save(
@@ -175,7 +179,7 @@ def run(runner, root=USER):
             transition="进入地产",
             arrival="estate",
         )
-    if runner.options.claim_estate and runner.serial:
+    if runner.options.claim_estate and runner.serial and not scene.pc:
         scene = assist(runner, scene)
     info = income(scene)
     if not info:
@@ -218,6 +222,6 @@ def run(runner, root=USER):
         runner.claim_started = True
         # The gold label can sit just above the actual hit area. Prefer the
         # centre of the income panel only if both frames identify its fields.
-        point = (301, 119) if info.production and again.production else again.ready
+        point = (301, 119) if not scene.pc and info.production and again.production else again.ready
         row = book.boundary(row, runner, point, "已提交收取，等待核对两项余额")
         return "done", reconcile(runner, book, row, collect=True)

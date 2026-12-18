@@ -309,9 +309,9 @@ def scan(vision, image, weekly=False, *, expected_total=0, previous=-1):
     if image.size != s.BASE:
         return None
     if getattr(vision, "pc", False) is True and not weekly:
-        from .pc_hud import battle
+        from .pc_hud import scan as pc_scan
 
-        return battle(vision.read(image), expected_total=expected_total)
+        return pc_scan(vision, image, expected_total)
     view = local_view(vision, image, BUTTONS)
     exit_icon = mark(view, "battle_exit")
     attack = mark(view, "battle_attack")
@@ -726,14 +726,22 @@ def fight(runner, settings):
             rotation.interrupt()
             last_role = ""
             runner.log("已识别新上场角色 · 生命 " + hud.hp + " · 重新判断技能")
-        controls = read_controls(image) if settings.mode != "basic" else Controls()
+        pc = getattr(runner.device, "is_pc", False) is True
+        if settings.mode == "basic":
+            controls = Controls()
+        elif pc:
+            from .combat_hud import pc_controls
+
+            controls = pc_controls(image)
+        else:
+            controls = read_controls(image)
         if settings.mode != "basic" and controls.role == rotation.previous.role:
             label = controls.role or "未匹配手法，保留普攻"
             if label != last_role:
                 last_role = label
                 runner.log("战斗角色 · " + last_role)
         switch = (
-            party.candidate(image, hud.hp, elapsed, reactor=controls.reactor)
+            party.candidate(image, hud.hp, elapsed, reactor=controls.reactor, pc=pc)
             if settings.mode == "party"
             else None
         )

@@ -68,7 +68,7 @@ def update_download(view):
         return None
     if not any(
         h.score >= .87 and 360 <= h.point[0] <= 920 and 160 <= h.point[1] <= 440
-        and re.search(r"资源.*(?:下载|更新)|(?:更新|下载).*资源|是否.*更新|需要下载.*[MGK]B|版本更新|下载更新", h.text, re.I)
+        and re.search(r"资源.*(?:下载|更新)|(?:更新|下载).*资源|是否.*更新|需要下载.*[MGK]B|版本更新|下载更新", h.text, re.IGNORECASE)
         for h in lines
     ):
         return None
@@ -101,6 +101,8 @@ def overlay(view, *, estate=False):
     return view.guard or any(
         not h.icon
         and h is not reminder
+        and not (h.text == "领取奖励" and getattr(view, "pc", False)
+                 and h is world_reward_label(view))
         and h.score >= 0.6
         and re.search(
             r"确认|取消|立即购买|支付|补充精力|是否|重新挑战|立即领取|领取奖励|消耗精力不足|再来一次|返回登录|获得道具|(?<!可)获得奖励",
@@ -111,6 +113,10 @@ def overlay(view, *, estate=False):
 
 
 def estate_header(view):
+    if getattr(view, "pc", False) is True:
+        from .pc_ui import estate_header as pc_header
+
+        return pc_header(view)
     return bool(
         at(view, "城市地产", 161, 43)
         and at(view, "计划阶段", 639, 115)
@@ -136,6 +142,10 @@ class Income:
 
 
 def income(view):
+    if getattr(view, "pc", False) is True:
+        from .pc_ui import income as pc_income
+
+        return pc_income(view)
     if not estate_header(view):
         return None
     bonds, coins = amount(view, 900, 40, 25), amount(view, 1026, 40, 26)
@@ -168,7 +178,8 @@ def energy(view):
         for h in view.hits
         if not h.icon
         and h.score >= 0.90
-        and (955 <= h.point[0] <= 1090 or 1125 <= h.point[0] <= 1168)
+        and (955 <= h.point[0] <= 1090 or 1125 <= h.point[0] <= 1168
+             or (getattr(view, "pc", False) and 1090 < h.point[0] <= 1210))
         and 28 <= h.point[1] <= 52
         and re.fullmatch(r"(?:0|[1-9]\d{0,3})/[1-9]\d{1,3}[+＋]?", h.text)
     ]
@@ -215,6 +226,10 @@ def world_reward_label(view):
             if not h.icon
         )
     ):
+        if view.pc:
+            from .pc_hud import prompt
+
+            return prompt(view, "领取奖励")
         return at(view, "领取奖励", 757, 379, 13, 9, 0.95)
 
 
@@ -223,7 +238,23 @@ def reward_button(view):
         return world_reward_label(view)
 
 
+def claim_button(view):
+    x, y = (754, 507) if view.pc else (782, 544)
+    return at(view, "领取奖励", x, y, 18, 9, 0.95)
+
+
 def reward_prompt(view):
+    if view.pc:
+        return bool(
+            not view.guard
+            and at(view, "领取奖励", 364, 192)
+            and at(view, "可消耗精力领取对应奖励[，,]请确认是否领取", 513, 249, 30, 11)
+            and at(view, "消耗[x×X]30获取奖励", 534, 318, 20, 10, .94)
+            and at(view, "消耗[x×X]60获取2倍奖励", 547, 408, 20, 10, .94)
+            and at(view, "放弃奖励", 525, 507)
+            and claim_button(view)
+            and not any(re.search("补充|购买|支付|充值|不足", h.text) for h in view.hits)
+        )
     return bool(
         not view.guard
         and at(view, "领取奖励", 295, 151)
@@ -231,7 +262,7 @@ def reward_prompt(view):
         and at(view, "消耗[x×X]30获取奖励", 506, 308, 24, 12, 0.94)
         and at(view, "消耗[x×X]60获取2倍奖励", 520, 419, 24, 12, 0.94)
         and at(view, "放弃奖励", 496, 544)
-        and at(view, "领取奖励", 782, 544, 18, 9, 0.95)
+        and claim_button(view)
         and not any(re.search("补充|购买|支付|充值|不足", h.text) for h in view.hits)
     )
 
@@ -260,6 +291,16 @@ def weekly_offer(view):
 
 
 def victory(view):
+    if view.pc:
+        if (
+            not view.guard
+            and not any(re.search("确认|取消|是否|支付|补充", h.text) for h in view.hits)
+            and at(view, "历练成功", 639, 159, 23, 10, .84)
+            and at(view, "获得", 639, 189)
+            and at(view, "再来一次", 809, 657, 16, 7, .95)
+        ):
+            return at(view, "退出历练", 469, 658, 16, 7, .95)
+        return None
     if (
         not view.guard
         and not any(re.search("确认|取消|是否|支付|补充", h.text) for h in view.hits)
@@ -286,22 +327,27 @@ def _name_at(view, x, dx):
 
 
 def stage_name(view):
-    return _name_at(view, 163, 29)
+    return _name_at(view, 108, 31) if view.pc else _name_at(view, 163, 29)
 
 
 def map_name(view):
-    return _name_at(view, 877, 45)
+    return _name_at(view, 984, 44) if view.pc else _name_at(view, 877, 45)
 
 
 def map_target(view, name):
     """The title and a single matching cost must survive a panel transition."""
     if not name or view.guard or map_name(view) != name:
         return False
-    cost = value(view, r"消耗精力[：:]\d+", 1001, 607, 25, 12, 0.88)
+    x, y = (1083, 613) if view.pc else (1001, 607)
+    cost = value(view, r"消耗精力[：:]\d+", x, y, 25, 12, 0.88)
     return cost.replace("：", ":") == f"消耗精力:{energy_cost(name)}"
 
 
 def map_action(view, name):
+    if view.pc:
+        if map_target(view, name) and at(view, "可获得奖励[：:]?", 964, 513, 32, 12, .9):
+            return at(view, "快速移动", 1083, 657, 18, 10, .94)
+        return None
     if not map_target(view, name) or not at(
         view, "可获得奖励[：:]?", 853, 483, 32, 12, 0.86
     ):
@@ -371,21 +417,30 @@ def squad_button(view):
 
 def enemies(view):
     # The description above this section wraps to a stage-dependent height.
+    if view.pc:
+        return at(view, "敌方情报", 997, 253, 18, 97)
     return at(view, "敌方情报", 896, 291, 18, 104)
 
 
 def tier(view):
     name = stage_name(view)
     if name and enemies(view):
+        x, y = (1026, 81) if view.pc else (931, 91)
         text = value(
-            view, re.escape(name) + r"·?[一二三四五六]阶", 931, 91, 32, 13, 0.85
+            view, re.escape(name) + r"·?[一二三四五六]阶", x, y, 32, 13, 0.85
         )
         return text[-2:] if text else ""
     return ""
 
 
+def stage_price(view, digits=r"\d+"):
+    x, y = (1113, 621) if view.pc else (1039, 617)
+    return at(view, r"消耗[：:]" + digits, x, y, 18, 8, 0.94)
+
+
 def entrance(view, expected="一阶", name=DRILL):
     level = tier(view)
+    x, offset = (1021, 54) if view.pc else (923, 67)
     enemy = r"阅历[1-9]\d{0,2}"
     if name == DRILL:
         enemy = {"一阶": "阅历5", "二阶": "阅历29"}.get(level, enemy)
@@ -397,11 +452,12 @@ def entrance(view, expected="一阶", name=DRILL):
         or (GROUP_BY_NAME[name] == "cases" and weekly_left(view) is None)
         or not level
         or level != expected
-        or not at(view, enemy, 923, enemies(view).point[1] + 67, 22, 11)
-        or not at(view, rf"消耗[：:]{energy_cost(name)}", 1039, 617, 18, 8, 0.94)
+        or not at(view, enemy, x, enemies(view).point[1] + offset, 22, 11)
+        or not stage_price(view, str(energy_cost(name)))
     ):
         return None
-    return at(view, "进入历练", 1038, 663, 17, 9, 0.95)
+    x, y = (1112, 657) if view.pc else (1038, 663)
+    return at(view, "进入历练", x, y, 17, 9, 0.95)
 
 
 def combat_tip(view):
@@ -561,16 +617,20 @@ def unlocked_tier(view, image):
     highest = 0
     seen_lock = False
     for i, name in enumerate(TIERS[1:], 1):
-        y = tier_row(stage_name(view), i)
-        bright = float(gray[y - 10 : y + 10, 242:285].mean())
-        pixels = gray[y - 12 : y + 15, 294:320]
+        y = tier_row(stage_name(view), i, pc=view.pc)
+        if view.pc:
+            bright = float(gray[y - 8 : y + 8, 167:201].mean())
+            pixels = gray[y - 11 : y + 11, 209:231]
+        else:
+            bright = float(gray[y - 10 : y + 10, 242:285].mean())
+            pixels = gray[y - 12 : y + 15, 294:320]
         lock = int((pixels > 48).sum())
         if name == selected:
-            if bright < 125 or lock < 520:
+            if bright < 125 or lock < (380 if view.pc else 520):
                 return 0
         elif bright > 52:
             return 0
-        elif 115 <= lock <= 365 and pixels.max() < 165:
+        elif (90 <= lock <= 240 if view.pc else 115 <= lock <= 365) and pixels.max() < 165:
             seen_lock = True
             continue
         elif lock > 18:
@@ -581,7 +641,9 @@ def unlocked_tier(view, image):
     return highest
 
 
-def tier_row(name, level):
+def tier_row(name, level, *, pc=False):
+    if pc:
+        return 96 + (level - 1) * 54
     return (136 if GROUP_BY_NAME[name] == "cases" else 110) + (level - 1) * 68
 
 

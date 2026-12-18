@@ -64,12 +64,16 @@ try {
             $destination = Join-Path $store $file.Name
             if (!(Test-Path -LiteralPath $destination)) { Copy-Item -LiteralPath $file.FullName -Destination $destination }
         }
-        if (Test-Path -LiteralPath 'user\templates') {
-            foreach ($icon in Get-ChildItem -LiteralPath 'user\templates' -File -Filter '*.png') {
+        foreach ($folder in 'templates', 'templates-pc') {
+            $sourceFolder = Join-Path 'user' $folder
+            if (!(Test-Path -LiteralPath $sourceFolder)) { continue }
+            $targetFolder = Join-Path $store $folder
+            New-Item -ItemType Directory -Force -Path $targetFolder | Out-Null
+            foreach ($icon in Get-ChildItem -LiteralPath $sourceFolder -File -Filter '*.png') {
                 $meta = [IO.Path]::ChangeExtension($icon.FullName, '.json')
-                $dest = Join-Path "$store\templates" $icon.Name
+                $dest = Join-Path $targetFolder $icon.Name
                 if (!(Test-Path -LiteralPath $meta) -or (Test-Path -LiteralPath $dest) -or (Test-Path -LiteralPath ([IO.Path]::ChangeExtension($dest,'.json')))) { continue }
-                Copy-Item -LiteralPath $icon.FullName,$meta -Destination "$store\templates"
+                Copy-Item -LiteralPath $icon.FullName,$meta -Destination $targetFolder
             }
         }
     }

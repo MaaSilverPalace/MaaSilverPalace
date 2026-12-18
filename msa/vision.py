@@ -11,7 +11,7 @@ from pathlib import Path
 
 from PIL import Image, ImageStat
 
-from . import gifting, mission, screens, warrant
+from . import gifting, mission, pc_ui, screens, warrant
 from .dungeons import GROUPS
 from .viewport import upscaled_from
 
@@ -91,18 +91,23 @@ class View:
 
     def single(self, key: str, **kwargs) -> Hit | None:
         hits = self.find(key, **kwargs)
+        if self.pc and key in pc_ui.ENTRIES:
+            return pc_ui.target(self, key, hits)
         if key in warrant.BUTTONS:
             if self.size != (1280, 720):
                 return None
+            point = warrant.button_position(self, key)
             hits = [
                 h
                 for h in hits
-                if warrant.inside(h, warrant.BUTTONS[key]) and h.score >= 0.9
+                if warrant.inside(h, point) and h.score >= 0.9
             ]
             return hits[0] if len(hits) == 1 else None
         if key in EVENT_NAMES:
             hits = [h for h in hits if h.point[0] < 0.25 * self.size[0]]
         if key == "training":
+            if self.pc:
+                return screens.at(self, "历练", 458, 160, 20, 12)
             hits = [
                 h
                 for h in hits
@@ -118,8 +123,6 @@ class View:
                 and h.score >= 0.90
             ]
         if key == "guide":
-            if self.pc and self.in_menu and len(hits) == 1 and hits[0].score >= 0.94:
-                return hits[0]
             hits = [
                 h
                 for h in hits
@@ -128,8 +131,6 @@ class View:
                 and h.score >= 0.90
             ]
         if key == "estate":
-            if self.pc and self.in_menu and len(hits) == 1 and hits[0].score >= 0.94:
-                return hits[0]
             return (
                 screens.at(self, "地产", 970, 414, 18, 10, 0.94)
                 if self.in_menu
@@ -442,6 +443,8 @@ class View:
             return "title"
         if self.on_title:
             return "title_loading"
+        if self.pc:
+            return "home" if self.in_menu or self.single("menu") else "unknown"
         if (
             any(h.icon in ("home_anchor", "menu", "mail", "events") for h in self.hits)
             or len({h.text for h in self.find("home")}) >= 2
@@ -460,6 +463,8 @@ class View:
 
     @property
     def in_menu(self):
+        if self.pc:
+            return pc_ui.menu(self)
         return any(h.icon in ("mail", "events") for h in self.hits) or (
             self.find("events") and len(self.find("home")) >= 2
         )
@@ -928,10 +933,7 @@ class Vision:
         self.menu_icons = {}
         self.mail_parts = []
         for key in ICONS:
-            path = USER / "templates" / (key + ".png")
-            custom = USER / "templates-pc" / path.name
-            if pc and custom.is_file() and custom.with_suffix(".json").is_file():
-                path = custom
+            path = USER / ("templates-pc" if pc else "templates") / (key + ".png")
             if path.is_file() and path.with_suffix(".json").is_file():
                 with Image.open(path) as icon:
                     pattern = as_bgr(icon)
@@ -1160,7 +1162,7 @@ class Vision:
 
         texts = self.recognize(JRecognitionType.OCR, JOCR(threshold=0.5), data)
         hits = [Hit(re.sub(r"\s+", "", t.text), raw(t.box), t.score) for t in texts]
-        view = View(image.size, hits)
+        view = View(image.size, hits, pc=getattr(self, "pc", False))
         if image.size == screens.BASE and (hint := screens.reward_energy_hint(view)):
             box = (1106, 26, 72, 30)
             lines = self.recognize(
@@ -1185,7 +1187,7 @@ class Vision:
             and screen.size == (1280, 720)
         ):
             # The icon beside this word is sometimes joined to the text by full-frame OCR.
-            roi = tuple(RULES["guide"]["training_roi"])
+            roi = (438, 146, 41, 28) if view.pc else tuple(RULES["guide"]["training_roi"])
             for match in self.recognize(
                 JRecognitionType.OCR, JOCR(roi=roi, only_rec=True, threshold=0.92), data
             ):
@@ -1240,15 +1242,17 @@ class Vision:
                 ):
                     continue
                 hits.append(Hit(ICONS[key], raw(match.box), match.score, key))
-        if allowed_templates is None:
+        if allowed_templates is None and not view.pc:
             self.daylight_menu(screen, hits, raw)
         result = View(image.size, hits, pc=getattr(self, "pc", False))
         if result.pc:
             from .pc_hud import enrich
 
+            pc_ui.enrich(result, screen)
             enrich(result)
         if (
             screen.size == (1280, 720)
+            and not result.pc
             and result.in_menu
             and not result.guard
             and result.single("close")
@@ -1302,7 +1306,8 @@ class Vision:
             if result.scene == "guide":
                 from .roam import mark_chests
                 mark_chests(result, screen)
-            estate_fields(result, read_field)
+            if not result.pc:
+                estate_fields(result, read_field)
             if any(h.text in ("侧写", "选择角色") for h in result.hits):
                 from . import gift_profile
 
@@ -1354,7 +1359,7 @@ class Vision:
             screen.size == screens.BASE
             and (name := screens.stage_name(result))
             and screens.enemies(result)
-            and screens.at(result, "进入历练", 1038, 663)
+            and screens.at(result, "进入历练", *((1112, 657) if result.pc else (1038, 663)))
         ):
             # A gold divider and the energy icon often split the selected title
             # and price. A cropped OCR read must corroborate the panel title.
@@ -1367,12 +1372,15 @@ class Vision:
                 return re.sub(r"\s+", "", rows[0].text) if len(rows) == 1 else ""
 
             if not screens.tier(result):
-                for rect in ((853, 77, 175, 30), (847, 75, 183, 33)):
+                regions = ((963, 68, 160, 27), (963, 66, 168, 30)) if result.pc else (
+                    (853, 77, 175, 30), (847, 75, 183, 33)
+                )
+                for rect in regions:
                     label = region(rect)
                     if re.fullmatch(re.escape(name) + r"·?[一二三四五六]阶", label):
                         hits.append(Hit(label, rect))
                         break
-            if not screens.at(result, r"消耗[：:]\d+", 1039, 617, 18, 8, 0.94):
+            if not result.pc and not screens.stage_price(result):
                 title = screens.at(
                     result, r"消耗[：:][.。·]?\d+", 1039, 617, 20, 10, 0.79
                 )
@@ -1382,10 +1390,10 @@ class Vision:
                     hits.append(Hit("消耗：" + price, title.box))
             if screens.tier(result):
                 for i, level in enumerate(screens.TIERS[1:], 1):
-                    y = screens.tier_row(name, i)
-                    rect = (115, y - 15, 128, 29)
+                    y = screens.tier_row(name, i, pc=result.pc)
+                    rect = (65, y - 12, 103, 23) if result.pc else (115, y - 15, 128, 29)
                     if not screens.at(
-                        result, re.escape(name) + r"·?" + level, 173, y, 38, 14, 0.81
+                        result, re.escape(name) + r"·?" + level, 107 if result.pc else 173, y, 38, 14, 0.81
                     ):
                         label = region(rect)
                         if re.fullmatch(re.escape(name) + r"·?" + level, label):

@@ -37,6 +37,17 @@ class Catalogue:
     stages: tuple[Stage, ...]
 
 
+def card_controls(view, layout, x, y):
+    """The price and travel button belong to the same platform-specific card."""
+    if layout == "grid":
+        if getattr(view, "pc", False) is True:
+            return x - 56, y + 90, x + 15, y + 90
+        return x - 58, y + 114, x + 22, y + 114
+    if getattr(view, "pc", False) is True:
+        return x + 97, y, x + 39, y + 343
+    return x + 122, y, x + 50, y + 430
+
+
 def catalogue(view) -> Catalogue:
     """Associate OCR hits in one card only. Layout anchors are in a 1280 × 720 frame."""
     w, h = view.size
@@ -47,7 +58,7 @@ def catalogue(view) -> Catalogue:
     ]
     energy = ""
     for text, x, y in labels:
-        if 900 < x < 1060 and y < 76:
+        if 900 < x < (1100 if getattr(view, "pc", False) is True else 1060) and y < 76:
             found = re.fullmatch(r"(\d{1,4}/[1-9]\d{1,3})[+＋]?", text)
             if found:
                 energy = found[1]
@@ -69,12 +80,7 @@ def catalogue(view) -> Catalogue:
         if len(anchors) != 1:
             continue
         x, y = anchors[0]
-        if group["layout"] == "grid":
-            cx, cy = x - 58, y + 114
-            bx, by = x + 22, y + 114
-        else:
-            cx, cy = x + 122, y
-            bx, by = x + 50, y + 430
+        cx, cy, bx, by = card_controls(view, group["layout"], x, y)
         costs = [
             int(t)
             for t, tx, ty in labels

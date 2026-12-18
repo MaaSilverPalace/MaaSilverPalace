@@ -6,7 +6,7 @@ import re
 
 from . import screens as s
 from .combat import line, read
-from .dungeons import GROUP_BY_NAME, GROUPS, catalogue, energy_cost
+from .dungeons import GROUP_BY_NAME, GROUPS, card_controls, catalogue, energy_cost
 from .flow import GUIDE_PAGES, Manual
 from .probes import world_controls_absent
 from .states import State, identify
@@ -76,7 +76,7 @@ def stable_tap(runner, first, which, label, *, settling=None):
                 runner.device.interact()
             else:
                 runner.device.tap(*b.point)
-            runner.log("已点击" + label)
+            runner.log(("已按 F " if which is open_gate and view.pc else "已点击") + label)
             runner.wait(1.45)
             return
         if not settling or not settling(view):
@@ -104,10 +104,7 @@ def card(view, name):
     if len(titles) != 1:
         return None
     x, y = titles[0].point
-    if GROUPS[group]["layout"] == "grid":
-        cx, cy, bx, by = x - 58, y + 114, x + 22, y + 114
-    else:
-        cx, cy, bx, by = x + 122, y, x + 50, y + 430
+    cx, cy, bx, by = card_controls(view, GROUPS[group]["layout"], x, y)
     if by > 630 or not s.at(view, str(energy_cost(name)), cx, cy, 36, 18, 0.83):
         return None
     return s.at(view, "前往", bx, by, 45, 22, 0.92)
@@ -243,7 +240,13 @@ def local_stage(runner, view, target):
     if view.scene in GUIDE_PAGES:
         runner.return_home(view)
         view = wait_for(runner, {"home", "menu"}, 8)
-    if view.scene == "home" and view.in_menu:
+    if view.scene == "home" and view.in_menu and view.pc:
+        fresh = read(runner)
+        if not fresh.pc or not fresh.in_menu or s.overlay(fresh):
+            raise Manual("PC 菜单已变化，未按 Esc")
+        runner.device.back()
+        view = wait_for(runner, {"home"}, 10)
+    elif view.scene == "home" and view.in_menu:
 
         def menu_close(page):
             button = page.single("close")
@@ -348,8 +351,8 @@ def locate(runner, tier=0, *, settings=None):
                 return s.at(
                     page,
                     re.escape(target) + r"·?" + name,
-                    173,
-                    s.tier_row(target, level),
+                    107 if page.pc else 173,
+                    s.tier_row(target, level, pc=page.pc),
                     38,
                     14,
                     0.81,
@@ -386,7 +389,7 @@ def close_difficulty(runner, stage=None, tier=None):
             view.scene == "battle_stage"
             and s.entrance(view, selected, name)
             and close
-            and abs(close.point[0] - 1185) <= 12
+            and abs(close.point[0] - (1230 if view.pc else 1185)) <= 12
             and abs(close.point[1] - 42) <= 10
         ):
             return close
@@ -455,14 +458,8 @@ def prize_edges(vision, image, x, y, w, h):
         return False
     if not hasattr(vision, "prize_reference"):
         try:
-            path = USER / "templates" / "battle_prize.png"
-            custom = USER / "templates-pc" / path.name
-            if (
-                getattr(vision, "pc", False)
-                and custom.is_file()
-                and custom.with_suffix(".json").is_file()
-            ):
-                path = custom
+            folder = "templates-pc" if getattr(vision, "pc", False) else "templates"
+            path = USER / folder / "battle_prize.png"
             with Image.open(path) as source:
                 vision.prize_reference = edge(source) if source.size == (w, h) else None
         except OSError:
@@ -528,8 +525,9 @@ def waypoint(vision, img, view):
     if abs(offset) > 340 and y < 505:
         return ("turn", x, y, 1 if offset > 0 else -1)
     if y < 505:
-        hit = s.at(view, r"\d{1,2}m", x, y + 26, 12, 9, 0.80)
-        text = hit.text if hit else line(vision, img, (x - 24, y + 15, x + 24, y + 39))
+        gap = 20 if view.pc else 26
+        hit = s.at(view, r"\d{1,2}m", x, y + gap, 12, 9, 0.80)
+        text = hit.text if hit else line(vision, img, (x - 24, y + gap - 10, x + 24, y + gap + 12))
         if re.fullmatch(r"[1-9]\d?m", text) and int(text[:-1]) <= 30:
             return ("walk", x, y, int(text[:-1]))
         if y <= 128 and abs(offset) <= 210:
@@ -550,11 +548,11 @@ class RewardTurn:
         self.reversals = 0
         self.turns = 0
 
-    def adjust(self, x, y):
+    def adjust(self, x, y, *, tolerance=9):
         error = x - s.BASE[0] // 2
         if self.previous:
             old, old_y, shift = self.previous
-            if abs(old - error) <= 9 and abs(old_y - y) <= 9:
+            if abs(old - error) <= tolerance and abs(old_y - y) <= tolerance:
                 # A frozen frame is not evidence that the camera moved.
                 return 0
             if error * old < 0:
@@ -598,6 +596,7 @@ def confirm_distance(runner, goal):
 
 
 def follow(runner):
+    pc = getattr(runner.device, "is_pc", False) is True
     deadline = runner.clock() + 100
     recheck = 0
     last = None
@@ -656,14 +655,24 @@ def follow(runner):
             runner.wait(1.45)
             wait_for(runner, {"battle_claim"}, 8)
             return
-        if kind == "turn" or (kind != "behind" and abs(x - 640) > 180):
-            shift = turn.adjust(x, y)
+        # In PC exploration the character is left of centre. As the pin
+        # approaches the player, aim closer to the shoulder and take short steps.
+        aim = 535 if pc and kind in ("walk", "near", "bearing") else 640
+        if kind == "turn" or (kind != "behind" and abs(x - aim) > (88 if pc else 180)):
+            shift = turn.adjust(x + 640 - aim, y, tolerance=3 if pc else 9)
             if not shift:
                 runner.log(f"奖励标记 ({x}, {y}) 未能继续对准，停止转动视角")
                 break
             runner.report(State("battle_turn", "转向奖励标记", "wait"))
-            runner.log(f"奖励标记 ({x}, {y}) · 视角横移 {shift:+d} 像素")
-            world_motion(runner.device, 735, 309, 735 + shift, 309, 300 + abs(shift))
+            if pc:
+                # Relative mouse units differ from a finger drag. The side pin
+                # stays clamped until the target enters the field of view.
+                amount = 4200 if abs(x - 640) > 330 else min(3200, abs(shift) * 36)
+                runner.log(f"奖励标记 ({x}, {y}) · 鼠标转向")
+                runner.device.turn(amount if shift > 0 else -amount, 0, 560)
+            else:
+                runner.log(f"奖励标记 ({x}, {y}) · 视角横移 {shift:+d} 像素")
+                world_motion(runner.device, 735, 309, 735 + shift, 309, 300 + abs(shift))
             steps += 1
             runner.wait(0.65)
             continue
@@ -686,7 +695,7 @@ def follow(runner):
                 runner.wait(0.35)
                 world_motion(runner.device, 730, 448, 730, 271, 460)
                 tilted = False
-        elif kind == "near" and near >= 1 and not tilted:
+        elif kind == "near" and near >= 1 and not tilted and not pc:
             runner.report(State("battle_turn", "俯视确认奖励点方向", "wait"))
             world_motion(runner.device, 714, 219, 713, 478, 480)
             tilted = True
@@ -739,8 +748,12 @@ def follow(runner):
                 )
             )
             runner.wait(0)
-            dx = round((x - 640) * 0.17)
-            runner.log(f"奖励标记 ({x}, {y}) · 摇杆偏移 {dx:+d} · 前进 {duration} 毫秒")
+            dx = round((x - aim) * 0.17)
+            if pc:
+                duration = max(190, min(1150, 95 * (n - 2))) if n else 320
+                runner.log(f"奖励标记 ({x}, {y}) · W 前进 {duration} 毫秒")
+            else:
+                runner.log(f"奖励标记 ({x}, {y}) · 摇杆偏移 {dx:+d} · 前进 {duration} 毫秒")
             world_motion(runner.device, 225, 570, 225 + dx, 460, duration)
         steps += 1
         runner.wait(0.75)

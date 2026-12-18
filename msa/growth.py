@@ -41,7 +41,24 @@ def growth_view(view) -> GoalView | None:
     labels = [(t.text, *t.point) for t in view.hits if not t.icon and t.score >= 0.86]
     # The left tab is present on other pages too. Both the detail header and
     # lower change-target control belong exclusively to the active goal.
-    if not (
+    pc = getattr(view, "pc", False) is True
+    if pc:
+        if not (
+            any(
+                t == "培养目标" and 193 < x < 267 and 204 < y < 227
+                for t, x, y in labels
+            )
+            and any(
+                t == "培养还需获取资源" and 400 < x < 470 and 199 < y < 221
+                for t, x, y in labels
+            )
+            and any(
+                t == "更换培养目标" and 938 < x < 1020 and 540 < y < 568
+                for t, x, y in labels
+            )
+        ):
+            return None
+    elif not (
         any(t == "培养目标" and 75 < x < 194 and 162 < y < 200 for t, x, y in labels)
         and any(
             t == "培养还需获取资源" and 300 < x < 500 and 156 < y < 193
@@ -56,18 +73,23 @@ def growth_view(view) -> GoalView | None:
     names = [
         t
         for t, x, y in labels
-        if 82 < x < 212 and 200 <= y < 232 and re.fullmatch(r"[\u4e00-\u9fff·]{1,8}", t)
+        if (195 < x < 287 and 227 <= y < 245 if pc else 82 < x < 212 and 200 <= y < 232)
+        and re.fullmatch(r"[\u4e00-\u9fff·]{1,8}", t)
     ]
     if len(names) != 1:
         return None
     rows = []
     positions = []
     for label, x, y in sorted(labels, key=lambda p: p[2]):
-        if not (324 < x < 570 and 209 <= y < 551):
+        if not (
+            373 < x < 637 and 237 <= y < 523 if pc else 324 < x < 570 and 209 <= y < 551
+        ):
             continue
         if (
             sum(
-                t == "前往" and 1060 < tx < 1160 and abs(ty - y) < 12
+                t == "前往"
+                and (992 < tx < 1036 if pc else 1060 < tx < 1160)
+                and abs(ty - y) < 12
                 for t, tx, ty in labels
             )
             != 1
@@ -78,14 +100,16 @@ def growth_view(view) -> GoalView | None:
         prices = [
             int(t)
             for t, tx, ty in labels
-            if 957 < tx < 1018 and abs(ty - y) < 10 and re.fullmatch(r"[1-9]\d{0,2}", t)
+            if (893 < tx < 934 if pc else 957 < tx < 1018)
+            and abs(ty - y) < 10
+            and re.fullmatch(r"[1-9]\d{0,2}", t)
         ]
         cost = prices[0] if len(prices) == 1 else None
         counts = [
             match
             for t, tx, ty in labels
             if 345 < tx < 550
-            and 30 <= y - ty <= 52
+            and (24 <= y - ty <= 43 if pc else 30 <= y - ty <= 52)
             and (match := WEEK.fullmatch(t))
             and int(match[1]) <= int(match[2])
         ]
@@ -105,7 +129,11 @@ def growth_view(view) -> GoalView | None:
             continue
         positions.append(y)
         rows.append(row)
-    top = any(t == "通用材料" and 305 < x < 390 and 198 < y < 214 for t, x, y in labels)
+    top = any(
+        t == "通用材料"
+        and (370 < x < 425 and 225 < y < 243 if pc else 305 < x < 390 and 198 < y < 214)
+        for t, x, y in labels
+    )
     return GoalView(names[0], tuple(rows), tuple(positions), top)
 
 

@@ -37,8 +37,9 @@ def anchor(view, row):
     if len(ys) != 1:
         return None
     y = ys[0]
+    left, right, center, offset = (310, 660, 1126, 17) if view.pc else (515, 810, 1055, 20)
     if not any(
-        not h.icon and 515 < h.point[0] < 810 and h.point[1] == y and h.score >= 0.90
+        not h.icon and left < h.point[0] < right and h.point[1] == y and h.score >= 0.90
         for h in view.hits
     ):
         return None
@@ -49,8 +50,8 @@ def anchor(view, row):
         for h in view.hits
         if not h.icon
         and h.score >= 0.55
-        and 985 < h.point[0] < 1150
-        and abs(h.point[1] - y - 20) < 31
+        and (1070 < h.point[0] < 1190 if view.pc else 985 < h.point[0] < 1150)
+        and abs(h.point[1] - y - offset) < 31
     ]
     if len(buttons) != 1:
         return None
@@ -58,7 +59,7 @@ def anchor(view, row):
     if (
         hit.text not in ("领取", "可领取")
         or hit.score < 0.94
-        or not warrant.inside(hit, (1055, y + 20), 26, 13)
+        or not warrant.inside(hit, (center, y + offset), 26, 13)
     ):
         return None
     return hit.point
