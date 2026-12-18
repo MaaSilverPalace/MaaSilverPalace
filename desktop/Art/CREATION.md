@@ -1,6 +1,14 @@
 # MSA artwork
 
-These early concepts were created with the built-in image_gen tool. The compact WPF design uses neither illustration. Both files stay in the source archive and are excluded from the published app.
+## AshleyTransparent.png
+
+The main window uses this transparent cutout in the top left of the sidebar. The built-in image_gen tool used AshleyIcon.png as its source with the following prompt.
+
+> 只去除原头像背后的深灰色圆角方形底板，导出透明背景的正方形 PNG。保持人物原有朝向、构图、轮廓、发丝、发夹、五官、服饰和扁平配色不变。保留干净的透明边缘，不加描边、阴影或文字。
+
+## Early concepts
+
+The built-in image_gen tool also created the two concepts below. Both stay in the source archive and are excluded from the published app.
 
 ## SilverNight.png
 

@@ -14,9 +14,11 @@
     <Grid.RowDefinitions><RowDefinition Height="48"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
     <Grid>
      <StackPanel x:Name="Brand" Orientation="Horizontal" VerticalAlignment="Center" Margin="13,0,0,0">
-      <Border Width="26" Height="26" CornerRadius="6.5" BorderBrush="#44FFFFFF" BorderThickness="1">
-       <Image Source="pack://application:,,,/MSA;component/Art/AshleyIcon.png" RenderOptions.BitmapScalingMode="HighQuality"/>
-      </Border>
+      <Image Width="26" Height="26" RenderOptions.BitmapScalingMode="HighQuality">
+       <Image.Source>
+        <BitmapImage UriSource="pack://application:,,,/MSA;component/Art/AshleyTransparent.png" DecodePixelWidth="104"/>
+       </Image.Source>
+      </Image>
       <TextBlock Text="MSA" Foreground="#F8FAFD" FontFamily="{StaticResource DisplayUI}" FontSize="17" VerticalAlignment="Center" Margin="8,0,0,1"/>
      </StackPanel>
      <Button x:Name="PaneButton" Style="{StaticResource Icon}" WindowChrome.IsHitTestVisibleInChrome="True" Content="&#xE700;" Foreground="#D5E3F2" ToolTip="收起导航"

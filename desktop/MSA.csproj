@@ -15,6 +15,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Resource Include="Art/AshleyIcon.png"/>
+    <Resource Include="Art/AshleyTransparent.png"/>
     <EmbeddedResource Include="../assets/warrant_guides.json" LogicalName="MSA.warrant_guides.json"/>
     <EmbeddedResource Include="../assets/coffee_stages.json" LogicalName="MSA.coffee_stages.json"/>
     <EmbeddedResource Include="../assets/dungeons.json" LogicalName="MSA.dungeons.json"/>
