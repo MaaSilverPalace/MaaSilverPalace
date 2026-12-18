@@ -46,6 +46,9 @@ class Desktop:
         ]
         k.CloseHandle.argtypes = [wt.HANDLE]
         u.GetForegroundWindow.restype = wt.HWND
+        u.IsIconic.argtypes = u.IsZoomed.argtypes = [wt.HWND]
+        u.ShowWindowAsync.argtypes = [wt.HWND, ct.c_int]
+        u.SetForegroundWindow.argtypes = [wt.HWND]
         u.WindowFromPoint.argtypes = [wt.POINT]
         u.WindowFromPoint.restype = wt.HWND
         u.GetAncestor.argtypes = [wt.HWND, wt.UINT]
@@ -108,7 +111,10 @@ class Desktop:
 
         def visit(hwnd, unused):
             window = self.read(hwnd)
-            if not window or window.size[0] < 640 or window.size[1] < 360:
+            if not window or (
+                (window.size[0] < 640 or window.size[1] < 360)
+                and not self.u.IsIconic(hwnd)
+            ):
                 return True
             path = self.executable(window.pid)
             if path is None:
@@ -139,8 +145,9 @@ class Desktop:
 
     def activate(self, window):
         if self.u.IsIconic(window.hwnd) or self.u.IsZoomed(window.hwnd):
-            self.u.ShowWindow(window.hwnd, 9)
-        self.u.SetForegroundWindow(window.hwnd)
+            self.u.ShowWindowAsync(window.hwnd, 9)
+        if self.u.GetForegroundWindow() != window.hwnd:
+            self.u.SetForegroundWindow(window.hwnd)
 
     def guard(self, window, point=None):
         if self.u.GetAsyncKeyState(0x79) & 0x8000:

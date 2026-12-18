@@ -2,6 +2,9 @@
 
 from . import screens
 
+# Only destinations with an independently verified arrival page are usable.
+SHORTCUTS = {"events": "F1", "guide": "F2", "warrant": "L"}
+
 ENTRIES = {
     "events": (300, 319),
     "guide": (371, 319),
@@ -77,6 +80,33 @@ def enrich(view, image):
 
     if menu(view) and not view.find("mail") and envelope(image):
         view.hits.append(Hit("邮箱", (930, 208, 28, 19), 1, "mail"))
+    # The 18 px F key is frequently missed by full-frame OCR. Verify the
+    # box, stem, both horizontal strokes and their dark negative space.
+    if (
+        view.pc
+        and view.size == screens.BASE
+        and not view.guard
+        and not any(h.text.upper() == "F" for h in view.hits)
+        and screens.at(view, "开启历练|领取奖励|解锁训练", 732, 375, 15, 8, 0.95)
+    ):
+        key = image.crop((619, 365, 641, 386)).convert("L")
+        light = (
+            (2, 6),
+            (2, 13),
+            (8, 2),
+            (15, 2),
+            (20, 9),
+            (9, 7),
+            (9, 11),
+            (9, 14),
+            (14, 6),
+            (13, 10),
+        )
+        dark = ((5, 6), (5, 14), (12, 8), (13, 14), (16, 10), (17, 15))
+        if all(key.getpixel(p) > 116 for p in light) and all(
+            key.getpixel(p) < 85 for p in dark
+        ):
+            view.hits.append(Hit("F", (621, 367, 18, 18), 1))
 
 
 def exit_anchor(view):

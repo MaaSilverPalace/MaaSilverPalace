@@ -50,7 +50,7 @@ def world_anchor(view):
             (r"(?i)冲刺(?:shift)?", 634),
         )
     )
-    chat = screens.at(view, r"(?i)enter", 84, 687, 27, 13, 0.88)
+    chat = screens.at(view, r"(?i)(?:…|\.{3})?enter", 84, 687, 27, 13, 0.88)
     bar = screens.at(view, r"(?i)alt|esc", 1225, 68, 22, 12, 0.78)
     if (wheel or walk) and moves >= 3 and (chat or bar):
         return wheel or walk
@@ -132,9 +132,15 @@ def scan(vision, image, expected_total):
         count = line(vision, image, (143, 169, 184, 191))
         goal = screens.GOAL.fullmatch(title + count)
     clock = screens.CLOCK.fullmatch(line(vision, image, (619, 108, 679, 129)))
-    if not goal or not clock:
+    if not goal:
         return None
     kills, total = map(int, goal.groups())
+    if not clock:
+        # The PC timer vanishes before the objective fades. This observation
+        # cannot establish a new encounter or authorize any combat input.
+        if 0 < expected_total == total == kills <= 30:
+            return Hud(kills, total=total)
+        return None
     seconds = int(clock[1]) * 60 + int(clock[2])
     if not (
         0 < total <= 30

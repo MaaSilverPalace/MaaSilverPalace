@@ -128,6 +128,10 @@ class ScreenDevice:
         self.point(0, 0)
         self.raw.back()
 
+    def shortcut(self, name):
+        self.point(0, 0)
+        self.raw.shortcut(name)
+
     def gesture(self, x, y, xx, yy, ms):
         self.raw.gesture(*self.point(x, y), *self.point(xx, yy), ms)
 

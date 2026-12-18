@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 
@@ -7,6 +8,9 @@ namespace MSA;
 
 public sealed class Worker
 {
+    [DllImport("user32.dll")]
+    private static extern bool AllowSetForegroundWindow(int processId);
+
     public string PcLauncher { get; set; } = "";
     public string PlayerPath { get; set; } = "";
     public static readonly string Root = FindRoot();
@@ -72,7 +76,12 @@ public sealed class Worker
                 if (line.Length == 0 || line[0] != '{') continue;
                 using var data = JsonDocument.Parse(line);
                 var item = data.RootElement;
-                if (item.Text("event") == "end") outcome = item.Text("status");
+                if (item.Text("event") == "pc_focus")
+                {
+                    // Only the child we started may activate its verified window.
+                    if (!process.HasExited) AllowSetForegroundWindow(process.Id);
+                }
+                else if (item.Text("event") == "end") outcome = item.Text("status");
                 else onEvent(item);
             }
             await process.WaitForExitAsync(cancel);

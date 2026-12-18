@@ -8,7 +8,7 @@ from datetime import datetime
 
 from . import energy, farming, game_day, rewards
 from . import screens as s
-from .combat_hud import Controls, mascot_attack, read_controls
+from .combat_hud import CINDER, Controls, mascot_attack, read_controls
 from .dungeons import GROUPS, energy_cost
 from .flow import GUIDE_PAGES, Manual
 from .ledger import Ledger, exclusive, needs_review
@@ -435,6 +435,7 @@ def fight(runner, settings):
     next_frame = start
     prev = -1
     pending_jump = None
+    finishing = False
     restored = None
     rollback = False
     last_confirmed = None
@@ -450,6 +451,7 @@ def fight(runner, settings):
     active_since = None
     last_role = ""
     party = Party()
+    pc = getattr(runner.device, "is_pc", False) is True
     if settings.mode == "basic":
         runner.log("实战普攻 · 仅短按普攻。自动蓄力可选「角色蓄力」或「多角色轮换」")
     else:
@@ -480,6 +482,14 @@ def fight(runner, settings):
             hud = None
         if hud:
             runner.battle_total = hud.total
+        fading = bool(pc and hud and hud.kills == hud.total and not hud.seconds)
+        if fading and not finishing:
+            finishing = True
+            rotation.interrupt()
+            party.interrupt()
+            next_frame = now + 0.09
+            continue
+        finishing = fading
         if hud and hud.kills == hud.total:
             runner.report(
                 State(
@@ -506,6 +516,8 @@ def fight(runner, settings):
                 if runner.battle_total <= 2
                 else 60
                 if runner.battle_total - prev == 1
+                else 48
+                if pc and settings.mode == "party"
                 else 28
             )
         ):
@@ -726,7 +738,6 @@ def fight(runner, settings):
             rotation.interrupt()
             last_role = ""
             runner.log("已识别新上场角色 · 生命 " + hud.hp + " · 重新判断技能")
-        pc = getattr(runner.device, "is_pc", False) is True
         if settings.mode == "basic":
             controls = Controls()
         elif pc:
@@ -757,7 +768,7 @@ def fight(runner, settings):
             rotation.interrupt()
             continue
         duration = settings.burst_ms if move.hold else settings.hold_ms
-        if getattr(runner.device, "is_pc", False) is True:
+        if pc:
             runner.device.combat_action(move, duration)
         elif move.hold:
             runner.device.gesture(*point, *point, duration)
@@ -771,16 +782,18 @@ def fight(runner, settings):
                 if urgent
                 else ("反应釜高亮" if controls.reactor else "定时轮换")
             )
-            runner.log(
-                f"{reason} · 尝试切换到第 {1 if switch == 157 else 2} 名候补 · 当前生命 {hud.hp}"
-            )
+            target = f"{switch} 号位" if pc else f"第 {1 if switch == 157 else 2} 名候补"
+            runner.log(f"{reason} · 尝试切换到{target} · 当前生命 {hud.hp}")
         elif move.reason:
             detail = f" {duration} 毫秒" if move.hold else ""
             runner.log(f"{controls.role} · {move.reason} · 已发送{name}{detail}")
         counts[name] = counts.get(name, 0) + 1
         # Leave time for the charged skill to resolve before a tap or swap.
         recovery = 0.7 if name == "技能长按" else 0.06
-        next_frame = max(tick + settings.interval_ms / 1000, runner.clock() + recovery)
+        interval = settings.interval_ms / 1000
+        if pc and controls.role == CINDER and name == "普攻":
+            interval = max(interval, .65)
+        next_frame = max(tick + interval, runner.clock() + recovery)
     raise Manual("已到本局操作上限，停止战斗输入")
 
 

@@ -644,6 +644,35 @@ class Runner:
         screen = self.until(
             {"home"} | scenes, self.timing.page_seconds, "未找到任务入口"
         )
+        shortcut = pc_ui.SHORTCUTS.get(key)
+        if (
+            shortcut and screen.scene == "home" and screen.pc and not screen.in_menu
+            and getattr(self.device, "is_pc", False) is True
+            and (self.task not in {"warrant", "locate"} or key == "warrant")
+        ):
+            from .pc_hud import world_anchor
+
+            action = (self.task, self.round_number, self.recovered, "shortcut", key)
+            if self.sent[action]:
+                raise Manual(f"已按过 {shortcut}，请核对{label}页面")
+            self.wait(0.22)
+            fresh = self.observe()
+            if (
+                self.last_state.key != "home"
+                or not screen.single("menu")
+                or not world_anchor(screen) or not world_anchor(fresh)
+                or not stable(screen, screen.single("menu"), fresh, fresh.single("menu"))
+            ):
+                raise Manual(f"主城画面已变化，未按 {shortcut}")
+            self.device.shortcut(shortcut)
+            self.sent[action] += 1
+            self.log(f"已按 {shortcut} 打开{label}")
+            self.wait(self.timing.post_tap_ms / 1000)
+            return self.until(
+                scenes, self.timing.page_seconds, f"{label}页面未打开，请核对键位 {shortcut}",
+                check=ready, transition=label,
+                arrival="warrant" if key == "warrant" else "",
+            )
         if screen.scene == "home" and not screen.single(key):
             if not screen.in_menu:
                 if screen.find(key):
@@ -961,16 +990,25 @@ class Runner:
         elif screen.pc and screen.scene in (
             {"mailbox", "event_list", "signin"} | GUIDE_PAGES | set(warrant.PAGES)
         ):
-            anchor = pc_ui.exit_anchor(screen)
-            self.wait(0.25)
-            fresh = self.observe()
-            if not anchor or self.last_state.mode != "ready" or not stable(
-                screen, anchor, fresh, pc_ui.exit_anchor(fresh)
-            ):
+            # A direct shortcut can expose the title before its animation
+            # settles. Require a stable pair on the same page before Esc.
+            for _ in range(3):
+                anchor = pc_ui.exit_anchor(screen)
+                self.wait(0.25)
+                fresh = self.observe()
+                if (
+                    self.last_state.mode != "ready" or fresh.scene != screen.scene
+                    or fresh.event_name != screen.event_name or screens.overlay(fresh)
+                ):
+                    raise Manual("PC 页面已变化，未按 Esc")
+                if anchor and stable(screen, anchor, fresh, pc_ui.exit_anchor(fresh)):
+                    break
+                screen = fresh
+            else:
                 raise Manual("PC 页面未稳定，未按 Esc")
             self.device.back()
-            self.log("已按 Esc 返回 PC 菜单")
-            self._wait_closed("PC 页面", "未确认已返回 PC 菜单")
+            self.log("已按 Esc 返回上一级")
+            self._wait_closed("PC 页面", "未确认已返回 PC 主界面或菜单")
         elif screen.scene in warrant.PAGES:
             if not warrant.exit_button(screen):
                 raise Manual("未确认侦探行令关闭图标")

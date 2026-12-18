@@ -18,6 +18,7 @@ from msa import (
     screens,
     warrant,
 )
+from msa.flow import Runner
 from msa.states import identify
 from msa.vision import Hit, View
 
@@ -54,6 +55,33 @@ def test_pc_city_needs_independent_evidence_and_no_dialog():
         )
 
 
+@pytest.mark.parametrize(
+    "key,hotkey,task",
+    [("guide", "F2", "battle"), ("events", "F1", "sign"), ("warrant", "L", "warrant")],
+)
+def test_pc_shortcut_verifies_home_twice_and_waits_for_destination(key, hotkey, task):
+    home = city()
+    pc_hud.enrich(home)
+    device = Mock(is_pc=True)
+    runner = Runner(device, Mock(), Mock(), wait=lambda _: None)
+    runner.task = task
+    destination = Mock()
+    runner.until = Mock(side_effect=[home, destination])
+    runner.vision.read.return_value = home
+    assert runner.open_page(key, key, {"expected"}) is destination
+    device.shortcut.assert_called_once_with(hotkey)
+    device.tap.assert_not_called()
+    device.back.assert_not_called()
+    assert runner.until.call_args.args[0] == {"expected"}
+
+    runner.sent.clear()
+    runner.until.side_effect = [home]
+    runner.vision.read.return_value = page(("确认", 629, 331))
+    with pytest.raises(combat.Manual):
+        runner.open_page(key, key, {"expected"})
+    device.shortcut.assert_called_once()
+
+
 @pytest.mark.parametrize("name", ["开启历练", "领取奖励"])
 def test_pc_f_interaction_is_not_a_spend_button(name):
     view = city()
@@ -66,6 +94,25 @@ def test_pc_f_interaction_is_not_a_spend_button(name):
         assert identify(view).key == "battle_arrived"
     view.hits.append(hit("消耗x30获取奖励", 534, 318))
     assert not pc_hud.interaction(view, name)
+
+
+def test_pc_return_waits_for_a_stable_title_and_never_exits_a_changed_page():
+    device = Mock(is_pc=True)
+    runner = Runner(device, Mock(), Mock(), wait=lambda _: None)
+    runner._wait_closed = Mock()
+    first = training()
+    shifted = training()
+    shifted.hits[0] = hit("待办事项", 112, 32)
+    runner.vision.read.side_effect = [shifted, shifted]
+    runner.return_home(first)
+    assert runner.vision.read.call_count == 2
+    device.back.assert_called_once()
+    home = city()
+    pc_hud.enrich(home)
+    runner.vision.read.side_effect = [home]
+    with pytest.raises(combat.Manual):
+        runner.return_home(first)
+    device.back.assert_called_once()
 
 
 def test_esc_menu_rejects_ambiguous_tiles_and_phone_positions():
@@ -239,6 +286,14 @@ def test_pc_combat_crops_both_layouts_and_confirms_health(monkeypatch, shift):
     assert (hud.kills, hud.total, hud.seconds, hud.hp) == (9, 10, 72, "4169/5375")
     assert not pc_hud.scan(vision, image, 7)
     data[(605, 663)] = "169/537"
+    assert not pc_hud.scan(vision, image, 10)
+    data.pop((619, 108))
+    assert not pc_hud.scan(vision, image, 10)
+    data[(143, 169)] = "10/10"
+    assert pc_hud.scan(vision, image, 10) == combat.Hud(10, total=10)
+    assert not pc_hud.scan(vision, image, 0)
+    assert not pc_hud.scan(vision, image, 7)
+    data.pop((1188 + shift, 385))
     assert not pc_hud.scan(vision, image, 10)
 
 

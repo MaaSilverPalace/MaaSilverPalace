@@ -75,11 +75,47 @@ def test_window_pid_change_and_privilege_mismatch_cancel_before_activation():
     desktop = FakeDesktop(replace(READY, pid=900))
     with pytest.raises(FocusLost):
         pc.prepare_window(desktop, READY, lambda t: None)
-    desktop.actions.clear()
+    assert desktop.actions == []
     desktop.elevated = lambda pid: pid == READY.pid
     with pytest.raises(DeviceError, match="管理员"):
         pc.prepare_window(desktop, READY, lambda t: None)
     assert desktop.actions == []
+
+
+def test_activation_retries_restores_then_stops_after_focus():
+    desktop = FakeDesktop(replace(READY, size=(0, 0)))
+    desktop.focused = lambda window: window == READY
+
+    def wake(window):
+        desktop.actions.append(window.size)
+        if len(desktop.actions) == 2:
+            desktop.window = READY
+
+    desktop.activate = wake
+    emit = Mock()
+    assert pc.prepare_window(desktop, desktop.window, lambda t: None, emit) == READY
+    assert desktop.actions == [(0, 0), (0, 0)]
+    assert [c.args for c in emit.call_args_list] == [("pc_focus",)] * 2
+
+
+def test_focus_denied_is_bounded_and_cancellation_works():
+    desktop = FakeDesktop()
+    desktop.focused = lambda window: False
+    with pytest.raises(FocusLost, match="激活"):
+        pc.prepare_window(desktop, READY, lambda t: None)
+    assert desktop.actions == ["activate"] * 4
+    with pytest.raises(DeviceError, match="停止"):
+        pc.prepare_window(desktop, READY, Mock(side_effect=DeviceError("停止")))
+    assert len(desktop.actions) == 4
+
+
+def test_minimized_window_is_restored_asynchronously():
+    desktop = Desktop.__new__(Desktop)
+    desktop.u = Mock()
+    desktop.u.IsIconic.return_value = True
+    desktop.activate(READY)
+    desktop.u.ShowWindowAsync.assert_called_once_with(READY.hwnd, 9)
+    desktop.u.SetForegroundWindow.assert_called_once_with(READY.hwnd)
 
 
 def test_never_touch_ini_when_verified_game_present(tmp_path, monkeypatch):
@@ -149,6 +185,11 @@ def test_pc_screen_maps_menu_taps_scroll_and_combat_separately():
     raw.channel.hold.assert_called_with([ord("F")], 85)
     screen.back()
     raw.channel.hold.assert_called_with([27], 65)
+    for name, code in (("F1", 112), ("F2", 113), ("L", 76)):
+        screen.shortcut(name)
+        raw.channel.hold.assert_called_with([code], 82)
+    with pytest.raises(DeviceError):
+        screen.shortcut("F3")
 
 
 def test_key_and_mouse_released_on_cancellation():
@@ -223,7 +264,12 @@ def test_pc_probe_detects_window_and_never_enters_game(monkeypatch, tmp_path):
     home = View((1280, 720), [Hit("菜单", (1180, 35, 10, 10), 1, "menu")], pc=True)
     vision = Mock(backend="fast")
     vision.read.side_effect = [View((1280, 720), [], pc=True), home]
-    monkeypatch.setattr(engine, "Vision", lambda pc: vision)
+
+    def build_vision(pc):
+        assert pc and device.prepare.called
+        return vision
+
+    monkeypatch.setattr(engine, "Vision", build_vision)
     monkeypatch.setattr(
         engine, "emit", lambda kind, **data: observed.append((kind, data))
     )
@@ -232,7 +278,9 @@ def test_pc_probe_detects_window_and_never_enters_game(monkeypatch, tmp_path):
         engine, "Journal", lambda s, name: Journal(s, name, tmp_path / "probe.jsonl")
     )
     assert engine.track(device, {"serial": "pc-cn-test", "op": "pc_probe"}) == "done"
-    device.prepare.assert_called_once_with(vision, True)
+    device.prepare.assert_called_once()
+    factory, launch = device.prepare.call_args.args
+    assert factory() is vision and launch
     assert device.screenshot.call_count == 2
     assert any(k == "state" and data["key"] == "home" for k, data in observed)
     assert all(

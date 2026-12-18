@@ -8,6 +8,7 @@ import sys
 import threading
 from dataclasses import asdict
 from datetime import datetime
+from functools import cache
 
 from PIL import Image
 
@@ -104,7 +105,19 @@ def track(device, data):
 
     try:
         pc = getattr(device, "is_pc", False) is True
-        vision = Vision(pc=True) if pc else Vision()
+        @cache
+        def load_vision():
+            return Vision(pc=True) if pc else Vision()
+
+        if pc and not monitoring:
+            # Use the user's launch gesture before loading the OCR models.
+            # A cold launcher may need vision before the game appears.
+            device.prepare(
+                load_vision,
+                data["op"] in ("run", "pc_probe")
+                and data.get("autoLaunch", True) is True,
+            )
+        vision = load_vision()
         if vision.backend == "fast":
             emit("log", message="图像识别 · DirectML 快速模式")
         elif vision.fallback:
@@ -112,13 +125,7 @@ def track(device, data):
                 "log",
                 message=f"快速模式不可用，已切回 MaaFramework · {vision.fallback}",
             )
-        if pc and not monitoring:
-            device.prepare(
-                vision,
-                data["op"] in ("run", "pc_probe")
-                and data.get("autoLaunch", True) is True,
-            )
-        elif not pc and data.get("fastCapture", True) is True:
+        if not pc and data.get("fastCapture", True) is True:
             device.prefer_mumu(reuse_focus=True)
         device = ScreenDevice(device)
         if data["op"] == "pc_probe":

@@ -28,6 +28,9 @@ class Controls:
     heat_full: bool = False
     attack_prompt: bool = False
     reactor: bool = False
+    reload_attack: bool = False
+    fluff: int | None = None
+    pc: bool = False
 
 
 # Fraction of bright pixels (0–9) in each cell of the attack, skill and
@@ -144,10 +147,13 @@ def _charged_skill(image, bar, skill_shape):
     # also changes its outline, but the pistol and the V above it remain.
     r, g, b = bar[49:53, 10:270].transpose(2, 0, 1)
     lit = (b > 218) & (g > 128) & (r > 120) & (b - r > 9) & (b - g > 10)
-    if lit.mean() < .60 or lit[:, -18:].mean() < .60:
+    if lit.mean() < 0.60 or lit[:, -18:].mean() < 0.60:
         return False
     pistol = _prototype(DETECTIVE, 1)
-    if skill_shape.mean() > .43 or np.minimum(skill_shape,pistol).sum() < .82 * pistol.sum():
+    if (
+        skill_shape.mean() > 0.43
+        or np.minimum(skill_shape, pistol).sum() < 0.82 * pistol.sum()
+    ):
         return False
     # The skill chevron bobs vertically even with a completely full meter.
     region = np.asarray(image.crop((880, 397, 909, 433)).convert("RGB")).min(2) > 210
@@ -178,36 +184,164 @@ def _flame(bar):
     return bool(ready), bool(swords[4] > 145 and min(swords) > 20)
 
 
+# The PC glyphs occupy 32 pixels, with a smaller and differently aligned
+# silhouette than the touch icons. Store only cell coverage, never game frames.
+_PC_SKILLS = {
+    DETECTIVE: (
+        _glyph(
+            "00000000 02422121 00002751 00024231 02251001 04320000 16100000 24000000"
+        ),
+        _glyph(
+            "00000000 02312131 00002862 00126231 02473101 04330100 17100000 24000000"
+        ),
+    ),
+    CINDER: (
+        _glyph(
+            "00000000 00202251 01103562 00003421 00033140 02321140 12135400 00010000"
+        ),
+        _glyph(
+            "00000000 00102131 00102441 00002221 00022020 01321120 12024300 00010000"
+        ),
+        _glyph(
+            "00000000 00101120 00101310 00001100 00011020 01120020 01013300 00000000"
+        ),
+    ),
+    CYNTHIA: (
+        _glyph(
+            "00000000 01000000 24688510 07698710 19584910 48869923 34447931 22232100"
+        ),
+        _glyph(
+            "00000000 00000000 12177310 05698600 09474900 18848813 22233830 10121000"
+        ),
+    ),
+}
+
+
+def _pc_skill(patch):
+    # Fire effects tint even a lit E glyph orange. Normalize only a high
+    # contrast icon. A dim cooldown or an empty button stays unrecognized.
+    value = patch.min(2)
+    if value.max() < 238:
+        low, high = np.percentile(value, (35, 99.5))
+        if high < 173 or high - low < 86:
+            return ""
+        bright = value > low + 0.74 * (high - low)
+        shape = bright.reshape(8, 4, 8, 4).mean((1, 3))
+    else:
+        shape = _shape(patch)
+    matches = sorted(
+        (min(np.abs(shape - ref).mean() for ref in forms), role)
+        for role, forms in _PC_SKILLS.items()
+    )
+    (best, role), (other, _) = matches[:2]
+    limit = 0.071 if role == CYNTHIA else 0.045
+    return role if best < limit and other - best > 0.022 else ""
+
+
+def _pc_rounds(bar):
+    # Sample the stroke through each diagonal, not its bright surroundings.
+    levels = [
+        np.median([bar[34 + dy, x - dy].min() for dy in (-2, -1, 0, 1, 2)])
+        for x in range(26, 98, 12)
+    ]
+    if any(64 < n < 186 for n in levels):
+        return None
+    filled = [n >= 186 for n in levels]
+    return sum(filled) if filled == sorted(filled, reverse=True) else None
+
+
+def _pc_sugar(bar):
+    # HOLD stays visible on an empty cup. Check the lit top of the cup and
+    # both halves of the active left-button legend, which fades after release.
+    cup = bar[41:47, 257:269]
+    r, g, b = cup.transpose(2, 0, 1)
+    mouse = bar[40:54, 302:312]
+    return bool(
+        ((r > 214) & (g > 114) & (r - b > 27)).mean() > 0.55
+        and (mouse[:6, :4].min(2) > 136).sum() >= 12
+        and (mouse[7:13, 2:9].max(2) < 78).sum() >= 25
+    )
+
+
+def _pc_fluff(bar):
+    # The warm segmented strip grows by half per successful bounce.
+    r, g, _ = bar[44:48, 16:233].transpose(2, 0, 1)
+    lit = (r > 215) & (g > 123)
+    left, right = lit[:, :92].mean(), lit[:, -92:].mean()
+    if left > 0.8 and right > 0.8:
+        return 2
+    if left > 0.8 and right < 0.12:
+        return 1
+    return 0 if max(left, right) < 0.12 else None
+
+
+def _pc_heat(image, shift):
+    # The orange bar also glows during quench. Require the centre sword,
+    # surrounding blades AND the separate left-click prompt above the ring.
+    r, g, b = np.asarray(image.crop((0, 608, 743, 648)), dtype=np.int16).transpose(
+        2, 0, 1
+    )
+    lit = (r > 219) & (g > 110) & (r - b > 46)
+    swords = [
+        lit[:, x - 5 : x + 6].sum() for x in (555, 579, 601, 617, 664, 686, 707, 730)
+    ]
+    full = bool(lit[:, 641:652].sum() > 141 and sum(n > 14 for n in swords) >= 6)
+    x = 1078 + shift
+    arrow = np.asarray(image.crop((x - 10, 545, x + 11, 576))).min(2) > 193
+    return full, bool(42 <= arrow.sum() <= 360)
+
+
 def pc_controls(image):
-    """Read the PC E and Q glyphs, which are separate from the attack input."""
+    """Decode the PC skill layout and character-specific resources."""
     if image.size != BASE:
         return Controls()
-    for shift in (0,40):
-        controls = _pc_buttons(image,shift)
-        if controls.role:
-            return controls
-    return Controls()
-
-
-def _pc_buttons(image, x):
-    skill = _shape(np.asarray(image.crop((1188+x, 570, 1220+x, 602))))
-    ultimate = np.asarray(
-        image.crop((1109+x, 628, 1151+x, 670)).resize((80, 80)), dtype=np.int16
-    )
-    candidates = [
-        role for role in _SHAPES
-        if _distance(skill, role, 1) < 0.067
-    ]
-    if len(candidates) != 1:
+    for x in (0, 40):
+        skill = np.asarray(image.crop((1188 + x, 570, 1220 + x, 602)))
+        role = _pc_skill(skill)
+        if role:
+            break
+    else:
         return Controls()
-    role = candidates[0]
+    ultimate = np.asarray(
+        image.crop((1109 + x, 628, 1151 + x, 670)).resize((80, 80)), dtype=np.int16
+    )
     ready = _ultimate(ultimate, role)
-    if role == CINDER:
-        fuel = np.asarray(image.crop((565, 650, 640, 655)), dtype=np.int16)
-        r, g, b = fuel.transpose(2, 0, 1)
-        enough = ((r > 176) & (g > 103) & (r - b > 65)).mean() > .92
-        return Controls(role, True, ready, fuel_ready=bool(enough))
-    return Controls(role, True, ready)
+    bar = np.asarray(image.crop((515, 610, 840, 668)), dtype=np.int16)
+    if role == CYNTHIA:
+        return Controls(
+            role,
+            True,
+            ready,
+            attack_prompt=_pc_sugar(bar),
+            fluff=_pc_fluff(bar),
+            pc=True,
+        )
+    if role == DETECTIVE:
+        rounds = _pc_rounds(bar)
+        r, g, b = bar[44:48, 20:231].transpose(2, 0, 1)
+        lit = (b > 214) & (r > 125) & (g > 128) & (b - r > 6) & (b - g > 7)
+        full = bool(lit.mean() > 0.7 and lit[:, -18:].mean() > 0.65)
+        return Controls(
+            role,
+            True,
+            ready,
+            rounds=rounds,
+            gravity_full=full,
+            reload_attack=rounds in (0, 1) and not full,
+            pc=True,
+        )
+    r, g, b = bar[40:45, 51:94].transpose(2, 0, 1)
+    fuel = ((r > 176) & (g > 103) & (r - b > 65)).mean() > 0.92
+    heat, prompt = _pc_heat(image, x)
+    return Controls(
+        role,
+        True,
+        ready,
+        fuel_ready=bool(fuel),
+        heat_full=heat,
+        attack_prompt=prompt,
+        pc=True,
+    )
 
 
 def read_controls(image):

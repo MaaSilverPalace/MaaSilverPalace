@@ -36,8 +36,9 @@ def pc_reserves(image):
         return ()
     result = []
     for slot, x, y, key_x, key_y, strokes in (
-        (157, 81, 609, 72, 625, ((7, 4), (6, 6), (5, 8), (6, 10))),
-        (237, 150, 657, 141, 675, ((8, 3), (7, 5), (9, 7), (8, 9))),
+        (1, 132, 536, 123, 553, ((6, 3), (6, 6), (7, 8), (7, 10))),
+        (2, 81, 609, 72, 625, ((7, 4), (6, 6), (5, 8), (6, 10))),
+        (3, 150, 657, 141, 675, ((8, 3), (7, 5), (9, 7), (8, 9))),
     ):
         portrait = np.asarray(image.crop((x - 15, y - 15, x + 15, y + 15)))
         cap = np.asarray(
@@ -125,6 +126,9 @@ class Party:
         return self.next_slot if self.next_slot in stable else stable[0]
 
     def sent(self, y, elapsed):
-        self.next_slot = 237 if y == 157 else 157
+        if y in (1, 2, 3):  # PC uses permanent team numbers, including the lead.
+            self.next_slot = y % 3 + 1
+        else:
+            self.next_slot = 237 if y == 157 else 157
         self.requested = self.last_switch = elapsed
         self.interrupt()

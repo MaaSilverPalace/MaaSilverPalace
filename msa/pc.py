@@ -75,7 +75,7 @@ def scan(emit, wait, *, apply=False):
             if desktop.elevated(window.pid) and desktop.elevated(os.getpid()) is False:
                 warning = "游戏权限较高，需以相同权限运行助手"
             if apply and not window.ready:
-                window = prepare_window(desktop, window, wait)
+                window = prepare_window(desktop, window, wait, emit)
             note = (
                 "已核实 1920 × 1080 窗口"
                 if window.ready
@@ -94,17 +94,26 @@ def scan(emit, wait, *, apply=False):
     return "done"
 
 
-def prepare_window(desktop, window, wait):
-    require_input(desktop, window, "PC 游戏")
+def activate_window(desktop, window, wait, label, emit=None):
+    """Only during startup. Never regain focus in the middle of a run."""
+    require_input(desktop, window, label)
+    for tick in range(31):
+        wait(0.1 if tick else 0)
+        current = desktop.read(window.hwnd)
+        if not current or current.pid != window.pid or current.hwnd != window.hwnd:
+            raise FocusLost(label + "窗口已变化，已停止激活")
+        if tick and desktop.focused(current):
+            return current
+        if tick in (0, 3, 9, 18):
+            if emit and not desktop.focused(current):
+                emit("pc_focus")
+            desktop.activate(current)
+    raise FocusLost(f"未能激活{label}，请将其切到前台后重试")
+
+
+def prepare_window(desktop, window, wait, emit=None):
     hwnd = window.hwnd
-    desktop.activate(window)
-    for _ in range(30):
-        wait(0.1)
-        current = desktop.read(hwnd)
-        if current and current.pid == window.pid and desktop.focused(current):
-            break
-    else:
-        raise FocusLost("未能激活 PC 国服，请将游戏切到前台")
+    current = activate_window(desktop, window, wait, "PC 国服", emit)
     if not current.framed:
         # Toggle once and check the actual frame before trying any resize.
         Channel(desktop, current, wait).hold([0x12, 0x0D], 70)
@@ -199,12 +208,11 @@ class PCDevice:
                 break
         else:
             raise DeviceError("未找到国服启动器窗口，请手动打开游戏")
-        require_input(self.desktop, window, "国服启动器")
-        self.desktop.activate(window)
-        self.wait(0.7)
-        window = self.desktop.locate(launcher, launcher=True)
-        if not window or not self.desktop.focused(window):
-            raise FocusLost("启动器未在前台，请手动打开 PC 国服")
+        window = activate_window(
+            self.desktop, window, self.wait, "国服启动器", self.emit
+        )
+        if callable(vision):
+            vision = vision()
         io = Channel(self.desktop, window, self.wait)
         previous = None
         for _ in range(12):
@@ -251,7 +259,7 @@ class PCDevice:
                         break
             else:
                 raise DeviceError("启动超时，请手动进入游戏并核对运行权限")
-        window = prepare_window(self.desktop, window, self.wait)
+        window = prepare_window(self.desktop, window, self.wait, self.emit)
         self.channel = Channel(self.desktop, window, self.wait)
         self.emit("info", **self.info())
         self.emit("log", message="PC 国服 · 已核对 1920 × 1080 窗口，F10 停止输入")
@@ -287,6 +295,12 @@ class PCDevice:
     def back(self):
         self.channel.hold([0x1B], 65)
 
+    def shortcut(self, name):
+        code = {"F1": 0x70, "F2": 0x71, "L": ord("L")}.get(name)
+        if code is None:
+            raise DeviceError("未核实的 PC 导航快捷键")
+        self.channel.hold([code], 82)
+
     def interact(self):
         self.channel.hold([ord("F")], 85)
 
@@ -296,7 +310,9 @@ class PCDevice:
     def combat_action(self, move, ms):
         key = {"技能": "E", "技能长按": "E", "绝技": "Q"}.get(move.name)
         if move.name == "切换角色":
-            key = "2" if move.point[1] == 157 else "3"
+            if move.slot not in (1, 2, 3):
+                raise DeviceError("未核实 PC 编队序号，已停止")
+            key = str(move.slot)
         if key:
             self.channel.hold([ord(key)], ms)
         elif move.name in ("普攻", "普攻长按"):

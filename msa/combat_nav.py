@@ -473,6 +473,32 @@ def prize_edges(vision, image, x, y, w, h):
     )
 
 
+def _pc_prize_core(vision, image, x, y, w, h):
+    """A clamped side marker can overlap the bright text of a tracked quest."""
+    import numpy as np
+    from PIL import Image
+
+    from .vision import USER
+
+    if getattr(vision, "pc", False) is not True or (w, h) != (28, 22):
+        return False
+    try:
+        with Image.open(USER / "templates-pc" / "battle_prize.png") as source:
+            if source.size != (w, h):
+                return False
+            ref = np.asarray(source.convert("L"))[3:-3, 3:-3]
+    except OSError:
+        return False
+    crop = image.crop((x + 3, y + 3, x + w - 3, y + h - 3))
+    live = np.asarray(crop.convert("L"))
+    return bool(
+        (ref > 191).sum() >= 100 and (ref < 80).sum() >= 80
+        and (live[ref > 191] > 165).mean() > .82
+        and (live[ref < 80] < 117).mean() > .70
+        and np.corrcoef(ref.ravel(), live.ravel())[0, 1] > .78
+    )
+
+
 def marker(vision, image):
     from maa.pipeline import JRecognitionType, JTemplateMatch
 
@@ -490,6 +516,7 @@ def marker(vision, image):
     )
     viable = [
         m for m in matches[:12] if m.score >= 0.80 or prize_edges(vision, image, *m.box)
+        or (m.score >= 0.70 and _pc_prize_core(vision, image, *m.box))
     ]
     if len(viable) == 1:
         x, y, w, h = viable[0].box
