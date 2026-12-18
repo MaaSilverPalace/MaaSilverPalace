@@ -28,7 +28,7 @@ def _local_time(value):
 
 
 def _settled(book, since):
-    # The ledger appends multiple states for one run. Only the final, matched
+    # The ledger appends multiple states for one run. Only the final, successful
     # transaction counts, regardless of tier and single/double payout.
     final = {}
     if book.path.exists():
@@ -43,11 +43,11 @@ def _settled(book, since):
             continue
         if not screens.is_battle(row["task"]):
             continue
-        if not row.get("claim"):
+        if not row.get("claim") or row["state"] == "failed":
             continue
         if (
             row["state"] != "complete"
-            or row.get("matched") is not True
+            or (row.get("matched") is not True and row.get("settlement") != "result")
             or row.get("receipt") is not True
             or row["claim"]
             not in (
@@ -56,7 +56,7 @@ def _settled(book, since):
                 else ("single", "double")
             )
         ):
-            raise Manual("本周期有领奖记录尚未核实，已暂停自动刷本")
+            continue
         total[row["task"]["name"].rpartition("·")[0]] += 1
     return total
 

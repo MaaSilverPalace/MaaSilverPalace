@@ -74,8 +74,17 @@ public sealed partial class Workspace
     public void ObserveTarget(string label)
     {
         const string prefix = "培养目标 · ";
-        if (Online && label.StartsWith(prefix, StringComparison.Ordinal) && label.Length > prefix.Length)
-            seenGoals[DeviceAddress] = label[prefix.Length..];
+        if (!Online || !label.StartsWith(prefix, StringComparison.Ordinal) || label.Length <= prefix.Length) return;
+        var target = label[prefix.Length..];
+        if (CurrentTarget == target) return;
+        seenGoals[DeviceAddress] = target;
+        Changed(nameof(CurrentTarget));
+        Changed(nameof(CanPlanGoal));
+        Changed(nameof(GrowthNote));
+        Changed(nameof(GrowthTile));
+        Changed(nameof(GrowthTileTitle));
+        Changed(nameof(GrowthTileUnit));
+        Changed(nameof(GrowthTileHint));
     }
     public string CurrentTarget => Online ? seenGoals.GetValueOrDefault(DeviceAddress, "") : "";
     private bool GoalChanged => Target != null && CurrentTarget.Length > 0 && CurrentTarget != Target.Name;

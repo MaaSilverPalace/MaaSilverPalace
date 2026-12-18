@@ -158,7 +158,7 @@ def test_scope_and_legacy_settings():
     )
     with pytest.raises(ValueError):
         plan(["practice"])
-    assert plan(["battle", "estate", "sign"]) == ["enter", "sign", "estate", "battle"]
+    assert plan(["battle", "estate", "sign"]) == ["enter", "battle", "estate", "sign"]
     with pytest.raises(TypeError):
         TaskOptions.parse({"claim_estate": 1})
     assert not TaskOptions.parse({}).claim_estate
@@ -369,7 +369,7 @@ def test_claim_only_once_even_on_interruption(tmp_path, monkeypatch):
             rewards.submit(replay.runner(), book, row, settings)
         with pytest.raises(Manual):
             rewards.submit(replay.runner(), book, row, settings)
-    with pytest.raises(Manual, match="核账"):
+    with pytest.raises(Manual, match="未重复执行"):
         combat.once(replay.runner(), settings, tmp_path)
     assert not replay.actions
 
@@ -943,7 +943,7 @@ def test_approach_stops_at_field_button(monkeypatch):
     monkeypatch.setattr(combat_nav, "marker", lambda *a: (773, 168))
     replay = Replay(start, start, end, end, offer())
     combat_nav.follow(replay.runner())
-    assert replay.actions == [("gesture", 225, 570, 248, 460, 1650), ("tap", 757, 379)]
+    assert replay.actions == [("gesture", 225, 570, 248, 460, 780), ("tap", 757, 379)]
 
 
 @pytest.mark.parametrize("x", [279, 1001])
@@ -972,27 +972,86 @@ def test_stuck_corner_marker_cannot_trigger_repeated_camera_swipes(monkeypatch):
     assert replay.actions[0][3] < 735
 
 
-@pytest.mark.parametrize("reading", [12, 6, 19, None])
-def test_apparent_missing_tens_digit_needs_fresh_reward_marker(monkeypatch, reading):
-    def distance(n):
-        return panel(("菜单", 1188, 47, "menu"), (f"{n}m", 618, 196))
+@pytest.mark.parametrize("digits", [(None, None), ("4m", "14m"), ("30m", "1m"), ("2m", "12m")])
+def test_reward_pin_drives_each_step_without_meter_ocr(monkeypatch, digits):
+    def field(text, x, y):
+        rows = [("菜单", 1188, 47, "menu")]
+        if text:
+            rows.append((text, x, y + 26))
+        return panel(*rows)
 
-    close = distance(3)
-    far = distance(reading or 12)
+    # A side pin moves up as the camera turns. Even two inconsistent OCR
+    # readings below the same pin must have no effect on steering or timing.
+    points = [(176, 356), (177, 300), (229, 228), (501, 160), (530, 135)]
+    pins = iter(pt for pt in points for _ in digits)
+    frames = [field(text, x, y) for x, y in points for text in digits]
     end = panel(("菜单", 1188, 47, "menu"), ("领取奖励", 757, 379))
-    missing = panel(("确认购买", 640, 420))
+    monkeypatch.setattr(combat_nav, "marker", lambda *a: next(pins))
+    monkeypatch.setattr(combat_nav, "line", lambda *a, **k: pytest.fail("Unexpected distance OCR"))
+    replay = Replay(*frames, end, end, offer())
+    combat_nav.follow(replay.runner())
+    assert [a[3] - 735 for a in replay.actions[:3]] == [-107, -122, -124]
+    assert replay.actions[3:] == [
+        ("gesture", 225, 570, 201, 460, 780),
+        ("gesture", 225, 570, 206, 460, 480),
+        ("tap", 757, 379),
+    ]
+
+
+def test_reward_pin_stops_for_a_frozen_view_even_if_digits_change(monkeypatch):
     monkeypatch.setattr(combat_nav, "marker", lambda *a: (618, 170))
-    replay = Replay(
-        close, close, far, far, far if reading else missing, far, end, end, offer()
-    )
-    short_step = ("gesture", 225, 570, 221, 460, 480)
-    if reading == 12:
+    frames = [
+        panel(("菜单", 1188, 47, "menu"), (f"{n}m", 618, 196))
+        for n in (14, 14, 11, 11, 8, 8)
+    ]
+    replay = Replay(*frames)
+    with pytest.raises(Manual, match="奖励标记.*连续未移动.*不会重开"):
         combat_nav.follow(replay.runner())
-        assert replay.actions == [short_step, short_step, ("tap", 757, 379)]
-    else:
-        with pytest.raises(Manual):
-            combat_nav.follow(replay.runner())
-        assert replay.actions == [short_step]
+    assert replay.actions == [("gesture", 225, 570, 221, 460, 780)] * 2
+
+
+def test_reward_pin_disappearance_resets_pair_and_never_drives_from_text(monkeypatch):
+    field = panel(("菜单", 1188, 47, "menu"), ("12m", 643, 180))
+    end = panel(("菜单", 1188, 47, "menu"), ("领取奖励", 757, 379))
+    pins = iter([(643, 154), None, (643, 154), (711, 150), None])
+    monkeypatch.setattr(combat_nav, "marker", lambda *a: next(pins))
+    replay = Replay(*([field] * 5), end, end, offer())
+    combat_nav.follow(replay.runner())
+    assert replay.actions == [("tap", 757, 379)]
+
+
+def test_reward_pin_rechecks_after_camera_and_reverse_before_interacting(monkeypatch):
+    field = panel(("菜单", 1188, 47, "menu"))
+    end = panel(("菜单", 1188, 47, "menu"), ("领取奖励", 757, 379))
+    pins = iter([(640, 116)] * 4 + [(640, 547)] * 2 + [None])
+    monkeypatch.setattr(combat_nav, "marker", lambda *a: next(pins))
+    replay = Replay(*([field] * 6), end, field, end, end, offer())
+    combat_nav.follow(replay.runner())
+    assert replay.actions == [
+        ("gesture", 225, 570, 225, 460, 480),
+        ("gesture", 714, 219, 713, 478, 480),
+        ("gesture", 225, 570, 225, 678, 650),
+        ("tap", 757, 379),
+    ]
+
+
+def test_reward_pin_pc_steers_by_shoulder_and_uses_interact_once(monkeypatch):
+    field = replace(panel(("菜单", 1188, 47, "menu")), pc=True)
+    end = replace(panel(("菜单", 1188, 47, "menu"), ("F", 682, 374), ("领取奖励", 733, 374)), pc=True)
+    pins = iter([(276, 199)] * 2 + [(535, 175)] * 2 + [(498, 130)] * 2)
+    monkeypatch.setattr(combat_nav, "marker", lambda *a: next(pins))
+    replay = Replay(*([field] * 6), end, end, offer())
+    replay.is_pc = True
+    replay.turn = lambda *args: replay.actions.append(("turn", *args))
+    replay.walk = lambda *args: replay.actions.append(("walk", *args))
+    replay.interact = lambda: replay.actions.append(("F",))
+    combat_nav.follow(replay.runner())
+    assert replay.actions == [
+        ("turn", -4200, 0, 560),
+        ("walk", 0, -110, 430),
+        ("walk", -6, -110, 230),
+        ("F",),
+    ]
 
 
 def test_reward_marker_never_steers_through_menu_gate_or_popup(monkeypatch):
@@ -1004,6 +1063,16 @@ def test_reward_marker_never_steers_through_menu_gate_or_popup(monkeypatch):
     ]:
         view = panel(("菜单", 1188, 47, "menu"), other)
         assert combat_nav.waypoint(None, None, view) is None
+
+
+def test_estate_collection_ends_on_cooldown_even_if_wallet_lags(tmp_path):
+    book = Ledger("test", lambda *a, **k: None, tmp_path)
+    row = book.preview("estate", screens.ESTATE, screens.income(board(False)).balances(), "", {})
+    pending = book.save(row, "pending", "")
+    replay = Replay(board(False), board(False))
+    assert "已进入冷却" in estate.reconcile(replay.runner(), book, pending, collect=True)
+    result = book.latest("estate")
+    assert result["state"] == "complete" and "after" not in result and not replay.actions
 
 
 def test_estate_cooldown_and_manual_mode(tmp_path):
@@ -1168,7 +1237,7 @@ def test_yesterdays_interruption_does_not_lock_today(tmp_path):
 def test_aged_estate_interruption_still_needs_new_harvest_proof(tmp_path):
     book, row = old_harvest(tmp_path, timedelta(days=1))
     rp = Replay(*([board()] * 8))
-    with pytest.raises(Manual, match="未核对"):
+    with pytest.raises(Manual, match="收益冷却"):
         estate.run(rp.runner(), tmp_path)
     assert not rp.actions and book.latest("estate") == row
 
@@ -1334,10 +1403,10 @@ def test_estate_handoff_to_combat_goes_straight_to_guide(monkeypatch, tmp_path):
         ("潜质探索", 135, 348),
         ("行装整顿", 135, 429),
     )
-    replay = Replay(*([board(False)] * 4 + [city] * 3 + [menu] * 2 + [guide]))
+    # Estate exit, return-home, guide navigation and the final pre-tap check.
+    replay = Replay(*([board(False)] * 4 + [city] * 4 + [menu] * 2 + [guide]))
     runner = replay.runner()
-    original = estate.run
-    monkeypatch.setattr(estate, "run", lambda active: original(active, tmp_path))
+    monkeypatch.setattr("msa.pipeline.runtime.USER", tmp_path)
 
     def transition(active, settings, root):
         assert active.task == "battle" and active.round_number == 1
@@ -1348,7 +1417,7 @@ def test_estate_handoff_to_combat_goes_straight_to_guide(monkeypatch, tmp_path):
     monkeypatch.setattr(combat, "once", transition)
     assert (
         runner.run(
-            ["battle", "estate"], battle=Practice(mode="basic"), intent="fight_single"
+            ["estate", "battle"], battle=Practice(mode="basic"), intent="fight_single"
         )
         == "done"
     )
@@ -1426,9 +1495,9 @@ def test_defeat_reconciles_does_not_reenter(monkeypatch, tmp_path):
     assert replay.actions == [("tap", 1038, 663), ("tap", 640, 663)]
     row = Ledger("test", None, tmp_path).latest("battle")
     assert (
-        row["state"] == "complete"
+        row["state"] == "failed"
         and row["defeated"]
-        and not row["matched"]
+        and not row.get("matched")
         and not row.get("claim")
     )
 
@@ -1505,7 +1574,26 @@ def test_daily_never_dismisses_an_unverified_entrance(risk):
     assert not replay.actions
 
 
-def test_failed_check_keeps_manual_result_but_continues_other_dailies():
+def _stub_daily_result(monkeypatch, run_daily):
+    """Isolate handoff tests at the registered action, without production test hooks."""
+    from msa.pipeline import build_default_registry
+    from msa.pipeline.actions import set_next
+    from msa.pipeline.routes import TASK_DONE_NODES
+
+    def action(session, context, argv, params):
+        task = session.current_task
+        session.scratch[f"{task}.result"] = run_daily(task)
+        set_next(context, argv.node_name, [TASK_DONE_NODES[task]])
+        return True
+
+    from copy import copy
+
+    registry = copy(build_default_registry())
+    registry.actions = {**registry.actions, "Daily_ReturnHome": action}
+    monkeypatch.setattr("msa.pipeline.build_default_registry", lambda: registry)
+
+
+def test_failed_check_keeps_manual_result_but_continues_other_dailies(monkeypatch):
     menu = panel(("城中大事", 532, 522, "events"))
     replay = Replay(*([menu] * 4))
     runner = replay.runner()
@@ -1519,7 +1607,7 @@ def test_failed_check_keeps_manual_result_but_continues_other_dailies():
             raise Manual("找不到邮箱")
         return "done", "已检查"
 
-    runner._daily = run_daily
+    _stub_daily_result(monkeypatch, run_daily)
     assert runner.run(["mail", "sign"]) == "manual"
     assert ran == ["mail", "sign"] and not replay.actions
     assert [
@@ -1541,12 +1629,13 @@ def test_confirmed_battle_after_daily_requires_clean_handoff(monkeypatch, submit
         runner.claim_started = submitted
         raise Manual("未读到地产")
 
-    def battle(r, settings):
+    def battle(r, settings, root):
         calls.append(settings)
-        return "done", "已完成"
+        r.round_cost = 30
+        return "已完成", "90/240"
 
-    runner._daily = run_daily
-    monkeypatch.setattr(combat, "run_battles", battle)
+    _stub_daily_result(monkeypatch, run_daily)
+    monkeypatch.setattr(combat, "once", battle)
     settings = Practice(mode="basic", tier=2, rounds=1, cap=30)
     assert (
         runner.run(["estate", "battle"], battle=settings, intent="fight_single")
@@ -1557,7 +1646,7 @@ def test_confirmed_battle_after_daily_requires_clean_handoff(monkeypatch, submit
 
 
 @pytest.mark.parametrize("risk", ["submitted", "moved", "dialog", "foreign"])
-def test_daily_recovery_requires_unchanged_safe_page(risk):
+def test_daily_recovery_requires_unchanged_safe_page(monkeypatch, risk):
     home = panel(("菜单", 1188, 47, "menu"))
     other = {
         "submitted": home,
@@ -1574,7 +1663,7 @@ def test_daily_recovery_requires_unchanged_safe_page(risk):
         runner.claim_started = risk == "submitted"
         raise Manual("需要核对")
 
-    runner._daily = run_daily
+    _stub_daily_result(monkeypatch, run_daily)
     assert runner.run(["mail", "sign"]) == "manual"
     assert ran == ["mail"] and not replay.actions
 

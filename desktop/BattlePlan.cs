@@ -35,15 +35,14 @@ public sealed partial class Workspace
     public PracticeSettings NextBattle => Practice with { Refill = UseOneStabilizer };
     public bool CanStartBattle => TaskIdle && EffectiveBattle(Practice) is { Valid:true };
     public bool ScheduledDiffers => schedule is { Enabled: true, Battle: { } saved } && saved != Practice;
-    public string BattleNotice => FarmInEffect ? FarmSummary : ScheduledDiffers ? "已保存的定时仍按原参数运行，需另行保存定时。" :
-        IsBurst ? "按角色判断蓄力时机。每局重新确认档位和余额。" : "参数与任务队列同步。每局以游戏实际精力为准。";
+    public string BattleNotice => ScheduledDiffers ? "定时仍用原参数，改动后需重新保存定时。" : OptionFeedback;
     public static BattleEstimate Forecast(PracticeSettings p, int current, string[]? route=null)
     {
         if (!p.Valid || current is < 0 or > 240) return new(0,0,current,0,0,0);
         int single=0, twice=0, weekly=0, restored=0, spent=0, balance=current;
         for(int index=0;index<p.RoundLimit;index++)
         {
-            var isWeekly=route is {Length:>0} ? index<route.Length && route[index]=="永恒与瞬息" :
+            var isWeekly=route is {Length:>0} ? index<route.Length && ReferenceStages.Any(s=>s.Name==route[index] && s.Category=="重案回顾") :
                 p.WeeklyRounds==p.Rounds || index==0 && p.WeeklyFirst;
             int unit=isWeekly || p.Reward=="double" ? 60 : 30;
             if (p.Maximum-spent<unit) break;
@@ -69,7 +68,8 @@ public sealed partial class Workspace
     public string ForecastCost => Projected is { } f ? $"{f.Spent} 点" :
         EffectiveBattle(Practice) is not {} p ? "0 点" : p.Valid ? $"≤ {p.Maximum} 点" : "—";
     public string ForecastBalance => Projected is { } f ? $"{f.Left} / 240" : "—";
-    public string ForecastHint => FarmBlock!="" ? FarmBlock : !Practice.Valid ? "预留和上限不足一局，请调整。" :
+    public string ForecastHint => FarmBlock!="" ? FarmBlock : EffectiveBattle(Practice) is { Valid:false } p ?
+        $"{(p.WeeklyFirst ? "周本" : p.Reward=="double" ? "双倍" : "单倍")}至少需要 {p.Cost} 点精力，当前设置不足一局。" :
         Projected is not { } f ? "等待进入历练后读取余额，再决定实际局数。" :
         f.Runs==0 ? "按最近余额暂时无法开局，运行时会重新读取。" :
         "按最近余额估算 · " + string.Join("，", new[] {
@@ -92,7 +92,7 @@ public sealed partial class Workspace
         var goals=MaterialGoals.Select(g=>
             draft.Goals.FirstOrDefault(old=>old.Category==g.Category && old.Name==g.Name) is {} existing
                 ? existing with {Limit=g.Count} : new FarmGoal(g.Category,g.Name,g.Count,[])).ToArray();
-        var candidate=Practice with { Rounds=Math.Min(8,goals.Sum(g=>g.Limit)),Reward="single",Reserve=Plan.Reserve,Cap=Plan.Limit };
+        var candidate=(Practice with { Reward="single",Reserve=Plan.Reserve,Cap=Plan.Limit }).WithEnergyLimit();
         if(!candidate.Valid || (goals[0].Category=="重案回顾" &&
             Math.Min(240-candidate.Reserve,candidate.Cap==0 ? 240 : candidate.Cap)<60))
         {

@@ -17,6 +17,12 @@ from msa.players import Machine, Player
 ADDRESS = "127.0.0.1:16416"
 
 
+@pytest.mark.parametrize("legacy", [{"intent": "daily_single"}, {"dailyStage": "燃烧实验"}])
+def test_retired_daily_request_is_rejected_before_connecting(legacy):
+    with pytest.raises(ValueError, match="旧版单局日常已停用"):
+        worker_cli.handle({"op": "run", "tasks": ["enter", "battle"], **legacy})
+
+
 @pytest.mark.parametrize("op", ["run", "practice", "growth", "locate", "activity"])
 def test_concurrent_window_never_sends_a_second_input_stream(tmp_path, monkeypatch, op):
     seen = []
@@ -32,6 +38,8 @@ def test_concurrent_window_never_sends_a_second_input_stream(tmp_path, monkeypat
 
     monkeypatch.setattr(worker_cli, "track", track)
     req = {"op": op, "serial": ADDRESS}
+    if op == "activity":
+        req["mode"] = "run"
     with control(tmp_path, "LOCALHOST:16416"):
         with pytest.raises(Manual, match="正在操作此设备"):
             worker_cli.handle(req)
@@ -40,6 +48,12 @@ def test_concurrent_window_never_sends_a_second_input_stream(tmp_path, monkeypat
         assert worker_cli.handle({**req, "serial": "127.0.0.1:16448"}) == "done"
     assert worker_cli.handle(req) == "done"
     assert seen == ["watch", op, op]
+
+
+@pytest.mark.parametrize("mode", ["preview", "execute", "check", "archive"])
+def test_activity_accepts_only_one_request_runs(mode):
+    with pytest.raises(ValueError, match="任务中心"):
+        worker_cli.handle({"op": "activity", "mode": mode, "serial": ADDRESS})
 
 
 def test_interrupted_queue_releases_device_lock(tmp_path):

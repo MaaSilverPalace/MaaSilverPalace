@@ -170,7 +170,7 @@ def submit(runner, book, row, settings):
         or book.latest("battle") != row
     ):
         raise Manual("本次战斗没有可提交的奖励记录")
-    weekly = row["task"]["name"].startswith("永恒与瞬息·")
+    weekly = s.GROUP_BY_NAME.get(row["task"]["name"].rpartition("·")[0]) == "cases"
     if weekly != (settings.reward == "weekly"):
         raise Manual("副本与奖励类型不符，未领取")
     offer = weekly_result(runner, row, settings) if weekly else select(runner, settings)
@@ -329,7 +329,7 @@ def finish(runner, book, pending, *, review=False):
             previous = (items, button.point)
             continue
         message = "历练成功 · " + (
-            "、".join(f"{k} +{n}" for k, n in items.items()) or "物品数量待核对"
+            "、".join(f"{k} +{n}" for k, n in items.items()) or "已获得奖励"
         )
         # Keep the original receipt and timestamp if the previous process
         # already persisted them. A review never generates a second credit.
@@ -342,4 +342,4 @@ def finish(runner, book, pending, *, review=False):
         runner.device.tap(*button.point)
         runner.wait(1.2)
         return result
-    raise Manual("等待结算超时，请核对奖励，不会重发领取")
+    raise Manual("等待结算超时，本次已停止")

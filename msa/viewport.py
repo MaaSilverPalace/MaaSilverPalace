@@ -88,15 +88,39 @@ class Viewport:
 class ScreenDevice:
     """All runner input uses the exact transform of the most recent capture."""
 
+    _PASS_THROUGH_INPUTS = frozenset({"interact", "combat_action", "walk", "turn"})
+
     def __init__(self, device):
         self.raw = device
         self.current = None
         self.bound = None
+        self._on_invalidate = None
+
+    def set_invalidator(self, callback):
+        previous = self._on_invalidate
+        self._on_invalidate = callback
+        return previous
+
+    def invalidate(self):
+        callback = self._on_invalidate
+        if callback is not None:
+            callback()
 
     def __getattr__(self, name):
-        return getattr(self.raw, name)
+        value = getattr(self.raw, name)
+        if name in self._PASS_THROUGH_INPUTS and callable(value):
+            def wrapped(*args, **kwargs):
+                self.invalidate()
+                try:
+                    return value(*args, **kwargs)
+                finally:
+                    self.invalidate()
+
+            return wrapped
+        return value
 
     def screenshot(self):
+        self.invalidate()
         self.current = None
         image = self.raw.screenshot()
         self.current = Viewport.detect(image)
@@ -119,21 +143,30 @@ class ScreenDevice:
         return self.current.point(x, y)
 
     def tap(self, x, y):
-        self.raw.tap(*self.point(x, y))
+        target = self.point(x, y)
+        self.invalidate()
+        self.raw.tap(*target)
 
     def short_press(self, x, y, duration_ms):
-        self.raw.short_press(*self.point(x, y), duration_ms)
+        target = self.point(x, y)
+        self.invalidate()
+        self.raw.short_press(*target, duration_ms)
 
     def back(self):
         self.point(0, 0)
+        self.invalidate()
         self.raw.back()
 
     def shortcut(self, name):
         self.point(0, 0)
+        self.invalidate()
         self.raw.shortcut(name)
 
     def gesture(self, x, y, xx, yy, ms):
-        self.raw.gesture(*self.point(x, y), *self.point(xx, yy), ms)
+        start = self.point(x, y)
+        end = self.point(xx, yy)
+        self.invalidate()
+        self.raw.gesture(*start, *end, ms)
 
     def scroll_warrant(self, up, *, compact=False):
         if getattr(self.raw, "is_pc", False) is True:

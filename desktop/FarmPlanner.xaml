@@ -18,34 +18,34 @@
   </Style>
  </UserControl.Resources>
  <Grid>
-  <Grid.RowDefinitions><RowDefinition Height="36"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+  <Grid.RowDefinitions><RowDefinition Height="36"/><RowDefinition/></Grid.RowDefinitions>
   <DockPanel>
-   <Button x:Name="FarmOptions" DockPanel.Dock="Right" Style="{StaticResource More}" ToolTip="导入估算或重置进度" Click="Options" IsEnabled="{Binding FarmEditable}"/>
+   <Button x:Name="FarmOptions" DockPanel.Dock="Right" Style="{StaticResource More}" ToolTip="导入估算或重置进度" Click="Options" IsEnabled="{Binding FarmEditable}"
+           Visibility="{Binding ShowFarmOptions,Converter={StaticResource VisibleWhenTrue}}"/>
    <Button x:Name="FarmAdd" DockPanel.Dock="Right" Style="{StaticResource FarmLink}" Click="Add" IsEnabled="{Binding FarmEditable}" AutomationProperties.Name="添加副本">
     <StackPanel Orientation="Horizontal">
      <TextBlock FontFamily="{StaticResource Icons}" Text="&#xE710;" FontSize="11.5" VerticalAlignment="Center" Margin="0,0,5,0"/>
      <TextBlock Text="添加副本"/>
     </StackPanel>
    </Button>
+   <StackPanel Orientation="Horizontal" DockPanel.Dock="Left">
+    <StackPanel.Style>
+     <Style TargetType="StackPanel">
+      <Style.Triggers><DataTrigger Binding="{Binding ShowFarmSwitch}" Value="True"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger></Style.Triggers>
+     </Style>
+    </StackPanel.Style>
+    <TextBlock Text="刷本计划" Style="{StaticResource Title}" FontSize="14" Margin="0,0,12,0"/>
+    <TextBlock Text="{Binding FarmSummary}" Style="{StaticResource Sub}" FontSize="12.5"/>
+   </StackPanel>
    <CheckBox x:Name="FarmSwitch" DockPanel.Dock="Left" Style="{StaticResource Check}" VerticalAlignment="Center" Content="按计划执行"
-       IsChecked="{Binding FarmEnabled,Mode=TwoWay}" IsEnabled="{Binding CanSwitchFarm}" ToolTip="{Binding FarmHint}" FontSize="13.5"/>
-   <ComboBox x:Name="Period" Width="82" HorizontalAlignment="Left" Margin="9,0,0,0" VerticalAlignment="Center"
+       IsChecked="{Binding FarmEnabled,Mode=TwoWay}" IsEnabled="{Binding CanSwitchFarm}" ToolTip="{Binding FarmHint}" FontSize="13.5"
+       Visibility="{Binding ShowFarmSwitch,Converter={StaticResource VisibleWhenTrue}}"/>
+   <ComboBox x:Name="Period" Width="82" DockPanel.Dock="Left" HorizontalAlignment="Left" Margin="9,0,0,0" VerticalAlignment="Center" Visibility="{Binding HasFarmGoals,Converter={StaticResource VisibleWhenTrue}}"
        ItemsSource="{Binding FarmPeriods}" SelectedIndex="{Binding FarmPeriod,Mode=TwoWay}" FontSize="13"
        IsEnabled="{Binding FarmEditable}" AutomationProperties.Name="计数周期" ToolTip="国服每天 04:00 刷新。累计从创建计划当天或上次重置起计算。"/>
+   <TextBlock Style="{StaticResource Sub}" FontSize="12.5" Text="{Binding FarmProgress}" ToolTip="{Binding FarmHint}"
+              Margin="16,0,0,0" Visibility="{Binding HasFarmGoals,Converter={StaticResource VisibleWhenTrue}}"/>
   </DockPanel>
-  <Border Grid.Row="1" Padding="14,8" Margin="0,3,0,3">
-   <Border.Style>
-    <Style TargetType="Border" BasedOn="{StaticResource SoftBox}">
-     <Style.Triggers><DataTrigger Binding="{Binding HasFarmGoals}" Value="True"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger></Style.Triggers>
-    </Style>
-   </Border.Style>
-   <StackPanel VerticalAlignment="Center">
-    <TextBlock FontSize="14" Foreground="{StaticResource InkStrong}" Text="还没有安排副本"/>
-    <TextBlock Margin="0,3,0,0" Style="{StaticResource Sub}" TextWrapping="Wrap" LineHeight="18"
-        Text="添加副本并设置上限，按顺序挑战。领奖核账后自动计数。"/>
-    <Button HorizontalAlignment="Left" Margin="-6,3,0,0" Content="添加实战锻炼" Style="{StaticResource FarmLink}" Click="AddDrill" IsEnabled="{Binding FarmEditable}"/>
-   </StackPanel>
-  </Border>
   <DockPanel Grid.Row="1" Visibility="{Binding HasFarmGoals,Converter={StaticResource VisibleWhenTrue}}">
    <Border DockPanel.Dock="Top" Background="{StaticResource Quiet}" BorderBrush="#E4EBF3" BorderThickness="1" CornerRadius="6" Height="27" Padding="0,0,8,0" Margin="0,1,0,2">
     <Grid>
@@ -91,11 +91,6 @@
     </ItemsControl.ItemTemplate>
    </ItemsControl>
    </ScrollViewer>
-  </DockPanel>
-  <DockPanel Grid.Row="2" Margin="0,4,1,0" ToolTip="{Binding FarmHint}">
-   <TextBlock DockPanel.Dock="Right" Style="{StaticResource Sub}" FontSize="12.5" Text="{Binding FarmProgress}" Margin="8,0,0,0"
-       Visibility="{Binding HasFarmGoals,Converter={StaticResource VisibleWhenTrue}}"/>
-   <TextBlock Style="{StaticResource Sub}" FontSize="12.5" Foreground="{StaticResource Link}" Text="{Binding FarmSummary}" ToolTip="{Binding FarmSummary}" TextTrimming="CharacterEllipsis"/>
   </DockPanel>
  </Grid>
 </UserControl>

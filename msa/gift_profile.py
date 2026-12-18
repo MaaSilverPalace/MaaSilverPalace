@@ -190,7 +190,7 @@ def choose(runner, first, target):
             or candidates[0].point[0] not in (118, 238, 358, 478)
             or candidates[0].point[1] not in (136, 274, 412, 550)
         ):
-            raise Manual(f"未唯一识别「{target}」，请在侧写中选好角色再预览")
+            raise Manual(f"未唯一识别「{target}」，请在侧写中选好角色")
         return selected.point, candidates[0].point
 
     switched = first.scene == "profile_gift" and bool(target) and name(first) != target

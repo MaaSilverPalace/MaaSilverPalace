@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes as ct
+from contextlib import suppress
 from ctypes import wintypes as wt
 from dataclasses import dataclass
 from pathlib import Path
@@ -32,10 +33,19 @@ class Desktop:
     def __init__(self):
         u = self.u = ct.WinDLL("user32", use_last_error=True)
         k = self.k = ct.WinDLL("kernel32", use_last_error=True)
+        a = self.a = ct.WinDLL("advapi32", use_last_error=True)
+        u.SetProcessDpiAwarenessContext.argtypes = [wt.HANDLE]
+        u.SetProcessDpiAwarenessContext.restype = wt.BOOL
         u.SetThreadDpiAwarenessContext.argtypes = [wt.HANDLE]
         u.SetThreadDpiAwarenessContext.restype = wt.HANDLE
-        if not u.SetThreadDpiAwarenessContext(-4):
-            raise DeviceError("无法确认 Windows 像素缩放，未操作")
+        u.GetThreadDpiAwarenessContext.argtypes = []
+        u.GetThreadDpiAwarenessContext.restype = wt.HANDLE
+        u.GetAwarenessFromDpiAwarenessContext.argtypes = [wt.HANDLE]
+        u.GetAwarenessFromDpiAwarenessContext.restype = ct.c_int
+        # Set process-wide Per-Monitor V2 DPI awareness so MaaFramework's C++
+        # callback threads see the same physical pixels as the main thread.
+        if not u.SetProcessDpiAwarenessContext(-4):
+            self._ensure_thread_dpi()
         k.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
         k.OpenProcess.restype = wt.HANDLE
         k.QueryFullProcessImageNameW.argtypes = [
@@ -44,17 +54,70 @@ class Desktop:
             wt.LPWSTR,
             ct.POINTER(wt.DWORD),
         ]
+        k.QueryFullProcessImageNameW.restype = wt.BOOL
         k.CloseHandle.argtypes = [wt.HANDLE]
+        k.CloseHandle.restype = wt.BOOL
+        a.OpenProcessToken.argtypes = [wt.HANDLE, wt.DWORD, ct.POINTER(wt.HANDLE)]
+        a.OpenProcessToken.restype = wt.BOOL
+        a.GetTokenInformation.argtypes = [
+            wt.HANDLE,
+            ct.c_int,
+            wt.LPVOID,
+            wt.DWORD,
+            ct.POINTER(wt.DWORD),
+        ]
+        a.GetTokenInformation.restype = wt.BOOL
+        self.callback = ct.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+        u.EnumWindows.argtypes = [self.callback, wt.LPARAM]
+        u.EnumWindows.restype = wt.BOOL
+        u.IsWindowVisible.argtypes = [wt.HWND]
+        u.IsWindowVisible.restype = wt.BOOL
+        u.GetClientRect.argtypes = [wt.HWND, ct.POINTER(wt.RECT)]
+        u.GetClientRect.restype = wt.BOOL
+        u.GetWindowRect.argtypes = [wt.HWND, ct.POINTER(wt.RECT)]
+        u.GetWindowRect.restype = wt.BOOL
+        u.ClientToScreen.argtypes = [wt.HWND, ct.POINTER(wt.POINT)]
+        u.ClientToScreen.restype = wt.BOOL
+        u.GetWindowThreadProcessId.argtypes = [wt.HWND, ct.POINTER(wt.DWORD)]
+        u.GetWindowThreadProcessId.restype = wt.DWORD
+        u.GetWindowLongW.argtypes = [wt.HWND, ct.c_int]
+        u.GetWindowLongW.restype = wt.LONG
+        u.GetForegroundWindow.argtypes = []
         u.GetForegroundWindow.restype = wt.HWND
         u.IsIconic.argtypes = u.IsZoomed.argtypes = [wt.HWND]
+        u.IsIconic.restype = u.IsZoomed.restype = wt.BOOL
         u.ShowWindowAsync.argtypes = [wt.HWND, ct.c_int]
+        u.ShowWindowAsync.restype = wt.BOOL
         u.SetForegroundWindow.argtypes = [wt.HWND]
+        u.SetForegroundWindow.restype = wt.BOOL
+        u.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+        u.PostMessageW.restype = wt.BOOL
+        u.SystemParametersInfoW.argtypes = [wt.UINT, wt.UINT, wt.LPVOID, wt.UINT]
+        u.SystemParametersInfoW.restype = wt.BOOL
+        u.SetWindowPos.argtypes = [
+            wt.HWND,
+            wt.HWND,
+            ct.c_int,
+            ct.c_int,
+            ct.c_int,
+            ct.c_int,
+            wt.UINT,
+        ]
+        u.SetWindowPos.restype = wt.BOOL
         u.WindowFromPoint.argtypes = [wt.POINT]
         u.WindowFromPoint.restype = wt.HWND
         u.GetAncestor.argtypes = [wt.HWND, wt.UINT]
         u.GetAncestor.restype = wt.HWND
+        u.GetAsyncKeyState.argtypes = [ct.c_int]
         u.GetAsyncKeyState.restype = ct.c_short
-        self.callback = ct.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+
+    def _ensure_thread_dpi(self):
+        u = self.u
+        if (
+            u.GetAwarenessFromDpiAwarenessContext(u.GetThreadDpiAwarenessContext()) != 2
+            and not u.SetThreadDpiAwarenessContext(-4)
+        ):
+            raise DeviceError("无法确认 Windows 像素缩放，未操作")
 
     def executable(self, pid):
         process = self.k.OpenProcess(0x1000, False, pid)
@@ -73,7 +136,7 @@ class Desktop:
         process = self.k.OpenProcess(0x1000, False, pid)
         if not process:
             return None
-        api = ct.WinDLL("advapi32", use_last_error=True)
+        api = self.a
         token, flag, size = wt.HANDLE(), wt.DWORD(), wt.DWORD()
         try:
             if not api.OpenProcessToken(wt.HANDLE(process), 8, ct.byref(token)):
@@ -88,6 +151,7 @@ class Desktop:
             self.k.CloseHandle(process)
 
     def read(self, hwnd):
+        self._ensure_thread_dpi()
         u = self.u
         rect, pt, pid = wt.RECT(), wt.POINT(), wt.DWORD()
         if not (
@@ -150,6 +214,7 @@ class Desktop:
             self.u.SetForegroundWindow(window.hwnd)
 
     def guard(self, window, point=None):
+        self._ensure_thread_dpi()
         if self.u.GetAsyncKeyState(0x79) & 0x8000:
             raise DeviceError("已按 F10，停止 PC 输入")
         if not self.focused(window):
@@ -163,6 +228,11 @@ class Desktop:
             target = self.u.WindowFromPoint(wt.POINT(left + x, top + y))
             if not target or self.u.GetAncestor(target, 2) != window.hwnd:
                 raise FocusLost("目标被其他窗口遮挡，已停止输入")
+
+    def request_close(self, window):
+        self.guard(window)
+        if not self.u.PostMessageW(window.hwnd, 0x0010, 0, 0):  # WM_CLOSE
+            raise DeviceError("游戏窗口拒绝了关闭请求，请检查运行权限")
 
     def resize(self, window):
         self.guard(window)
@@ -233,7 +303,8 @@ class Channel:
             self.pause(ms)
         finally:
             for key in reversed(down):
-                self.io.post_key_up(key).wait()
+                with suppress(Exception):
+                    self.io.post_key_up(key).wait()
 
     def pause(self, ms):
         while ms > 0:
@@ -253,7 +324,8 @@ class Channel:
                 self.guard(point)
                 checked(self.io.post_touch_move(*point))
         finally:
-            self.io.post_touch_up().wait()
+            with suppress(Exception):
+                self.io.post_touch_up().wait()
 
     def attack(self, ms):
         x, y = (n // 2 for n in self.window.size)
@@ -262,4 +334,5 @@ class Channel:
         try:
             self.pause(ms)
         finally:
-            self.io.post_touch_up().wait()
+            with suppress(Exception):
+                self.io.post_touch_up().wait()

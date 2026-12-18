@@ -53,6 +53,21 @@
    <Setter Property="FontSize" Value="13"/>
    <Setter Property="VerticalAlignment" Value="Center"/>
   </Style>
+  <Style x:Key="ChargeHelp" TargetType="TextBlock" BasedOn="{StaticResource Sub}">
+   <Setter Property="FontSize" Value="12.5"/>
+   <Setter Property="LineHeight" Value="17"/>
+   <Setter Property="TextWrapping" Value="Wrap"/>
+  </Style>
+  <Style x:Key="BattleBudgetText" TargetType="TextBlock" BasedOn="{StaticResource Sub}">
+   <Setter Property="FontSize" Value="12.5"/>
+   <Setter Property="Text" Value="{Binding BattleBudget}"/>
+   <Setter Property="ToolTip" Value="{Binding ForecastHint}"/>
+   <Style.Triggers>
+    <DataTrigger Binding="{Binding InvalidBattleBudget}" Value="True">
+     <Setter Property="Foreground" Value="#AF4325"/>
+    </DataTrigger>
+   </Style.Triggers>
+  </Style>
   <Style x:Key="Title" TargetType="TextBlock">
    <Setter Property="VerticalAlignment" Value="Center"/>
    <Setter Property="FontSize" Value="15.5"/>
@@ -156,8 +171,8 @@
    <Setter Property="FontFamily" Value="{StaticResource Icons}"/>
    <Setter Property="FontSize" Value="10.5"/>
    <Setter Property="Foreground" Value="{StaticResource Subtle}"/>
-   <Setter Property="Width" Value="44"/>
-   <Setter Property="Height" Value="48"/>
+   <Setter Property="Width" Value="36"/>
+   <Setter Property="Height" Value="30"/>
    <Setter Property="IsTabStop" Value="False"/>
    <Setter Property="VerticalAlignment" Value="Center"/>
    <Setter Property="Cursor" Value="Arrow"/>
@@ -165,7 +180,7 @@
    <Setter Property="Template">
     <Setter.Value>
      <ControlTemplate TargetType="Button">
-      <Border x:Name="Bg" Background="Transparent" CornerRadius="0">
+      <Border x:Name="Bg" Background="Transparent" CornerRadius="6">
        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
       </Border>
       <ControlTemplate.Triggers>
@@ -185,7 +200,7 @@
    <Setter Property="Template">
     <Setter.Value>
      <ControlTemplate TargetType="Button">
-      <Border x:Name="Bg" Background="Transparent" CornerRadius="0">
+      <Border x:Name="Bg" Background="Transparent" CornerRadius="6">
        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
       </Border>
       <ControlTemplate.Triggers>
@@ -519,37 +534,6 @@
   </Style>
 
   <!-- Expander Styles -->
-  <Style x:Key="LogDetails" TargetType="Expander">
-   <Setter Property="Template">
-    <Setter.Value>
-     <ControlTemplate TargetType="Expander">
-      <StackPanel>
-       <ToggleButton HorizontalAlignment="Left" IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}"
-                     Cursor="Hand" Foreground="{TemplateBinding Foreground}" Content="{TemplateBinding Header}">
-        <ToggleButton.Template>
-         <ControlTemplate TargetType="ToggleButton">
-          <StackPanel Orientation="Horizontal" Background="Transparent">
-           <TextBlock x:Name="Arrow" Text="&#xE76C;" Style="{StaticResource Symbol}" FontSize="11" Margin="0,0,7,0" RenderTransformOrigin=".5,.5"/>
-           <ContentPresenter VerticalAlignment="Center"/>
-          </StackPanel>
-          <ControlTemplate.Triggers>
-           <Trigger Property="IsChecked" Value="True">
-            <Setter TargetName="Arrow" Property="RenderTransform"><Setter.Value><RotateTransform Angle="90"/></Setter.Value></Setter>
-           </Trigger>
-           <Trigger Property="IsMouseOver" Value="True"><Setter Property="Foreground" Value="{StaticResource LinkHover}"/></Trigger>
-          </ControlTemplate.Triggers>
-         </ControlTemplate>
-        </ToggleButton.Template>
-       </ToggleButton>
-       <ContentPresenter x:Name="Body" Visibility="Collapsed"/>
-      </StackPanel>
-      <ControlTemplate.Triggers>
-       <Trigger Property="IsExpanded" Value="True"><Setter TargetName="Body" Property="Visibility" Value="Visible"/></Trigger>
-      </ControlTemplate.Triggers>
-     </ControlTemplate>
-    </Setter.Value>
-   </Setter>
-  </Style>
   <Style x:Key="SectionExpander" TargetType="Expander">
    <Setter Property="Foreground" Value="{StaticResource Subtle}"/>
    <Setter Property="Template">
@@ -678,7 +662,7 @@
           <Grid>
            <StackPanel Orientation="Horizontal" Margin="16,0,48,0">
             <Border Width="24" Height="24" CornerRadius="6" BorderBrush="#3A4F7D" BorderThickness="1">
-             <Image Source="pack://application:,,,/MSA;component/Art/AshleyIcon.png" RenderOptions.BitmapScalingMode="HighQuality"/>
+             <Image Source="pack://application:,,,/MaaSilverPalace;component/Art/AshleyIcon.png" RenderOptions.BitmapScalingMode="HighQuality"/>
             </Border>
             <TextBlock Text="{TemplateBinding Title}" FontSize="13.5" Foreground="{StaticResource Ink}" VerticalAlignment="Center" Margin="9,0,0,0"/>
            </StackPanel>
@@ -712,10 +696,6 @@
      <Setter Property="Background" Value="#EBF3FD"/>
      <Setter Property="BorderBrush" Value="#C7DDF6"/>
     </DataTrigger>
-    <DataTrigger Binding="{Binding Status}" Value="manual">
-     <Setter Property="Background" Value="#FFF8EA"/>
-     <Setter Property="BorderBrush" Value="#F2DDB4"/>
-    </DataTrigger>
     <DataTrigger Binding="{Binding Status}" Value="failed">
      <Setter Property="Background" Value="#FFF1EF"/>
      <Setter Property="BorderBrush" Value="#F3CCC6"/>
@@ -725,10 +705,9 @@
   <Style x:Key="StepOutcome" TargetType="TextBlock" BasedOn="{StaticResource Sub}">
    <Setter Property="FontWeight" Value="Normal"/>
    <Style.Triggers>
-    <DataTrigger Binding="{Binding State}" Value="已完成"><Setter Property="Foreground" Value="#167257"/></DataTrigger>
-    <DataTrigger Binding="{Binding State}" Value="无需领取"><Setter Property="Foreground" Value="#167257"/></DataTrigger>
-    <DataTrigger Binding="{Binding State}" Value="失败"><Setter Property="Foreground" Value="#B03A30"/></DataTrigger>
-    <DataTrigger Binding="{Binding State}" Value="需处理"><Setter Property="Foreground" Value="#9A5F14"/></DataTrigger>
+    <DataTrigger Binding="{Binding DisplayState}" Value="已完成"><Setter Property="Foreground" Value="#167257"/></DataTrigger>
+    <DataTrigger Binding="{Binding DisplayState}" Value="无需领取"><Setter Property="Foreground" Value="#167257"/></DataTrigger>
+    <DataTrigger Binding="{Binding DisplayState}" Value="失败"><Setter Property="Foreground" Value="#B03A30"/></DataTrigger>
    </Style.Triggers>
   </Style>
   <Style x:Key="CategoryTab" TargetType="ListBoxItem">

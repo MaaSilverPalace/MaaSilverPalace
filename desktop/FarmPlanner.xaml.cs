@@ -38,31 +38,11 @@ public partial class FarmPlanner : UserControl
         menu.IsOpen=true;
     }
 
-    private void AddDrill(object sender,RoutedEventArgs e) =>
-        Model.AddFarm(Model.FarmStages.Single(s=>s.Name=="实战锻炼"));
-
-    public static ActionDialog RemoveDialog(FarmGoal goal, bool emptiesActivePlan)
-    {
-        int marks=goal.Marks.Length;
-        return new("刷本计划", $"移除「{goal.Name}」？",
-            marks==0 ? "仅从计划中移除此副本，自动结算记录会保留。" :
-                $"同时删除此副本的 {marks} 条手动记录，自动结算记录会保留。",
-            "移除副本", DialogTone.Destructive,
-            emptiesActivePlan ? "这是计划中的最后一个副本，移除后将暂停自动战斗。" : null);
-    }
-
     private void Options(object sender,RoutedEventArgs e)
     {
         var menu=Menu(sender);
         menu.Items.Add(Option("从材料估算添加缺少的副本",Model.CanImportFarm,Model.ImportFarm));
-        menu.Items.Add(Option("重新计数",Model.CanAdjustFarm,()=>
-        {
-            int marks=Model.FarmLines.Sum(line=>line.Goal.Marks.Length);
-            var message=(marks==0 ? "" : $"清空 {marks} 条手动记录，")+"从现在开始重新计算所有副本的进度。局数上限和资源记录会保留。";
-            if(new ActionDialog("刷本计划", "所有副本从头计数？", message, "重新计数", DialogTone.Destructive,
-                "已达标的副本可以再次运行。").Ask(this))
-                Model.RestartFarm();
-        }));
+        menu.Items.Add(Option("重新计数", Model.CanAdjustFarm, Model.RestartFarm));
         menu.IsOpen=true;
     }
 
@@ -106,10 +86,7 @@ public partial class FarmPlanner : UserControl
         menu.Items.Add(Option("下移",row.CanDown,()=>Change("down")));
         menu.Items.Add(Option("撤销手动记录的一局",row.CanUndo,()=>Change("undo")));
         menu.Items.Add(new Separator());
-        menu.Items.Add(Option("移除副本",true,()=>
-        {
-            if(RemoveDialog(goal, Model.FarmEnabled && Model.FarmLines.Length==1).Ask(this)) Change("remove");
-        }));
+        menu.Items.Add(Option("移除副本", true, () => Change("remove")));
         return menu;
     }
 }

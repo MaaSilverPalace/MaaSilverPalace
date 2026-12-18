@@ -35,6 +35,8 @@ FOLDERS = {
     "blue": ("BlueStacks_nxt", "BlueStacks_cn", "BlueStacks"),
 }
 HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+NEW_GROUP = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+BREAKAWAY = getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0)
 
 
 def uninstall_entries():
@@ -313,14 +315,28 @@ class Player:
     def launch(self, m):
         # The console may hand off to a long-lived window. Do not attach its
         # lifetime or standard streams to the JSON worker or its cancellation.
-        return subprocess.Popen(
-            [str(self.exe), *self.launch_args(m)],
-            cwd=self.exe.parent,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            creationflags=HIDDEN,
-        )
+        cmd = [str(self.exe), *self.launch_args(m)]
+        base_flags = HIDDEN | NEW_GROUP
+        try:
+            return subprocess.Popen(
+                cmd,
+                cwd=self.exe.parent,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=base_flags | BREAKAWAY,
+            )
+        except OSError as exc:
+            if not BREAKAWAY or getattr(exc, "winerror", None) != 5:
+                raise
+            return subprocess.Popen(
+                cmd,
+                cwd=self.exe.parent,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=base_flags,
+            )
 
     def address(self, m):
         if not m.running:

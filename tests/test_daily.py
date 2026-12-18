@@ -167,8 +167,7 @@ def test_one_off_ignores_completed_day_but_stops_at_stage_limit(
         active.round_cost = 30
         return "已核对", "10/240"
 
-    combat_run = combat.run_battles
-    monkeypatch.setattr(combat, "run_battles", lambda a, b: combat_run(a, b, tmp_path))
+    monkeypatch.setattr("msa.pipeline.runtime.USER", tmp_path)
     monkeypatch.setattr(combat, "once", fight)
     monkeypatch.setattr(warrant, "inspect", lambda *a: pytest.fail("unrelated task"))
     outcome = r.run(["enter", "battle"], battle=BATTLE, intent="stage_single")
@@ -277,8 +276,7 @@ def test_fight_only_once_and_recheck_progress(monkeypatch, tmp_path, status):
 
     monkeypatch.setattr(r, "return_home", lambda: None)
     monkeypatch.setattr(combat, "once", enter)
-    orig = daily.run
-    monkeypatch.setattr(daily, "run", lambda a, b: orig(a, b, tmp_path))
+    monkeypatch.setattr("msa.pipeline.runtime.USER", tmp_path)
     outcome = r.run(TASKS, battle=BATTLE, intent="daily_single")
     assert (
         outcome

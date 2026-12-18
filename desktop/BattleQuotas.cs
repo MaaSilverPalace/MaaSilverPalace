@@ -18,7 +18,7 @@ public sealed record FarmGoal(string Category, string Name, int Limit, DateTime[
         settings with {Tier=Tier ?? settings.Tier,Mode=Mode ?? settings.Mode};
 }
 public sealed record FarmPlan(Guid Revision, [property: JsonRequired] bool Enabled,
-    [property: JsonRequired] bool Daily, DateTime Since, FarmGoal[] Goals);
+    [property: JsonRequired] bool Daily, DateTime Since, FarmGoal[] Goals, bool AllowWeekly=false);
 
 public sealed class FarmLine(FarmGoal goal, int verified, int marked, int index, int count,
     Action<int> changeLimit)
@@ -62,7 +62,6 @@ public sealed partial class Workspace
     private string farmError="";
     private Dictionary<(string Serial,string Name),DateTime[]> clearedDrills=[];
     private Dictionary<string,ActivityEntry[]> settledBattles=[];
-    private Dictionary<string,DateTime> unconfirmedClaims=[];
     private (string Serial,FarmPlan? Plan,DateTime Day) farmCache;
     private FarmLine[] farmLines=[];
     private string FarmSerial => IsPc && !PcReady ? "" : HistorySerial;
@@ -79,6 +78,16 @@ public sealed partial class Workspace
         {
             if(value==FarmEnabled || !FarmEditable || CurrentFarm is not {} plan) return;
             SaveFarm(plan with {Enabled=value});
+        }
+    }
+    public bool HasWeeklyGoals => CurrentFarm?.Goals.Any(g=>g.Category=="重案回顾")==true;
+    public bool AllowWeekly
+    {
+        get => HasWeeklyGoals && CurrentFarm?.AllowWeekly==true;
+        set
+        {
+            if(value==AllowWeekly || !HasWeeklyGoals || CurrentFarm is not {} plan) return;
+            SaveFarm(plan with { AllowWeekly=value });
         }
     }
     public int FarmPeriod
@@ -110,7 +119,9 @@ public sealed partial class Workspace
     }
     public bool HasFarmGoals => FarmLines.Length>0;
     public bool CanAdjustFarm => FarmEditable && HasFarmGoals;
-    public bool CanSwitchFarm => FarmEditable && (HasFarmGoals || FarmEnabled);
+    public bool ShowFarmSwitch => HasFarmGoals || FarmEnabled;
+    public bool ShowFarmOptions => HasFarmGoals || CanImportFarm;
+    public bool CanSwitchFarm => FarmEditable && ShowFarmSwitch;
     public bool CanImportFarm => FarmEditable && PlanId==FarmSerial && Plan.Goals.Any(g=>
         FarmStages.Any(s=>s.Category==g.Category && s.Name==g.Name) &&
         !FarmLines.Any(l=>l.Goal.Category==g.Category && l.Goal.Name==g.Name));
@@ -120,14 +131,16 @@ public sealed partial class Workspace
         $"已刷 {FarmLines.Sum(l=>l.Done)} 局 · 还差 {FarmLines.Sum(l=>l.Left)} 局" : "未添加副本";
     private string FarmBlock => farmError!="" ? farmError : ledgerError!="" ? ledgerError :
         !FarmEnabled ? "" : !HasFarmGoals ? "计划为空，已暂停自动战斗" :
-        unconfirmedClaims.GetValueOrDefault(FarmSerial)>=FarmFrom ?
-            "有未核实的领奖记录，请查看资源记录" :
-        NextFarm==null ? "刷本计划已完成" : "";
+        NextFarm==null ? "刷本计划已完成" :
+        NextFarm.Weekly && !AllowWeekly ? "周奖励未开启，请在体力计划中设置" : "";
     public string BattleName => FarmEnabled ? NextFarm?.Goal.Name ?? "刷本计划" : "实战锻炼";
     public string BattleMaterial => ReferenceStages.FirstOrDefault(s=>s.Name==BattleName)?.Material ?? "";
     public string[] BattleSequence(int limit) => FarmEnabled ?
         FarmLines.SelectMany(l=>Enumerable.Repeat(l.Goal.Name,l.Left)).Take(limit).ToArray() : [];
-    public string NextTier => FarmEnabled && NextFarm!=null ? NextFarm.Goal.Apply(Practice).TierLabel : Practice.TierLabel;
+    private PracticeSettings NextSettings => FarmEnabled && NextFarm!=null ? NextFarm.Goal.Apply(Practice) : Practice;
+    public string NextTier => NextSettings.TierLabel;
+    public bool HasNextOverride => FarmEnabled && NextFarm is { Custom:true };
+    public string NextRule => HasNextOverride ? $"下局按副本设置 · {NextTier} · {NextSettings.Strategy}" : BattleMaterial;
     private FarmLine[] Planned(PracticeSettings battle)
     {
         var names=BattleSequence(battle.RoundLimit);
@@ -143,37 +156,18 @@ public sealed partial class Workspace
         SequenceSummary(battle)+" · "+(Planned(battle).Any(l=>l.Custom) ? "默认设置 · " : "")+
         battle.Strategy+" · "+battle.Budget;
     public bool IsWeeklyStage(string name) => ReferenceStages.Any(s=>s.Category=="重案回顾" && s.Name==name);
-    public string ConfirmBattle(PracticeSettings battle)
-    {
-        var steps=Planned(battle);
-        var summary=SequenceSummary(battle)+"\n"+battle.Confirmation;
-        if(steps.Any(l=>l.Custom))
-        {
-            var names=BattleSequence(battle.RoundLimit);
-            var rows=steps.Select(l=>
-            {
-                var p=l.Goal.Apply(battle);
-                return $"{l.Goal.Name} × {names.Count(n=>n==l.Goal.Name)} · {p.TierLabel} · {p.Strategy}";
-            });
-            summary=string.Join("\n",rows)+"\n\n"+battle.LimitsSummary+"\n"+
-                battle.SpendingNotice(steps.Any(l=>l.Goal.Apply(battle).Mode=="party"));
-        }
-        return summary+
-        (battle.WeeklyRounds>0 ? $"\n重案回顾每局固定 60 精力，最多使用 {battle.WeeklyRounds} 次周奖励，不使用补充道具。" : "")+
-        (FarmEnabled ? "\n没有快速移动时，请在目标沙漏旁或难度页启动。" : "");
-    }
     public string FarmSummary => FarmBlock!="" ? FarmBlock :
         FarmSerial is "" or "—" ? "连接设备后可设置刷本计划" :
-        !HasFarmGoals ? "添加首个副本后启用计划" :
+        !HasFarmGoals ? "添加副本后按顺序执行" :
         !FarmEnabled ? "计划已停用，按战斗设置运行实战锻炼" :
         $"{BattleName}剩 {NextFarm!.Left} 局 · 本次共 ≤ {EffectiveBattle(Practice)?.RoundLimit ?? 0} 局";
-    public string FarmHint => "按顺序执行，核账后计数，达标后切换下一个副本。双倍奖励算一局。\n"+
+    public string FarmHint => "按顺序执行，结算后计数，达标后切换下一个副本。双倍奖励算一局。\n"+
         (FarmPeriod==0 ? "国服每天 04:00 刷新。" : $"累计从 {FarmFrom:MM/dd HH:mm} 起的进度。")+
-        "点副本右侧的「…」可单独设置难度和策略。所有副本共用本次局数和精力限制。";
+        "点副本右侧的「…」可单独设置难度和策略。所有副本共用预留精力和消耗上限。";
     public string FarmMessage => FarmBlock!="" ? FarmBlock : FarmEnabled ? $"刷本计划 · {FarmProgress} · {FarmSummary}" : "";
     public string FarmCaption => !FarmInEffect ? Practice.Summary :
         FarmBlock!="" ? FarmBlock : $"{BattleName} · 剩 {NextFarm!.Left} 局";
-    public PracticeSettings? EffectiveBattle(PracticeSettings original)
+    public PracticeSettings? EffectiveBattle(PracticeSettings original, bool scheduled=false)
     {
         if(FarmBlock!="") return null;
         if(!FarmEnabled) return original;
@@ -183,6 +177,11 @@ public sealed partial class Workspace
         foreach(var stage in route)
         {
             bool weeklyStage=IsWeeklyStage(stage);
+            if(weeklyStage && (scheduled || !AllowWeekly))
+            {
+                if(runs==0) return null;
+                break;
+            }
             int minimum=weeklyStage || original.Reward=="double" ? 60 : 30;
             if(budget<minimum || (weeklyStage && uses>=3)) break;
             budget-=minimum;
@@ -215,11 +214,10 @@ public sealed partial class Workspace
     {
         farmCache=default;
         var claims=events.Where(e=>e.Kind=="battle").GroupBy(e=>(e.Serial,e.Id)).Select(g=>g.Last())
-            .Where(e=>!string.IsNullOrEmpty(e.Claim) && e.Task.Tab=="battle" &&
+            .Where(e=>!string.IsNullOrEmpty(e.Claim) && e.State!="failed" && e.Task.Tab=="battle" &&
                 ReferenceStages.Any(s=>PracticeSettings.Tiers.Skip(1).Any(t=>e.Task.Name==s.Name+"·"+t))).ToArray();
-        static bool Verified(ActivityEntry e) => e.State=="complete" && e.Matched && e.Receipt &&
-            (e.Task.Name.StartsWith("永恒与瞬息·",StringComparison.Ordinal) ? e.Claim=="weekly" : e.Claim is "single" or "double");
-        unconfirmedClaims=claims.Where(e=>!Verified(e)).GroupBy(e=>e.Serial).ToDictionary(g=>g.Key,g=>g.Max(e=>e.ClaimAt ?? e.At));
+        bool Verified(ActivityEntry e) => e.State=="complete" && e.Settled && e.Receipt &&
+            (IsWeeklyStage(e.Task.Name.Split('·')[0]) ? e.Claim=="weekly" : e.Claim is "single" or "double");
         var settled=claims.Where(Verified).ToArray();
         settledBattles=settled.GroupBy(e=>e.Serial).ToDictionary(g=>g.Key,g=>g.ToArray());
         clearedDrills=settled
@@ -244,10 +242,14 @@ public sealed partial class Workspace
             }
             else
             {
-                data[FarmSerial]=next with { Revision=Guid.NewGuid(), Since=DateTime.SpecifyKind(next.Since,DateTimeKind.Unspecified) };
+                data[FarmSerial]=next with
+                {
+                    Revision=Guid.NewGuid(), Since=DateTime.SpecifyKind(next.Since,DateTimeKind.Unspecified),
+                    AllowWeekly=next.AllowWeekly && next.Goals.Any(g=>g.Category=="重案回顾")
+                };
                 LocalStore.Save(FarmFile,data);
                 farmPlans=data;
-                OptionFeedback="刷本计划已保存";
+                OptionFeedback="已保存";
             }
             farmCache=default;
         }

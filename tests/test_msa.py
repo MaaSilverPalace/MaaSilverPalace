@@ -368,7 +368,7 @@ def test_transport():
     data = struct.pack("<IIII", 2, 1, 1, 1) + bytes([255, 0, 0, 255, 0, 255, 0, 255])
     assert decode_raw(data).getpixel((1, 0)) == (0, 255, 0)
     assert decode_raw(b"broken") is None
-    assert plan(["sign", "mail", "mail"]) == ["enter", "mail", "sign"]
+    assert plan(["sign", "mail", "mail"]) == ["enter", "sign", "mail"]
 
 
 def test_actual_maa_ocr_and_template(tmp_path, monkeypatch):
@@ -1063,7 +1063,7 @@ def test_no_recovery_loop_or_repeated_claim():
     replay = DailyCrash(box, box, box, None)
     assert replay.run("mail") == "manual"
     assert not replay.launches and replay.inputs == [(610, 531)]
-    assert "核对领取结果" in replay.events[-1][1]["message"]
+    assert "领取结果不明，不会重复点击" in replay.events[-1][1]["message"]
 
 
 def test_crash_never_resumes_a_queue_with_combat(monkeypatch):
@@ -1227,7 +1227,7 @@ def test_passive_catalogue_and_queue_without_scan():
     assert costs == [30, 30, 60, 30, 60]
     with pytest.raises(ValueError):
         plan(["dungeon", "mail"])
-    assert plan(["battle", "mail", "sign"]) == ["enter", "mail", "sign", "battle"]
+    assert plan(["battle", "mail", "sign"]) == ["enter", "battle", "mail", "sign"]
 
 
 def configured(replay, options=None):
@@ -1315,11 +1315,7 @@ def test_warrant_level_only_stays_in_book():
     assert result["remaining"] == "63天11小时"
     assert not replay.inputs and not result["tabs"] and not result["items"]
     assert plan(["battle", "warrant", "sign", "mail"]) == [
-        "enter",
-        "mail",
-        "sign",
-        "battle",
-        "warrant",
+        "enter", "battle", "warrant", "sign", "mail",
     ]
     assert TaskOptions.parse({}).warrant_tabs == ("day", "week", "season")
     for bad in (["day", "day"], ["claim"], None, "week"):
@@ -1377,7 +1373,7 @@ def craft_page():
 def test_locate_one_verified_task_and_stop_before_crafting():
     log = warrant_frame("week")
     recipe = craft_page()
-    mission.craft_fields(recipe, lambda box: "6/3" if box[0] == 890 else "2")
+    mission.craft_fields(recipe, lambda box: "6/3" if box[1] == 488 else "2")
     replay = Replay(log, log, log, page("正在加载"), recipe)
     assert mission.locate(configured(replay), CRAFT_REQUEST) == "done"
     assert replay.inputs == [(1054, 389)]
@@ -1385,7 +1381,7 @@ def test_locate_one_verified_task_and_stop_before_crafting():
     recipe.hits.append(hit("3/3", 911, 500))
     assert "可合成" not in identify(recipe).amount
     r = craft_page()
-    mission.craft_fields(r, lambda box: "6/3" if box[0] == 890 else "1")
+    mission.craft_fields(r, lambda box: "6/3" if box[1] == 488 else "1")
     assert "可合成" not in identify(r).amount
     r = craft_page()
     r.hits[-1] = hit("合成数量：2", 885, 549)
@@ -1554,12 +1550,13 @@ def test_scheduled_check_returns_home_and_hands_off_to_battle(monkeypatch):
     )
     config = practice.Practice(mode="skills")
 
-    def fight(active, settings):
+    def fight(active, settings, root):
         assert active is runner and active.task == "battle" and settings == config
         assert active.observe().scene in ("menu", "home")
-        return "done", "已完成 1 局"
+        active.round_cost = 30
+        return "已核账", "90/240"
 
-    monkeypatch.setattr(combat, "run_battles", fight)
+    monkeypatch.setattr(combat, "once", fight)
     assert (
         runner.run(
             ["enter", "mail", "sign", "battle"], battle=config, intent="fight_single"
@@ -1585,7 +1582,7 @@ def test_scheduled_check_returns_home_and_hands_off_to_battle(monkeypatch):
     ] == ["mail", "sign"]
     assert "未领取" in results["mail"]
     assert "十四日推演、开幕签到可签，未领取" in results["sign"]
-    assert results["battle"] == "已完成 1 局"
+    assert results["battle"] == "已完成 1 局 · 合计 30 精力 · 已核账"
 
 
 def goal(*labels, name="雾宁"):
@@ -1892,3 +1889,28 @@ def test_sign_grid_delayed_after_event_list():
     replay = Replay(activity(""), activity(""), activity("十四日推演"), frame)
     assert configured(replay, {"events": ["fortnight"]}).run(["sign"]) == "done"
     assert not replay.inputs
+
+
+def test_weekly_cards_keep_separate_prices_and_buttons():
+    from msa.combat_nav import card
+    view = training(
+        hit("永恒与瞬息", 350, 183), hit("60", 471, 181), hit("前往", 399, 611),
+        hit("告别与焚毁", 590, 183), hit("建60", 706, 181), hit("前往", 635, 610),
+    )
+    assert card(view, "告别与焚毁") is None
+    view.hits.append(hit("60", 723, 184))
+    assert card(view, "告别与焚毁").point == (635, 610)
+    assert card(view, "永恒与瞬息").point == (399, 611)
+    assert catalogue(view).stages[1].material == "不灭的淬火链剑"
+
+
+def test_craft_stock_roi_includes_both_digits():
+    view = craft_page()
+    def digits(box):
+        x, y, w, _ = box
+        if y == 488:
+            assert x <= 881 and x + w >= 928
+            return "11/3"
+        return "3"
+    mission.craft_fields(view, digits)
+    assert "材料 11/3 · 可合成 3 份" in identify(view).amount

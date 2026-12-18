@@ -132,6 +132,8 @@ def test_never_touch_ini_when_verified_game_present(tmp_path, monkeypatch):
     desktop.window = None
     pc.scan(emit, lambda t: None)
     assert emit.call_args.kwargs["size"] == "待启动核实"
+    update.assert_not_called()
+    pc.scan(emit, lambda t: None, apply=True)
     assert update.call_args.args[1] == pc.WINDOWED_1080P
     with pytest.raises(DeviceError, match="安装目录"):
         pc.PCDevice(pc.identity(tmp_path / "other"), lambda t: None, emit)
@@ -298,3 +300,55 @@ def test_pc_probe_rejects_android(monkeypatch):
     with pytest.raises(ValueError, match="PC 国服"):
         engine.handle({"serial": "127.0.0.1:12345", "op": "pc_probe"})
     assert not device.method_calls
+
+
+def test_pc_close_only_requests_the_bound_foreground_game(monkeypatch):
+    device = pc.PCDevice.__new__(pc.PCDevice)
+    device.desktop = Mock()
+    device.wait = Mock()
+    device.channel = SimpleNamespace(window=READY)
+    device.game = pc.SHIPPING
+    device.desktop.locate.return_value = replace(READY, pid=READY.pid + 1)
+    with pytest.raises(DeviceError, match="窗口已变化"):
+        device.close_game()
+    device.desktop.request_close.assert_not_called()
+    device.desktop.locate.return_value = READY
+    device.desktop.executable.return_value = device.game
+    with pytest.raises(DeviceError, match="退出提示"):
+        device.close_game()
+    device.desktop.request_close.assert_called_once_with(READY)
+    device.desktop.executable.return_value = None
+    monkeypatch.setattr(pc, "check_stopped", Mock())
+    device.close_game()
+    pc.check_stopped.assert_called_once()
+    desktop = Desktop.__new__(Desktop)
+    desktop.u = Mock()
+    desktop.guard = Mock(side_effect=FocusLost("焦点变化"))
+    with pytest.raises(FocusLost):
+        desktop.request_close(READY)
+    desktop.u.PostMessageW.assert_not_called()
+    desktop.guard = Mock()
+    desktop.request_close(READY)
+    desktop.u.PostMessageW.assert_called_once_with(READY.hwnd, 0x0010, 0, 0)
+
+
+def test_android_close_stays_on_the_selected_game_and_verifies_exit():
+    from msa.adb import PACKAGE, Android
+
+    device = Android.__new__(Android)
+    device.shell = Mock()
+    device.check = Mock()
+    device.foreground = Mock(return_value=False)
+    with pytest.raises(FocusLost):
+        device.close_game()
+    device.shell.assert_not_called()
+    device.foreground.return_value = True
+    device.shell.side_effect = ["", "USER PID NAME\nu0 123 com.android.launcher"]
+    device.close_game()
+    device.shell.assert_any_call("am", "force-stop", PACKAGE)
+    device.shell.side_effect = ["", "USER PID NAME\nu0 123 " + PACKAGE]
+    with pytest.raises(DeviceError, match="仍在运行"):
+        device.close_game()
+    device.shell.side_effect = ["", ""]
+    with pytest.raises(DeviceError, match="无法确认"):
+        device.close_game()

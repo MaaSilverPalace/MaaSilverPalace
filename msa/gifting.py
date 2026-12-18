@@ -310,29 +310,31 @@ def run(runner, book, task, mode, options, row):
     from .jobs import stable, validate
 
     target, reserve = config(options)
-    expected = prepare(runner, target) if mode == "preview" else target
+    expected = prepare(runner, target) if mode in ("run", "preview") else target
     before, point = stable(runner, selected)
     if expected and before["person"] != expected:
         raise Manual("赠礼对象已变化")
     validate(before, {"reserve": reserve})
-    if mode == "preview":
-        book.preview(
+    if mode in ("run", "preview"):
+        row = book.preview(
             "gift",
             task,
             before,
             f"{before['person']} · {before['item']} × 1 · 库存 {before['have']} → {before['have'] - 1} · 今日可送 {before['today']} 次",
             options,
+            replay=task["tab"] == "gift",
         )
-        return
+        if mode == "preview":
+            return
     if (
-        mode != "execute"
+        mode not in ("run", "execute")
         or not row
         or row["before"] != before
         or row["options"] != options
     ):
         raise Manual("礼物、角色或每日余量已变化，请重新预览")
     runner.wait(0)
-    pending = book.boundary(row, runner, point, "已记录礼物、访客及剩余次数，等待核对")
+    pending = book.boundary(row, runner, point, "正在赠送 1 件礼物")
     runner.wait(2)
     verify(runner, book, pending)
 
@@ -341,9 +343,9 @@ def verify(runner, book, row):
     from .flow import Manual
 
     before = row["before"]
-    f = runner.until({"gift_talk", "gift_bag"}, 15, "请核对赠送结果，不会再次赠送")
+    f = runner.until({"gift_talk", "gift_bag"}, 15, "未识别到赠礼结果，不会再次赠送")
     if person(f) != before["person"]:
-        raise Manual("请核对赠礼角色，未再次赠送")
+        raise Manual("角色已变化，未再次赠送")
 
     def changed(f):
         return (
@@ -360,11 +362,11 @@ def verify(runner, book, row):
         runner.wait(0.35)
         next_page = runner.observe()
         if runner.last_state.mode != "ready" or not changed(next_page):
-            raise Manual("赠礼余量还未稳定，请核对原纪事，不会再次赠送")
+            raise Manual("赠礼余量还未稳定，不会再次赠送")
         book.save(
             row,
             "verified",
-            f"已核对赠礼次数 {before['today']} → {daily(f)} · 待核对纪事",
+            f"赠礼完成 · 剩余次数 {before['today']} → {daily(f)}",
             after={
                 "today": int(daily(f)),
                 "limit": int(icon(f, "gift_limit")),
@@ -374,4 +376,4 @@ def verify(runner, book, row):
             },
         )
         return
-    raise Manual("已停止，需回到纪事确认进度，不会再次赠送")
+    raise Manual("未识别到赠礼结果，不会再次赠送")

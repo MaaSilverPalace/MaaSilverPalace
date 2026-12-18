@@ -17,7 +17,15 @@ public sealed record PracticeSettings(
     [property: JsonPropertyName("refill")] bool Refill = false)
 {
     public static int[] Reserves { get; } = Enumerable.Range(0,25).Select(n => n*10).ToArray();
-    public static int[] RoundChoices { get; } = Enumerable.Range(1,8).ToArray();
+    public static string[] Caps { get; } = ["不另设上限", .. Reserves.Skip(1).Select(n => $"{n} 点")];
+    // The worker requires a finite bound. Each ordinary reward costs at least 30.
+    public const int MaxRounds = 240 / 30;
+    public PracticeSettings WithEnergyLimit()
+    {
+        int available=Math.Min(Cap==0 ? 240 : Cap,240-Reserve);
+        int rounds=Math.Clamp(available/(Reward=="double" ? 60 : 30),1,MaxRounds);
+        return this with { Rounds=rounds };
+    }
     public static string[] Tiers { get; } = ["最高已解锁","一阶","二阶","三阶","四阶","五阶","六阶"];
     public static TaskChoice[] Rewards { get; } = [new("auto","智能 · 30 / 60"), new("single","单倍 · 30 精力"),new("double","双倍 · 60 精力")];
     [JsonIgnore] public int WeeklyRounds { get; init; }
@@ -29,21 +37,14 @@ public sealed record PracticeSettings(
     [JsonIgnore] public int RoundLimit => Math.Min(Rounds, Maximum / Unit);
     [JsonIgnore] public string TierLabel => Tier >= 0 && Tier < Tiers.Length ? Tiers[Tier] : "未知阶数";
     [JsonIgnore] public string Multiplier => WeeklyRounds==Rounds ? "周奖励" : Reward switch { "auto"=>"智能", "single"=>"单倍", "double"=>"双倍", _=>"未知" };
-    [JsonIgnore] public string Summary => $"{TierLabel} · {Multiplier} · {RoundLimit} 局";
+    [JsonIgnore] public string Summary => $"{TierLabel} · {Multiplier} · 清体力";
     [JsonIgnore] public bool Valid => Modes.Any(m => m.Id==Mode) && Rewards.Any(m => m.Id==Reward)
-        && RoundChoices.Contains(Rounds) && Reserves.Contains(Reserve) && Reserves.Contains(Cap) && Maximum>=Cost
+        && Rounds is >=1 and <=MaxRounds && Reserves.Contains(Reserve) && Reserves.Contains(Cap) && Maximum>=Cost
         && Tier >= 0 && Tier < Tiers.Length && Durations.Contains(HoldMs) && Intervals.Contains(IntervalMs)
         && Limits.Contains(Seconds) && Counts.Contains(Presses) && Holds.Contains(BurstMs);
     [JsonIgnore] public string LimitsSummary => $"{Multiplier} · {RoundLimit} 局以内 · 最多 {Maximum} 精力 · 预留 {Reserve}";
     [JsonIgnore] public string Budget => $"{TierLabel} · {LimitsSummary}";
     [JsonIgnore] public string Strategy => Modes.FirstOrDefault(m => m.Id == Mode)?.Label ?? "未知策略";
-    [JsonIgnore] public string Confirmation =>
-        $"战斗策略 · {Strategy}\n{Budget}\n"+SpendingNotice(Mode=="party");
-    public string SpendingNotice(bool party) =>
-        (party ? "多角色轮换使用当前编队，按角色蓄力，低生命或反应釜高亮时优先换人。\n" : "") +
-        (Reward=="auto" && WeeklyRounds<Rounds ? "普通本扣除预留后优先双倍，剩余可用 30–59 时领单倍。\n" : "") +
-        (Refill ? "不够单倍时允许使用 1 支稳定剂，整次运行最多补充 60 精力。" : "精力不足时结束，不自动补充。") +
-        "不会消耗晶体。";
     public static int[] Holds { get; } = [400,650,900,1200];
     public static int[] Limits { get; } = [60,90,120,150,300,600];
     public static TaskChoice[] Modes { get; } = [new("basic","实战普攻"),new("skills","技能轮换"),new("burst","角色蓄力"),new("party","多角色轮换")];
@@ -109,13 +110,14 @@ public sealed partial class Workspace
     public TaskChoice[] WarrantChoices { get; } = [new("day", "当日纪事"), new("week", "本周纪事"), new("season", "本期纪事")];
     public TaskRow PracticeTask { get; } = new("practice", "侦探教学", "普攻短按 · 单独运行");
     public TaskRow BattleTask => Tasks.Single(t=>t.Id=="battle");
-    public int BattleRounds
-    {
-        get=>Practice.Rounds;
-        set { if(PracticeSettings.RoundChoices.Contains(value) && value!=BattleRounds) { Practice=Practice with { Rounds=value }; OptionChanged(); } }
-    }
+    public bool InvalidBattleBudget => EffectiveBattle(Practice) is { Valid:false };
+    public string BattleExceptions => string.Join(" · ", new[] {
+        BattleReserve>0 ? $"预留 {BattleReserve} 精力" : "",
+        UseOneStabilizer ? "下次手动运行可用 1 支稳定剂" : ""
+    }.Where(s=>s.Length>0));
     public string BattleBudget => EffectiveBattle(Practice) is not {} battle ? "本次跳过战斗" :
-        battle.Valid ? $"最多 {battle.RoundLimit} 局 · 上限 {battle.Maximum} 精力" : "请调整预留或消耗上限";
+        battle.Valid ? $"自动清体力 · 上限 {battle.Maximum} 精力" :
+        battle.Cap > 0 && battle.Cap < battle.Cost ? $"上限至少 {battle.Cost} 点" : $"最多预留 {240-battle.Cost} 点";
     public string BattleMode
     {
         get=>Practice.Mode;
@@ -123,7 +125,7 @@ public sealed partial class Workspace
         {
             if(!PracticeSettings.Modes.Any(m=>m.Id==value) || value==BattleMode) return;
             Practice=Practice with { Mode=value };
-            Changed(nameof(IsBurst)); Changed(nameof(BattleHint)); Changed(nameof(RoleHint)); OptionChanged();
+            OptionChanged();
         }
     }
     public int BattleSeconds
@@ -131,13 +133,16 @@ public sealed partial class Workspace
         get=>Practice.Seconds;
         set { if(PracticeSettings.Limits.Contains(value) && value!=BattleSeconds) { Practice=Practice with { Seconds=value }; OptionChanged(); } }
     }
-    public bool IsBurst => BattleMode is "burst" or "party";
-    public string RoleHint => BattleMode switch
+    public bool ShowChargeTime => BattleMode is "burst" or "party" ||
+        FarmEnabled && FarmLines.Any(line => line.Left>0 && line.Goal.Mode is "burst" or "party");
+    public string RoleHint => DescribeRole(BattleMode);
+    public string NextRoleHint => DescribeRole(NextSettings.Mode);
+    private string DescribeRole(string mode) => mode switch
     {
-        "skills" => "按角色使用短按技能和绝技，保持当前角色。",
-        "burst" => "侦探蓄力按技能，灰姑娘和馨西亚二世蓄力按普攻。",
-        "party" => "按角色蓄力。低生命或反应釜高亮时可提前换人。",
-        _ => "只短按普攻。要自动识别角色手法，请切换策略。"
+        "skills" => IsPc ? "短按左键、E 和 Q，不蓄力、不换人。" : "短按普攻、技能和绝技，不蓄力、不换人。",
+        "burst" => IsPc ? "侦探可长按左键或 E，灰姑娘和馨西亚二世长按左键。" : "侦探长按技能，灰姑娘和馨西亚二世长按普攻。",
+        "party" => IsPc ? "按角色长按左键或 E，用 1–3 换人。" : "按角色蓄力，低生命或反应釜高亮时优先换人。",
+        _ => IsPc ? "仅短按鼠标左键。需要长按时可选「角色蓄力」。" : "仅短按普攻。需要长按时可选「角色蓄力」。"
     };
     public string BattleReward
     {
@@ -154,7 +159,8 @@ public sealed partial class Workspace
         get=>Practice.BurstMs;
         set { if(PracticeSettings.Holds.Contains(value) && value!=BurstMs) { Practice=Practice with { BurstMs=value }; OptionChanged(); } }
     }
-    public string BattleHint => BattleReward=="auto" ? "优先双倍，可用精力 30–59 时领单倍。" : "按所选倍率领奖，精力不足时结束。";
+    public string BattleHint => "按可用精力连续刷本。普通本" + (BattleReward=="auto" ? "优先双倍，可用精力 30–59 时领单倍。" : "按所选倍率领奖，精力不足时结束。") +
+        "周本每局固定消耗 60 精力和 1 次周奖励。";
     private bool claimEstate=true;
     private bool claimWarrant=true, claimLevels=true;
     public bool ClaimLevels
@@ -174,7 +180,11 @@ public sealed partial class Workspace
         set { if(claimEstate!=value) { claimEstate=value; OptionChanged(); } }
     }
     public TaskRow[] AllTasks { get; private set; } = [];
-    public PracticeSettings Practice { get; private set; } = new();
+    public PracticeSettings Practice
+    {
+        get;
+        private set => field=value.WithEnergyLimit();
+    } = new(Rounds:PracticeSettings.MaxRounds);
     public int Presses
     {
         get => Practice.Presses;
@@ -190,39 +200,31 @@ public sealed partial class Workspace
         get => Practice.IntervalMs;
         set { if (PracticeSettings.Intervals.Contains(value) && value != IntervalMs) { Practice = Practice with { IntervalMs = value }; OptionChanged(); } }
     }
-    private bool autoLaunch = true, claimMail = true, claimSign = true;
+    private bool claimMail = true, claimSign = true;
     private int timeoutIndex = 2;
     private bool optionsReady;
     private TaskRow? editing;
     public TaskRow Editing
     {
-        get => editing ?? DailyTasks[0];
+        get => editing ?? DailyTasks.First(t => t.Id is "mail" or "estate" or "sign");
         set
         {
             if (value == null || value == Editing || !AllTasks.Contains(value)) return;
+            Editing.InEditor=false;
             editing = value;
-            Changed(nameof(Editing));
-            Changed(nameof(EditingEnter));
-            Changed(nameof(EditingMail));
-            Changed(nameof(EditingSign));
-            Changed(nameof(EditingBattle));
-            Changed(nameof(EditingWarrant));
-            Changed(nameof(EditingPractice));
-            Changed(nameof(EditingEstate));
+            editing.InEditor=true;
+            ResetActivity();
+            Changed();
         }
     }
-    public bool EditingPractice => Editing.Id == "practice";
     public bool EditingEstate => Editing.Id == "estate";
-    public bool EditingEnter => Editing.Id == "enter";
     public bool EditingMail => Editing.Id == "mail";
     public bool EditingSign => Editing.Id == "sign";
-    public bool EditingBattle => Editing.Id == "battle";
-    public bool EditingWarrant => Editing.Id == "warrant";
     public string OptionFeedback { get; private set; } = "修改后自动保存";
     public bool AutoLaunch
     {
-        get => autoLaunch;
-        set { if (autoLaunch != value) { autoLaunch = value; OptionChanged(); } }
+        get => EnterTask.Selected;
+        set => EnterTask.Selected=value;
     }
     private bool restartAfterUpdate = true;
     public bool RestartAfterUpdate
@@ -267,7 +269,7 @@ public sealed partial class Workspace
 
     private void InitializeOptions()
     {
-        AllTasks = [.. Tasks, PracticeTask];
+        AllTasks = [.. Tasks, PracticeTask, ExitTask, RoamTask, .. SingleTasks];
         foreach (var item in Events.Concat(WarrantChoices)) item.Edited = OptionChanged;
         UpdateOptions();
         optionsReady = true;
@@ -287,7 +289,7 @@ public sealed partial class Workspace
         bool multiple = Events.Count(c => c.Selected) > 1;
         foreach (var choice in Events) choice.AllowChange(!choice.Selected || multiple);
         string events = Events.Count(c => c.Selected) == 2 ? "两项活动" : Events.Single(c => c.Selected).Label;
-        Tasks[0].Describe($"{(AutoLaunch ? "自动启动" : "手动启动")} · {TimeoutSeconds} 秒");
+        EnterTask.Describe(AutoLaunch ? $"自动启动 · 超时 {TimeoutSeconds} 秒" : "需先手动打开游戏");
         Tasks[1].Describe(ClaimMail ? "领取免费附件" : "只检查附件");
         Tasks[2].Describe(events + (ClaimSign ? " · 自动领" : " · 只检查"));
         WarrantTask.Describe(WarrantCoverage);
@@ -296,6 +298,5 @@ public sealed partial class Workspace
         Changed(nameof(BattleBudget));
         Changed(nameof(TimerBattleHint));
         Changed(nameof(WarrantCoverage));
-        Changed(nameof(WarrantHint));
     }
 }

@@ -1,0 +1,134 @@
+{
+  "Roam_Start": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Warrant_RoamBegin" }
+    },
+    "next": ["PC_Roam_Open", "Android_Roam_Open"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "PC_Roam_Open": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "MSA_PlatformMatch",
+        "custom_recognition_param": { "platform": "PC" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Warrant_PC_RoamOpen" }
+    },
+    "next": ["Roam_CollectLoop"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Android_Roam_Open": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "MSA_PlatformMatch",
+        "custom_recognition_param": { "platform": "Android" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Warrant_Android_RoamOpen" }
+    },
+    "next": ["Roam_CollectLoop"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Roam_CollectLoop": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Warrant_RoamCheckIteration" }
+    },
+    "next": ["Roam_LoopFinished", "Roam_ClaimStep"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Roam_LoopFinished": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "MSA_ScratchMatch",
+        "custom_recognition_param": {
+          "key": "roam.loop_done",
+          "truthy": true
+        }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Warrant_RoamRecordNote" }
+    },
+    "next": ["Roam_ReturnHome"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Roam_ClaimStep": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "MSA_ScratchMatch",
+        "custom_recognition_param": {
+          "key": "roam.loop_done",
+          "falsy": true
+        }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Warrant_RoamClaimOnce" }
+    },
+    "next": ["Roam_DismissAward", "Roam_ClaimSettled"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Roam_DismissAward": {
+    "recognition": {
+      "type": "Custom",
+      "param": { "custom_recognition": "Warrant_RoamIsAward" }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Warrant_RoamDismissAward" }
+    },
+    "next": ["Roam_CollectLoop"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Roam_ClaimSettled": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Warrant_RoamClearClaimStarted" }
+    },
+    "next": ["Roam_CollectLoop"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Roam_ReturnHome": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Warrant_RoamReturnHome" }
+    },
+    "next": ["Roam_Done"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Roam_Done": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Warrant_RoamFinish" }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
+  }
+}

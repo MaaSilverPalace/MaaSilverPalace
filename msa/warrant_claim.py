@@ -89,7 +89,7 @@ def _verify(book, entry, rows, info):
         or found[0].progress != task["progress"]
         or found[0].status != "已领取"
     ):
-        raise Manual("未核对到原纪事的「已领取」，请查看资源记录，不重复点击")
+        raise Manual("未识别到纪事领取结果，不重复点击")
     after = stats(info)
     before = entry["before"]
     old_level, level = int(before["level"]), int(after["level"])
@@ -97,7 +97,7 @@ def _verify(book, entry, rows, info):
         level == old_level
         and int(before["xp"].split("/")[0]) > int(after["xp"].split("/")[0])
     ):
-        raise Manual("行录进度回退，需人工核对领取结果")
+        raise Manual("行录进度回退，已停止领取")
     book.save(
         entry,
         "complete",
@@ -192,7 +192,7 @@ def _receipt(runner, row, expected):
             or screens.overlay(current)
             or runner.last_state.mode != "ready"
         ):
-            raise Manual("领取后页面变化，需核对原纪事")
+            raise Manual("领取后页面已变化，已停止")
         info = warrant.metadata(current)
         if previous and all(
             info[key] and info[key] == previous[key]
@@ -201,7 +201,7 @@ def _receipt(runner, row, expected):
             return rows, info
         previous = info
         runner.wait(0.4)
-    raise Manual("领取后经验仍在变化，请核对原纪事")
+    raise Manual("领取后经验仍在变化，已停止")
 
 
 def _day_receipt(runner, row, view):
@@ -220,7 +220,7 @@ def _day_receipt(runner, row, view):
             or screens.overlay(view)
             or runner.last_state.mode != "ready"
         ):
-            raise Manual("领取后页面变化，需核对原纪事")
+            raise Manual("领取后页面已变化，已停止")
         rows = warrant.missions(view)
         card = (progress(rows) or {}).get(row.name)
         if not card or card.status != "已领取" or card.progress != row.progress:
@@ -233,8 +233,8 @@ def _day_receipt(runner, row, view):
             return rows, info
         previous = (rows, header)
     if not credited:
-        raise Manual("未核对到原纪事的「已领取」，请查看资源记录，不重复点击")
-    raise Manual("领取后任务列表或经验仍在变化，请核对原纪事")
+        raise Manual("未识别到纪事领取结果，不重复点击")
+    raise Manual("领取后任务列表或经验仍在变化，已停止")
 
 
 def collect(runner, rows, info, *, root=None):
@@ -260,7 +260,7 @@ def collect(runner, rows, info, *, root=None):
         last = book.latest("warrant")
         if last and last["state"] == "pending":
             if last["before"]["tab"] != tab:
-                raise Manual("上次纪事领取尚未确认，请先在资源记录核对")
+                raise Manual("本次已提交纪事领取，不重复点击")
             _verify(book, last, rows, info)
         for row in ready:
             if row not in rows:
@@ -287,7 +287,7 @@ def collect(runner, rows, info, *, root=None):
                 raise Manual("纪事刚刚换期，请重新检查")
             runner.claim_started = True
             entry = book.boundary(
-                entry, runner, point, "已提交纪事领取，等待原任务确认"
+                entry, runner, point, "正在领取纪事奖励"
             )
             rows, current = _receipt(runner, row, {item.name for item in rows})
             _verify(book, entry, rows, current)

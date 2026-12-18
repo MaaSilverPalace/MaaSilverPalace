@@ -106,7 +106,7 @@
         </StackPanel>
        </Button>
        <Button x:Name="DailyRun" Width="96" Style="{StaticResource NightGhost}" Margin="8,0,0,0" Tag="runDaily" Click="Route" IsEnabled="{Binding TaskIdle}"
-               Content="行令日常" ToolTip="{Binding DailyRunHint}"/>
+               Content="日常清体力" ToolTip="{Binding DailyRunHint}"/>
        <Button x:Name="MoreRun" Style="{StaticResource NightGhost}" Margin="8,0,0,0" Padding="11,0" Click="SingleMenu" IsEnabled="{Binding TaskIdle}"
                ToolTip="免费日常、仅检查或运行单个任务">
         <StackPanel Orientation="Horizontal">
@@ -171,15 +171,15 @@
      <ProgressBar Style="{StaticResource RoundedMeter}" local:Motion.Percent="{Binding TodayPercent, Mode=OneWay}" Background="#E8ECF6" Foreground="#2F529E" Height="4" VerticalAlignment="Bottom"/>
     </Grid>
    </Button>
-   <Button Grid.Column="4" Style="{StaticResource DataTile}" Tag="todo" Click="Route" ToolTip="{Binding PassHint}">
+   <Button Grid.Column="4" Style="{StaticResource DataTile}" Tag="warrant" Click="Route" ToolTip="{Binding PassHint}">
     <Grid Margin="14,10,14,9">
      <StackPanel VerticalAlignment="Top">
       <StackPanel Orientation="Horizontal">
-       <TextBlock Text="&#xE8D7;" Style="{StaticResource Symbol}" Foreground="{StaticResource Link}" FontSize="13.5" Margin="0,0,6,0"/>
+       <TextBlock Text="{x:Static local:TaskRow.WarrantSymbol}" Style="{StaticResource Symbol}" Foreground="{StaticResource Link}" FontSize="13.5" Margin="0,0,6,0"/>
        <TextBlock Text="{Binding PassCaption}" Style="{StaticResource Sub}" FontSize="12.5"/>
       </StackPanel>
       <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
-       <TextBlock local:Motion.Caption="{Binding DailyMeter}" TextTrimming="CharacterEllipsis" MaxWidth="128" Style="{StaticResource KpiNumber}"/>
+       <TextBlock local:Motion.Caption="{Binding PassState}" TextTrimming="CharacterEllipsis" MaxWidth="128" Style="{StaticResource KpiNumber}"/>
        <TextBlock Text="{Binding PassExtra}" Style="{StaticResource Sub}" FontSize="12" Margin="5,4,0,0"/>
       </StackPanel>
      </StackPanel>
@@ -213,36 +213,40 @@
        </Border>
       </StackPanel>
      </DockPanel>
-     <ItemsControl Grid.Row="1" ItemsSource="{Binding DailyTasks}" x:Name="PlanRows">
-      <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="1"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
-      <ItemsControl.ItemTemplate>
-       <DataTemplate>
-        <Border BorderThickness="0,1,0,0" BorderBrush="{StaticResource Separator}">
-         <DockPanel Margin="4,0,0,0">
-          <CheckBox DockPanel.Dock="Left" Style="{StaticResource Check}" Width="26" MinWidth="0" Padding="0" HorizontalAlignment="Left"
-                    IsChecked="{Binding Selected, Mode=TwoWay}" IsEnabled="{Binding DataContext.Idle, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                    AutomationProperties.Name="{Binding Label}" ToolTip="勾选加入运行队列"/>
-          <Button DockPanel.Dock="Right" Style="{StaticResource PanelIcon}" Width="28" Height="28" FontSize="12.5" Content="&#xE768;"
-                  Tag="single" Click="Route" ToolTip="{Binding RunHint}"
-                  IsEnabled="{Binding DataContext.TaskIdle, RelativeSource={RelativeSource AncestorType=UserControl}}"/>
-          <Button x:Name="EditRow" Style="{StaticResource PlanLine}" Tag="configure" Click="Route" ToolTip="{Binding RowHint}" AutomationProperties.Name="{Binding SettingsHint}">
-           <DockPanel>
-            <TextBlock DockPanel.Dock="Right" Style="{StaticResource Symbol}" Text="&#xE76C;" FontSize="10.5" Foreground="{StaticResource Hint}" Margin="7,0,0,0"/>
-            <Border DockPanel.Dock="Right" CornerRadius="10" Background="{Binding PlanFill}" VerticalAlignment="Center" Padding="8,2" Margin="6,0,0,0">
-             <TextBlock Text="{Binding PlanState}" FontSize="11.5" Foreground="{Binding PlanColor}"/>
-            </Border>
-            <Border DockPanel.Dock="Left" Width="28" Height="28" CornerRadius="7" Background="#EDF1FA" BorderBrush="#DDE5F7" BorderThickness="1" Margin="0,0,10,0">
-             <TextBlock Text="{Binding Symbol}" Foreground="{StaticResource Link}" Style="{StaticResource Symbol}" FontSize="14"/>
-            </Border>
-            <TextBlock DockPanel.Dock="Left" Text="{Binding Label}" Foreground="{StaticResource InkStrong}" VerticalAlignment="Center" Width="76"/>
-            <TextBlock Text="{Binding TodayDescription}" Foreground="{StaticResource Subtle}" VerticalAlignment="Center" FontSize="13" TextTrimming="CharacterEllipsis"/>
-           </DockPanel>
-          </Button>
-         </DockPanel>
-        </Border>
-       </DataTemplate>
-      </ItemsControl.ItemTemplate>
-     </ItemsControl>
+     <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+      <ItemsControl ItemsSource="{Binding DailyTasks}" x:Name="PlanRows" VerticalAlignment="Top">
+       <ItemsControl.ItemContainerStyle>
+        <Style TargetType="ContentPresenter"><Setter Property="Height" Value="34"/></Style>
+       </ItemsControl.ItemContainerStyle>
+       <ItemsControl.ItemTemplate>
+        <DataTemplate>
+         <Border BorderThickness="0,1,0,0" BorderBrush="{StaticResource Separator}">
+          <DockPanel Margin="4,0,0,0">
+           <CheckBox DockPanel.Dock="Left" Style="{StaticResource Check}" Width="26" MinWidth="0" Padding="0" HorizontalAlignment="Left"
+                     IsChecked="{Binding Selected, Mode=TwoWay}" IsEnabled="{Binding DataContext.Idle, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                     AutomationProperties.Name="{Binding Label}" ToolTip="勾选加入运行队列"/>
+           <Button DockPanel.Dock="Right" Style="{StaticResource PanelIcon}" Width="28" Height="28" FontSize="12.5" Content="&#xE768;"
+                   Tag="single" Click="Route" ToolTip="{Binding RunHint}"
+                   IsEnabled="{Binding DataContext.TaskIdle, RelativeSource={RelativeSource AncestorType=UserControl}}"/>
+           <Button x:Name="EditRow" Style="{StaticResource PlanLine}" Tag="configure" Click="Route" ToolTip="{Binding RowHint}" AutomationProperties.Name="{Binding SettingsHint}">
+            <DockPanel>
+             <TextBlock DockPanel.Dock="Right" Style="{StaticResource Symbol}" Text="&#xE76C;" FontSize="10.5" Foreground="{StaticResource Hint}" Margin="7,0,0,0"/>
+             <Border DockPanel.Dock="Right" CornerRadius="10" Background="{Binding PlanFill}" VerticalAlignment="Center" Padding="8,2" Margin="6,0,0,0">
+              <TextBlock Text="{Binding PlanState}" FontSize="11.5" Foreground="{Binding PlanColor}"/>
+             </Border>
+             <Border DockPanel.Dock="Left" Width="28" Height="28" CornerRadius="7" Background="#EDF1FA" BorderBrush="#DDE5F7" BorderThickness="1" Margin="0,0,10,0">
+              <TextBlock Text="{Binding Symbol}" Foreground="{StaticResource Link}" Style="{StaticResource Symbol}" FontSize="14"/>
+             </Border>
+             <TextBlock DockPanel.Dock="Left" Text="{Binding Label}" Foreground="{StaticResource InkStrong}" VerticalAlignment="Center" Width="70"/>
+             <TextBlock Text="{Binding TodayDescription}" Foreground="{StaticResource Subtle}" VerticalAlignment="Center" FontSize="12.5" TextTrimming="CharacterEllipsis"/>
+            </DockPanel>
+           </Button>
+          </DockPanel>
+         </Border>
+        </DataTemplate>
+       </ItemsControl.ItemTemplate>
+      </ItemsControl>
+     </ScrollViewer>
     </Grid>
    </Border>
    <Grid Grid.Column="2">
@@ -273,12 +277,12 @@
          <TextBlock Text="体力计划" VerticalAlignment="Center"/>
         </StackPanel>
        </Button>
-       <Button Style="{StaticResource Shortcut}" Tag="daily" Click="Route" ToolTip="{Binding DailyShortcut}">
+       <Button Style="{StaticResource Shortcut}" Tag="singleStage" Click="Route" ToolTip="{Binding SingleStageHint}">
         <StackPanel Orientation="Horizontal">
          <Border Width="24" Height="24" CornerRadius="5" Background="#EAEFFA" Margin="0,0,8,0">
           <TextBlock Style="{StaticResource Symbol}" Text="&#xE713;" FontSize="12.5" Foreground="{StaticResource Link}"/>
          </Border>
-         <TextBlock Text="日常设置" VerticalAlignment="Center"/>
+         <TextBlock Text="单次挑战" VerticalAlignment="Center"/>
         </StackPanel>
        </Button>
        <Button Style="{StaticResource Shortcut}" Tag="coffee" Click="Route">
@@ -289,12 +293,12 @@
          <TextBlock Text="咖啡工坊" VerticalAlignment="Center"/>
         </StackPanel>
        </Button>
-       <Button Style="{StaticResource Shortcut}" Tag="resources" Click="Route">
+       <Button Style="{StaticResource Shortcut}" Tag="records" Click="Route">
         <StackPanel Orientation="Horizontal">
          <Border Width="24" Height="24" CornerRadius="5" Background="#E5F4EE" Margin="0,0,8,0">
           <TextBlock Style="{StaticResource Symbol}" Text="&#xE8A5;" FontSize="12.5" Foreground="#177358"/>
          </Border>
-         <TextBlock Text="{Binding ResourceCaption}" VerticalAlignment="Center"/>
+         <TextBlock Text="运行记录" VerticalAlignment="Center"/>
         </StackPanel>
        </Button>
       </UniformGrid>

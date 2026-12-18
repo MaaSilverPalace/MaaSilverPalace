@@ -1,0 +1,13 @@
+{
+  "Run_End": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_RunEnd"
+      }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
+  }
+}

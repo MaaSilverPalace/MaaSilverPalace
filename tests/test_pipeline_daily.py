@@ -1,0 +1,1136 @@
+"""Tests for MaaFramework 6.0.0 daily reward pipelines (mail, sign, estate)."""
+
+from __future__ import annotations
+
+import json
+import shutil
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from msa import estate as estate_mod
+from msa import pc_hud, screens
+from msa.flow import Manual, Runner, TaskOptions, Timing
+from msa.ledger import Ledger
+from msa.pipeline import (
+    PIPELINE_DIR,
+    PipelineSession,
+    compile_request,
+    execute_graph,
+    load_pipeline_graph,
+    reachable_nodes,
+    run_pipeline,
+    validate_pipeline_graph,
+)
+from msa.pipeline.handlers_daily import register as register_daily
+from msa.pipeline.handlers_enter import register as register_navigation
+from msa.pipeline.runtime import build_base_registry
+from msa.vision import Hit, View
+
+# ---------------------------------------------------------------------------
+# Helpers & deterministic fake fixtures
+# ---------------------------------------------------------------------------
+
+
+def _daily_registry():
+    reg = build_base_registry()
+    register_navigation(reg)
+    register_daily(reg)
+    return reg
+
+
+def _prepare_daily_pipeline_dir(tmp_path: Path, *, with_stub_enter: bool = True) -> Path:
+    """Copy core + mail/sign/estate JSONs (plus optional stub enter) into tmp_path."""
+    pdir = tmp_path / "pipeline"
+    pdir.mkdir(parents=True, exist_ok=True)
+    for name in ("core.json", "nav_pc.json", "nav_android.json", "mail.json", "sign.json", "estate.json"):
+        shutil.copy2(PIPELINE_DIR / name, pdir / name)
+    if with_stub_enter:
+        stub = {
+            "Enter_Start": {
+                "recognition": {"type": "DirectHit"},
+                "action": {
+                    "type": "Custom",
+                    "param": {
+                        "custom_action": "MSA_BeginTask",
+                        "custom_action_param": {"task": "enter"},
+                    },
+                },
+                "next": ["Enter_Done"],
+                "pre_delay": 0,
+                "post_delay": 0,
+            },
+            "Enter_Done": {
+                "recognition": {"type": "DirectHit"},
+                "action": {
+                    "type": "Custom",
+                    "param": {
+                        "custom_action": "MSA_FinishTask",
+                        "custom_action_param": {
+                            "task": "enter",
+                            "status": "done",
+                            "message": "已确认游戏画面",
+                        },
+                    },
+                },
+                "next": ["Run_End"],
+                "pre_delay": 0,
+                "post_delay": 0,
+            },
+        }
+        (pdir / "enter_stub.json").write_text(
+            json.dumps(stub, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+    return pdir
+
+
+def hit(text: str, x: int, y: int, score: float = 1.0, icon: str = "") -> Hit:
+    return Hit(text, (x - 20, y - 10, 40, 20), score, icon)
+
+
+def page(*labels: str, pc: bool = False) -> View:
+    return View(
+        screens.BASE,
+        [Hit(label, (460 + 110 * i, 515, 80, 32)) for i, label in enumerate(labels)],
+        pc=pc,
+    )
+
+
+def mail_view(*, empty: bool = False, pc: bool = False) -> View:
+    if pc:
+        hits = [
+            hit("邮箱", 89, 43),
+            hit("暂无可领取附件" if empty else "领取全部", 610, 531),
+            hit("删除已读", 720, 531),
+        ]
+        return View(screens.BASE, hits, pc=True)
+    return page("邮件", "暂无可领取附件" if empty else "领取全部", "删除已读")
+
+
+def popup_view(number: str = "10", *extra: Hit) -> View:
+    return View(
+        screens.BASE,
+        [
+            hit("已获得", 639, 193),
+            hit(number, 640, 463),
+            hit("点击空白区域关闭", 640, 664),
+            *extra,
+        ],
+    )
+
+
+def reward_view() -> View:
+    return page("获得奖励", "点击空白处关闭")
+
+
+def activity_view(title: str, *labels: str, pc: bool = False) -> View:
+    hits = [
+        hit("城中大事", 86 if pc else 167, 43 if pc else 46),
+        hit("十四日推演", 149, 167),
+        hit("开幕签到", 134, 256),
+        hit(title, 1150, 151),
+        *[hit(t, 700 + 100 * i, 388) for i, t in enumerate(labels)],
+    ]
+    return View(screens.BASE, hits, pc=pc)
+
+
+def fortnight_week_view(second: bool, labels: list[str]) -> View:
+    frame = activity_view("十四日推演")
+    x, key = (631, "fortnight_prev") if second else (1220, "fortnight_next")
+    frame.hits.append(Hit("翻页", (x - 15, 394, 30, 30), 1.0, key))
+    short, long = (720, 858, 1065), (720, 858, 996, 1134)
+    rows = (long, short) if second else (short, long)
+    points = [(px, py) for py, cols in zip((385, 574), rows) for px in cols]
+    frame.hits.extend(hit(t, *pt) for t, pt in zip(labels, points))
+    return frame
+
+
+def estate_board(*, ready: bool = True, bonds: int = 100_000, coins: int = 5_000) -> View:
+    if not ready:
+        bonds += 32_453
+        coins += 1_082
+    status = hit("当前可领取", 324, 85) if ready else hit("04:59后可领取收益", 292, 84)
+    return View(
+        screens.BASE,
+        [
+            hit("城市地产", 161, 43),
+            hit("计划阶段", 639, 115),
+            hit("里程碑", 122, 213),
+            hit(f"{bonds:,}", 900, 40),
+            hit(f"{coins:,}", 1026, 40),
+            status,
+        ],
+    )
+
+
+def estate_earning(delta: int = 0) -> View:
+    view = estate_board(ready=True)
+    view.hits.extend(
+        [
+            hit(f"{32_452 + delta:,}", 179, 119),
+            hit("1,082", 353, 120),
+            hit("+117/分钟", 123, 155),
+            hit("+2/分钟", 342, 153),
+        ]
+    )
+    return view
+
+
+def pc_estate_board(*, ready: bool = True, bonds: int = 172_792, coins: int = 15_442) -> View:
+    if not ready:
+        bonds += 10_171
+        coins += 122
+    hits = [
+        hit("城市地产", 103, 42),
+        hit("计划阶段", 639, 100),
+        hit("里程碑", 68, 178),
+        hit(f"{bonds:,}", 1008, 40),
+        hit(f"{coins:,}", 1105, 40),
+    ]
+    if ready:
+        hits.extend(
+            [
+                hit("当前可领取", 242, 75),
+                hit("10,171", 122, 103),
+                hit("122", 265, 103),
+                hit("+166/分钟", 68, 132),
+                hit("+2/分钟", 248, 132),
+            ]
+        )
+    else:
+        hits.append(hit("04:59后可领取收益", 214, 75))
+    return View(screens.BASE, hits, pc=True)
+
+
+def pc_city_view() -> View:
+    view = View(
+        screens.BASE,
+        [
+            Hit("Enter", (76, 683, 16, 8), 1.0),
+            Hit("功能轮盘Tab", (1193, 685, 16, 8), 1.0),
+            Hit("观察", (1215, 545, 16, 8), 1.0),
+            Hit("召唤马匹", (1203, 574, 16, 8), 1.0),
+            Hit("跳跃", (1202, 602, 16, 8), 1.0),
+            Hit("冲刺Shift", (1204, 630, 16, 8), 1.0),
+        ],
+        pc=True,
+    )
+    pc_hud.enrich(view)
+    return view
+
+
+def pc_esc_menu_view() -> View:
+    return View(
+        screens.BASE,
+        [
+            Hit("城中大事", (292, 315, 16, 8), 1.0),
+            Hit("角色", (437, 315, 16, 8), 1.0),
+            Hit("地图", (1042, 315, 16, 8), 1.0),
+            Hit("侦探行令", (968, 315, 16, 8), 1.0),
+            Hit("待办事项", (363, 315, 16, 8), 1.0),
+            Hit("地产", (894, 395, 16, 8), 1.0),
+            Hit("邮箱", (936, 213, 16, 8), 1.0, "mail"),
+        ],
+        pc=True,
+    )
+
+
+class FakeDailyDevice:
+    """Deterministic fake device supporting scripted screen transitions."""
+
+    def __init__(self, frames, *, is_pc: bool = False, on_input=None):
+        self.frames = list(frames)
+        self.is_pc = is_pc
+        self.inputs = []
+        self.captures = 0
+        self._on_input = on_input
+
+    def foreground(self):
+        return True
+
+    def exit_reason(self):
+        return None
+
+    def screenshot(self):
+        self.captures += 1
+        return self.frames.pop(0) if len(self.frames) > 1 else self.frames[0]
+
+    def tap(self, x, y):
+        self.inputs.append((x, y))
+        if self._on_input:
+            self._on_input(("tap", x, y), self)
+
+    def back(self):
+        self.inputs.append("back")
+        if self._on_input:
+            self._on_input(("back",), self)
+
+    def shortcut(self, name):
+        self.inputs.append(("key", name))
+        if self._on_input:
+            self._on_input(("key", name), self)
+
+
+class PassThroughVision:
+    @staticmethod
+    def read(frame):
+        return frame
+
+
+def _make_runner(
+    frames,
+    *,
+    is_pc: bool = False,
+    serial: str = "",
+    options: TaskOptions | None = None,
+    timing: Timing | None = None,
+    on_input=None,
+):
+    events = []
+    now = [0.0]
+
+    def emit(kind, **fields):
+        events.append((kind, fields))
+
+    def wait(seconds=0):
+        now[0] += seconds
+
+    dev = FakeDailyDevice(frames, is_pc=is_pc, on_input=on_input)
+    runner = Runner(
+        dev,
+        PassThroughVision(),
+        emit,
+        wait=wait,
+        clock=lambda: now[0],
+        serial=serial,
+        options=options or TaskOptions(),
+        timing=timing or Timing(page_seconds=10, poll_ms=400),
+    )
+    return runner, dev, events, now
+
+
+# ---------------------------------------------------------------------------
+# 1. Static validation & check-only reachability
+# ---------------------------------------------------------------------------
+
+
+def test_daily_pipeline_static_validation_and_platform_isolation(tmp_path):
+    pdir = _prepare_daily_pipeline_dir(tmp_path, with_stub_enter=False)
+    graph = load_pipeline_graph(pdir)
+    reg = _daily_registry()
+    assert validate_pipeline_graph(graph, reg) == []
+    for entry in ("Mail_Start", "Sign_Start", "Estate_Start"):
+        assert entry in graph
+    for done in ("Mail_Done", "Sign_Done", "Estate_Done"):
+        assert graph[done]["next"] == ["Run_End"]
+
+
+def test_check_only_pruning_makes_all_daily_commit_nodes_unreachable(tmp_path):
+    pdir = _prepare_daily_pipeline_dir(tmp_path, with_stub_enter=True)
+    graph = load_pipeline_graph(pdir)
+
+    # Mail check-only
+    runner, _, _, _ = _make_runner([mail_view()], options=TaskOptions(claim_mail=False))
+    session = PipelineSession(runner=runner, request={"op": "run", "tasks": ["mail"]})
+    entry, override = compile_request(session, graph)
+    reached = reachable_nodes(graph, entry, override)
+    assert "Mail_Read" in reached
+    assert "Mail_Available_CheckOnly" in reached
+    assert "Mail_Done" in reached
+    assert "Mail_Available" not in reached
+    assert "Mail_Claim" not in reached
+    assert "Mail_WaitSettled" not in reached
+
+    # Sign check-only
+    runner, _, _, _ = _make_runner([activity_view("十四日推演")], options=TaskOptions(claim_sign=False))
+    session = PipelineSession(runner=runner, request={"op": "run", "tasks": ["sign"]})
+    entry, override = compile_request(session, graph)
+    reached = reachable_nodes(graph, entry, override)
+    assert "Sign_Ready" in reached
+    assert "Sign_CheckOnly" in reached
+    assert "Sign_Done" in reached
+    assert "Sign_EventLoop" not in reached
+    assert "Sign_ClaimEvent" not in reached
+    assert "Sign_WaitSettled" not in reached
+
+    # Estate check-only
+    runner, _, _, _ = _make_runner([estate_board()], options=TaskOptions(claim_estate=False))
+    session = PipelineSession(runner=runner, request={"op": "run", "tasks": ["estate"]})
+    entry, override = compile_request(session, graph)
+    reached = reachable_nodes(graph, entry, override)
+    assert "Estate_Ready" in reached
+    assert "Estate_CheckOnly" in reached
+    assert "Estate_Leave" in reached
+    assert "Estate_Done" in reached
+    assert "Estate_Claim" not in reached
+
+
+# ---------------------------------------------------------------------------
+# 2. Mail pipeline tests
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("claim_mail,expected_msg", [
+    (False, "仅检查 · 无待领取附件"),
+    (True, "无需领取"),
+])
+def test_mail_empty_preserves_exact_status_and_message(tmp_path, claim_mail, expected_msg):
+    pdir = _prepare_daily_pipeline_dir(tmp_path)
+    runner, dev, events, _ = _make_runner(
+        [mail_view(empty=True)],
+        options=TaskOptions(claim_mail=claim_mail),
+    )
+    status = run_pipeline(
+        runner,
+        {"op": "run", "tasks": ["mail"]},
+        root=tmp_path,
+        registry=_daily_registry(),
+        pipeline_dir=pdir,
+    )
+    assert status == "done"
+    assert dev.inputs == []
+    assert events[-1] == ("task", {"task": "mail", "status": "empty", "message": expected_msg})
+
+
+def test_mail_available_check_only_never_clicks(tmp_path):
+    pdir = _prepare_daily_pipeline_dir(tmp_path)
+    runner, dev, events, _ = _make_runner(
+        [mail_view(empty=False)],
+        options=TaskOptions(claim_mail=False),
+    )
+    status = run_pipeline(
+        runner,
+        {"op": "run", "tasks": ["mail"]},
+        root=tmp_path,
+        registry=_daily_registry(),
+        pipeline_dir=pdir,
+    )
+    assert status == "done"
+    assert dev.inputs == []
+    assert events[-1] == (
+        "task",
+        {"task": "mail", "status": "available", "message": "仅检查 · 发现领取入口，未领取"},
+    )
+
+
+def test_mail_claim_with_item_received_emits_free_receipt(tmp_path):
+    pdir = _prepare_daily_pipeline_dir(tmp_path)
+    inbox_ready = mail_view(empty=False)
+    inbox_empty = mail_view(empty=True)
+    award = popup_view("10")
+
+    def transition(action, dev):
+        if action == ("tap", 610, 531):
+            dev.frames = [inbox_empty, award, award, inbox_empty]
+        elif action == ("tap", 640, 664):
+            dev.frames = [inbox_empty]
+
+    runner, dev, events, _ = _make_runner(
+        [inbox_ready],
+        options=TaskOptions(claim_mail=True),
+        on_input=transition,
+    )
+    status = run_pipeline(
+        runner,
+        {"op": "run", "tasks": ["mail"]},
+        root=tmp_path,
+        registry=_daily_registry(),
+        pipeline_dir=pdir,
+    )
+    assert status == "done"
+    assert dev.inputs == [(610, 531), (640, 664)]
+    receipts = [data for kind, data in events if kind == "free_receipt"]
+    assert receipts == [{"scope": "mail", "name": "邮件附件", "counts": [10]}]
+    assert events[-1] == (
+        "task",
+        {"task": "mail", "status": "done", "message": "已确认奖励提示及邮箱无待领取附件"},
+    )
+
+
+def test_mail_claim_with_reward_dismiss_and_3s_settled_fallback(tmp_path):
+    pdir = _prepare_daily_pipeline_dir(tmp_path)
+    inbox_ready = mail_view(empty=False)
+    inbox_empty = mail_view(empty=True)
+
+    # Case A: reward popup dismissed
+    taps_a = [0]
+
+    def on_reward(action, dev):
+        if action[0] == "tap":
+            taps_a[0] += 1
+            if taps_a[0] == 1:
+                dev.frames = [reward_view()]
+            else:
+                dev.frames = [inbox_empty]
+
+    runner, dev, events, _ = _make_runner(
+        [inbox_ready],
+        options=TaskOptions(claim_mail=True),
+        on_input=on_reward,
+    )
+    assert (
+        run_pipeline(
+            runner,
+            {"op": "run", "tasks": ["mail"]},
+            root=tmp_path,
+            registry=_daily_registry(),
+            pipeline_dir=pdir,
+        )
+        == "done"
+    )
+    assert len(dev.inputs) == 2
+    assert events[-1][1]["status"] == "done"
+
+    # Case B: persistently empty without award popup -> waits >= 3s
+    def on_empty(action, dev):
+        if action == ("tap", 610, 531):
+            dev.frames = [inbox_empty]
+
+    runner2, dev2, events2, now2 = _make_runner(
+        [inbox_ready],
+        options=TaskOptions(claim_mail=True),
+        on_input=on_empty,
+    )
+    assert (
+        run_pipeline(
+            runner2,
+            {"op": "run", "tasks": ["mail"]},
+            root=tmp_path,
+            registry=_daily_registry(),
+            pipeline_dir=pdir,
+        )
+        == "done"
+    )
+    assert dev2.inputs == [(610, 531)]
+    assert now2[0] >= 3.0
+    assert events2[-1] == (
+        "task",
+        {"task": "mail", "status": "done", "message": "已确认邮箱无待领取附件，未读到物品明细"},
+    )
+
+
+def test_mail_read_on_error_timeout_and_pc_esc_open(tmp_path):
+    pdir = _prepare_daily_pipeline_dir(tmp_path)
+
+    # Mail_Read on_error timeout
+    runner, dev, _, _ = _make_runner([page("正在加载")])
+    session = PipelineSession(runner=runner, request={"op": "run", "tasks": ["mail"]})
+    session.queue = ["enter", "mail"]
+    session.current_task = "mail"
+    ok, session = execute_graph(
+        session,
+        "Mail_Read",
+        {"Mail_Read": {"timeout": 120, "rate_limit": 0}},
+        _daily_registry(),
+        pipeline_dir=pdir,
+    )
+    assert not ok
+    assert isinstance(session.error, Manual)
+    assert "未能确认邮件附件状态" in str(session.error)
+    assert dev.inputs == []
+
+    # PC mail open: PC city -> Esc -> PC Esc menu -> tap mail -> PC mailbox
+    pc_city = pc_city_view()
+    pc_menu = pc_esc_menu_view()
+    pc_mail = mail_view(empty=True, pc=True)
+
+    def on_pc(action, dev):
+        if action == ("back",):
+            dev.frames = [pc_menu]
+        elif action[0] == "tap":
+            dev.frames = [pc_mail]
+
+    runner_pc, dev_pc, events_pc, _ = _make_runner(
+        [pc_city],
+        is_pc=True,
+        serial="pc-cn-1",
+        options=TaskOptions(claim_mail=False),
+        on_input=on_pc,
+    )
+    assert (
+        run_pipeline(
+            runner_pc,
+            {"op": "run", "tasks": ["mail"]},
+            root=tmp_path,
+            registry=_daily_registry(),
+            pipeline_dir=pdir,
+        )
+        == "done"
+    )
+    assert dev_pc.inputs[0] == "back"
+    assert dev_pc.inputs[1] == (944, 217)
+    assert events_pc[-1][1]["status"] == "empty"
+
+
+# ---------------------------------------------------------------------------
+# 3. Sign pipeline tests
+# ---------------------------------------------------------------------------
+
+
+def test_sign_check_only_multi_event_reports_available_without_claiming(tmp_path):
+    pdir = _prepare_daily_pipeline_dir(tmp_path)
+    first_done = activity_view("十四日推演", "已领取", "明日可领")
+    second_avail = activity_view("开幕签到", "已领取", "明日可领")
+    second_avail.hits.append(hit("待领取", 696, 629))
+
+    def on_input(action, dev):
+        if action == ("tap", 134, 256):
+            dev.frames = [second_avail]
+
+    runner, dev, events, _ = _make_runner(
+        [first_done],
+        options=TaskOptions(claim_sign=False),
+        on_input=on_input,
+    )
+    status = run_pipeline(
+        runner,
+        {"op": "run", "tasks": ["sign"]},
+        root=tmp_path,
+        registry=_daily_registry(),
+        pipeline_dir=pdir,
+    )
+    assert status == "done"
+    # Only switched tab to opening; never tapped (696, 629)!
+    assert dev.inputs == [(134, 256)]
+    assert events[-1] == (
+        "task",
+        {"task": "sign", "status": "available", "message": "仅检查 · 开幕签到可签，未领取"},
+    )
+
+
+def test_sign_multi_event_claim_with_showcase_award_and_23px_check(tmp_path):
+    pdir = _prepare_daily_pipeline_dir(tmp_path)
+
+    def make_card(name: str, x: int, y: int, claimed: bool) -> View:
+        v = activity_view(name, "已领取", "明日可领")
+        v.hits.append(hit("已领取" if claimed else "待领取", x, y))
+        return v
+
+    first = make_card("十四日推演", 1065, 385, False)
+    first_done = make_card("十四日推演", 1065, 385, True)
+    second = make_card("开幕签到", 696, 629, False)
+    second_done = make_card("开幕签到", 696 + 20, 629, True)  # within 23px
+    showcase = View(
+        screens.BASE,
+        [
+            hit("馨西亚二世", 187, 278),
+            hit("千金", 128, 252),
+            hit("证人", 134, 344),
+            hit("点击空白处继续", 646, 654),
+        ],
+    )
+    award = popup_view("5")
+
+    stage = {"step": 0}
+
+    def on_input(action, dev):
+        if action == ("tap", 1065, 385):
+            stage["step"] = 1
+            dev.frames = [showcase]
+        elif action == ("tap", 646, 654):
+            stage["step"] = 2
+            dev.frames = [award]
+        elif action == ("tap", 640, 664) and stage["step"] == 2:
+            stage["step"] = 3
+            dev.frames = [first_done]
+        elif action == ("tap", 134, 256):
+            stage["step"] = 4
+            dev.frames = [second]
+        elif action == ("tap", 696, 629):
+            stage["step"] = 5
+            dev.frames = [award]
+        elif action == ("tap", 640, 664) and stage["step"] == 5:
+            stage["step"] = 6
+            dev.frames = [second_done]
+
+    runner, dev, events, _ = _make_runner(
+        [first],
+        options=TaskOptions(claim_sign=True),
+        on_input=on_input,
+    )
+    status = run_pipeline(
+        runner,
+        {"op": "run", "tasks": ["sign"]},
+        root=tmp_path,
+        registry=_daily_registry(),
+        pipeline_dir=pdir,
+    )
+    assert status == "done"
+    assert dev.inputs == [
+        (1065, 385),
+        (646, 654),
+        (640, 664),
+        (134, 256),
+        (696, 629),
+        (640, 664),
+    ]
+    assert runner.confirmed_signs == ["fortnight", "opening"]
+    receipts = [d for k, d in events if k == "free_receipt"]
+    assert [r["scope"] for r in receipts] == ["fortnight", "opening"]
+    assert events[-1] == (
+        "task",
+        {"task": "sign", "status": "done", "message": "已检查十四日推演、开幕签到，领取 2 项"},
+    )
+
+
+def test_sign_fortnight_week_flip_and_pc_f1_shortcut(tmp_path):
+    pdir = _prepare_daily_pipeline_dir(tmp_path)
+
+    # Fortnight flip from week 1 (done + tomorrow) -> week 2 (other_week) -> empty
+    first_week = fortnight_week_view(False, ["已领取"] * 5 + ["待签到"] * 2)
+    first_week.hits.append(hit("明日可领", 970, 419))
+    second_week = fortnight_week_view(True, ["待签到"] * 7)
+    opening_done = activity_view("开幕签到", "今日已领取")
+
+    def on_flip(action, dev):
+        if action == ("tap", 1220, 409):
+            dev.frames = [second_week]
+        elif action == ("tap", 134, 256):
+            dev.frames = [opening_done]
+
+    runner, dev, events, _ = _make_runner(
+        [first_week],
+        options=TaskOptions(claim_sign=True),
+        on_input=on_flip,
+    )
+    assert (
+        run_pipeline(
+            runner,
+            {"op": "run", "tasks": ["sign"]},
+            root=tmp_path,
+            registry=_daily_registry(),
+            pipeline_dir=pdir,
+        )
+        == "done"
+    )
+    assert dev.inputs == [(1220, 409), (134, 256)]
+    assert events[-1] == (
+        "task",
+        {"task": "sign", "status": "empty", "message": "十四日推演、开幕签到今日均已领取"},
+    )
+
+    # PC F1 shortcut opens events directly from PC city
+    pc_city = pc_city_view()
+    pc_opening = activity_view("开幕签到", "今日已领取", pc=True)
+
+    def on_pc_f1(action, dev):
+        if action == ("key", "F1"):
+            dev.frames = [pc_opening]
+
+    runner_pc, dev_pc, events_pc, _ = _make_runner(
+        [pc_city],
+        is_pc=True,
+        serial="pc-cn-1",
+        options=TaskOptions(events=("opening",), claim_sign=True),
+        on_input=on_pc_f1,
+    )
+    assert (
+        run_pipeline(
+            runner_pc,
+            {"op": "run", "tasks": ["sign"]},
+            root=tmp_path,
+            registry=_daily_registry(),
+            pipeline_dir=pdir,
+        )
+        == "done"
+    )
+    assert dev_pc.inputs == [("key", "F1")]
+    assert events_pc[-1][1]["status"] == "empty"
+
+
+def test_sign_taken_outside_23px_fails_and_2500ms_settled_without_popup(tmp_path):
+    pdir = _prepare_daily_pipeline_dir(tmp_path)
+
+    avail = activity_view("开幕签到", "已领取", "明日可领")
+    avail.hits.append(hit("待领取", 696, 629))
+
+    # Case A: taken card >23px away -> never settles -> manual
+    wrong_done = activity_view("开幕签到", "已领取", "明日可领")
+    wrong_done.hits.append(hit("已领取", 824, 629))
+
+    runner_bad, dev_bad, _, _ = _make_runner(
+        [avail],
+        options=TaskOptions(events=("opening",), claim_sign=True),
+        on_input=lambda act, d: setattr(d, "frames", [wrong_done]) if act == ("tap", 696, 629) else None,
+    )
+    assert (
+        run_pipeline(
+            runner_bad,
+            {"op": "run", "tasks": ["sign"]},
+            root=tmp_path,
+            registry=_daily_registry(),
+            pipeline_dir=pdir,
+        )
+        == "manual"
+    )
+    assert dev_bad.inputs == [(696, 629)]
+
+    # Case B: matching taken card without award popup -> waits >= 2.5s settled_since
+    good_done = activity_view("开幕签到", "已领取", "明日可领")
+    good_done.hits.append(hit("已领取", 696, 629))
+
+    runner_ok, dev_ok, events_ok, now_ok = _make_runner(
+        [avail],
+        options=TaskOptions(events=("opening",), claim_sign=True),
+        on_input=lambda act, d: setattr(d, "frames", [good_done]) if act == ("tap", 696, 629) else None,
+    )
+    assert (
+        run_pipeline(
+            runner_ok,
+            {"op": "run", "tasks": ["sign"]},
+            root=tmp_path,
+            registry=_daily_registry(),
+            pipeline_dir=pdir,
+        )
+        == "done"
+    )
+    assert dev_ok.inputs == [(696, 629)]
+    assert now_ok[0] >= 2.5
+    assert events_ok[-1][1]["status"] == "done"
+
+
+# ---------------------------------------------------------------------------
+# 4. Estate pipeline tests
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "ready,claim,expected_status,expected_substr",
+    [
+        (True, False, "available", "可领取，仅检查"),
+        (False, False, "empty", "04:59 后可收取"),
+        (False, True, "empty", "收益冷却中 · 04:59 后可领取"),
+    ],
+)
+def test_estate_check_only_and_cooldown(tmp_path, ready, claim, expected_status, expected_substr):
+    pdir = _prepare_daily_pipeline_dir(tmp_path)
+    runner, dev, events, _ = _make_runner(
+        [estate_board(ready=ready)],
+        serial="emu-1",
+        options=TaskOptions(claim_estate=claim),
+    )
+    status = run_pipeline(
+        runner,
+        {"op": "run", "tasks": ["estate"]},
+        root=tmp_path,
+        registry=_daily_registry(),
+        pipeline_dir=pdir,
+    )
+    assert status == "done"
+    assert dev.inputs == []
+    assert events[-1][1]["status"] == expected_status
+    assert expected_substr in events[-1][1]["message"]
+    assert not (tmp_path / "actions.jsonl").exists()
+
+
+def test_estate_claim_reconcile_and_ledger_on_android(tmp_path):
+    pdir = _prepare_daily_pipeline_dir(tmp_path)
+    ready_frame = estate_earning(0)
+    done_frame = estate_board(ready=False)
+
+    def on_tap(action, dev):
+        if action == ("tap", 301, 119):
+            dev.frames = [done_frame]
+
+    runner, dev, events, _ = _make_runner(
+        [ready_frame],
+        serial="emu-1",
+        options=TaskOptions(claim_estate=True),
+        on_input=on_tap,
+    )
+    status = run_pipeline(
+        runner,
+        {"op": "run", "tasks": ["estate"]},
+        root=tmp_path,
+        registry=_daily_registry(),
+        pipeline_dir=pdir,
+    )
+    assert status == "done"
+    # Preferred production panel hit area (301, 119), no leave tap when estate is last task.
+    assert dev.inputs == [(301, 119)]
+    assert "32,453" in events[-1][1]["message"]
+    assert "1,082" in events[-1][1]["message"]
+    latest = Ledger("emu-1", lambda *a, **k: None, tmp_path).latest("estate")
+    assert latest["state"] == "complete"
+    assert latest["after"]["bonds"] - latest["before"]["bonds"] == 32_453
+    assert latest["after"]["coins"] - latest["before"]["coins"] == 1_082
+
+
+def test_estate_android_assist_and_missed_retry_and_stale_archive(tmp_path, monkeypatch):
+    pdir = _prepare_daily_pipeline_dir(tmp_path)
+
+    # 1. Android assist followed by cooldown
+    with_assist = estate_board(ready=False)
+    with_assist.hits.append(hit("协助完成，可领取奖励", 1040, 130))
+    assist_report = View(
+        screens.BASE,
+        [
+            hit("协助报告", 640, 190),
+            hit("关闭", 428, 664),
+            hit("一键协助", 854, 664),
+        ],
+    )
+    after_assist = estate_board(ready=False)
+    after_assist.hits.append(hit("3/3", 1180, 162))
+
+    def on_assist(action, dev):
+        if action == ("tap", 1179, 130):
+            dev.frames = [assist_report]
+        elif action == ("tap", 854, 664):
+            dev.frames = [after_assist]
+
+    runner_a, dev_a, events_a, _ = _make_runner(
+        [with_assist],
+        serial="emu-assist",
+        options=TaskOptions(claim_estate=True),
+        on_input=on_assist,
+    )
+    assert (
+        run_pipeline(
+            runner_a,
+            {"op": "run", "tasks": ["estate"]},
+            root=tmp_path,
+            registry=_daily_registry(),
+            pipeline_dir=pdir,
+        )
+        == "done"
+    )
+    assert dev_a.inputs == [(1179, 130), (854, 664)]
+    assert events_a[-1][1]["status"] == "empty"
+
+    # 2. Android _missed attempt-2 retry + yesterday's stale pending archive
+    root2 = tmp_path / "retry_root"
+    root2.mkdir(parents=True, exist_ok=True)
+    book = Ledger("emu-retry", lambda *a, **k: None, root2)
+    old_row = book.preview(
+        "estate", screens.ESTATE, screens.income(estate_earning()).balances(), "", {}
+    )
+    old_row.update(state="pending", at=(datetime.now() - timedelta(days=1)).isoformat())
+    with book.path.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(old_row) + "\n")
+
+    now_base = datetime.now()
+    monkeypatch.setattr(
+        estate_mod,
+        "datetime",
+        type("Clock", (datetime,), {"now": lambda: now_base + timedelta(seconds=20)}),
+    )
+    taps = [0]
+
+    def on_retry(action, dev):
+        if action == ("tap", 301, 119):
+            taps[0] += 1
+            if taps[0] == 1:
+                dev.frames = [estate_earning(i) for i in range(6)]
+            else:
+                dev.frames = [estate_board(ready=False)]
+
+    runner_r, dev_r, _, _ = _make_runner(
+        [estate_earning(0)],
+        serial="emu-retry",
+        options=TaskOptions(claim_estate=True),
+        on_input=on_retry,
+    )
+    assert (
+        run_pipeline(
+            runner_r,
+            {"op": "run", "tasks": ["estate"]},
+            root=root2,
+            registry=_daily_registry(),
+            pipeline_dir=pdir,
+        )
+        == "done"
+    )
+    assert dev_r.inputs == [(301, 119), (301, 119)]
+    history = [json.loads(line) for line in book.path.read_text("utf-8").splitlines()]
+    assert any(r["id"] == old_row["id"] and r["state"] == "expired" for r in history)
+    latest = book.latest("estate")
+    assert latest["state"] == "complete" and latest["attempt"] == 2
+
+
+def test_estate_pc_claim_and_multi_task_leave_behavior(tmp_path):
+    pdir = _prepare_daily_pipeline_dir(tmp_path)
+    pc_ready = pc_estate_board(ready=True)
+    pc_done = pc_estate_board(ready=False)
+
+    def on_pc_claim(action, dev):
+        if action == ("tap", 156, 105):
+            dev.frames = [pc_done]
+
+    runner_pc, dev_pc, events_pc, _ = _make_runner(
+        [pc_ready],
+        is_pc=True,
+        serial="pc-cn-1",
+        options=TaskOptions(claim_estate=True),
+        on_input=on_pc_claim,
+    )
+    assert (
+        run_pipeline(
+            runner_pc,
+            {"op": "run", "tasks": ["estate"]},
+            root=tmp_path,
+            registry=_daily_registry(),
+            pipeline_dir=pdir,
+        )
+        == "done"
+    )
+    # PC taps (156, 105), never (301, 119) or Android assist.
+    assert dev_pc.inputs == [(156, 105)]
+    assert "10,171" in events_pc[-1][1]["message"]
+
+    # Verify Estate_Leave leaves estate when another task follows in session.queue
+    city = View(screens.BASE, [Hit("菜单", (1168, 37, 40, 20), 1.0, "menu")])
+    runner_leave, dev_leave, _, _ = _make_runner(
+        [estate_board(ready=False)],
+        serial="emu-leave",
+        options=TaskOptions(claim_estate=False),
+        on_input=lambda act, d: setattr(d, "frames", [city]) if act == ("tap", 1185, 42) else None,
+    )
+    session = PipelineSession(
+        runner=runner_leave,
+        request={"op": "run", "tasks": ["estate", "warrant"]},
+        root=tmp_path,
+    )
+    session.queue = ["enter", "estate", "warrant"]
+    ok, session = execute_graph(
+        session,
+        "Estate_Start",
+        {"Estate_Ready": {"next": ["Estate_Blocked", "Estate_CheckOnly"]}},
+        _daily_registry(),
+        pipeline_dir=pdir,
+    )
+    assert ok
+    assert session.error is None
+    assert dev_leave.inputs == [(1185, 42)]
+    assert session.task_results["estate"][0] == "empty"
+
+
+def test_mail_stalled_popup_and_blocked_never_duplicate_or_click(tmp_path):
+    pdir = _prepare_daily_pipeline_dir(tmp_path)
+
+    # Stalled award popup: dismiss once, never retry, returns manual
+    inbox_ready = mail_view(empty=False)
+    award = popup_view("10")
+    runner, dev, events, _ = _make_runner(
+        [inbox_ready],
+        options=TaskOptions(claim_mail=True),
+        on_input=lambda act, d: setattr(d, "frames", [award]) if act == ("tap", 610, 531) else None,
+    )
+    assert (
+        run_pipeline(
+            runner,
+            {"op": "run", "tasks": ["mail"]},
+            root=tmp_path,
+            registry=_daily_registry(),
+            pipeline_dir=pdir,
+        )
+        == "manual"
+    )
+    assert dev.inputs == [(610, 531), (640, 664)]
+    assert "奖励提示尚未消失" in events[-1][1]["message"]
+
+    # Ambiguous multiple mail_all buttons -> zero taps, manual
+    ambig = page("邮件", "一键领取", "全部领取")
+    runner_b, dev_b, _, _ = _make_runner(
+        [ambig], options=TaskOptions(claim_mail=True)
+    )
+    assert (
+        run_pipeline(
+            runner_b,
+            {"op": "run", "tasks": ["mail"]},
+            root=tmp_path,
+            registry=_daily_registry(),
+            pipeline_dir=pdir,
+        )
+        == "manual"
+    )
+    assert dev_b.inputs == []
+
+
+def test_sign_respects_confirmed_signs_and_full_daily_queue_returns_home(tmp_path):
+    pdir = _prepare_daily_pipeline_dir(tmp_path)
+
+    # 1. runner.confirmed_signs skips already-confirmed event
+    opening_done = activity_view("开幕签到", "今日已领取")
+    runner_c, dev_c, events_c, _ = _make_runner(
+        [opening_done],
+        options=TaskOptions(events=("fortnight", "opening"), claim_sign=True),
+    )
+    runner_c.confirmed_signs.append("fortnight")
+    assert (
+        run_pipeline(
+            runner_c,
+            {"op": "run", "tasks": ["sign"]},
+            root=tmp_path,
+            registry=_daily_registry(),
+            pipeline_dir=pdir,
+        )
+        == "done"
+    )
+    assert dev_c.inputs == []
+    assert events_c[-1] == (
+        "task",
+        {"task": "sign", "status": "done", "message": "已检查十四日推演、开幕签到，领取 1 项"},
+    )
+
+    # 2. Full queue ["mail", "sign", "estate"] with return_home between tasks (index > 1)
+    inbox_empty = mail_view(empty=True)
+    home_menu = View(
+        screens.BASE,
+        [
+            Hit("城中大事", (93, 265, 65, 60), 1.0, "events"),
+            Hit("关闭", (1163, 19, 45, 46), 1.0, "close"),
+            hit("待办事项", 304, 314),
+            hit("地产", 970, 414),
+        ],
+    )
+    sign_done = activity_view("开幕签到", "今日已领取")
+    sign_done.hits.append(Hit("关闭", (1165, 32, 40, 20), 1.0, "close"))
+    estate_cool = estate_board(ready=False)
+
+    def on_queue(action, dev):
+        if action == ("back",):
+            dev.frames = [home_menu]
+        elif action == ("tap", 125, 295):
+            dev.frames = [sign_done]
+        elif action == ("tap", 1185, 42):
+            dev.frames = [home_menu]
+        elif action == ("tap", 970, 414):
+            dev.frames = [estate_cool]
+
+    runner_q, dev_q, events_q, _ = _make_runner(
+        [inbox_empty],
+        serial="emu-queue",
+        options=TaskOptions(
+            claim_mail=False,
+            claim_sign=False,
+            events=("opening",),
+            claim_estate=False,
+        ),
+        on_input=on_queue,
+    )
+    assert (
+        run_pipeline(
+            runner_q,
+            {"op": "run", "tasks": ["mail", "sign", "estate"]},
+            root=tmp_path,
+            registry=_daily_registry(),
+            pipeline_dir=pdir,
+        )
+        == "done"
+    )
+    # mail (empty) -> return_home (back) -> open sign (125, 295) -> sign (empty)
+    # -> return_home (close 1185, 42) -> open estate (970, 414) -> estate (empty)
+    assert dev_q.inputs == ["back", (125, 295), (1185, 42), (970, 414)]
+    done_tasks = [
+        (d["task"], d["status"])
+        for k, d in events_q
+        if k == "task" and d["status"] != "running"
+    ]
+    assert done_tasks == [
+        ("enter", "done"),
+        ("mail", "empty"),
+        ("sign", "empty"),
+        ("estate", "empty"),
+    ]

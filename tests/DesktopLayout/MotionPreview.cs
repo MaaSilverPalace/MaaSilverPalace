@@ -24,7 +24,7 @@ internal static class MotionPreview
         var growth = (Growth)panel.FindName("GrowthPage");
         var home = Find<RadioButton>("HomeNav");
         var stageTab = (RadioButton)growth.FindName("Stages");
-        panel.ShowTab(false);
+        panel.ShowCatalog("budget");
         vm.Online = true;
         vm.Busy = false;
         vm.Reserve = 20;
@@ -86,7 +86,7 @@ internal static class MotionPreview
         Change(() => stageTab.IsChecked = true);
         Change(growth.ResetFilter);
         Change(() => panel.ShowCharge());
-        Change(() => panel.ShowTab(true));
+        Change(() => Find<RadioButton>("TimerNav").IsChecked = true);
         var toggle = Find<CheckBox>("MonitorSwitch");
         Change(() => home.IsChecked = true);
         Change(() => toggle.IsChecked = false,.45);

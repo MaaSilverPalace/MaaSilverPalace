@@ -1,0 +1,180 @@
+{
+  "Locate_Start": {
+    "recognition": { "type": "DirectHit" },
+    "next": ["Locate_Validate"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Locate_Validate": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_LocateValidate"
+      }
+    },
+    "next": ["Locate_OpenWarrant"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Locate_OpenWarrant": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_LocateOpenWarrant"
+      }
+    },
+    "next": ["Locate_FindTarget"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Locate_FindTarget": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_LocateFindTarget"
+      }
+    },
+    "next": ["Locate_WaitGoal"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Locate_WaitGoal": {
+    "recognition": { "type": "DirectHit" },
+    "next": [
+      "Locate_GoalBlocked",
+      "Locate_GoalLocked",
+      "Locate_GoalCraft",
+      "Locate_GoalArrived",
+      "Locate_GoalTimeout",
+      "Locate_GoalWait"
+    ],
+    "on_error": ["Locate_GoalTimeout"],
+    "rate_limit": 0,
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Locate_GoalBlocked": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "MSA_LocateGoalMatch",
+        "custom_recognition_param": {
+          "expect": "blocked"
+        }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_LocateHandleBlocked"
+      }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Locate_GoalLocked": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "MSA_LocateGoalMatch",
+        "custom_recognition_param": {
+          "expect": "gift_locked"
+        }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_LocateHandleLocked"
+      }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Locate_GoalCraft": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "MSA_LocateGoalMatch",
+        "custom_recognition_param": {
+          "expect": "materials_craft"
+        }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_LocateConfirmCraft"
+      }
+    },
+    "next": ["Locate_Done"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Locate_GoalArrived": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "MSA_LocateGoalMatch",
+        "custom_recognition_param": {
+          "expect": "goal"
+        }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_Noop"
+      }
+    },
+    "next": ["Locate_Done"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Locate_GoalTimeout": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "MSA_LocateGoalMatch",
+        "custom_recognition_param": {
+          "expect": "timeout"
+        }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_LocateTimeout"
+      }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Locate_GoalWait": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_PollWait"
+      }
+    },
+    "next": ["Locate_WaitGoal"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Locate_Done": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_LocateDone"
+      }
+    },
+    "next": ["Run_End"],
+    "pre_delay": 0,
+    "post_delay": 0
+  }
+}

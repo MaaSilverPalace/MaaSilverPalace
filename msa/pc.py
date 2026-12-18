@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import subprocess
 import time
 from pathlib import Path
 
@@ -45,7 +46,7 @@ def require_input(desktop, window, label):
     if desktop.elevated(window.pid) and desktop.elevated(os.getpid()) is False:
         raise DeviceError(
             label + "以管理员身份运行，当前助手不能发送输入。请手动进入游戏，"
-            "或以相同权限重新打开 MSA。"
+            "或以相同权限重新打开 MaaSilverPalace。"
         )
 
 
@@ -58,10 +59,12 @@ def scan(emit, wait, *, apply=False):
         window = desktop.locate(root / SHIPPING)
         warning = ""
         if window is None:
-            _, backup = update(ini, WINDOWED_1080P, backups=USER / "pc-resolution")
-            if backup:
-                emit("log", message="已备份游戏设置 · " + str(backup))
-            note = "已保存 1920 × 1080 窗口模式，启动后核对实际尺寸"
+            note = "游戏未启动，启动后核对窗口尺寸"
+            if apply:
+                _, backup = update(ini, WINDOWED_1080P, backups=USER / "pc-resolution")
+                if backup:
+                    emit("log", message="已备份游戏设置 · " + str(backup))
+                note = "已保存 1920 × 1080 窗口模式，启动后核对实际尺寸"
             launcher = os.getenv("MSA_PC_LAUNCHER")
             if launcher:
                 current = desktop.locate(Path(launcher), launcher=True)
@@ -198,7 +201,22 @@ class PCDevice:
         self.wait(0)
         self.emit("log", message="等待官方启动器 · 仅识别「开始游戏」")
         if not self.desktop.locate(launcher, launcher=True):
-            os.startfile(str(launcher), cwd=str(launcher.parent))
+            flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(
+                subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0
+            )
+            try:
+                subprocess.Popen(
+                    [str(launcher)],
+                    cwd=str(launcher.parent),
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=flags,
+                )
+            except OSError:
+                # Fall back to ShellExecute when the launcher requires UAC elevation
+                # or an outer job forbids breakaway.
+                os.startfile(str(launcher), cwd=str(launcher.parent))
         for _ in range(40):
             self.wait(0.5)
             if self.desktop.locate(self.game):
@@ -275,6 +293,23 @@ class PCDevice:
 
     def launch(self):
         raise FocusLost("游戏窗口已改变，请重新启动任务")
+
+    def close_game(self):
+        window = self.channel.window if self.channel else None
+        if window is None or self.desktop.locate(self.game) != window:
+            raise DeviceError("游戏窗口已变化，未关闭游戏")
+        self.wait(0)
+        self.desktop.request_close(window)
+        # The game can present a confirmation dialog. Never force-kill the client.
+        for _ in range(20):
+            self.wait(0.5)
+            if self.desktop.executable(window.pid) != self.game:
+                try:
+                    check_stopped()
+                except ValueError:
+                    continue
+                return
+        raise DeviceError("已请求关闭游戏，客户端仍在运行，请检查退出提示")
 
     def close_focus_reader(self):
         self.channel = None

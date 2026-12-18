@@ -7,10 +7,10 @@
     <Nullable>enable</Nullable>
     <ApplicationIcon>App.ico</ApplicationIcon>
     <Version>0.2.1</Version>
-    <Product>MSA · 白银之城助手</Product>
-    <AssemblyName>MSA</AssemblyName>
+    <Product>MaaSilverPalace</Product>
+    <AssemblyName>MaaSilverPalace</AssemblyName>
     <RootNamespace>MSA</RootNamespace>
-    <Description>白银之城助手 · Android</Description>
+    <Description>白银之城助手 · PC 国服与安卓模拟器</Description>
     <NuGetAudit>false</NuGetAudit>
   </PropertyGroup>
   <ItemGroup>

@@ -1,0 +1,393 @@
+{
+  "Battle_Start": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_BattleStart" }
+    },
+    "next": ["Battle_Plan"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Battle_Plan": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_BattlePlan" }
+    },
+    "next": ["Battle_Plan_ShortCircuit", "Battle_Plan_Ready"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Battle_Plan_ShortCircuit": {
+    "recognition": { "type": "DirectHit" },
+    "action": { "type": "DoNothing" },
+    "next": ["Battle_Done"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Battle_Plan_Ready": {
+    "recognition": { "type": "DirectHit" },
+    "action": { "type": "DoNothing" },
+    "next": ["Battle_Round"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Battle_Round": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_BattleRound" }
+    },
+    "next": ["Battle_Check"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Battle_Check": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_BattleCheck" }
+    },
+    "next": ["Battle_Done"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Battle_Done": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_BattleDone" }
+    },
+    "next": ["Run_End"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+
+  "Battle_Nav_Locate": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_BattleNavRoute" }
+    },
+    "next": ["PC_Battle_Nav", "Android_Battle_Nav"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "PC_Battle_Nav": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_BattleNavInspect",
+        "custom_action_param": { "platform": "PC" }
+      }
+    },
+    "next": [
+      "PC_Battle_Nav_LocalStage",
+      "PC_Battle_Nav_Landmark",
+      "PC_Battle_Nav_OpenGate",
+      "PC_Battle_Nav_Training",
+      "PC_Battle_Nav_Map",
+      "Battle_Nav_Tier"
+    ],
+    "on_error": ["Battle_Nav_Done"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "PC_Battle_Nav_LocalStage": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_BattleNavLocalStage",
+        "custom_action_param": { "platform": "PC" }
+      }
+    },
+    "next": ["Battle_Nav_Tier"],
+    "on_error": ["Battle_Nav_Done"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "PC_Battle_Nav_Landmark": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_BattleNavLandmark",
+        "custom_action_param": { "platform": "PC" }
+      }
+    },
+    "next": [
+      "PC_Battle_Nav_OpenGate",
+      "PC_Battle_Nav_Training",
+      "PC_Battle_Nav_Map",
+      "Battle_Nav_Tier"
+    ],
+    "on_error": ["Battle_Nav_Done"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "PC_Battle_Nav_OpenGate": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_BattleNavOpenGate",
+        "custom_action_param": { "platform": "PC" }
+      }
+    },
+    "next": [
+      "PC_Battle_Nav_Training",
+      "PC_Battle_Nav_Map",
+      "Battle_Nav_Tier"
+    ],
+    "on_error": ["Battle_Nav_Done"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "PC_Battle_Nav_Training": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_BattleNavTraining",
+        "custom_action_param": { "platform": "PC" }
+      }
+    },
+    "next": ["PC_Battle_Nav_Map", "Battle_Nav_Tier"],
+    "on_error": ["Battle_Nav_Done"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "PC_Battle_Nav_Map": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_BattleNavMap",
+        "custom_action_param": { "platform": "PC" }
+      }
+    },
+    "next": ["Battle_Nav_Tier"],
+    "on_error": ["Battle_Nav_Done"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+
+  "Android_Battle_Nav": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_BattleNavInspect",
+        "custom_action_param": { "platform": "Android" }
+      }
+    },
+    "next": [
+      "Android_Battle_Nav_LocalStage",
+      "Android_Battle_Nav_Landmark",
+      "Android_Battle_Nav_OpenGate",
+      "Android_Battle_Nav_Training",
+      "Android_Battle_Nav_Map",
+      "Battle_Nav_Tier"
+    ],
+    "on_error": ["Battle_Nav_Done"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Android_Battle_Nav_LocalStage": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_BattleNavLocalStage",
+        "custom_action_param": { "platform": "Android" }
+      }
+    },
+    "next": ["Battle_Nav_Tier"],
+    "on_error": ["Battle_Nav_Done"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Android_Battle_Nav_Landmark": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_BattleNavLandmark",
+        "custom_action_param": { "platform": "Android" }
+      }
+    },
+    "next": [
+      "Android_Battle_Nav_OpenGate",
+      "Android_Battle_Nav_Training",
+      "Android_Battle_Nav_Map",
+      "Battle_Nav_Tier"
+    ],
+    "on_error": ["Battle_Nav_Done"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Android_Battle_Nav_OpenGate": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_BattleNavOpenGate",
+        "custom_action_param": { "platform": "Android" }
+      }
+    },
+    "next": [
+      "Android_Battle_Nav_Training",
+      "Android_Battle_Nav_Map",
+      "Battle_Nav_Tier"
+    ],
+    "on_error": ["Battle_Nav_Done"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Android_Battle_Nav_Training": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_BattleNavTraining",
+        "custom_action_param": { "platform": "Android" }
+      }
+    },
+    "next": ["Android_Battle_Nav_Map", "Battle_Nav_Tier"],
+    "on_error": ["Battle_Nav_Done"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Android_Battle_Nav_Map": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_BattleNavMap",
+        "custom_action_param": { "platform": "Android" }
+      }
+    },
+    "next": ["Battle_Nav_Tier"],
+    "on_error": ["Battle_Nav_Done"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Battle_Nav_Tier": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_BattleNavTier" }
+    },
+    "next": ["Battle_Nav_Done"],
+    "on_error": ["Battle_Nav_Done"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Battle_Nav_Done": {
+    "recognition": { "type": "DirectHit" },
+    "action": { "type": "DoNothing" },
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+
+  "Practice_Locate_Start": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_PracticeLocateStart" }
+    },
+    "next": ["Practice_Locate_Run"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Practice_Locate_Run": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_PracticeLocateRun" }
+    },
+    "next": ["Practice_Locate_Done"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Practice_Locate_Done": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_PracticeDone" }
+    },
+    "next": ["Run_End"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+
+  "Practice_Refill_Start": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_PracticeRefillStart" }
+    },
+    "next": ["Practice_Refill_Open"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Practice_Refill_Open": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_PracticeRefillOpen" }
+    },
+    "next": ["Practice_Refill_Stabilizer"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Practice_Refill_Stabilizer": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_PracticeRefillCheck",
+        "custom_action_param": { "option": "stabilizer" }
+      }
+    },
+    "next": ["Practice_Refill_Crystal"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Practice_Refill_Crystal": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_PracticeRefillCheck",
+        "custom_action_param": { "option": "crystal" }
+      }
+    },
+    "next": ["Practice_Refill_VerifyClosed"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Practice_Refill_VerifyClosed": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_PracticeRefillVerifyClosed" }
+    },
+    "next": ["Practice_Refill_Done"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Practice_Refill_Done": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_PracticeDone" }
+    },
+    "next": ["Run_End"],
+    "pre_delay": 0,
+    "post_delay": 0
+  }
+}

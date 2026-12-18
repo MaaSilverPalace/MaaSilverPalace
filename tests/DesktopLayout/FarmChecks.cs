@@ -50,21 +50,36 @@ internal static class FarmChecks
         state.ConfigureFarm(state.FarmLines[0].Goal,0,"party");
         state.ConfigureFarm(state.FarmLines[1].Goal,1,null);
         state=Fresh();
-        var confirm=state.ConfirmBattle(state.EffectiveBattle(timer)!);
+        var summary=state.BattleRunSummary(state.EffectiveBattle(timer)!);
         Check(state.FarmRevision!=rev && state.NextTier=="最高已解锁" &&
-            confirm.Contains("实战锻炼 × 4 · 最高已解锁 · 多角色轮换") &&
-            confirm.Contains("资金筹集 × 1 · 一阶 · 技能轮换") && confirm.Contains("最多 240 精力"),
-            "Incorrect per-stage confirmation or limit. "+confirm);
+            summary.Contains("实战锻炼 × 4（最高已解锁 · 多角色轮换）") &&
+            summary.Contains("资金筹集 × 1（一阶）") && summary.Contains("最多 240 精力"),
+            "Incorrect per-stage run summary or limit. "+summary);
         state.ConfigureFarm(state.FarmLines[0].Goal,null,null);
         Check(!Fresh().FarmLines[0].Custom && state.FarmLines[1].Goal.Tier==1,"Reset leaked to another dungeon.");
         state.ChangeFarm(state.FarmLines[1].Goal,"remove");
         var weekly=new Workspace { DeviceAddress="test-weekly",Online=true };
-        weekly.AddFarm(weekly.FarmStages.Single(s=>s.Category=="重案回顾"));
+        weekly.AddFarm(weekly.FarmStages.Single(s=>s.Name=="告别与焚毁"));
         weekly.AddFarm(drill);
+        Check(!weekly.AllowWeekly && weekly.EffectiveBattle(timer)==null &&
+            weekly.EffectiveBattle(weekly.NextBattle)==null && weekly.FarmSummary.Contains("周奖励"),"Adding a goal granted weekly rewards.");
+        weekly.AllowWeekly=true;
+        weekly=new Workspace { DeviceAddress="test-weekly",Online=true };
+        Check(weekly.AllowWeekly && !state.AllowWeekly && weekly.EffectiveBattle(timer,scheduled:true)==null,
+            "Weekly setting was lost or leaked into a timer or another device.");
         var mixed=weekly.EffectiveBattle(timer with { Reward="single",Mode="party",Refill=true })!;
         Check(mixed is {Rounds:2,WeeklyRounds:1,Maximum:90,Cost:60,Valid:true} &&
             Workspace.Forecast(mixed,90,weekly.BattleSequence(2)) is { Runs:2, Weekly:1,Singles:1, Left:0 } &&
             Workspace.Forecast(mixed,25,weekly.BattleSequence(2)) is { Runs:0,Restored:0 },"Invalid weekly budget.");
+        weekly.ChangeFarm(weekly.FarmLines[0].Goal,"down");
+        Check(weekly.EffectiveBattle(timer,scheduled:true) is {Rounds:1,WeeklyRounds:0},
+            "Scheduled battle went past a weekly stage.");
+        weekly.AllowWeekly=false;
+        Check(weekly.EffectiveBattle(timer) is {Rounds:1,WeeklyRounds:0},"Disabled weekly goal changed the order.");
+        weekly.AllowWeekly=true;
+        weekly.ChangeFarm(weekly.FarmLines[1].Goal,"remove");
+        weekly.AddFarm(weekly.FarmStages.Single(s=>s.Name=="永恒与瞬息"));
+        Check(!weekly.AllowWeekly,"Removing the weekly goal must revoke its setting.");
         var log=Path.Combine(store,"actions.jsonl");
         var backup=File.ReadAllBytes(log);
         var path=Path.Combine(store,"battle-plans.json");
@@ -103,11 +118,24 @@ internal static class FarmChecks
             Check(state.EffectiveBattle(timer)==null && !state.CanStartBattle,"Exceeded quota.");
             state.RestartFarm();
             Check(Fresh().FarmLines[0].Done==0 && state.ResourceRows.Length>0,"Reset removed resource history or retained old wins.");
-            var pending=new ActivityEntry("battle","uncertain",serial,DateTime.Now.AddSeconds(1),"complete",
+            var resultSettled=new ActivityEntry("battle","result-only",serial,DateTime.Now.AddSeconds(1),"complete",
+                new("battle","实战锻炼·一阶",""),"历练成功",JsonSerializer.SerializeToElement(new {item="实战锻炼·一阶",have="120/240",cost=30}),
+                JsonSerializer.SerializeToElement<object?>(null),null,null,Loot:new(){{"盎司",1200}},Matched:false,Receipt:true,Claim:"single",Settlement:"result");
+            var failedAttempt=new ActivityEntry("battle","failed-attempt",serial,DateTime.Now.AddSeconds(1),"failed",
+                new("battle","实战锻炼·一阶",""),"上次操作未完成，未计入收益",JsonSerializer.SerializeToElement(new {item="实战锻炼·一阶",have="90/240",cost=30}),
+                JsonSerializer.SerializeToElement<object?>(null),null,null,Matched:false,Receipt:false,Claim:"single");
+            File.AppendAllText(log,JsonSerializer.Serialize(resultSettled)+Environment.NewLine);
+            File.AppendAllText(log,JsonSerializer.Serialize(failedAttempt)+Environment.NewLine);
+            var afterResult=Fresh();
+            Check(resultSettled.Completed && afterResult.FarmLines[0].Done==1 && afterResult.EffectiveBattle(timer)!=null,
+                "Result-settled battle should count as verified and failed attempts must not block farming.");
+            var pending=new ActivityEntry("battle","uncertain",serial,DateTime.Now.AddSeconds(2),"complete",
                 new("battle","实战锻炼·一阶",""),"结算未知",JsonSerializer.SerializeToElement(new {cost=30}),
                 JsonSerializer.SerializeToElement(new {have="39/240"}),null,null,Claim:"single");
             File.AppendAllText(log,JsonSerializer.Serialize(pending)+Environment.NewLine);
-            Check(Fresh().EffectiveBattle(timer)==null,"Ambiguous reward let the plan run again.");
+            var withoutReceipt=Fresh();
+            Check(withoutReceipt.EffectiveBattle(timer)!=null && withoutReceipt.FarmLines[0].Done==1,
+                "A missing receipt must neither block the plan nor grant a win.");
             state.DeviceAddress="unrelated";
             Check(!state.FarmEnabled && !state.HasFarmGoals,"Plan leaked across devices.");
             File.WriteAllText(path,"{");

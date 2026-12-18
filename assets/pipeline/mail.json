@@ -1,0 +1,268 @@
+{
+  "Mail_Start": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_BeginTask",
+        "custom_action_param": { "task": "mail", "checking_daily": true }
+      }
+    },
+    "next": ["Mail_ReturnHome"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Mail_ReturnHome": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "Daily_ReturnHome",
+        "custom_action_param": { "task": "mail" }
+      }
+    },
+    "next": ["PC_Mail_Open", "Android_Mail_Open"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "PC_Mail_Open": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "MSA_PlatformMatch",
+        "custom_recognition_param": { "platform": "PC" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "PC_OpenMail" }
+    },
+    "next": ["Mail_Read"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Android_Mail_Open": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "MSA_PlatformMatch",
+        "custom_recognition_param": { "platform": "Android" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Android_OpenMail" }
+    },
+    "next": ["Mail_Read"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Mail_Read": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_Noop" }
+    },
+    "next": ["Mail_Blocked", "Mail_Empty", "Mail_Available"],
+    "rate_limit": 650,
+    "timeout": 12000,
+    "on_error": ["Mail_Timeout"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Mail_Blocked": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "Daily_MailState",
+        "custom_recognition_param": { "branch": "blocked" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Daily_MailBlocked" }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Mail_Empty": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "Daily_MailState",
+        "custom_recognition_param": { "branch": "empty" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "Daily_RecordMail",
+        "custom_action_param": { "kind": "empty" }
+      }
+    },
+    "next": ["Mail_Done"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Mail_Available_CheckOnly": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "Daily_MailState",
+        "custom_recognition_param": { "branch": "available" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "Daily_RecordMail",
+        "custom_action_param": { "kind": "available_check_only" }
+      }
+    },
+    "next": ["Mail_Done"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Mail_Available": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "Daily_MailState",
+        "custom_recognition_param": { "branch": "available" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Daily_PrepareMailClaim" }
+    },
+    "next": ["Mail_Claim"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Mail_Timeout": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Daily_MailTimeout" }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Mail_Claim": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Daily_MailClaim" }
+    },
+    "next": ["Mail_WaitSettled"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Mail_WaitSettled": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_Noop" }
+    },
+    "next": [
+      "Mail_Claim_Blocked",
+      "Mail_Claim_DismissAward",
+      "Mail_Claim_Settled",
+      "Mail_Claim_Timeout",
+      "Mail_Claim_Poll"
+    ],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Mail_Claim_Blocked": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "Daily_MailClaimState",
+        "custom_recognition_param": { "branch": "blocked" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Daily_MailBlocked" }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Mail_Claim_DismissAward": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "Daily_MailClaimState",
+        "custom_recognition_param": { "branch": "dismiss_award" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Daily_MailDismissAward" }
+    },
+    "next": ["Mail_WaitSettled"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Mail_Claim_Settled": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "Daily_MailClaimState",
+        "custom_recognition_param": { "branch": "settled" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Daily_MailClaimSettled" }
+    },
+    "next": ["Mail_Done"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Mail_Claim_Timeout": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "Daily_MailClaimState",
+        "custom_recognition_param": { "branch": "timeout" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Daily_MailClaimTimeout" }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Mail_Claim_Poll": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "Daily_MailClaimState",
+        "custom_recognition_param": { "branch": "poll" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Daily_MailClaimPoll" }
+    },
+    "next": ["Mail_WaitSettled"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Mail_Done": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_FinishTask",
+        "custom_action_param": { "task": "mail" }
+      }
+    },
+    "next": ["Run_End"],
+    "pre_delay": 0,
+    "post_delay": 0
+  }
+}

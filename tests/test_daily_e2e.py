@@ -109,8 +109,7 @@ def test_automatic_daily_from_preflight_to_postcheck(monkeypatch, tmp_path, ener
     # payout, balance check and Chronicle claims on their real code paths.
     monkeypatch.setattr(combat, "scan", lambda *args, **kwargs: combat.Hud(7, total=7))
     monkeypatch.setattr(rewards, "selected", lambda _: "single")
-    original = daily.run
-    monkeypatch.setattr(daily, "run", lambda a, b: original(a, b, tmp_path))
+    monkeypatch.setattr("msa.pipeline.runtime.USER", tmp_path)
     monkeypatch.setattr(warrant_claim, "USER", tmp_path)
     game = DailyGame(energy)
     outcome = game.process()
@@ -127,8 +126,8 @@ def test_automatic_daily_from_preflight_to_postcheck(monkeypatch, tmp_path, ener
     actions = [json.loads(line) for line in saved.splitlines()]
     settled = [r for r in actions if r["state"] == "complete"]
     assert [r["kind"] for r in settled] == ["battle", "warrant"]
-    assert settled[0]["progress"] == "7/7" and settled[0]["matched"]
-    assert settled[0]["claim"] == "single" and settled[0]["after"]["have"] == "90/240"
+    assert settled[0]["progress"] == "7/7" and settled[0]["settlement"] == "result" and settled[0]["receipt"]
+    assert settled[0]["claim"] == "single" and settled[0]["before"]["cost"] == 30
     assert settled[1]["task"]["name"] == daily.ENERGY
     assert game.process() == "done" and path.read_bytes() == saved
     assert any(e.get("status") == "satisfied" for _, e in game.events)

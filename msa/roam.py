@@ -37,6 +37,20 @@ def mark_chests(view, image):
             )
 
 
+def _row_centers(view):
+    return (243, 355, 467) if view.pc else (219, 359, 499)
+
+
+def claim_key(view, button):
+    """Use the same stable slot for both the tap and its receipt dismissal."""
+    if button.icon == "roam_gift":
+        return "roam_gift_" + button.text
+    for index, y in enumerate(_row_centers(view)):
+        if abs(button.point[1] - y) <= 10:
+            return f"roam_row_{index}"
+    raise Manual("未确认城中漫游奖励所在行")
+
+
 def target(view):
     x, y = (104, 51) if view.pc else (164, 53)
     if (
@@ -45,9 +59,8 @@ def target(view):
         or not screens.at(view, "城中漫游", x, y)
     ):
         return None
-    rows = (243, 355, 467) if view.pc else (219, 359, 499)
     bx, px, dy = (1028, 401, 27) if view.pc else (1125, 350, 35)
-    for y in rows:
+    for y in _row_centers(view):
         button = screens.at(view, "领取", bx, y)
         if button and screens.at(view, r"进度([1-9]\d*)/\1", px, y + dy, 48, 10, 0.85):
             return button
@@ -78,9 +91,10 @@ def collect(runner):
             break
         runner.wait(0.32)
         fresh = runner.observe()
-        if not stable(view, button, fresh, target(fresh)) or button.text in taken:
-            raise Manual("城中漫游领取结果待核对")
-        taken.add(button.text)
+        key = claim_key(view, button)
+        if not stable(view, button, fresh, target(fresh)) or key in taken:
+            raise Manual("未识别到城中漫游领取结果")
+        taken.add(key)
         runner.claim_started = True
         runner.device.tap(*button.point)
         runner.log(
@@ -89,7 +103,7 @@ def collect(runner):
         runner.wait(2)
         result = runner.until({"guide", "item_received"}, 10, "未确认漫游领取结果")
         if result.scene == "item_received":
-            runner.dismiss_award(result, "城中漫游", "roam_" + button.text)
+            runner.dismiss_award(result, "城中漫游", key)
         runner.claim_started = False
     x, y = (251, 542) if view.pc else (150, 593)
     score = screens.value(view, r"\d{1,3}", x, y, 22, 14, 0.85)

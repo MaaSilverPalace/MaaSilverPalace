@@ -103,7 +103,7 @@ def runner(d, enabled=True):
 
 
 @pytest.mark.parametrize("pair", [False, True])
-def test_collect_once_verify_icons_inventory_and_no_repeat(tmp_path, pair):
+def test_collect_once_without_inventory_or_repeat(tmp_path, pair):
     d = RailDevice(tmp_path, pair)
     assert warrant.run_warrant(runner(d, False), tmp_path)[0] == "done"
     assert not d.inputs and not d.book.latest("level")
@@ -114,13 +114,10 @@ def test_collect_once_verify_icons_inventory_and_no_repeat(tmp_path, pair):
     )
     assert row["drops"] == ([1, 6] if pair else [6])
     assert all(len(s) == 6400 for s in row["icons"])
-    if pair:
-        assert row["labels"] == ["稳定剂", "本能的秘藏箱"] and row["owned"] == [18, 22]
+    assert "owned" not in row
     status, message = warrant.run_warrant(runner(d), tmp_path)
     assert status == "empty" and "暂无等级奖励" in message
-    assert d.inputs == [rail.CLAIM] + (
-        [(580, 297), (684, 639), (1047, 117)] if pair else []
-    ) + [(779, 654)]
+    assert d.inputs == [rail.CLAIM, (779, 654)]
     assert d.book.latest("level") == row
 
 

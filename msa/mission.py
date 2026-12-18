@@ -191,7 +191,7 @@ def craft_fields(view, read):
         return
     for kind, box, pattern in (
         ("owned", (829, 135, 115, 27), r"拥有数量[:：]\d{1,7}"),
-        ("stock", (890, 488, 40, 26), r"\d{1,4}/[1-9]\d{0,3}"),
+        ("stock", (876, 488, 54, 29), r"\d{1,4}/[1-9]\d{0,3}"),
         ("maximum", (1086, 567, 26, 28), r"\d{1,3}"),
     ):
         value = read(box)
@@ -346,25 +346,53 @@ def locate(runner, request):
     for current in pages:
         if not any(m.name == row.name for m in warrant.missions(current)):
             continue
-        point = confirm_target(runner, current, row)
-        runner.device.tap(*point)
-        runner.log("已点击该行「前往」，正在核对目标页面")
-        # No further input, even on an unknown destination, timeout or dialog.
-        arrived = runner.until(
-            {goal, "gift_locked"} if goal == "profile_gift" else {goal},
-            max(18, runner.timing.page_seconds),
-            "未确认目标页面，请在游戏内查看，不会重复点击",
-        )
-        if arrived.scene == "gift_locked":
-            gift_profile.stop_locked(runner, arrived, leave=True)
-        if goal == "materials_craft":
-            # The recipe icon and slider arrive after the title during the transition.
-            for _ in range(2):
-                if "可合成" in runner.last_state.amount:
-                    break
-                runner.wait(0.45)
-                if runner.observe().scene != goal or runner.last_state.mode != "ready":
-                    raise Manual("材料页面已变化，请手动核对配方")
-        runner.log("已定位 · " + runner.last_state.summary)
-        return "done"
+        return _go_to_row(runner, current, row, goal)
     raise Manual("没有找到所选任务，请重新检查行令")
+
+
+def locate_activity(runner, kind):
+    """Use only a live, unambiguous weekly shortcut. Never claim a reward here."""
+    from .flow import Manual, NAMES
+
+    runner.task = "locate"
+    view, _ = warrant.open_warrant(runner, ["week"])
+    view = warrant.open_tab(runner, view, "week")
+    from itertools import chain
+
+    for current in chain((view,), warrant.walk_tab(runner, view, "week")):
+        for row in warrant.missions(current):
+            if row.status != "进行中":
+                continue
+            try:
+                expected, goal = resolve({"tab": row.tab, "name": row.name, "progress": row.progress})
+            except ValueError:
+                continue
+            if goal == DESTINATIONS[kind] and expected == row:
+                return _go_to_row(runner, current, row, goal)
+    raise Manual(f"未找到「{NAMES[kind]}」的本周纪事入口，可在游戏中打开对应页面后单独运行")
+
+
+def _go_to_row(runner, current, row, goal):
+    from .flow import Manual
+
+    point = confirm_target(runner, current, row)
+    runner.device.tap(*point)
+    runner.log("已点击该行「前往」，正在核对目标页面")
+    # No further input, even on an unknown destination, timeout or dialog.
+    arrived = runner.until(
+        {goal, "gift_locked"} if goal == "profile_gift" else {goal},
+        max(18, runner.timing.page_seconds),
+        "未确认目标页面，请在游戏内查看，不会重复点击",
+    )
+    if arrived.scene == "gift_locked":
+        gift_profile.stop_locked(runner, arrived, leave=True)
+    if goal == "materials_craft":
+        # The recipe icon and slider arrive after the title during the transition.
+        for _ in range(2):
+            if "可合成" in runner.last_state.amount:
+                break
+            runner.wait(0.45)
+            if runner.observe().scene != goal or runner.last_state.mode != "ready":
+                raise Manual("材料页面已变化，请手动核对配方")
+    runner.log("已定位 · " + runner.last_state.summary)
+    return "done"

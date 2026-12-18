@@ -1,0 +1,335 @@
+{
+  "Queue_Craft": {
+    "recognition": {
+      "type": "DirectHit"
+    },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_QueueActivity",
+        "custom_action_param": {
+          "kind": "craft"
+        }
+      }
+    },
+    "next": [
+      "Run_End"
+    ],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Queue_Gift": {
+    "recognition": {
+      "type": "DirectHit"
+    },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_QueueActivity",
+        "custom_action_param": {
+          "kind": "gift"
+        }
+      }
+    },
+    "next": [
+      "Run_End"
+    ],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Queue_Coffee": {
+    "recognition": {
+      "type": "DirectHit"
+    },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_QueueActivity",
+        "custom_action_param": {
+          "kind": "coffee"
+        }
+      }
+    },
+    "next": [
+      "Run_End"
+    ],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Activity_Review_Start": {
+    "recognition": { "type": "DirectHit" },
+    "next": ["Activity_Review_Validate"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Activity_Review_Validate": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_ActivityReviewValidate"
+      }
+    },
+    "next": [
+      "Activity_Review_Estate",
+      "Activity_Review_Refill",
+      "Activity_Review_Battle",
+      "Activity_Review_Level",
+      "Activity_Review_Warrant"
+    ],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Activity_Review_Estate": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_ActivityReviewRun",
+        "custom_action_param": {
+          "kind": "estate"
+        }
+      }
+    },
+    "next": ["Activity_Review_Done"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Activity_Review_Refill": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_ActivityReviewRun",
+        "custom_action_param": {
+          "kind": "refill"
+        }
+      }
+    },
+    "next": ["Activity_Review_Done"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Activity_Review_Battle": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_ActivityReviewRun",
+        "custom_action_param": {
+          "kind": "battle"
+        }
+      }
+    },
+    "next": ["Activity_Review_Done"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Activity_Review_Level": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_ActivityReviewRun",
+        "custom_action_param": {
+          "kind": "level"
+        }
+      }
+    },
+    "next": ["Activity_Review_Done"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Activity_Review_Warrant": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_ActivityReviewRun",
+        "custom_action_param": {
+          "kind": "warrant"
+        }
+      }
+    },
+    "next": ["Activity_Review_Done"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Activity_Review_Done": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_ActivityDone",
+        "custom_action_param": {
+          "scope": "review"
+        }
+      }
+    },
+    "next": ["Run_End"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Activity_Start": {
+    "recognition": { "type": "DirectHit" },
+    "next": ["Activity_Validate"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Activity_Validate": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_ActivityValidate"
+      }
+    },
+    "next": [
+      "Activity_Run",
+      "Activity_Craft_Preview",
+      "Activity_Craft_Execute",
+      "Activity_Craft_Check",
+      "Activity_Gift_Preview",
+      "Activity_Gift_Execute",
+      "Activity_Gift_Check",
+      "Activity_Coffee_Preview",
+      "Activity_Coffee_Execute",
+      "Activity_Coffee_Check"
+    ],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Activity_Run": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_ActivityRun" }
+    },
+    "next": ["Activity_Done"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Activity_Craft_Preview": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_ActivityCraftPreview"
+      }
+    },
+    "next": ["Activity_Done"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Activity_Craft_Execute": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_ActivityCraftExecute"
+      }
+    },
+    "next": ["Activity_Done"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Activity_Craft_Check": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_ActivityCraftCheck"
+      }
+    },
+    "next": ["Activity_Done"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Activity_Gift_Preview": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_ActivityGiftPreview"
+      }
+    },
+    "next": ["Activity_Done"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Activity_Gift_Execute": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_ActivityGiftExecute"
+      }
+    },
+    "next": ["Activity_Done"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Activity_Gift_Check": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_ActivityGiftCheck"
+      }
+    },
+    "next": ["Activity_Done"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Activity_Coffee_Preview": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_ActivityCoffeePreview"
+      }
+    },
+    "next": ["Activity_Done"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Activity_Coffee_Execute": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_ActivityCoffeeExecute"
+      }
+    },
+    "next": ["Activity_Done"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Activity_Coffee_Check": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_ActivityCoffeeCheck"
+      }
+    },
+    "next": ["Activity_Done"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Activity_Done": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_ActivityDone",
+        "custom_action_param": {
+          "scope": "activity"
+        }
+      }
+    },
+    "next": ["Run_End"],
+    "pre_delay": 0,
+    "post_delay": 0
+  }
+}

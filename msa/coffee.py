@@ -316,7 +316,7 @@ def prepare(runner, stage):
         first = runner.until({"coffee_menu"}, 40, "请打开咖啡工坊的日常营业")
 
     if first.scene != "coffee_menu":
-        raise Manual("请在工坊门口、活动地图或日常营业页读取预览")
+        raise Manual("请从工坊门口、活动地图或日常营业页开始")
     if selected(first) != stage:
 
         def target(f):
@@ -391,16 +391,16 @@ def run(runner, book, task, mode, options, row):
     from .jobs import stable
 
     stage, reserve = config(options)
-    if mode == "preview":
+    if mode in ("run", "preview"):
         prepare(runner, stage)
     before, point = stable(
         runner, lambda view: info(view, stage.id, options.get("allowFirst", False))
     )
     if before["have"] < reserve:
         raise Manual("空闲行程低于设置的下限，已停止")
-    if mode == "preview":
+    if mode in ("run", "preview"):
         record = "首次挑战" if before["score"] is None else f"历史 {before['score']} PT"
-        book.preview(
+        row = book.preview(
             "coffee",
             task,
             before,
@@ -408,14 +408,15 @@ def run(runner, book, task, mode, options, row):
             options,
             replay=task == REPLAY,
         )
-        return
+        if mode == "preview":
+            return
     if row["before"] != before:
         raise Manual("关卡、余额或历史营收有变化，请重新预览")
     pending = book.boundary(
         row, runner, point, f"已记录行程与标价 · {stage.name} · 目标 {stage.goal} PT"
     )
     try:
-        play(runner, book, pending)
+        play(runner, book, pending, inspect_items=mode != "run")
     except FocusLost:
         interrupted(book, pending["id"])
         raise
@@ -428,12 +429,12 @@ def interrupted(book, token):
     book.save(
         row,
         row["state"],
-        f"{row['before']['item']} · 游戏离开前台，已停止 · 待核对",
+        f"{row['before']['item']} · 游戏离开前台，已停止",
         interrupted=True,
     )
 
 
-def play(runner, book, pending):
+def play(runner, book, pending, *, inspect_items=True):
     from .orders import serve
 
     runner.until({"coffee_beans"}, 60, "请核对营业状态")
@@ -463,9 +464,9 @@ def play(runner, book, pending):
     runner.until(
         {"coffee_result"},
         max(12, round(deadline - runner.clock())),
-        "请核对营业结果，不会再次挑战",
+        "未识别到营业结果，不会再次挑战",
     )
-    leave(runner, book, pending)
+    leave(runner, book, pending, inspect_items=inspect_items)
 
 
 def settlement(view, price=4):
@@ -488,7 +489,7 @@ def settlement(view, price=4):
     return {"have": int(balance.split("/")[0]), "rewardCost": int(cost)}, point
 
 
-def leave(runner, book, row):
+def leave(runner, book, row, *, inspect_items=True):
     from .jobs import stable
 
     end, pt = stable(runner, lambda f: settlement(f, row["before"]["cost"]))
@@ -505,7 +506,12 @@ def leave(runner, book, row):
         {"coffee_menu", "home", "coffee_clear"}, 35, "请手动返回关卡列表"
     )
     if screen.scene == "coffee_clear":
-        inspect_clear(runner, book, row)
+        if inspect_items:
+            inspect_clear(runner, book, row)
+        else:
+            _, exit_point = stable(runner, clear_cards)
+            runner.device.tap(*exit_point)
+            runner.until({"coffee_menu", "home"}, 30, "未能返回工坊")
 
 
 def finish_replay(runner, book, row):

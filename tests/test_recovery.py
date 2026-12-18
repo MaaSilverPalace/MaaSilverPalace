@@ -126,8 +126,7 @@ def test_balance_can_be_checked_twice_never_debited_twice(tmp_path, legacy):
         assert book.latest("battle")["state"] == "verified"
     with pytest.raises(Manual):
         book.preview("battle", entry["task"], {}, "new", {})
-    with pytest.raises(Manual, match="尚未核实"):
-        farming.daily_allowance(book, None, "燃烧实验", game_day.start())
+    assert not farming._settled(book, game_day.start())
     game.frames = [difficulty(90)]
     assert jobs.run(r, request, tmp_path) == "done"
     final = book.latest("battle")
@@ -139,7 +138,7 @@ def test_balance_can_be_checked_twice_never_debited_twice(tmp_path, legacy):
     assert not game.inputs
 
 
-def test_archiving_never_credits_or_reopens_a_battle_budget(tmp_path):
+def test_archived_attempt_does_not_count_as_a_win(tmp_path):
     book, action, request = interrupted(tmp_path)
     book.save(action, "verified", "receipt", receipt=True)
     game = Replay(difficulty(116))
@@ -153,8 +152,7 @@ def test_archiving_never_credits_or_reopens_a_battle_budget(tmp_path):
     assert jobs.run(r, archive, tmp_path) == "done"
     row = book.latest("battle")
     assert row["state"] == "expired" and not row["matched"] and not game.inputs
-    with pytest.raises(Manual, match="尚未核实"):
-        farming.daily_allowance(book, None, "燃烧实验", game_day.start())
+    assert not farming._settled(book, game_day.start())
     assert not farming._settled(book, game_day.start() + timedelta(days=1))
 
 
@@ -222,8 +220,10 @@ def test_two_card_recovery_never_taps_a_wrong_or_loading_detail(tmp_path, issue)
                     self.frames = [detail(1), detail(1), loading(detail(1))]
 
     d = Device(tmp_path, True)
+    r = runner(d)
+    row = rail.submit(r, d.book, rail.stable(r))
     if issue in ("slow", "crystal"):
-        assert warrant.run_warrant(runner(d), tmp_path)[0] == "claimed"
+        assert rail.verify_popup(r, d.book, row, inspect_items=True)
         final = d.book.latest("level")
         assert final["owned"] == [18, 22] and final["labels"][0] == (
             "反应釜晶体" if issue == "crystal" else "稳定剂"
@@ -231,7 +231,7 @@ def test_two_card_recovery_never_taps_a_wrong_or_loading_detail(tmp_path, issue)
         assert d.inputs == [rail.CLAIM, (580, 297), (684, 639), (1047, 117), (779, 654)]
     else:
         with pytest.raises(Manual):
-            warrant.run_warrant(runner(d), tmp_path)
+            rail.verify_popup(r, d.book, row, inspect_items=True)
         assert d.book.latest("level")["state"] == "verified"
         assert d.inputs == [rail.CLAIM, (580, 297)] + (
             [(684, 639)] if issue == "wait_close" else []

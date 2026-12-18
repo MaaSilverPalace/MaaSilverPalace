@@ -16,9 +16,11 @@ public sealed partial class Workspace
     private const string StartupFile="startup.json";
     public StartupSettings Startup { get; private set; } = new();
     public string[] Platforms { get; } = ["安卓模拟器", "PC 国服", "手动 ADB"];
-    public string[] Triggers { get; } = ["任务开始时", "打开 MSA 时", "仅手动启动"];
+    public string[] Triggers { get; } = ["任务开始时", "打开助手时", "仅手动启动"];
     public int[] BootTimeouts { get; } = [60,90,120,150,180,240,300];
     public bool IsPlayer => Startup.Platform==0;
+    public bool HasCustomProgram => IsPc ? Startup.Launcher.Length>0 : IsPlayer && Startup.ConsolePath.Length>0;
+    public bool NeedsPlayerChoice => IsPlayer && PlayerChoice==null;
     public bool IsPc => Startup.Platform==1;
     internal void UsePcForSession() => Startup=Startup with { Platform=1 };
     public bool IsAdministrator { get; } = IsElevated();
@@ -45,18 +47,6 @@ public sealed partial class Workspace
     public bool AutoBoot => IsPlayer && PlayerChoice!=null && Startup.Trigger!=2;
     public bool BoundPlayer(string serial) => serial.Length>0 && AutoBoot && PlayerChoice!.Key==Startup.Instance &&
         Startup.LastSerial==serial && (!Online || DeviceAddress==serial);
-    public bool MatchesReplayDevice(Record record, string? connected)
-    {
-        if(!TaskIdle || string.IsNullOrWhiteSpace(record.Serial) || IsPc!=IsPcSerial(record.Serial)) return false;
-        var bound=!string.IsNullOrWhiteSpace(record.Instance);
-        if(bound && (!IsPlayer || PlayerChoice?.Key!=record.Instance || Startup.Instance!=record.Instance ||
-            Startup.LastSerial!=record.Serial)) return false;
-        if(Online) return connected==record.Serial && DeviceAddress==record.Serial;
-        // Older records store only the ADB address. A reused port alone
-        // cannot identify a stopped player that is safe to launch.
-        return bound && connected==null && BoundPlayer(record.Serial) &&
-            (PlayerChoice!.Serial.Length==0 || PlayerChoice.Serial==record.Serial);
-    }
     // Read-only history may follow a stopped, previously connected instance.
     // Commands and permission checks always use the live ADB connection.
     private string HistorySerial => Online ? DeviceAddress :
@@ -77,7 +67,7 @@ public sealed partial class Workspace
         2 => "仅在点击「启动并连接」时启动模拟器，任务不会自动启动模拟器。",
         _ => "开始任务时自动启动所选实例。已运行的实例会直接连接。"
     };
-    public bool CanPrepare => AutoBoot && Tasks.Any(t=>t.Selected);
+    public bool CanPrepare => AutoBoot && HasQueue;
     private void LoadStartup()
     {
         try

@@ -441,7 +441,7 @@ def fight(runner, settings):
     last_confirmed = None
     loading = 0
     runner.battle_total = 0
-    weekly = runner.battle_name == "永恒与瞬息"
+    weekly = s.GROUP_BY_NAME.get(runner.battle_name) == "cases"
     remaining = 601 if weekly else 301
     cancelled = False
     tutorials = set()
@@ -855,9 +855,10 @@ def reconcile(runner, book, row, first=None):
         ):
             raise Manual("请打开历练目录或难度页核对精力")
         if weekly is not None and (
-            s.stage_name(view) != "永恒与瞬息" or s.weekly_left(view) is None
+            s.GROUP_BY_NAME.get(s.stage_name(view)) != "cases"
+            or s.stage_name(view) != row["task"]["name"].rpartition("·")[0] or s.weekly_left(view) is None
         ):
-            raise Manual("请打开「永恒与瞬息」难度页，同时核对周奖励次数和精力")
+            raise Manual("请打开对应重案回顾难度页，同时核对周奖励次数和精力")
         return s.energy(view), s.weekly_left(view) if weekly is not None else None
 
     after, left = check(first)
@@ -902,7 +903,7 @@ def reconcile(runner, book, row, first=None):
         # Preserve the verified receipt and its original timestamp. A cached
         # balance must not close the entry or permit another submission.
         raise Manual(
-            "已确认结算，精力扣减尚未显示。请在历练目录稍后点「核对上次结果」，不会再次领奖"
+            "已确认结算，精力扣减尚未显示。不会再次领奖"
         )
     matched = bool(
         row.get("receipt") is True
@@ -950,10 +951,12 @@ def once(runner, settings, root):
         book = Ledger(runner.serial, runner.emit, root)
         previous = book.latest("battle")
         if previous and needs_review(previous):
-            raise Manual("上次历练尚未核账，请打开历练目录并在资源记录中核对")
+            if previous.get("claim") or previous.get("receipt"):
+                raise Manual("本次已提交领奖，未重复执行")
+            book.end_interrupted({"battle"})
         old = book.latest("refill")
         if old and old["state"] in ("pending", "verified"):
-            raise Manual("上次稳定剂使用尚待核对，请检查资源记录")
+            raise Manual("本次已提交稳定剂使用请求，不重复使用")
         # A second window may have settled a fight since the start of this queue.
         daily_stage = getattr(runner, "daily_stage", None)
         if daily_stage is not None:
@@ -1047,10 +1050,9 @@ def once(runner, settings, root):
 
 
 def finish_round(runner, book, row, settings):
-    from .combat_nav import follow, training
+    from .combat_nav import follow
 
     task = row["task"]
-    have = row["before"]["have"]
     selected = settings.reward
     if (
         row["state"] != "pending"
@@ -1063,21 +1065,9 @@ def finish_round(runner, book, row, settings):
     try:
         counts = fight(runner, settings)
     except Defeated:
-        # Only the final no-price results page, never a consumable offer.
-        row = book.save(row, "pending", "战斗失败，返回城中核对精力", defeated=True)
+        book.save(row, "failed", "战斗失败，未领奖", defeated=True)
         exit_defeat(runner)
-        runner.task = "battle_balance"
-        try:
-            if runner.last_state.key != "battle_stage":
-                training(runner)
-            final = reconcile(runner, book, row)
-        finally:
-            runner.task = "battle"
-        if energy.balance(final) < energy.balance(have):
-            raise Manual("战斗失败且精力变化异常，请手动核对") from None
-        raise Defeated(
-            f"{task['name']} · 战斗失败，未领奖 · 精力 {have} → {final}"
-        ) from None
+        raise Defeated(f"{task['name']} · 战斗失败，未领奖") from None
     progress = f"{runner.battle_total}/{runner.battle_total}"
     note = (
         task["name"]
@@ -1093,13 +1083,14 @@ def finish_round(runner, book, row, settings):
         follow(runner)
     pending = rewards.submit(runner, book, row, settings)
     receipt = rewards.finish(runner, book, pending)
-    after = return_to_balance(
-        runner, book, receipt, same_stage=getattr(runner, "same_next", False)
-    )
-    return (
-        f"{note} · 已领{rewards.LABEL[selected]} · 精力 {pending['before']['have']} → {after}",
-        after,
-    )
+    # The result screen, not another trip to the stage menu, ends this run.
+    # The remaining amount only estimates whether another run is possible.
+    # once() always checks the live balance and reserve before entering.
+    cost = pending["before"]["cost"]
+    estimate = max(0, energy.balance(pending["before"]["have"]) - cost)
+    message = f"{note} · 已领{rewards.LABEL[selected]} · 消耗 {cost} 精力"
+    book.save(receipt, "complete", message, settlement="result")
+    return message, f"{estimate}/240"
 
 
 def return_to_balance(runner, book, receipt, *, same_stage=False):
@@ -1116,7 +1107,7 @@ def return_to_balance(runner, book, receipt, *, same_stage=False):
     if same_stage and view.scene == "battle_stage":
         if s.stage_name(view) != runner.battle_name:
             raise Manual("原地入口与本局副本不符，未继续挑战")
-        runner.log(f"同关连刷 · 在「{runner.battle_name}」难度页核账，无需传送")
+        runner.log(f"同关连刷 · 已回到「{runner.battle_name}」难度页")
         return reconcile(runner, book, receipt, view)
     # Opening the guide for the post-run balance is a distinct navigation.
     original = runner.task
@@ -1239,7 +1230,7 @@ def run_battles(runner, settings, root=USER):
         and approved is None
         and any(name != s.DRILL for name in route)
     ):
-        raise Manual("请重新打开新版 MSA 并确认刷本顺序")
+        raise Manual("请重新打开新版助手并确认刷本顺序")
     if approved is not None and approved != route:
         raise Manual("刷本计划或进度已变更，请重新确认")
     if route:
@@ -1265,12 +1256,12 @@ def run_battles(runner, settings, root=USER):
             "task",
             task="battle",
             status="running",
-            message=f"{runner.expected_name} · {s.TIERS[current_settings.tier]} · 第 {number}/{limit} 局 · 余下预算 {runner.battle_budget}",
+            message=f"{runner.expected_name} · {s.TIERS[current_settings.tier]} · 剩余预算 {runner.battle_budget} 精力",
         )
         try:
             last, after = once(runner, current_settings, root)
         except Defeated as exc:
-            return "failed", f"第 {number}/{limit} 局 · {exc} · 已停止后续战斗"
+            return "failed", f"{exc} · 已停止后续战斗"
         except farming.LimitReached as exc:
             return (
                 "done" if number > 1 else "quota"
@@ -1278,9 +1269,7 @@ def run_battles(runner, settings, root=USER):
         except energy.Insufficient as exc:
             return (
                 "done" if number > 1 else "limited"
-            ), f"已完成 {number - 1}/{limit} 局 · {exc}"
-        except Manual as exc:
-            raise Manual(f"第 {number}/{limit} 局 · {exc}") from exc
+            ), f"已完成 {number - 1} 局 · {exc}"
         price = runner.round_cost
         if price not in (30, 60) or price > runner.battle_budget:
             raise Manual("未核实本局标价，停止下一局")
@@ -1308,7 +1297,7 @@ def run_battles(runner, settings, root=USER):
         ) and not energy.can_restore(
             settings, current, runner.battle_budget, runner.stabilizer_used
         ):
-            return "done", f"已完成 {number}/{limit} 局 · 精力 {after}，已达到预留限制"
+            return "done", f"已完成 {number} 局 · 预计剩余精力 {after}，已达到预留限制"
     return (
         "done",
         f"已完成 {limit} 局 · 合计 {start - runner.battle_budget} 精力 · {last}",

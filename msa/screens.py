@@ -602,7 +602,7 @@ def scene(view):
 
 
 def unlocked_tier(view, image):
-    """Check all six rows, including the selected row and the contiguous lock icons."""
+    """Check all difficulty rows, including the selected row and the contiguous lock icons."""
     import numpy as np
 
     selected = tier(view)
@@ -616,8 +616,12 @@ def unlocked_tier(view, image):
     gray = np.asarray(image.convert("L"))
     highest = 0
     seen_lock = False
-    for i, name in enumerate(TIERS[1:], 1):
-        y = tier_row(stage_name(view), i, pc=view.pc)
+    stage = stage_name(view)
+    rows = TIERS[1:5] if GROUP_BY_NAME[stage] == "cases" and not view.pc else TIERS[1:]
+    if selected not in rows:
+        return 0
+    for i, name in enumerate(rows, 1):
+        y = tier_row(stage, i, pc=view.pc)
         if view.pc:
             bright = float(gray[y - 8 : y + 8, 167:201].mean())
             pixels = gray[y - 11 : y + 11, 209:231]
@@ -644,7 +648,9 @@ def unlocked_tier(view, image):
 def tier_row(name, level, *, pc=False):
     if pc:
         return 96 + (level - 1) * 54
-    return (136 if GROUP_BY_NAME[name] == "cases" else 110) + (level - 1) * 68
+    if GROUP_BY_NAME[name] == "cases":
+        return 134 + (level - 1) * 71
+    return 110 + (level - 1) * 68
 
 
 def stabilizer_selected(image):

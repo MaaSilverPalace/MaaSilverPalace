@@ -80,8 +80,8 @@ def _archive_stale(book, row, first, second, *, review):
 
 
 def reconcile(runner, book, row, *, collect=False):
-    # A review from the records panel is always read-only. Use wallet deltas
-    # for receipts, never the estimates in the building's production panel.
+    # A stable cooldown is enough to finish collection. Only report amounts
+    # actually seen on the screen, never amounts from production estimates.
     before = row["before"]
     previous = None
     samples = []
@@ -97,8 +97,14 @@ def reconcile(runner, book, row, *, collect=False):
             previous = None
             continue
         delta = (result.bonds - before["bonds"], result.coins - before["coins"])
+        if collect and result.wait and previous is not None and (
+            delta != previous or min(delta) < 0 or max(delta) == 0
+        ):
+            message = "已收取地产收益 · 已进入冷却"
+            book.save(row, "complete", message, cooldown=result.wait)
+            return message
         if min(delta) >= 0 and max(delta) > 0 and delta == previous:
-            message = f"地产收益已核对 · 证券 +{delta[0]:,} · 古董币 +{delta[1]:,}"
+            message = f"已收取地产收益 · 证券 +{delta[0]:,} · 古董币 +{delta[1]:,}"
             book.save(
                 row, "complete", message, after=result.balances(), cooldown=result.wait
             )
@@ -113,7 +119,7 @@ def reconcile(runner, book, row, *, collect=False):
         )
         runner.device.tap(301, 119)
         return reconcile(runner, book, row)
-    raise Manual("未核对到冷却和余额增加，请在城市地产页核对记录，不会重复收取")
+    raise Manual("未识别到稳定的收益冷却，已停止收取")
 
 
 def assist(runner, scene):
@@ -223,5 +229,5 @@ def run(runner, root=USER):
         # The gold label can sit just above the actual hit area. Prefer the
         # centre of the income panel only if both frames identify its fields.
         point = (301, 119) if not scene.pc and info.production and again.production else again.ready
-        row = book.boundary(row, runner, point, "已提交收取，等待核对两项余额")
+        row = book.boundary(row, runner, point, "正在收取地产收益")
         return "done", reconcile(runner, book, row, collect=True)

@@ -162,7 +162,10 @@ def boot(data, emit, wait):
     finally:
         last = log.finish(reason)
         if last:
-            emit("observation", item=last)
+            try:
+                emit("observation", item=last)
+            except OSError:
+                pass
     return "done"
 
 

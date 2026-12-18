@@ -1,0 +1,181 @@
+{
+  "Enter_Start": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_EnterStart" }
+    },
+    "next": ["Enter_Prepare"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Enter_Prepare": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_EnterPrepare" }
+    },
+    "next": ["Enter_Wait"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Enter_Wait": {
+    "recognition": { "type": "DirectHit" },
+    "action": { "type": "DoNothing" },
+    "rate_limit": 650,
+    "timeout": 90000,
+    "next": [
+      "Enter_Blocked",
+      "Enter_DownloadConfirm",
+      "Enter_RestartUpdate",
+      "Enter_Title",
+      "Enter_Landed",
+      "Enter_DeadlineTimeout",
+      "Enter_WaitStep"
+    ],
+    "on_error": ["Enter_Timeout"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Enter_Blocked": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "MSA_EnterState",
+        "custom_recognition_param": { "branch": "blocked" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_EnterBlocked" }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Enter_DownloadConfirm": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "MSA_EnterState",
+        "custom_recognition_param": { "branch": "confirm_download" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_EnterDownloadConfirm" }
+    },
+    "next": ["Enter_Wait"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Enter_RestartUpdate": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "MSA_EnterState",
+        "custom_recognition_param": { "branch": "restart" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_EnterRestartConfirm" }
+    },
+    "next": ["Enter_RestartWait"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Enter_RestartWait": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_EnterRestartWait" }
+    },
+    "next": ["Enter_Wait"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Enter_Title": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "MSA_EnterState",
+        "custom_recognition_param": { "branch": "title" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_EnterTapTitle" }
+    },
+    "next": ["Enter_Wait"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Enter_Landed": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "MSA_EnterState",
+        "custom_recognition_param": { "branch": "landed" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_EnterLanded" }
+    },
+    "next": ["Enter_Cleanup"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Enter_DeadlineTimeout": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "MSA_EnterState",
+        "custom_recognition_param": { "branch": "timeout" }
+      }
+    },
+    "action": { "type": "DoNothing" },
+    "next": ["Enter_Timeout"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Enter_Timeout": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_EnterTimeout" }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Enter_WaitStep": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_EnterWaitStep" }
+    },
+    "next": ["Enter_Wait"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Enter_Cleanup": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_EnterCleanup" }
+    },
+    "next": ["Enter_Done"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Enter_Done": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_EnterDone" }
+    },
+    "next": ["Run_End"],
+    "pre_delay": 0,
+    "post_delay": 0
+  }
+}

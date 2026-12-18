@@ -1,0 +1,152 @@
+{
+  "Estate_Start": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_BeginTask",
+        "custom_action_param": { "task": "estate", "checking_daily": true }
+      }
+    },
+    "next": ["Estate_ReturnHome"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Estate_ReturnHome": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "Daily_ReturnHome",
+        "custom_action_param": { "task": "estate" }
+      }
+    },
+    "next": ["PC_Estate_Open", "Android_Estate_Open"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "PC_Estate_Open": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "MSA_PlatformMatch",
+        "custom_recognition_param": { "platform": "PC" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "PC_OpenEstate" }
+    },
+    "next": ["Estate_Ready"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Android_Estate_Open": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "MSA_PlatformMatch",
+        "custom_recognition_param": { "platform": "Android" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Android_OpenEstate" }
+    },
+    "next": ["Estate_Ready"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Estate_Ready": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_Noop" }
+    },
+    "next": ["Estate_Blocked", "Estate_Claim"],
+    "rate_limit": 650,
+    "timeout": 12000,
+    "on_error": ["Estate_Timeout"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Estate_Blocked": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "Daily_EstateState",
+        "custom_recognition_param": { "branch": "blocked" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Daily_EstateBlocked" }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Estate_Timeout": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Daily_EstateTimeout" }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Estate_CheckOnly": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "Daily_EstateState",
+        "custom_recognition_param": { "branch": "ready" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Daily_EstateCheckOnly" }
+    },
+    "next": ["Estate_Leave"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Estate_Claim": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "Daily_EstateState",
+        "custom_recognition_param": { "branch": "ready" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Daily_EstateClaim" }
+    },
+    "next": ["Estate_Leave"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Estate_Leave": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Daily_EstateLeave" }
+    },
+    "next": ["Estate_Done"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Estate_Done": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_FinishTask",
+        "custom_action_param": { "task": "estate" }
+      }
+    },
+    "next": ["Run_End"],
+    "pre_delay": 0,
+    "post_delay": 0
+  }
+}

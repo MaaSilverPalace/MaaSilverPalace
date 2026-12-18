@@ -12,12 +12,11 @@ from functools import cache
 
 from PIL import Image
 
-from msa import jobs
 from msa.adb import Android, DeviceError, FocusLost, discover
-from msa.flow import Manual, Runner, TaskOptions, Timing
-from msa.growth import scan_growth
+from msa.flow import Runner, TaskOptions, Timing
 from msa.ledger import Ledger, control, exclusive
-from msa.mission import locate
+from msa.pipeline import Stopped, is_stopped, request_stop, run_pipeline
+from msa.pipeline.runtime import clear_engine_cache
 from msa.practice import Practice
 from msa.probes import HomeMonitor
 from msa.states import Journal, State, identify, inactive
@@ -27,17 +26,19 @@ from msa.vision import ICONS, USER, Vision, save_icon
 cancel = threading.Event()
 
 
-class Stopped(Exception):
-    pass
-
-
 def wait(seconds=0):
     if cancel.wait(seconds):
         raise Stopped()
 
 
 def emit(kind, **data):
-    print(json.dumps(dict(event=kind, **data), ensure_ascii=False), flush=True)
+    if kind in ("task", "end") and data.get("status") == "manual":
+        data["status"] = "failed"
+    try:
+        print(json.dumps(dict(event=kind, **data), ensure_ascii=False), flush=True)
+    except OSError:
+        if not cancel.is_set():
+            raise
 
 
 def preview(image: Image.Image, *, pc=False):
@@ -62,6 +63,31 @@ def preview(image: Image.Image, *, pc=False):
     )
 
 
+def _run_request(runner, request):
+    kinds = set()
+    if request["op"] == "run":
+        tasks = set(request.get("tasks", ()))
+        if "battle" in tasks:
+            kinds.update(("battle", "refill"))
+        if "estate" in tasks:
+            kinds.add("estate")
+        if "warrant" in tasks:
+            kinds.update(("warrant", "level"))
+    if not kinds:
+        return run_pipeline(runner, request)
+
+    # The worker has exclusive control of this device. Retire a previous crash
+    # only for the actions requested now. No game input or retries occur here.
+    book = Ledger(runner.serial, runner.emit, USER)
+    with exclusive(USER):
+        book.end_interrupted(kinds)
+    try:
+        return run_pipeline(runner, request)
+    finally:
+        with exclusive(USER):
+            book.end_interrupted(kinds)
+
+
 def track(device, data):
     monitoring = data["op"] == "watch"
     timing = Timing.parse(data.get("timing"))
@@ -72,7 +98,7 @@ def track(device, data):
         "growth": "培养目标",
         "practice": "战斗工具",
         "locate": "纪事定位",
-        "activity": "纪事执行",
+        "activity": "单次任务",
     }
     journal = Journal(data["serial"], source.get(data["op"], "日常任务"))
     reason = "异常中断"
@@ -94,9 +120,6 @@ def track(device, data):
             with exclusive(USER):
                 record(Ledger(data["serial"], emit), **fields)
             return
-        if kind == "warrant":
-            with exclusive(USER):
-                Ledger(data["serial"], emit).reconcile(fields["items"])
         if kind in ("growth", "warrant"):
             fields.update(
                 serial=data["serial"], at=datetime.now().isoformat(timespec="seconds")
@@ -175,51 +198,21 @@ def track(device, data):
         )
         runner.allow_weekly = data.get("allowWeekly") is True
         runner.farm_targets = data.get("farmTargets")
-        runner.roam = data.get("roam") is True and options.claim_warrant
-        runner.daily_stage = data.get("dailyStage")
         runner.single_stage = data.get("singleStage")
-        if data["op"] == "activity":
-            try:
-                outcome = jobs.run(runner, data)
-            except Manual as exc:
-                emit("error", message=str(exc))
-                outcome = "manual"
-        elif data["op"] in ("growth", "locate"):
-            try:
-                outcome = (
-                    scan_growth(runner)
-                    if data["op"] == "growth"
-                    else locate(runner, data.get("mission"))
-                )
-            except Manual as exc:
-                emit("error", message=str(exc))
-                outcome = "manual"
-        elif data["op"] == "practice":
-            outcome = runner.practice(
-                Practice.parse(data.get("practice")), data.get("intent", "lesson")
-            )
-        else:
-            tasks = data["tasks"]
-            battle = Practice.parse(data.get("battle")) if "battle" in tasks else None
-            outcome = runner.run(tasks, battle=battle, intent=data.get("intent"))
-        reason = {"done": "任务完成", "manual": "等待手动处理", "failed": "任务失败"}[
+        request = dict(data)
+        if request["op"] == "practice":
+            request["practice"] = Practice.parse(request.get("practice"))
+            request.setdefault("intent", "lesson")
+        elif request["op"] == "run" and "battle" in request.get("tasks", ()):
+            request["battle"] = Practice.parse(request.get("battle"))
+        outcome = _run_request(runner, request)
+        reason = {"done": "任务完成", "manual": "任务失败", "failed": "任务失败"}[
             outcome
         ]
         if data["op"] == "locate" and outcome == "done":
             reason = "已定位入口，未执行纪事"
         if data["op"] == "activity" and outcome == "done":
-            reason = (
-                "资源预览已生成"
-                if data["mode"] == "preview"
-                else "已归档未核实记录"
-                if data["mode"] == "archive"
-                else "资源记录已核对"
-                if data.get("mission", {}).get("tab")
-                in ("estate", "battle", "refill", "warrant", "level")
-                else "咖啡工坊单局记录已更新"
-                if data.get("mission", {}).get("tab") == "coffee"
-                else "操作结束，进度以纪事为准"
-            )
+            reason = "单次任务完成"
         return outcome
     except Stopped:
         reason = "暂停监测" if monitoring else "停止任务"
@@ -234,6 +227,13 @@ def track(device, data):
 
 def handle(data):
     command = data["op"]
+    if command == "activity" and data.get("mode") != "run":
+        raise ValueError("请从任务中心运行单次任务")
+    # Never reinterpret the retired 30-point request as a full farming plan.
+    if command == "run" and (
+        data.get("intent") == "daily_single" or data.get("dailyStage") is not None
+    ):
+        raise ValueError("旧版单局日常已停用，请在体力计划中确认刷本设置。")
     if command == "pc_display":
         from msa.pc import scan
 
@@ -314,6 +314,15 @@ def watch_parent():
 
         pipe = wintypes.HANDLE(msvcrt.get_osfhandle(0))
         peek = ctypes.WinDLL("kernel32", use_last_error=True).PeekNamedPipe
+        peek.argtypes = [
+            wintypes.HANDLE,
+            wintypes.LPVOID,
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD),
+            ctypes.POINTER(wintypes.DWORD),
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        peek.restype = wintypes.BOOL
         available = wintypes.DWORD()
         while (
             peek(pipe, None, 0, None, ctypes.byref(available), None)
@@ -327,16 +336,19 @@ def watch_parent():
         except OSError:
             pass
     cancel.set()
+    request_stop()
 
 
 def watch_pc_stop():
     import ctypes
 
     pressed = ctypes.WinDLL("user32").GetAsyncKeyState
+    pressed.argtypes = [ctypes.c_int]
     pressed.restype = ctypes.c_short
     while not cancel.wait(0.035):
         if pressed(0x79) & 0x8000:  # F10 while the game has keyboard focus
             cancel.set()
+            request_stop()
             return
 
 
@@ -351,29 +363,29 @@ def main():
             and message.get("op") not in ("watch", "info")
         ):
             threading.Thread(target=watch_pc_stop, daemon=True).start()
-        if os.environ.get("MSA_PIPE") == "1" and message.get("op") in (
-            "pc_display",
-            "pc_probe",
-            "preview",
-            "boot",
-            "run",
-            "watch",
-            "practice",
-            "growth",
-            "locate",
-            "activity",
-        ):
+        if os.environ.get("MSA_PIPE") == "1":
             threading.Thread(target=watch_parent, daemon=True).start()
         status = handle(message)
+        if status == "manual":
+            status = "failed"
     except Stopped:
         status = "stopped"
     except (TypeError, ValueError, OSError, RuntimeError, KeyError) as exc:
-        emit("error", message=str(exc))
-        status = "failed"
+        if is_stopped(exc):
+            status = "stopped"
+        else:
+            emit("error", message=str(exc))
+            status = "failed"
     except Exception as exc:  # noqa: BLE001 - the process boundary must always emit a final status
         emit("error", message=f"执行器异常 · {type(exc).__name__}，请检查运行环境。")
         status = "failed"
-    emit("end", status=status)
+    finally:
+        cancel.set()
+        clear_engine_cache()
+    try:
+        emit("end", status=status)
+    except OSError:
+        pass
     return 1 if status == "failed" else 0
 
 

@@ -19,6 +19,10 @@ NAMES = {
     "warrant": "侦探行令",
     "estate": "地产收益",
     "battle": "自动战斗",
+    "craft": "合成",
+    "gift": "赠礼",
+    "coffee": "咖啡工坊",
+    "roam": "城中漫游",
 }
 GUIDE_PAGES = {"guide", "tutorial", "training"}
 TASK_PAGES = {
@@ -27,6 +31,10 @@ TASK_PAGES = {
     "sign": {"event_list", "signin"},
     "mail": {"mailbox"},
     "battle": GUIDE_PAGES | {"battle_stage", "battle_map"},
+    "craft": {"materials_craft", *warrant.PAGES},
+    "gift": {"profile_gift", "gift_visit", "gift_talk", "gift_bag", "gift_selected", *warrant.PAGES},
+    "coffee": {"coffee_menu", "coffee_map", "city_events", "city_tasks", *warrant.PAGES},
+    "roam": GUIDE_PAGES,
 }
 
 
@@ -130,10 +138,8 @@ class Manual(RuntimeError):
 def plan(selected):
     if not selected or any(key not in NAMES for key in selected):
         raise ValueError("请选择至少一项任务。")
-    return [
-        "enter",
-        *(k for k in ("mail", "sign", "estate", "battle", "warrant") if k in selected),
-    ]
+    # Enter is always the preflight. Keep the caller's first occurrence of every task.
+    return list(dict.fromkeys(("enter", *selected)))
 
 
 class Runner:
@@ -155,6 +161,8 @@ class Runner:
         options: TaskOptions = TaskOptions(),
     ):
         self.device, self.vision, self.emit = device, vision, emit
+        # Only valid while handling a synchronous MaaFramework action.
+        self.pipeline_navigation = None
         self.serial = serial
         self.wait, self.clock = wait, clock
         self.task = ""
@@ -320,7 +328,7 @@ class Runner:
                     if "reward" in scenes:
                         return current
                     raise Manual(
-                        "检测到行录奖励弹窗，请在「侦探行令 → 资源记录」核对上次结果"
+                        "检测到行录奖励弹窗，已停止"
                     )
             if (
                 self.last_state.mode == "ready"
@@ -410,7 +418,7 @@ class Runner:
             key,
         )
         if self.sent[action]:
-            raise Manual(f"{label}已点击过一次，等待手动核对")
+            raise Manual(f"{label}已点击过一次，不重复提交")
         self.wait(0.22)
         fresh = self.observe()
         if (
@@ -641,6 +649,10 @@ class Runner:
         )
 
     def open_page(self, key, label, scenes, *, ready=None):
+        if self.pipeline_navigation is not None:
+            from .pipeline.handlers_enter import open_page
+
+            return open_page(*self.pipeline_navigation, key, label, scenes, ready=ready)
         screen = self.until(
             {"home"} | scenes, self.timing.page_seconds, "未找到任务入口"
         )
@@ -973,6 +985,10 @@ class Runner:
             )
 
     def return_home(self, screen=None):
+        if self.pipeline_navigation is not None:
+            from .pipeline.handlers_enter import return_home
+
+            return return_home(*self.pipeline_navigation, screen)
         screen = screen or self.until(
             {"home", "mailbox", "event_list", "signin", "estate"} | GUIDE_PAGES
             | set(warrant.PAGES),
@@ -1050,18 +1066,13 @@ class Runner:
             return self.mail()
         if task == "sign":
             return self.sign()
+        if task == "roam":
+            from .roam import collect
+            self.return_home()
+            note = collect(self)
+            self.return_home()
+            return "done", note
         if task == "warrant":
-            if getattr(self, "roam", False):
-                from .roam import collect
-                self.task = "roam"
-                try:
-                    self.return_home()
-                    note = collect(self)
-                    self.return_home()
-                finally:
-                    self.task = "warrant"
-                status, summary = warrant.run_warrant(self)
-                return status, note + " · " + summary
             return warrant.run_warrant(self)
         if task == "estate":
             from .estate import run
@@ -1075,7 +1086,7 @@ class Runner:
         if state.key != "crash":
             raise Manual(state.label + "，已停止操作")
         if self.claim_started:
-            raise Manual(state.label + "，请核对领取结果，不会重复点击")
+            raise Manual(state.label + "，领取结果不明，不会重复点击")
         # Android may publish the crash before it assigns focus to HOME.
         # Never wait through a switch to another app or accept a missing focus.
         deadline = self.clock() + 12
@@ -1148,150 +1159,37 @@ class Runner:
                 self.return_home(fresh)
             return True
         except (Manual, DeviceError) as exc:
+            from .pipeline.context import is_stopped
+
+            if is_stopped(exc):
+                raise
             self.log(f"未能安全返回，已停止 · {exc}")
             return False
 
     def run(self, selected, *, battle=None, intent=None):
-        queue = plan(selected)
-        self.level_reviewed = False
-        if self.single_stage is not None or intent == "stage_single":
-            from .combat import run_battles
-            from .daily import validate_single
+        from .pipeline import run_pipeline
 
-            validate_single(self, queue, battle, intent)
-        elif self.daily_stage is not None or intent == "daily_single":
-            from . import daily
-
-            daily.validate(self, queue, battle, intent)
-        elif "battle" in queue:
-            from .combat import run_battles, validate
-
-            validate(battle, intent)
-        result = "done"
-        in_warrant = False
-        # A dedicated daily drill checks real progress again before a fight.
-        # Restart only in the non-combat phases, never a fight or a submission.
-        can_recover = (
-            getattr(self.device, "is_pc", False) is not True
-            and self.auto_launch is True
-            and ("battle" not in queue or bool(self.daily_stage))
+        return run_pipeline(
+            self,
+            {
+                "op": "run",
+                "tasks": selected,
+                "battle": battle,
+                "intent": intent,
+            },
         )
-        for index, task in enumerate(queue):
-            self.task = task
-            self.claim_started = False
-            checking_daily = False
-            self.emit(
-                "task", task=task, status="running", message="正在执行" + NAMES[task]
-            )
-            try:
-                if task == "enter":
-                    next_task = queue[1] if len(queue) > 1 else None
-                    if self.daily_stage and next_task == "battle":
-                        next_task = "warrant"
-                    try:
-                        status, message = self.enter(
-                            next_task, before_warrant="warrant" in queue[2:]
-                        )
-                    except FocusLost:
-                        if not can_recover or self.recovered or self.last_state is None:
-                            raise
-                        status, message = self._resume_daily("enter", next_task)
-                elif task == "battle":
-                    if self.daily_stage:
-                        try:
-                            if index > 1:
-                                self.return_home()
-                            status, message = daily.run(self, battle)
-                        except FocusLost:
-                            # The Chronicle preflight is read-only. Once a
-                            # target is authorised or entry begins, never
-                            # replay the battle, even if no receipt arrived.
-                            if (
-                                not can_recover
-                                or self.recovered
-                                or self.daily_window is not None
-                                or self.round_number
-                                or self.claim_started
-                            ):
-                                raise
-                            self._resume_daily("enter", "warrant")
-                            self.task = "battle"
-                            self.log("已恢复游戏，重新核对当日纪事")
-                            status, message = daily.run(self, battle)
-                        in_warrant = self.last_state.key == "warrant_log"
-                    else:
-                        if index > 1:
-                            self.return_home()
-                        status, message = run_battles(self, battle)
-                    if status == "failed":
-                        result = "failed"
-                    if status == "manual" or (
-                        self.single_stage and status in {"limited", "quota"}
-                    ):
-                        result = "manual"
-                    if index + 1 < len(queue) and self.last_state.key == "battle_stage":
-                        from .combat_nav import close_difficulty
-
-                        close_difficulty(self)
-                else:
-                    try:
-                        if index > 1 and not (task == "warrant" and in_warrant):
-                            self.return_home()
-                        checking_daily = True
-                        status, message = self._daily(task)
-                        if status == "manual" and result == "done":
-                            result = "manual"
-                    except FocusLost:
-                        if not can_recover or self.recovered:
-                            raise
-                        status, message = self._resume_daily(task)
-                        if status == "manual" and result == "done":
-                            result = "manual"
-            except FocusLost:
-                state = inactive(self.device)
-                self.report(state)
-                self.emit(
-                    "task",
-                    task=task,
-                    status="manual",
-                    message=state.label + "，已停止操作",
-                )
-                return "manual"
-            except (Manual, DeviceError) as exc:
-                status = "manual" if isinstance(exc, Manual) else "failed"
-                self.emit("task", task=task, status=status, message=str(exc))
-                if (
-                    checking_daily
-                    and isinstance(exc, Manual)
-                    and index + 1 < len(queue)
-                    and self._daily_handoff()
-                ):
-                    result = "manual"
-                    self.log(
-                        f"{NAMES[task]}仍需处理 · 已确认安全返回，继续{NAMES[queue[index + 1]]}"
-                    )
-                    continue
-                return status
-            self.emit("task", task=task, status=status, message=message)
-        return result
 
     def practice(self, settings, intent="lesson"):
-        from .combat import operate
-        from .practice import run_practice
+        from .pipeline import run_pipeline
 
-        self.task = "practice"
-        self.emit("task", task=self.task, status="running", message="正在核对战斗画面")
-        try:
-            if intent == "lesson" and settings.mode == "lesson":
-                status, message = run_practice(self, settings)
-            elif intent in ("locate", "refill"):
-                status, message = operate(self, settings, intent)
-            else:
-                raise Manual("自动战斗请从任务队列启动")
-        except (DeviceError, Manual) as exc:
-            status, message = "manual", str(exc)
-        self.emit("task", task=self.task, status=status, message=message)
-        return status
+        return run_pipeline(
+            self,
+            {
+                "op": "practice",
+                "practice": settings,
+                "intent": intent,
+            },
+        )
 
 
 def stable(old: View, a: Hit, new: View, b: Hit | None):

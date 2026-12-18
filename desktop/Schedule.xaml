@@ -1,0 +1,88 @@
+<UserControl x:Class="MSA.Schedule"
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:local="clr-namespace:MSA" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ FontFamily="{StaticResource UI}" FontSize="14" FontWeight="Normal" Foreground="{StaticResource Ink}">
+ <Border Style="{StaticResource Panel}" Padding="18,0">
+  <DockPanel>
+   <Border DockPanel.Dock="Bottom" BorderBrush="{StaticResource Separator}" BorderThickness="0,1,0,0" Padding="0,9,0,11">
+    <DockPanel>
+     <Button x:Name="CommitTimer" DockPanel.Dock="Right" Style="{StaticResource Action}" Content="{Binding TimerButton}" Width="114" Click="ApplyTimer" IsEnabled="{Binding Idle}"/>
+     <TextBlock Text="{Binding TimerInfo}" Style="{StaticResource Sub}" TextTrimming="CharacterEllipsis"/>
+    </DockPanel>
+   </Border>
+   <ScrollViewer x:Name="TimerFields" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" IsEnabled="{Binding Idle}">
+    <StackPanel Margin="0,16,2,0">
+     <Border Style="{StaticResource SummaryStrip}" Padding="15,8">
+      <Grid>
+       <Grid.ColumnDefinitions><ColumnDefinition Width="1.2*"/><ColumnDefinition/></Grid.ColumnDefinitions>
+       <StackPanel Margin="0,0,12,0">
+        <StackPanel Orientation="Horizontal">
+         <TextBlock Text="下次运行" Style="{StaticResource Sub}" FontSize="12.5"/>
+         <TextBlock Text="{Binding ScheduleSummary}" FontSize="16.5" Foreground="{StaticResource InkStrong}" Typography.NumeralAlignment="Tabular" Margin="9,0,0,0"/>
+        </StackPanel>
+        <TextBlock Text="{Binding TimerScope}" Margin="0,4,4,0" Style="{StaticResource Sub}" FontSize="12.5" TextTrimming="CharacterEllipsis" ToolTip="{Binding TimerDetails}"/>
+       </StackPanel>
+       <Border Grid.Column="1" BorderBrush="#DCE6F2" BorderThickness="1,0,0,0" Padding="14,0,0,0" VerticalAlignment="Center">
+        <StackPanel>
+         <TextBlock Text="{Binding ScheduledDevice}" TextTrimming="CharacterEllipsis" FontSize="13"/>
+         <TextBlock Text="{Binding TimerResult}" Style="{StaticResource Sub}" FontSize="12.5" Margin="0,4,0,0" TextTrimming="CharacterEllipsis" ToolTip="{Binding TimerResult}"/>
+        </StackPanel>
+       </Border>
+      </Grid>
+     </Border>
+     <DockPanel Margin="0,14,0,6">
+      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+       <TextBlock Text="本机时间" Style="{StaticResource Sub}" Margin="0,0,10,0"/>
+       <ComboBox Width="76" ItemsSource="{Binding Hours}" SelectedIndex="{Binding Hour,Mode=TwoWay}" AutomationProperties.Name="小时"/>
+       <TextBlock Style="{StaticResource Sub}" Text="∶" Margin="4,0"/>
+       <ComboBox Width="76" ItemsSource="{Binding Minutes}" SelectedIndex="{Binding Minute,Mode=TwoWay}" AutomationProperties.Name="分钟"/>
+      </StackPanel>
+      <StackPanel Orientation="Horizontal">
+       <TextBlock Text="启用定时任务" VerticalAlignment="Center" Margin="0,0,12,0"/>
+       <CheckBox Style="{StaticResource Toggle}" IsChecked="{Binding TimerEnabled, Mode=TwoWay}" AutomationProperties.Name="启用定时任务"/>
+      </StackPanel>
+     </DockPanel>
+     <TextBlock Text="重复日期" FontSize="13.5" Margin="0,6,0,8"/>
+     <ItemsControl ItemsSource="{Binding Days}" Margin="0,0,-6,4">
+      <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="7"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+      <ItemsControl.ItemTemplate>
+       <DataTemplate>
+        <CheckBox Style="{StaticResource DayChip}" Content="{Binding Label}" IsChecked="{Binding Selected, Mode=TwoWay}"/>
+       </DataTemplate>
+      </ItemsControl.ItemTemplate>
+     </ItemsControl>
+     <Border BorderThickness="0,1,0,0" BorderBrush="{StaticResource Separator}" Margin="0,9,0,0" Padding="0,10,0,0">
+      <StackPanel>
+       <DockPanel Margin="0,0,0,4">
+        <Button DockPanel.Dock="Right" x:Name="FillDaily" Click="FillDailyClick" Style="{StaticResource InlineLink}" Content="填入全部日常" Height="26" Margin="0,0,-6,0" ToolTip="选中五项日常并沿用任务中心的启停设置，保存后生效"/>
+        <TextBlock DockPanel.Dock="Left" Text="进入游戏后执行" VerticalAlignment="Center"/>
+        <TextBlock Style="{StaticResource Sub}" FontSize="12.5" Text="按任务中心顺序保存，不勾选时仅进入游戏" VerticalAlignment="Center" Margin="10,0,0,0"/>
+       </DockPanel>
+       <ItemsControl ItemsSource="{Binding TimedTasks}">
+        <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="5"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+        <ItemsControl.ItemTemplate>
+         <DataTemplate>
+          <CheckBox Style="{StaticResource Check}" Content="{Binding Label}" FontSize="13.5"
+                    MinHeight="30" IsChecked="{Binding Selected, Mode=TwoWay}"/>
+         </DataTemplate>
+        </ItemsControl.ItemTemplate>
+       </ItemsControl>
+       <DockPanel Visibility="{Binding TimerBattleSelected,Converter={StaticResource VisibleWhenTrue}}">
+        <Button DockPanel.Dock="Right" Click="OpenBattle" Style="{StaticResource InlineLink}" Height="28" Content="战斗设置"/>
+        <TextBlock Style="{StaticResource Sub}" FontSize="12.5" Text="{Binding TimerBattleHint}" TextWrapping="Wrap" VerticalAlignment="Center"/>
+       </DockPanel>
+       <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
+        <CheckBox Style="{StaticResource Check}" FontSize="13.5" IsChecked="{Binding TimerAutoLaunch,Mode=TwoWay}" Content="自动启动游戏"/>
+        <CheckBox Style="{StaticResource Check}" FontSize="13.5" Margin="24,0,0,0" IsChecked="{Binding TimerCloseAfterRun,Mode=TwoWay}"
+                  Content="完成后关闭游戏" ToolTip="仅进入游戏时不关闭，失败或中断时保留现场。"/>
+        <CheckBox Style="{StaticResource Check}" FontSize="13.5" Margin="24,0,0,0" IsChecked="{Binding TimerClaims,Mode=TwoWay}" Content="按任务设置领取免费奖励"
+                  ToolTip="领取邮件、签到、地产及保存和运行时都允许的纪事与行录等级奖励。改动范围后请重新保存定时。"/>
+       </StackPanel>
+       <TextBlock Style="{StaticResource Sub}" FontSize="12.5" Margin="0,2,0,0" TextWrapping="Wrap" LineHeight="17"
+                  Text="请保持助手运行。PC 任务需要前台窗口。设备不符、忙碌或错过时间时跳过。"/>
+      </StackPanel>
+     </Border>
+    </StackPanel>
+   </ScrollViewer>
+  </DockPanel>
+ </Border>
+</UserControl>

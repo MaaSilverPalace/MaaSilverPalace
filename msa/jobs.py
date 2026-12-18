@@ -71,12 +71,17 @@ def craft_info(view):
     }, button(view, "合成", 887, 663)
 
 
-def validate(before, options):
+def parse_reserve(options):
     if not isinstance(options, dict) or options.keys() - {"reserve"}:
         raise ValueError("请检查保留数量")
     reserve = options.get("reserve", 0)
     if type(reserve) != int or not 0 <= reserve <= 9999:
         raise ValueError("保留数量无效")
+    return reserve
+
+
+def validate(before, options):
+    reserve = parse_reserve(options)
     if before["have"] - before["cost"] < reserve:
         raise Manual("库存不足或低于预留数量，已停止")
     return reserve
@@ -107,18 +112,20 @@ def stable(runner, read):
 def craft(runner, book, task, mode, options, row):
     before, point = stable(runner, craft_info)
     reserve = validate(before, options)
-    if mode == "preview":
-        book.preview(
+    if mode in ("run", "preview"):
+        row = book.preview(
             "craft",
             task,
             before,
             f"{before['item']} × 1 · 原料 {before['have']} → {before['have'] - before['cost']} · 预留 {reserve}",
             options,
+            replay=task["tab"] == "craft",
         )
-        return
+        if mode == "preview":
+            return
     if row["before"] != before:
         raise Manual("配方或库存与预览不符，请重新核对")
-    pending = book.boundary(row, runner, point, "已记录合成前库存，等待核对结果")
+    pending = book.boundary(row, runner, point, "正在合成 1 份")
     runner.wait(1.65)
     verify_craft(runner, book, pending)
 
@@ -126,7 +133,7 @@ def craft(runner, book, task, mode, options, row):
 def verify_craft(runner, book, row):
     before = row["before"]
     view = runner.until(
-        {"item_received", "materials_craft"}, 12, "尚未确认合成结果，请复核库存"
+        {"item_received", "materials_craft"}, 12, "未识别到合成结果，已停止"
     )
     if view.scene == "item_received":
         ensure(view)
@@ -135,10 +142,10 @@ def verify_craft(runner, book, row):
             raise Manual("结果页已切换，停止操作")
         ensure(current)
         pt = button(current, "点击空白区域关闭", 640, 664)
-        book.save(row, "pending", "已看到物品结果页，关闭提示后复核原料与成品")
+        book.save(row, "pending", "已收到合成物品")
         runner.device.tap(*pt)
         runner.wait(1)
-        runner.until({"materials_craft"}, 10, "请回到材料合成复核库存")
+        runner.until({"materials_craft"}, 10, "未能返回合成页面")
     after, _ = stable(runner, craft_info)
     if (
         after["item"] == before["item"]
@@ -149,11 +156,11 @@ def verify_craft(runner, book, row):
         book.save(
             row,
             "verified",
-            f"已合成 {before['item']} × 1 · 原料 {before['have']} → {after['have']} · 待核对纪事",
+            f"已合成 {before['item']} × 1 · 原料 {before['have']} → {after['have']}",
             after=after,
         )
         return
-    raise Manual("原料和成品变化未确认，请检查纪事。不会重复合成")
+    raise Manual("未识别到合成结果，不会重复合成")
 
 
 def review(runner, book, kind, task):

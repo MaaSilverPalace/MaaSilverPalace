@@ -19,10 +19,11 @@ public sealed record ActivityEntry(string Kind, string Id, string Serial, DateTi
     bool Replay=false, int? Orders=null, int[]? Drops=null, CoffeeOrder[]? Receipts=null,
     Dictionary<string,int>? Loot=null, bool Matched=false, bool Receipt=false, string? Claim=null, int? WeeklyAfter=null,
     string? Icon=null, string[]? Icons=null, string[]? Labels=null, int[]? Owned=null,
-    [property: System.Text.Json.Serialization.JsonPropertyName("claim_at")] DateTime? ClaimAt=null)
+    [property: System.Text.Json.Serialization.JsonPropertyName("claim_at")] DateTime? ClaimAt=null,
+    string? Settlement=null)
 {
-    public bool Pending => State is "pending" or "verified" ||
-        Kind=="battle" && State=="complete" && !string.IsNullOrEmpty(Claim) && !Matched;
+    public bool Settled => Matched || Settlement=="result";
+    public bool Completed => State=="complete" && (Kind!="battle" || Settled && Receipt && Claim is "single" or "double" or "weekly");
     public string Label => Kind switch { "craft" => "合成", "gift" => "赠礼", "battle"=>"实战", "estate"=>"地产", "refill"=>"补充", "warrant"=>"行令",
         "level"=>"行录", "free"=>Task.Tab switch {"mail"=>"邮件","previous"=>"物品","opening" or "fortnight"=>"签到",_=>"免费奖励"}, _ => "咖啡工坊" };
 
@@ -48,7 +49,7 @@ public sealed record ActivityEntry(string Kind, string Id, string Serial, DateTi
             obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(key, out var v) ? v.ToString() : "";
         var item = Read(Before,"item");
         var source = Label + " · " + (Kind=="gift" ? Read(Before,"person") : item);
-        if (Kind=="battle") source+=" · 标价 "+Read(Before,"cost")+" 精力，余额差包含自然恢复";
+        if (Kind=="battle") source+=" · 标价 "+Read(Before,"cost")+" 精力";
         if (Kind=="warrant" && Read(Before,"xp") is {Length:>0} previous && Read(After,"xp") is {Length:>0} current)
             source+="\n行录经验 · "+Read(Before,"level")+" 级 "+previous+" → "+Read(After,"level")+" 级 "+current;
         if (Kind=="coffee")
@@ -67,7 +68,7 @@ public sealed record ActivityEntry(string Kind, string Id, string Serial, DateTi
             return new(At.ToString("MM/dd HH:mm"),Label,name,start.Length==0 ? "—" : start,
                 end.Length==0 ? "—" : end,diff?.ToString("+0;-0;0") ?? "—",
                 diff switch { >0 => "#16715B", <0 => "#A05A2D", _ => "#60728A" },
-                State=="expired" ? "未核实" : end.Length==0 || (Pending && Kind=="battle") ? "待核对" : derived ? "推算" : "实测",note);
+                end.Length==0 ? "—" : derived ? "推算" : "实测",note);
         }
         ResourceChange Pair(string name,string key) => Line(name,Read(Before,key),Read(After,key));
         if (Kind=="refill")
@@ -112,9 +113,20 @@ public sealed record ActivityEntry(string Kind, string Id, string Serial, DateTi
         }
         if (Kind=="battle")
         {
-            yield return Pair("精力 · "+item,"have");
-            if (Read(Before,"weekly") is {Length:>0} remaining)
-                yield return Line("周奖励次数",remaining,WeeklyAfter?.ToString() ?? Read(After,"weekly"));
+            if (Settlement=="result")
+            {
+                // The result panel confirms the cost, but does not show a post-run balance.
+                yield return new(At.ToString("MM/dd HH:mm"),Label,"精力 · "+item,Read(Before,"have"),"—",
+                    Claim=="single" ? "-30" : "-60","#A05A2D","结算",note);
+                if (Claim=="weekly")
+                    yield return new(At.ToString("MM/dd HH:mm"),Label,"周奖励次数",Read(Before,"weekly"),"—","-1","#A05A2D","结算",note);
+            }
+            else
+            {
+                yield return Pair("精力 · "+item,"have");
+                if (Read(Before,"weekly") is {Length:>0} remaining)
+                    yield return Line("周奖励次数",remaining,WeeklyAfter?.ToString() ?? Read(After,"weekly"));
+            }
             if (Loot!=null && State!="expired")
                 foreach (var (name,count) in Loot.Where(pair=>pair.Value is >0 and <100000))
                     yield return new(At.ToString("MM/dd HH:mm"),Label,name,"—","—",$"+{count}","#16715B","结算",note);
@@ -140,7 +152,7 @@ public sealed record ActivityEntry(string Kind, string Id, string Serial, DateTi
         if (Kind=="coffee" && Drops is { Length:>0 and <=3 } && Drops.All(x=>x is >0 and <=999)
             && int.TryParse(Read(After,"crystals"),out var owned) && owned>=Drops.Sum())
             yield return Line("反应釜晶体 · 首通",(owned-Drops.Sum()).ToString(),owned.ToString(),true);
-        if(!Replay) yield return Line(Label+"纪事",Task.Progress,Progress ?? "");
+        if(!Replay && !string.IsNullOrEmpty(Progress)) yield return Line(Label+"纪事",Task.Progress,Progress);
     }
 }
 
@@ -154,7 +166,6 @@ public sealed record ResourceChange(string Time, string Source, string Name, str
 {
     public string ActionId { get; init; } = "";
     public DateTime RecordedAt { get; init; }
-    public bool NeedsReview { get; init; }
 }
 
 public sealed partial class Workspace
@@ -167,46 +178,66 @@ public sealed partial class Workspace
         [new("灰姑娘","灰姑娘"), new("馨西亚二世","馨西亚二世"), new("","当前角色")];
     public static CoffeeStage[] CoffeeStages { get; } = CoffeeStage.Load();
     private Dictionary<string,string> selectedStages=[];
-    private bool replay;
-    public bool ReplayMode => replay;
-    public bool CoffeePanel => ActivityPanel && ActivityKind=="coffee";
-    public bool GiftPanel => ActivityPanel && ActivityKind=="gift";
-    public bool ItemPanel => ActivityPanel && !CoffeePanel && !GiftPanel;
+    public TaskRow[] SingleTasks { get; } = [
+        new("craft","合成","使用当前配方合成 1 份"),
+        new("gift","赠礼","送出 1 件偏好礼物"),
+        new("coffee","咖啡工坊","营业 1 局，跳过行程奖励")
+    ];
+    public bool ActivityPanel => SingleTasks.Contains(Editing);
+    public string ActivityKind => ActivityPanel ? Editing.Id : "";
+    public bool CoffeePanel => ActivityKind=="coffee";
+    public bool GiftPanel => ActivityKind=="gift";
+    public bool ItemPanel => ActivityKind=="craft";
+    public ActionTask? ActivityTask => ActivityPanel ? new(Editing.Id,Editing.Label,"") : null;
+    public object SingleOptions(string kind)
+    {
+        int reserve=reserves.GetValueOrDefault(DeviceAddress+"|"+kind);
+        return kind switch
+        {
+            "craft" => new { reserve },
+            "gift" => new { reserve, recipient=GiftRecipient },
+            "coffee" => new { reserve, stage=ChosenStage.Id, allowFirst=AllowFirst },
+            _ => throw new ArgumentOutOfRangeException(nameof(kind))
+        };
+    }
+    public string ActivityNote { get; private set; } = "";
+    public void NoteActivity(string text)
+    {
+        ActivityNote=text;
+        Changed(nameof(ActivityTip));
+    }
+    public void ResetActivity()
+    {
+        allowFirst=false;
+        NoteActivity("");
+        Changed(nameof(AllowFirst));
+    }
     public string GiftRecipient
     {
         get => recipients.GetValueOrDefault(DeviceAddress,"灰姑娘");
         set
         {
-            if(value==null || !GiftPanel || !CanPreview || value==GiftRecipient ||
+            if(value==null || !GiftPanel || !Idle || !Online || value==GiftRecipient ||
                !GiftChoices.Any(c=>c.Id==value)) return;
             recipients[DeviceAddress]=value;
-            activePreview=null;
-            MissionNote="";
+            ActivityNote="";
             try { LocalStore.Save(GiftFile,recipients); }
             catch(Exception ex) when(LocalStore.StorageError(ex)) { Log("收礼人仅在本次运行有效","warning"); }
             Changed();
         }
     }
-    public string ActivityBack => replay ? "返回纪事" : "返回做法";
-    public string ActivityTitle => replay ? "咖啡工坊 · 日常营业" : FocusedMission?.Name ?? "";
-    public string ActivityProgress => replay ? "独立练习" : FocusedMission?.Label ?? "";
-    public ActionTask? ActivityTask => replay ? new("coffee","咖啡工坊","") :
-        FocusedMission is { } m ? new(m.Tab,m.Name,m.Progress) : null;
     public CoffeeStage ChosenStage
     {
         get
         {
-            if (CoffeePanel && CurrentActivity is { Pending:true, Before.ValueKind:JsonValueKind.Object } a &&
-                CoffeeStages.FirstOrDefault(s=>s.Name==a.Before.Text("item")) is { } pending) return pending;
             return CoffeeStages.FirstOrDefault(s=>s.Id==selectedStages.GetValueOrDefault(DeviceAddress)) ?? CoffeeStages[0];
         }
         set
         {
-            if(value==null || value==ChosenStage || !CanPreview || !CoffeeStages.Contains(value)) return;
+            if(value==null || value==ChosenStage || !Idle || !Online || !CoffeePanel || !CoffeeStages.Contains(value)) return;
             selectedStages[DeviceAddress]=value.Id;
             allowFirst=false;
-            activePreview=null;
-            MissionNote="";
+            ActivityNote="";
             try { LocalStore.Save(StageFile,selectedStages); }
             catch(Exception ex) when(LocalStore.StorageError(ex)) { Log("本次关卡选择未能保存","warning"); }
             Changed();
@@ -219,60 +250,23 @@ public sealed partial class Workspace
         get=>allowFirst;
         set
         {
-            if(value==allowFirst || !CanPreview || !CoffeePanel) return;
+            if(value==allowFirst || !CanRunActivity || !CoffeePanel) return;
             allowFirst=value;
-            activePreview=null;
-            MissionNote="";
+            ActivityNote="";
             Changed();
         }
-    }
-    public void OpenCoffee()
-    {
-        if(Busy) return;
-        focusedMission=null;
-        replay=true;
-        allowFirst=false;
-        ShowActivitySettings(true);
     }
     private Dictionary<string,int> reserves = [];
     private readonly Dictionary<string,ActivityEntry> latest = [];
     private readonly Dictionary<string,ResourceChange[]> history = [];
-    private string? activePreview;
     private string ledgerError="";
-    private bool showingSettings;
-    public bool ResourceTab => WarrantSection=="resources";
     public ResourceChange[] ResourceRows => HistorySerial is {Length:>0} serial ? history.GetValueOrDefault(serial) ?? [] : [];
-    public string[] ResourcePeriods { get; } = ["全部时间","今日","近 7 天","待核对"];
+    public string[] ResourcePeriods { get; } = ["全部时间","今日","近 7 天"];
     public string[] ResourceSources { get; } = ["全部操作","邮件","签到","地产","行令","行录","实战","补充","合成","赠礼","咖啡工坊","物品"];
     private Record? scopedRun;
     private readonly HashSet<string> scopedActions=[];
     public bool HasRunFilter => scopedRun!=null && scopedRun.Serial==HistorySerial;
     public bool ShowResourcePeriod => !HasRunFilter;
-    public bool ShowResourceReview => PendingEntry!=null;
-    public bool ShowResourceArchive => PendingEntry is {Kind:"level"} ||
-        PendingEntry is {Kind:"battle",Claim.Length:>0} b &&
-        (b.After.ValueKind==JsonValueKind.Object || GameDayStart(b.ClaimAt ?? b.At)<day);
-    public string ResourceReviewHint
-    {
-        get
-        {
-            if(PendingEntry is not { } item) return "";
-            var instruction=item.Kind switch
-            {
-                "battle" when item.After.ValueKind==JsonValueKind.Object =>
-                    "请打开历练目录或对应难度页复查余额，周本还需核对次数。不会重新领奖。",
-                "battle" when item.Claim=="single" =>
-                    "3 分钟内可从历练成功页核对掉落。已有结算凭据时可从主界面前往历练目录查余额。不会再次领取。",
-                "battle" => "请打开历练目录或对应难度页。周本需在对应难度页核对次数。不会重新进本。",
-                "estate" => "请打开城市地产页。只核对余额，不会再次收取。",
-                "warrant" => "在原纪事页或主界面核对领取状态，不会重新领取。",
-                "level" => "可在原行录物品弹窗或行录页核对。不会重发一键收取或解锁付费奖励。",
-                "refill" => "请打开对应历练难度页。只核对余额，不会再次补充。",
-                _ => "只核对上次操作，不会重新执行。"
-            };
-            return $"{item.At:MM/dd HH:mm} · {item.Label} · {item.Task.Name}\n"+instruction;
-        }
-    }
     public string RunFilterHint => HasRunFilter ? scopedRun!.Heading+"\n点击返回全部记录" : "";
     public bool FilterRun(Record record)
     {
@@ -305,8 +299,7 @@ public sealed partial class Workspace
     }
     private void FilterChanged()
     {
-        Changed(nameof(HasRunFilter)); Changed(nameof(ShowResourcePeriod)); Changed(nameof(ShowResourceReview));
-        Changed(nameof(PendingEntry)); Changed(nameof(ResourceReviewHint)); Changed(nameof(ShowResourceArchive));
+        Changed(nameof(HasRunFilter)); Changed(nameof(ShowResourcePeriod));
         Changed(nameof(RunFilterHint)); Changed(nameof(ResourceSummary));
         Changed(nameof(ResourcePeriod)); Changed(nameof(ResourceSource));
         Changed(nameof(VisibleResources)); Changed(nameof(ResourceEmpty)); Changed(nameof(ResourceHint));
@@ -318,7 +311,6 @@ public sealed partial class Workspace
             {
                 1 => GameDayStart(row.RecordedAt)==day,
                 2 => GameDayStart(row.RecordedAt)>=day.AddDays(-6) && GameDayStart(row.RecordedAt)<=day,
-                3 => row.NeedsReview,
                 _ => true
             })).ToArray();
     public string ResourceEmpty => ledgerError!="" ? ledgerError : VisibleResources.Length>0 ? "" :
@@ -335,7 +327,6 @@ public sealed partial class Workspace
         {
             var rows=HasRunFilter ? RunBattles : TodayBattles;
             var count=$"{VisibleResources.Length} 条明细";
-            if(PendingEntry is { } pending) return $"待核对 · {pending.Task.Name}";
             var spent=rows.Sum(r=>r.Claim=="single" ? 30 : 60);
             if(HasRunFilter)
             {
@@ -343,7 +334,7 @@ public sealed partial class Workspace
                 return date+" · "+count+(rows.Length>0 ? $" · 消耗 {spent} 精力" : "");
             }
             if(rows.Length==0) return count + (DailyLoot==null ? " · 悬停查看操作过程" : " · 悬停查看今日汇总");
-            return $"{count} · 今日已核实 {rows.Length} 局 · 消耗 {spent} 精力";
+            return $"{count} · 今日已结算 {rows.Length} 局 · 消耗 {spent} 精力";
         }
     }
     public string? DailyLoot => SummarizeResources(TodayBattles,
@@ -363,7 +354,7 @@ public sealed partial class Workspace
         foreach(var group in confirmed.Where(r=>r.Evidence=="弹窗").GroupBy(r=>r.Source))
         {
             var receipts=group.Select(x=>x.ActionId).Distinct().Count();
-            yield return new(group.Key+"奖励",$"{receipts} 次",$"{group.Key} · 核对 {receipts} 次物品结果");
+            yield return new(group.Key+"奖励",$"{receipts} 次",$"{group.Key} · 收到 {receipts} 次奖励");
         }
         foreach(var group in battles.SelectMany(r=>r.Loot ?? []).Where(p=>p.Value is >0 and <100000).GroupBy(p=>p.Key))
         {
@@ -373,26 +364,22 @@ public sealed partial class Workspace
     }
     private static string? SummarizeResources(ActivityEntry[] rows,IEnumerable<ResourceChange> entries,string heading)
     {
-        var confirmed=entries.Where(r=>!r.NeedsReview).ToArray();
+        var confirmed=entries.ToArray();
         var lines=Tally(rows,confirmed).Select(t=>t.Hint).ToList();
         int credits=confirmed.Where(r=>r.Source=="行令" && r.Evidence=="实测").Select(r=>r.ActionId).Distinct().Count();
-        if(credits>0) lines.Add($"行令 · 已核对 {credits} 项纪事");
+        if(credits>0) lines.Add($"行令 · 已领取 {credits} 项纪事");
         lines.AddRange(rows.GroupBy(r=>r.Task.Name).Select(group=>$"{group.Key} × {group.Count()}"));
         if(lines.Count==0) return null;
         int missing=rows.Count(r=>r.Loot is not {Count:>0});
         return heading+"\n"+string.Join("\n",lines)+
             (missing>0 ? $"\n另有 {missing} 局未识别到掉落明细。" : "")+
-            (rows.Length>0 ? "\n按核实的档位统计，余额变化包含自然恢复。" : "");
+            (rows.Length>0 ? "\n精力消耗按领奖档位统计。" : "");
     }
-    public bool ShowActivity => FocusedMission is { Active:true, Guide.Route: "craft" or "gift" or "coffee" };
-    public bool ActivityPanel => (replay || ShowActivity) && showingSettings;
-    public bool GuidePanel => ViewingMission && !ActivityPanel;
-    public string ActivityKind => replay ? "coffee" : FocusedMission?.Guide?.Route ?? "";
     public string ActivityCaption => ActivityKind switch { "craft" => "合成 1 份", "gift" => "赠送 1 件", _ => "营业 1 局" };
     public string ActivityTarget => ActivityKind switch
     {
-        "craft" => "游戏中当前选中的单原料配方。预览后请核对成品名称和用量。",
-        "gift" => (GiftRecipient=="" ? "按当前角色读取，" : "角色未解锁时停止，") + "仅选一件偏好的紫色礼物，确认后送出。",
+        "craft" => "使用游戏中当前选中的单原料配方，合成 1 份。",
+        "gift" => (GiftRecipient=="" ? "按当前角色读取，" : "角色未解锁时停止，") + "只送一件角色偏好的紫色礼物。",
         _ => "自动配单并跳过消耗行程的营业奖励，首次挑战需单独允许。"
     };
     public string ReserveLabel => ActivityKind switch
@@ -402,7 +389,7 @@ public sealed partial class Workspace
     public string ReserveHint => ActivityKind switch
     {
         "craft" => "合成后至少保留的原料数量", "gift" => "送出后至少保留的同名礼物数量",
-        _ => "低于此值时不营业"
+        _ => "不足则跳过"
     };
     public int[] ReserveChoices => ActivityKind=="coffee" ? [0,4,20,40,80,100,200,300] : [0,1,2,3,5,10,20,50,100];
     private string ActivityKey => DeviceAddress + "|" + ActivityKind;
@@ -411,61 +398,22 @@ public sealed partial class Workspace
         get => reserves.GetValueOrDefault(ActivityKey);
         set
         {
-            if (!ActivityPanel || Busy || value==ActivityReserve || !ReserveChoices.Contains(value)) return;
+            if (!ActivityPanel || !Online || Busy || value==ActivityReserve || !ReserveChoices.Contains(value)) return;
             reserves[ActivityKey]=value;
-            activePreview=null;
-            MissionNote="";
+            ActivityNote="";
             try { LocalStore.Save(ActivityFile,reserves); }
             catch(Exception ex) when(LocalStore.StorageError(ex)) { Log("预留数量仅在本次运行有效","warning"); }
             Changed();
         }
     }
-    public ActivityEntry? CurrentActivity => Online ? latest.GetValueOrDefault(ActivityKey) : null;
-    public string? LatestCoffeeMessage => Online ? latest.GetValueOrDefault(DeviceAddress+"|coffee")?.Message : null;
-    public bool NeedsCheck => CurrentActivity?.Pending==true;
-    public bool CanPreview => CanReadWarrant && ActivityPanel && !NeedsCheck && ledgerError=="";
-    public bool CanCommit => CanPreview && CurrentActivity is { State:"preview" } a && activePreview==a.Id
-        && a.Task==ActivityTask && (!CoffeePanel || (a.Before.ValueKind==JsonValueKind.Object && a.Before.Text("item")==ChosenStage.Name))
-        && (!GiftPanel || (a.Before.ValueKind==JsonValueKind.Object && a.Before.Text("person") is {Length:>0} person &&
-            (GiftRecipient=="" || GiftRecipient==person) && a.Before.TryGetProperty("cost",out var cost) && cost.ToString()=="1"))
-        && (DateTime.Now-a.At).TotalSeconds is >=0 and <=180;
-    public string ActivitySummary => NeedsCheck ? CurrentActivity!.Message :
-        CurrentActivity is { State:"preview" } a && a.Id==activePreview ? a.Message :
-        CoffeePanel ? (AllowFirst ? "首通道具会自动发放，跳过消耗行程的奖励" : "仅读取已通关的关卡，跳过消耗行程的奖励") : "先读取游戏画面，核对本次用量";
-    public string ActivityTip => ledgerError!="" ? ledgerError : MissionNote!="" ? MissionNote :
-        NeedsCheck && CurrentActivity?.Replay==true ? "可从主界面前往原关卡核对行程和历史，不会重新营业。" :
-        NeedsCheck ? "上次已提交，只核对结果，不会重新执行。" :
-        CanCommit ? "预览 3 分钟内有效，执行前会再次核对。" :
-        replay ? "可从主界面、行令、城中动向或工坊开始，读取预览会自动前往。" : "可从游戏主界面、行令页或对应操作页开始。";
-    public ActivityEntry? PendingEntry
-    {
-        get
+    public bool CanRunActivity => TaskIdle && Online && GameVersion!="未安装" && ActivityPanel && ledgerError=="";
+    public string ActivityTip => ledgerError!="" ? ledgerError : ActivityNote!="" ? ActivityNote :
+        !Online ? "连接设备后即可执行" : ActivityKind switch
         {
-            if(!Online || ledgerError!="" || HistorySerial!=DeviceAddress) return null;
-            // Scope the command to exactly the same receipt ids, device and
-            // filters as the list. Never open an invisible, newer operation.
-            var first=VisibleResources.FirstOrDefault(row=>row.NeedsReview);
-            return first==null ? null : latest.Values.FirstOrDefault(entry=>
-                entry.Serial==DeviceAddress && entry.Pending && entry.Id==first.ActionId);
-        }
-    }
-    public bool HasPending => ResourceRows.Any(row=>row.NeedsReview);
-    public void ExpireActivityPreview()
-    {
-        if(!ActivityPanel || Busy || activePreview==null || CanCommit) return;
-        activePreview=null;
-        MissionNote="预览已失效，请重新读取。";
-        Changed();
-    }
-    public void ShowActivitySettings(bool open)
-    {
-        if(!open || !showingSettings) allowFirst=false;
-        if(!open) replay=false;
-        showingSettings=open;
-        activePreview=null;
-        MissionNote="";
-        Changed();
-    }
+            "craft" => "请在游戏里打开材料合成，选好配方。",
+            "gift" => "请先打开角色侧写或赠礼页。",
+            _ => "可从游戏主界面或咖啡工坊开始。"
+        };
     private void LoadActivities()
     {
         try
@@ -502,12 +450,12 @@ public sealed partial class Workspace
                     latest[e.Serial+"|"+e.Kind]=e;
                 }
                 foreach(var device in events.GroupBy(e=>e.Serial))
-                    history[device.Key]=device.GroupBy(e=>e.Id).Where(g=>g.Last().State is not ("preview" or "cancelled"))
+                    history[device.Key]=device.GroupBy(e=>e.Id).Where(g=>g.Last().Completed)
                         .OrderByDescending(g=>g.Last().At).SelectMany(g=>
                         {
                             var last=g.Last();
                             var details=string.Join("\n",g.Select(e=>$"{e.At:HH:mm:ss}   {(e.State=="preview" ? "预览 · " : "")}{e.Message}"));
-                            return last.Changes(details).Select(r=>r with {ActionId=last.Id,RecordedAt=last.At,NeedsReview=last.Pending});
+                            return last.Changes(details).Select(r=>r with {ActionId=last.Id,RecordedAt=last.At});
                         }).ToArray();
             }
         }
@@ -529,16 +477,10 @@ public sealed partial class Workspace
                entry is {Kind:"free", State:"complete", Task.Tab:"mail" or "opening" or "fortnight"})
                 runActions.Add(entry.Id);
         }
-        activePreview=entry.State=="preview" && entry.Kind==ActivityKind ? entry.Id : null;
         if(entry.State!="preview" && entry.Kind=="coffee") allowFirst=false;
         RefreshActivities();
-        Log(entry.Message, entry.State=="complete" ? "ok" : "info");
-        if(entry.State=="complete" && Warrant is { } w && entry.Progress!=null && entry.Status!=null)
-        {
-            var rows=w.Items.Select(m=>m.Tab==entry.Task.Tab && m.Name==entry.Task.Name && m.Progress==entry.Task.Progress
-                ? m with { Progress=entry.Progress, Status=entry.Status } : m).ToArray();
-            if(!rows.SequenceEqual(w.Items)) SetWarrant(w with { Items=rows });
-        }
-        NoteMission("");
+        if(entry.State!="verified" || entry.Kind is not ("craft" or "gift" or "coffee"))
+            Log(entry.Message, entry.State=="complete" ? "ok" : entry.State=="failed" ? "warning" : "info");
+        NoteActivity("");
     }
 }

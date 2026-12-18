@@ -1,0 +1,314 @@
+{
+  "PC_OpenPage": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_PC_OpenPageInit" }
+    },
+    "next": ["PC_OpenPage_Locate"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "PC_OpenPage_Locate": {
+    "recognition": { "type": "DirectHit" },
+    "action": { "type": "DoNothing" },
+    "rate_limit": 650,
+    "timeout": 12000,
+    "next": [
+      "PC_Nav_Blocked",
+      "PC_OpenPage_AlreadyThere",
+      "PC_OpenPage_Shortcut",
+      "PC_OpenPage_InMenuEntry",
+      "PC_OpenPage_NeedEscMenu",
+      "PC_Nav_DeadlineReached",
+      "PC_OpenPage_LocateWait"
+    ],
+    "on_error": ["PC_Nav_Timeout"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "PC_OpenPage_LocateWait": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_PC_NavWaitStep" }
+    },
+    "next": ["PC_OpenPage_Locate"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "PC_OpenPage_AlreadyThere": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "MSA_PC_NavState",
+        "custom_recognition_param": { "phase": "locate", "branch": "target" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_PC_OpenPageDone" }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "PC_OpenPage_Shortcut": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "MSA_PC_NavState",
+        "custom_recognition_param": { "phase": "locate", "branch": "shortcut" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_PC_PressShortcut" }
+    },
+    "next": ["PC_OpenPage_WaitTarget"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "PC_OpenPage_NeedEscMenu": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "MSA_PC_NavState",
+        "custom_recognition_param": { "phase": "locate", "branch": "need_menu" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_PC_OpenEscMenu" }
+    },
+    "next": ["PC_OpenPage_WaitMenu"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "PC_OpenPage_WaitMenu": {
+    "recognition": { "type": "DirectHit" },
+    "action": { "type": "DoNothing" },
+    "rate_limit": 650,
+    "timeout": 12000,
+    "next": [
+      "PC_Nav_Blocked",
+      "PC_OpenPage_AlreadyThere",
+      "PC_OpenPage_InMenuEntry",
+      "PC_Nav_DeadlineReached",
+      "PC_OpenPage_WaitMenuStep"
+    ],
+    "on_error": ["PC_Nav_Timeout"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "PC_OpenPage_WaitMenuStep": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_PC_NavWaitStep" }
+    },
+    "next": ["PC_OpenPage_WaitMenu"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "PC_OpenPage_InMenuEntry": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "MSA_PC_NavState",
+        "custom_recognition_param": { "phase": "menu", "branch": "home_entry" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_PC_ClickMenuEntry" }
+    },
+    "next": ["PC_OpenPage_WaitTarget"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "PC_OpenPage_WaitTarget": {
+    "recognition": { "type": "DirectHit" },
+    "action": { "type": "DoNothing" },
+    "rate_limit": 650,
+    "timeout": 12000,
+    "next": [
+      "PC_Nav_Blocked",
+      "PC_OpenPage_TargetArrived",
+      "PC_Nav_DeadlineReached",
+      "PC_OpenPage_WaitTargetStep"
+    ],
+    "on_error": ["PC_Nav_Timeout"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "PC_OpenPage_WaitTargetStep": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_PC_NavWaitStep" }
+    },
+    "next": ["PC_OpenPage_WaitTarget"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "PC_OpenPage_TargetArrived": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "MSA_PC_NavState",
+        "custom_recognition_param": { "phase": "target", "branch": "arrived" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_PC_OpenPageDone" }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "PC_ReturnHome": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_PC_ReturnHomeInit" }
+    },
+    "next": ["PC_ReturnHome_Locate", "PC_ReturnHome_Act"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "PC_ReturnHome_Locate": {
+    "recognition": { "type": "DirectHit" },
+    "action": { "type": "DoNothing" },
+    "rate_limit": 650,
+    "timeout": 12000,
+    "next": [
+      "PC_Nav_Blocked",
+      "PC_ReturnHome_Found",
+      "PC_Nav_DeadlineReached",
+      "PC_ReturnHome_LocateWait"
+    ],
+    "on_error": ["PC_Nav_Timeout"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "PC_ReturnHome_LocateWait": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_PC_NavWaitStep" }
+    },
+    "next": ["PC_ReturnHome_Locate"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "PC_ReturnHome_Found": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "MSA_PC_NavState",
+        "custom_recognition_param": { "phase": "return_locate", "branch": "found" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_PC_ReturnHomeStore" }
+    },
+    "next": ["PC_ReturnHome_Act"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "PC_ReturnHome_Act": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_PC_ReturnHomeAct" }
+    },
+    "next": ["PC_ReturnHome_WaitHome", "PC_ReturnHome_Done"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "PC_ReturnHome_WaitHome": {
+    "recognition": { "type": "DirectHit" },
+    "action": { "type": "DoNothing" },
+    "rate_limit": 650,
+    "timeout": 12000,
+    "next": [
+      "PC_Nav_Blocked",
+      "PC_ReturnHome_Arrived",
+      "PC_Nav_DeadlineReached",
+      "PC_ReturnHome_WaitHomeStep"
+    ],
+    "on_error": ["PC_Nav_Timeout"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "PC_ReturnHome_WaitHomeStep": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_PC_NavWaitStep" }
+    },
+    "next": ["PC_ReturnHome_WaitHome"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "PC_ReturnHome_Arrived": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "MSA_PC_NavState",
+        "custom_recognition_param": { "phase": "return_wait", "branch": "home" }
+      }
+    },
+    "action": { "type": "DoNothing" },
+    "next": ["PC_ReturnHome_Done"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "PC_ReturnHome_Done": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_PC_ReturnHomeDone" }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "PC_Nav_Blocked": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "MSA_PC_NavState",
+        "custom_recognition_param": { "branch": "blocked" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_PC_NavBlocked" }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "PC_Nav_DeadlineReached": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "MSA_PC_NavState",
+        "custom_recognition_param": { "branch": "timeout" }
+      }
+    },
+    "action": { "type": "DoNothing" },
+    "next": ["PC_Nav_Timeout"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "PC_Nav_Timeout": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_PC_NavTimeout" }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
+  }
+}

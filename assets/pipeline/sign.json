@@ -1,0 +1,412 @@
+{
+  "Sign_Start": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_BeginTask",
+        "custom_action_param": { "task": "sign", "checking_daily": true }
+      }
+    },
+    "next": ["Sign_ReturnHome"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Sign_ReturnHome": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "Daily_ReturnHome",
+        "custom_action_param": { "task": "sign" }
+      }
+    },
+    "next": ["PC_Sign_Open", "Android_Sign_Open"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "PC_Sign_Open": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "MSA_PlatformMatch",
+        "custom_recognition_param": { "platform": "PC" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "PC_OpenSign" }
+    },
+    "next": ["Sign_Ready"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Android_Sign_Open": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "MSA_PlatformMatch",
+        "custom_recognition_param": { "platform": "Android" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Android_OpenSign" }
+    },
+    "next": ["Sign_Ready"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Sign_Ready": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Daily_SignInit" }
+    },
+    "next": ["Sign_Blocked", "Sign_EventLoop"],
+    "rate_limit": 650,
+    "timeout": 12000,
+    "on_error": ["Sign_Timeout"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Sign_Blocked": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "Daily_SignState",
+        "custom_recognition_param": { "branch": "blocked" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Daily_SignBlocked" }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Sign_Timeout": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Daily_SignTimeout" }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Sign_CheckOnly": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "Daily_SignState",
+        "custom_recognition_param": { "branch": "ready" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Daily_SignAfterReady" }
+    },
+    "next": ["Sign_Check_Finish", "Sign_Check_SelectEvent"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Sign_Check_Finish": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "Daily_SignLoopState",
+        "custom_recognition_param": { "branch": "done" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Daily_RecordSign" }
+    },
+    "next": ["Sign_Done"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Sign_Check_SelectEvent": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "Daily_SignLoopState",
+        "custom_recognition_param": { "branch": "has_pending" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Daily_SignSelectEvent" }
+    },
+    "next": ["Sign_Check_FortnightFlip"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Sign_Check_FortnightFlip": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Daily_SignFortnightFlip" }
+    },
+    "next": ["Sign_Check_Evaluate"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Sign_Check_Evaluate": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Daily_SignEvaluateCheckOnly" }
+    },
+    "next": ["Sign_Check_Finish", "Sign_Check_SelectEvent"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Sign_EventLoop": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "Daily_SignState",
+        "custom_recognition_param": { "branch": "ready" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Daily_SignAfterReady" }
+    },
+    "next": ["Sign_Finish", "Sign_SelectEvent"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Sign_Finish": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "Daily_SignLoopState",
+        "custom_recognition_param": { "branch": "done" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Daily_RecordSign" }
+    },
+    "next": ["Sign_Done"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Sign_SelectEvent": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "Daily_SignLoopState",
+        "custom_recognition_param": { "branch": "has_pending" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Daily_SignSelectEvent" }
+    },
+    "next": ["Sign_FortnightFlip"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Sign_FortnightFlip": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Daily_SignFortnightFlip" }
+    },
+    "next": ["Sign_EvaluateEvent"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Sign_EvaluateEvent": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_Noop" }
+    },
+    "next": [
+      "Sign_Blocked",
+      "Sign_EventDone",
+      "Sign_ClaimEvent",
+      "Sign_EventUnclear"
+    ],
+    "rate_limit": 650,
+    "timeout": 12000,
+    "on_error": ["Sign_Timeout"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Sign_EventDone": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "Daily_SignEventStatus",
+        "custom_recognition_param": { "status": "done" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Daily_SignMarkDone" }
+    },
+    "next": ["Sign_Finish", "Sign_SelectEvent"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Sign_ClaimEvent": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "Daily_SignEventStatus",
+        "custom_recognition_param": { "status": "available" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Daily_SignClaimEvent" }
+    },
+    "next": ["Sign_WaitSettled"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Sign_EventUnclear": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "Daily_SignEventStatus",
+        "custom_recognition_param": { "status": "unclear" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Daily_SignUnclear" }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Sign_WaitSettled": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_Noop" }
+    },
+    "next": [
+      "Sign_Claim_Blocked",
+      "Sign_Claim_Showcase",
+      "Sign_Claim_DismissAward",
+      "Sign_Claim_Settled",
+      "Sign_Claim_Timeout",
+      "Sign_Claim_Poll"
+    ],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Sign_Claim_Blocked": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "Daily_SignClaimState",
+        "custom_recognition_param": { "branch": "blocked" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Daily_SignBlocked" }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Sign_Claim_Showcase": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "Daily_SignClaimState",
+        "custom_recognition_param": { "branch": "showcase" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Daily_SignDismissShowcase" }
+    },
+    "next": ["Sign_WaitSettled"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Sign_Claim_DismissAward": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "Daily_SignClaimState",
+        "custom_recognition_param": { "branch": "dismiss_award" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Daily_SignDismissAward" }
+    },
+    "next": ["Sign_WaitSettled"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Sign_Claim_Settled": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "Daily_SignClaimState",
+        "custom_recognition_param": { "branch": "settled" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Daily_SignClaimSettled" }
+    },
+    "next": ["Sign_Finish", "Sign_SelectEvent"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Sign_Claim_Timeout": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "Daily_SignClaimState",
+        "custom_recognition_param": { "branch": "timeout" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Daily_SignClaimTimeout" }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Sign_Claim_Poll": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "Daily_SignClaimState",
+        "custom_recognition_param": { "branch": "poll" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Daily_SignClaimPoll" }
+    },
+    "next": ["Sign_WaitSettled"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Sign_Done": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_FinishTask",
+        "custom_action_param": { "task": "sign" }
+      }
+    },
+    "next": ["Run_End"],
+    "pre_delay": 0,
+    "post_delay": 0
+  }
+}

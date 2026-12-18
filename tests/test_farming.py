@@ -149,10 +149,11 @@ def test_reject_incorrect_stage_settings(route, bad):
         route.left()
 
 
-def test_no_replay_of_unsettled_claim(route):
+def test_failed_claim_does_not_lock_or_credit_a_new_plan(route):
     route.credit("missing", verified=False)
-    with pytest.raises(Manual, match="尚未核实"):
-        route.left()
+    assert route.left() == 3
+    route.credit("won")
+    assert route.left() == 2
 
 
 def test_revision_and_damaged_plan_fail_closed(route):

@@ -1,0 +1,931 @@
+"""MaaFramework 6.0.0 Pipeline tests for Detective Warrant (`warrant`) and City Roaming (`roam`)."""
+
+from __future__ import annotations
+
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+
+from msa import warrant
+from msa import warrant_rewards as rail
+from msa.flow import Manual, Runner, TaskOptions, Timing
+from msa.ledger import exclusive
+from msa.pipeline import (
+    PIPELINE_DIR,
+    PipelineSession,
+    compile_request,
+    execute_graph,
+    load_pipeline_graph,
+    reachable_nodes,
+    run_subgraph,
+    validate_pipeline_graph,
+)
+from msa.pipeline.handlers_enter import register as register_navigation
+from msa.pipeline.handlers_warrant import register as register_warrant
+from msa.pipeline.runtime import build_base_registry
+from msa.screens import BASE
+from msa.vision import Hit, View
+from tests.test_chronicle import MovingList, log_page
+from tests.test_level_rewards import RGB, RailDevice, book_view, icon, reward
+from tests.test_msa import Replay, hit, warrant_frame
+
+
+def _build_registry():
+    registry = build_base_registry()
+    register_navigation(registry)
+    register_warrant(registry)
+    return registry
+
+
+def _pipeline_dir(tmp_path: Path) -> Path:
+    dest = tmp_path / "pipeline"
+    dest.mkdir(parents=True, exist_ok=True)
+    for name in ("core.json", "nav_pc.json", "nav_android.json", "roam.json", "warrant.json"):
+        shutil.copy2(PIPELINE_DIR / name, dest / name)
+    return dest
+
+
+def _make_runner(
+    device,
+    *,
+    options=None,
+    serial="test",
+    lock_root: Path | None = None,
+    daily_stage=None,
+):
+    events = []
+
+    def emit(kind, **fields):
+        # Mirror __main__.py:notify lock behavior: "warrant" and "free_receipt"
+        # acquire exclusive(root) so any emission inside exclusive(root) deadlocks.
+        if lock_root is not None and kind in ("warrant", "free_receipt"):
+            with exclusive(lock_root):
+                pass
+        events.append((kind, fields))
+        if hasattr(device, "events"):
+            device.events.append((kind, fields))
+
+    runner = Runner(
+        device,
+        device,
+        emit,
+        wait=device.wait,
+        clock=lambda: device.now,
+        serial=serial,
+        timing=Timing(page_seconds=10, poll_ms=400),
+        options=TaskOptions.parse(options) if isinstance(options, dict) else (options or TaskOptions()),
+    )
+    runner.daily_stage = daily_stage
+    return runner, events
+
+
+def _android_home(in_menu=False):
+    hits = [Hit("菜单", (1180, 34, 24, 24), 0.98, "menu")]
+    if in_menu:
+        hits.extend(
+            [
+                Hit("城中大事", (1040, 144, 40, 20), 0.98, "events"),
+                Hit("侦探行令", (1040, 304, 40, 20), 0.98, "warrant"),
+                Hit("待办事项", (280, 300, 40, 20), 0.98, "guide"),
+            ]
+        )
+    return View(BASE, hits)
+
+
+def _pc_home():
+    return View(
+        BASE,
+        [
+            Hit("Esc", (1180, 34, 24, 24), 0.98, "menu"),
+            hit("功能轮盘Tab", 1201, 690),
+            hit("抓取", 1210, 522),
+            hit("观察", 1210, 550),
+            hit("跳跃Space", 1210, 606),
+            hit("冲刺Shift", 1210, 634),
+            hit("Alt", 1225, 68),
+        ],
+        pc=True,
+    )
+
+
+def _pc_warrant_log(claimed=()):
+    items = [
+        ("登录游戏1次", "1/1", "领取"),
+        ("消耗任意精力", "1/1", "已领取"),
+        ("累计获得2000点盎司", "400/2000", "前往"),
+        ("任意角色施放技能3次", "3/3", "已领取"),
+    ]
+    hits = [
+        hit("侦探行令", 97, 32),
+        hit("纪事", 100, 52),
+        Hit("5", (31, 145, 52, 49), 1, "warrant_level"),
+        hit("600/1000", 116, 175),
+        hit("本周经验上限：3600/12000", 850, 175),
+        hit("剩余时间：63天11小时", 90, 657),
+        Hit("行录", (520, 30, 24, 24), 1, "warrant_book"),
+        Hit("纪事", (580, 30, 24, 24), 1, "warrant_log"),
+        hit("当日纪事", 130, 300),
+        hit("本周纪事", 130, 364),
+        hit("本期纪事", 130, 428),
+    ]
+    for i, (title, progress, button) in enumerate(items):
+        y = 270 + i * 76
+        hits.extend(
+            [
+                hit(title, 420, y),
+                hit(progress, 367, y + 40),
+                hit("已领取" if i in claimed else button, 1126, y + 17),
+            ]
+        )
+    return View(BASE, hits, active_warrant="day", pc=True)
+
+
+def _award_popup():
+    return View(
+        BASE,
+        [
+            hit("已获得", 640, 194),
+            hit("点击空白区域关闭", 640, 664),
+            hit("100", 640, 463),
+        ],
+        reward_rgb=RGB,
+    )
+
+
+def _android_roam_view(has_row=True, has_chest=False, score="80", second_row=False):
+    hits = [
+        hit("待办事项", 154, 30),
+        hit("城中漫游", 164, 53),
+        Hit("关闭", (1175, 32, 20, 20), 0.98, "close"),
+        hit(score, 150, 593),
+    ]
+    if has_row:
+        hits.extend(
+            [
+                hit("进度1/1", 350, 254),
+                hit("领取", 1125, 219),
+            ]
+        )
+    if second_row:
+        hits.extend([hit("进度2/2", 350, 394), hit("领取", 1125, 359)])
+    if has_chest:
+        hits.append(Hit("80", (99, 257, 30, 30), 1, "roam_gift"))
+    return View(BASE, hits)
+
+
+def _pc_roam_training_view():
+    return View(
+        BASE,
+        [
+            hit("待办事项", 97, 32),
+            hit("历练", 89, 51),
+            hit("城中漫游", 251, 158),
+            hit("日常筹备", 233, 281),
+            hit("潜质探索", 233, 347),
+            hit("94/240+", 1079, 38),
+        ],
+        pc=True,
+    )
+
+
+def _pc_roam_guide_view(has_row=True, score="60"):
+    hits = [
+        hit("待办事项", 97, 32),
+        hit("城中漫游", 104, 51),
+        hit(score, 251, 542),
+    ]
+    if has_row:
+        hits.extend(
+            [
+                hit("进度1/1", 401, 270),
+                hit("领取", 1028, 243),
+            ]
+        )
+    return View(BASE, hits, pc=True)
+
+
+# ---------------------------------------------------------------------------
+# 1. Static validation & check-only commit unreachability
+# ---------------------------------------------------------------------------
+
+
+def test_static_validation_and_platform_isolation(tmp_path):
+    pdir = _pipeline_dir(tmp_path)
+    registry = _build_registry()
+    graph = load_pipeline_graph(pdir)
+
+    assert validate_pipeline_graph(graph, registry) == []
+    # Verify expected exported entries exist.
+    for entry in (
+        "Roam_Start",
+        "PC_Roam_Open",
+        "Android_Roam_Open",
+        "Roam_CollectLoop",
+        "Roam_ReturnHome",
+        "Roam_Done",
+        "Warrant_Start",
+        "PC_Warrant_Open",
+        "Android_Warrant_Open",
+        "Warrant_Ready",
+        "Warrant_CheckOnly",
+        "Warrant_InspectAndClaim",
+        "Warrant_LevelRewards",
+        "Warrant_Finalize",
+        "Warrant_Done",
+        "Warrant_ResumeLevel",
+        "Warrant_ScanDay",
+    ):
+        assert entry in graph
+
+
+@pytest.mark.parametrize("is_pc,serial", [(False, "127.0.0.1:5555"), (True, "pc-cn-1")])
+def test_check_only_mode_prunes_all_commit_nodes(tmp_path, is_pc, serial):
+    pdir = _pipeline_dir(tmp_path)
+    graph = load_pipeline_graph(pdir)
+    # Add minimal stub for Enter_Start/Enter_Done so compile_request can compile ["warrant"].
+    graph_with_enter = dict(
+        graph,
+        Enter_Start={"recognition": {"type": "DirectHit"}, "next": ["Enter_Done"]},
+        Enter_Done={"recognition": {"type": "DirectHit"}, "next": ["Run_End"]},
+    )
+
+    device = Replay(warrant_frame())
+    device.is_pc = is_pc
+    runner, _ = _make_runner(
+        device,
+        serial=serial,
+        options={"claim_warrant": False, "claim_levels": False, "warrant_tabs": ["day"]},
+    )
+    session = PipelineSession(
+        runner=runner, request={"op": "run", "tasks": ["warrant"]}, root=tmp_path
+    )
+    entry, override = compile_request(session, graph_with_enter)
+    assert entry == "Enter_Start"
+    reached = reachable_nodes(graph_with_enter, "Warrant_Start", override)
+
+    assert "Warrant_Ready" in reached
+    assert "Warrant_CheckOnly" in reached
+    assert "Warrant_Done" in reached
+    for commit_node in (
+        "Warrant_InspectAndClaim",
+        "Warrant_BulkClaim",
+        "Warrant_TabLoop",
+        "Warrant_ProcessTab",
+        "Warrant_EmitReport",
+        "Warrant_LevelRewards",
+        "Warrant_Finalize",
+        "Warrant_ResumeLevel",
+        "Roam_Start",
+        "Roam_ClaimStep",
+    ):
+        assert commit_node not in reached
+
+
+# ---------------------------------------------------------------------------
+# 2. Check-only execution + PC vs Android convergence at Warrant_Ready
+# ---------------------------------------------------------------------------
+
+
+def test_android_open_and_check_only_converges_at_warrant_ready(tmp_path):
+    pdir = _pipeline_dir(tmp_path)
+    registry = _build_registry()
+    graph = load_pipeline_graph(pdir)
+
+    class AndroidNavDevice(Replay):
+        def __init__(self):
+            super().__init__(_android_home(in_menu=False))
+            self.is_pc = False
+
+        def tap(self, x, y):
+            super().tap(x, y)
+            if (x, y) == (1192, 46):
+                self.frames = [_android_home(in_menu=True)]
+            elif (x, y) == (1060, 314):
+                self.frames = [log_page()]
+            else:
+                raise AssertionError(f"unexpected Android tap: {(x, y)}")
+
+    device = AndroidNavDevice()
+    runner, events = _make_runner(
+        device,
+        serial="127.0.0.1:5555",
+        options={"claim_warrant": False, "claim_levels": False, "warrant_tabs": ["day"]},
+        lock_root=tmp_path,
+    )
+    session = PipelineSession(
+        runner=runner,
+        request={"op": "run", "tasks": ["warrant"]},
+        root=tmp_path,
+    )
+    session.queue = ["enter", "warrant"]
+    _entry, override = compile_request(session, graph)
+    override = {k: v for k, v in override.items() if k in graph}
+
+    ok, session = execute_graph(
+        session, "Warrant_Start", override, registry, pipeline_dir=pdir
+    )
+    assert session.error is None
+    assert ok
+    assert session.in_warrant is True
+    assert device.inputs == [(1192, 46), (1060, 314)]
+    assert session.task_results["warrant"][0] == "available"
+    assert "2 项纪事待领取" in session.task_results["warrant"][1]
+    warrant_events = [data for kind, data in events if kind == "warrant"]
+    assert len(warrant_events) == 1
+    assert warrant_events[0]["tabs"] == ["day"]
+    assert len(warrant_events[0]["items"]) == 4
+
+
+def test_pc_open_with_shortcut_and_check_only_converges_at_warrant_ready(tmp_path):
+    pdir = _pipeline_dir(tmp_path)
+    registry = _build_registry()
+    graph = load_pipeline_graph(pdir)
+
+    class PCNavDevice(Replay):
+        def __init__(self):
+            super().__init__(_pc_home())
+            self.is_pc = True
+
+        def shortcut(self, key):
+            self.inputs.append(("key", key))
+            assert key == "L"
+            self.frames = [_pc_warrant_log(claimed=(0,))]
+
+    device = PCNavDevice()
+    runner, events = _make_runner(
+        device,
+        serial="pc-cn-1",
+        options={"claim_warrant": False, "claim_levels": False, "warrant_tabs": ["day"]},
+        lock_root=tmp_path,
+    )
+    session = PipelineSession(
+        runner=runner,
+        request={"op": "run", "tasks": ["warrant"]},
+        root=tmp_path,
+    )
+    session.queue = ["enter", "warrant"]
+    _entry, override = compile_request(session, graph)
+    override = {k: v for k, v in override.items() if k in graph}
+
+    ok, session = execute_graph(
+        session, "Warrant_Start", override, registry, pipeline_dir=pdir
+    )
+    assert session.error is None
+    assert ok
+    assert device.inputs == [("key", "L")]
+    status, message = session.task_results["warrant"]
+    assert status == "done"
+    assert "仅检查，未领奖" in message
+    warrant_events = [data for kind, data in events if kind == "warrant"]
+    assert len(warrant_events) == 1
+    assert warrant_events[0]["level"] == "5"
+
+
+# ---------------------------------------------------------------------------
+# 3. Chronicle claim (per-tab reorder + Android bulk shortcut) & lock safety
+# ---------------------------------------------------------------------------
+
+
+def test_per_tab_claim_reorder_ledger_and_lock_safe_warrant_emit(tmp_path):
+    pdir = _pipeline_dir(tmp_path)
+    registry = _build_registry()
+    graph = load_pipeline_graph(pdir)
+
+    device = MovingList()
+    runner, events = _make_runner(
+        device,
+        serial="test",
+        options={"warrant_tabs": ["day"], "claim_warrant": True},
+        lock_root=tmp_path,
+    )
+    session = PipelineSession(
+        runner=runner,
+        request={"op": "run", "tasks": ["warrant"]},
+        root=tmp_path,
+    )
+    session.queue = ["enter", "warrant"]
+    _entry, override = compile_request(session, graph)
+    override = {k: v for k, v in override.items() if k in graph}
+
+    ok, session = execute_graph(
+        session, "Warrant_Start", override, registry, pipeline_dir=pdir
+    )
+    assert session.error is None
+    assert ok
+    status, message = session.task_results["warrant"]
+    assert status == "claimed"
+    assert "已核对领取 2 项" in message
+    assert device.clicks == [(1054, 273), (1054, 273)]
+
+    warrant_events = [data for kind, data in events if kind == "warrant"]
+    assert len(warrant_events) == 1
+    assert (
+        warrant_events[0]["level"],
+        warrant_events[0]["xp"],
+        warrant_events[0]["weekly"],
+    ) == ("6", "0/1000", "4000/12000")
+
+    ledger = [
+        json.loads(line)
+        for line in (tmp_path / "actions.jsonl").read_text("utf-8").splitlines()
+    ]
+    assert [e["state"] for e in ledger] == ["preview", "pending", "complete"] * 2
+
+
+def test_android_bulk_claim_shortcut_dismisses_award_outside_lock(tmp_path):
+    pdir = _pipeline_dir(tmp_path)
+    registry = _build_registry()
+    graph = load_pipeline_graph(pdir)
+
+    def bulk_log(with_button=True):
+        page = log_page(claimed=(0, 1) if not with_button else ())
+        page.hits.append(icon("warrant_close", 1185, 42))
+        if with_button:
+            page.hits.append(hit("一键收取", 818, 664))
+        return page
+
+    class BulkDevice(Replay):
+        def __init__(self):
+            super().__init__(bulk_log(True))
+            self.is_pc = False
+
+        def tap(self, x, y):
+            super().tap(x, y)
+            if (x, y) == (818, 664):
+                self.frames = [_award_popup()]
+            elif (x, y) == (640, 664):
+                self.frames = [bulk_log(False)]
+            else:
+                raise AssertionError(f"unexpected bulk tap: {(x, y)}")
+
+    device = BulkDevice()
+    runner, events = _make_runner(
+        device,
+        serial="127.0.0.1:5555",
+        options={
+            "warrant_tabs": ["day", "week", "season"],
+            "claim_warrant": True,
+        },
+        lock_root=tmp_path,
+    )
+    session = PipelineSession(
+        runner=runner,
+        request={"op": "run", "tasks": ["warrant"]},
+        root=tmp_path,
+    )
+    session.queue = ["enter", "warrant"]
+    _entry, override = compile_request(session, graph)
+    override = {k: v for k, v in override.items() if k in graph}
+
+    ok, session = execute_graph(
+        session, "Warrant_Start", override, registry, pipeline_dir=pdir
+    )
+    assert session.error is None
+    assert ok
+    status, message = session.task_results["warrant"]
+    assert status == "claimed"
+    assert "纪事已一键收取" in message
+    assert device.inputs == [(818, 664), (640, 664)]
+    kinds = [kind for kind, _ in events]
+    assert "free_receipt" in kinds
+    assert "warrant" in kinds
+
+
+# ---------------------------------------------------------------------------
+# 4. Level rewards (one or two cards, without opening item details)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("pair", [False, True])
+def test_warrant_level_rewards_end_to_end_and_idempotent(tmp_path, pair):
+    pdir = _pipeline_dir(tmp_path)
+    registry = _build_registry()
+    graph = load_pipeline_graph(pdir)
+
+    device = RailDevice(tmp_path, pair=pair)
+    runner, _ = _make_runner(
+        device,
+        serial="test",
+        options={"claim_levels": True, "warrant_tabs": []},
+        lock_root=tmp_path,
+    )
+    session = PipelineSession(
+        runner=runner,
+        request={"op": "run", "tasks": ["warrant"]},
+        root=tmp_path,
+    )
+    session.queue = ["enter", "warrant"]
+    _entry, override = compile_request(session, graph)
+    override = {k: v for k, v in override.items() if k in graph}
+
+    ok, session = execute_graph(
+        session, "Warrant_Start", override, registry, pipeline_dir=pdir
+    )
+    assert session.error is None
+    assert ok
+    status, message = session.task_results["warrant"]
+    assert status == "claimed"
+    assert "已领等级奖励" in message
+
+    row = device.book.latest("level")
+    assert row["state"] == "complete" and row["receipt"] and row["before"] == row["after"]
+    assert row["drops"] == ([1, 6] if pair else [6])
+    assert "owned" not in row
+    assert len(device.inputs) == 2 and device.inputs[-1] == (779, 654)
+
+    # Second execution sees empty rail and sends zero additional taps.
+    taps_after_first = list(device.inputs)
+    runner2, _ = _make_runner(
+        device,
+        serial="test",
+        options={"claim_levels": True, "warrant_tabs": []},
+        lock_root=tmp_path,
+    )
+    session2 = PipelineSession(
+        runner=runner2,
+        request={"op": "run", "tasks": ["warrant"]},
+        root=tmp_path,
+    )
+    session2.queue = ["enter", "warrant"]
+    _entry2, override2 = compile_request(session2, graph)
+    ok2, session2 = execute_graph(
+        session2, "Warrant_Start", override2, registry, pipeline_dir=pdir
+    )
+    assert ok2
+    assert session2.error is None
+    status2, message2 = session2.task_results["warrant"]
+    assert status2 == "empty"
+    assert "暂无等级奖励" in message2
+    assert device.inputs == taps_after_first
+
+
+# ---------------------------------------------------------------------------
+# 5. Roam + Warrant flow (Android + PC)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("second_row", [False, True])
+def test_android_roam_then_warrant_keeps_separate_results(tmp_path, second_row):
+    pdir = _pipeline_dir(tmp_path)
+    registry = _build_registry()
+    graph = load_pipeline_graph(pdir)
+
+    seen_tasks = []
+
+    class RoamAndWarrantDevice(Replay):
+        def __init__(self):
+            super().__init__(_android_home(in_menu=True))
+            self.is_pc = False
+            self.runner_ref = None
+            self.stage = "home_before_roam"
+
+        def tap(self, x, y):
+            super().tap(x, y)
+            if self.runner_ref is not None:
+                seen_tasks.append((self.runner_ref.task, (x, y)))
+            if (x, y) == (300, 310):  # guide entry in menu
+                self.frames = [_android_roam_view(has_chest=True, second_row=second_row)]
+            elif (x, y) == (1125, 219):
+                self.stage = "after_first"
+                self.frames = [_award_popup()]
+            elif (x, y) == (1125, 359):
+                assert second_row and self.stage == "after_first"
+                self.stage = "after_second"
+                self.frames = [_award_popup()]
+            elif (x, y) == (640, 664):
+                self.frames = [_android_roam_view(
+                    has_row=False, has_chest=self.stage != "after_chest",
+                    second_row=second_row and self.stage == "after_first",
+                )]
+            elif (x, y) == (114, 272):  # roam chest claim -> award popup
+                self.stage = "after_chest"
+                self.frames = [_award_popup()]
+            elif (x, y) == (1185, 42):  # close guide -> return home
+                self.frames = [_android_home(in_menu=True)]
+            elif (x, y) == (1060, 314):  # open warrant
+                self.frames = [log_page(claimed=(0, 1))]
+            else:
+                raise AssertionError(f"unexpected tap: {(x, y)}")
+
+    device = RoamAndWarrantDevice()
+    runner, events = _make_runner(
+        device,
+        serial="127.0.0.1:5555",
+        options={"warrant_tabs": ["day"], "claim_warrant": True},
+        lock_root=tmp_path,
+    )
+    device.runner_ref = runner
+    session = PipelineSession(
+        runner=runner,
+        request={"op": "run", "tasks": ["roam", "warrant"]},
+        root=tmp_path,
+    )
+    session.queue = ["enter", "roam", "warrant"]
+    _entry, override = compile_request(session, graph)
+    override = {k: v for k, v in override.items() if k in graph}
+
+    ok, session = execute_graph(
+        session, "Roam_Start", override, registry, pipeline_dir=pdir
+    )
+    assert session.error is None
+    assert ok
+    # Task was "roam" during roam taps and restored to "warrant" before opening warrant!
+    assert runner.task == "warrant"
+    roam_taps = [pt for task, pt in seen_tasks if task == "roam"]
+    warrant_taps = [pt for task, pt in seen_tasks if task == "warrant"]
+    assert (300, 310) in roam_taps
+    assert roam_taps.count((1125, 219)) == 1
+    assert roam_taps.count((1125, 359)) == int(second_row)
+    assert roam_taps.count((640, 664)) == 2 + int(second_row)
+    assert roam_taps.count((114, 272)) == 1
+    assert (1060, 314) in warrant_taps
+
+    status, message = session.task_results["warrant"]
+    assert status == "empty"
+    assert "城中漫游" not in message
+    assert session.task_results["roam"] == ("done", "城中漫游 · 活跃度 80")
+    assert any(kind == "free_receipt" for kind, _ in events)
+    assert any(kind == "warrant" for kind, _ in events)
+
+
+def test_pc_roam_switches_from_training_tab_to_city_roam_and_returns_home(tmp_path):
+    pdir = _pipeline_dir(tmp_path)
+    registry = _build_registry()
+
+    class PCRoamDevice(Replay):
+        def __init__(self):
+            super().__init__(_pc_home())
+            self.is_pc = True
+
+        def shortcut(self, key):
+            self.inputs.append(("key", key))
+            assert key == "F2"
+            self.frames = [_pc_roam_training_view()]
+
+        def tap(self, x, y):
+            super().tap(x, y)
+            if (x, y) == (251, 158):
+                self.frames = [_pc_roam_guide_view(has_row=True, score="60")]
+            elif (x, y) == (1028, 243):
+                self.frames = [_pc_roam_guide_view(has_row=False, score="80")]
+            else:
+                raise AssertionError(f"unexpected PC roam tap: {(x, y)}")
+
+        def back(self):
+            super().back()
+            self.frames = [_pc_home()]
+
+    device = PCRoamDevice()
+    runner, _ = _make_runner(
+        device,
+        serial="pc-cn-1",
+        options={},
+        lock_root=tmp_path,
+    )
+    session = PipelineSession(
+        runner=runner, request={"op": "run", "tasks": ["roam"]}, root=tmp_path
+    )
+
+    ok, session = execute_graph(session, "Roam_Start", {}, registry, pipeline_dir=pdir)
+    assert ok
+    assert session.error is None
+    assert runner.task == "roam"
+    assert device.inputs == [("key", "F2"), (251, 158), (1028, 243), "back"]
+    assert session.task_results["roam"][1] == "城中漫游 · 活跃度 80"
+
+
+# ---------------------------------------------------------------------------
+# 6. Reusable subgraphs: Warrant_ScanDay & Warrant_ResumeLevel
+# ---------------------------------------------------------------------------
+
+
+def test_warrant_scan_day_subgraph_returns_inspection_and_sets_in_warrant(tmp_path):
+    pdir = _pipeline_dir(tmp_path)
+    registry = _build_registry()
+    captured = {}
+
+    def daily_preflight_action(session, ctx, _argv, _params):
+        session.runner.task = "battle"
+        _detail, sub = run_subgraph(session, ctx, "Warrant_ScanDay")
+        captured.update(sub)
+        return True
+
+    registry.register_action("Test_DailyPreflight", daily_preflight_action)
+    (pdir / "test_sub.json").write_text(
+        json.dumps(
+            {
+                "Test_PreflightEntry": {
+                    "recognition": {"type": "DirectHit"},
+                    "action": {
+                        "type": "Custom",
+                        "param": {"custom_action": "Test_DailyPreflight"},
+                    },
+                    "next": ["Warrant_Start"],
+                    "pre_delay": 0,
+                    "post_delay": 0,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    device = Replay(log_page(claimed=(0, 1)))
+    device.is_pc = False
+    runner, _ = _make_runner(
+        device,
+        serial="127.0.0.1:5555",
+        options={"claim_warrant": False, "claim_levels": False, "warrant_tabs": ["day"]},
+        lock_root=tmp_path,
+    )
+    session = PipelineSession(
+        runner=runner,
+        request={"op": "run", "tasks": ["battle", "warrant"]},
+        root=tmp_path,
+    )
+    # Simulate warrant at index 2 (after enter, battle) so Warrant_Prepare would
+    # call return_home() UNLESS Warrant_ScanDay set session.in_warrant = True!
+    session.queue = ["enter", "battle", "warrant"]
+
+    ok, session = execute_graph(
+        session, "Test_PreflightEntry", {}, registry, pipeline_dir=pdir
+    )
+    assert ok
+    assert session.error is None
+    assert captured["status"] == "done"
+    assert isinstance(captured["inspection"], warrant.Inspection)
+    assert len(captured["rows"]) == 4
+    assert captured["progress"] is not None
+    assert session.in_warrant is True
+    # Zero taps: stayed directly in warrant_log without returning home!
+    assert device.inputs == []
+    assert session.task_results["warrant"][0] == "done"
+
+
+def test_warrant_resume_level_subgraph_for_enter_hook_and_skip_duplicate(tmp_path):
+    pdir = _pipeline_dir(tmp_path)
+    registry = _build_registry()
+    captured = {}
+
+    def enter_resume_hook(session, ctx, _argv, _params):
+        session.runner.task = "enter"
+        _detail, sub = run_subgraph(session, ctx, "Warrant_ResumeLevel")
+        captured.update(sub)
+        assert session.runner.task == "enter"
+        if sub.get("resumed"):
+            session.runner.level_reviewed = True
+        return True
+
+    registry.register_action("Test_EnterResumeHook", enter_resume_hook)
+    (pdir / "test_resume.json").write_text(
+        json.dumps(
+            {
+                "Test_EnterWithResume": {
+                    "recognition": {"type": "DirectHit"},
+                    "action": {
+                        "type": "Custom",
+                        "param": {"custom_action": "Test_EnterResumeHook"},
+                    },
+                    "next": ["Warrant_Start"],
+                    "pre_delay": 0,
+                    "post_delay": 0,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # Seed a verified level receipt so Warrant_ResumeLevel closes the reward popup
+    # and finishes the ledger entry.
+    device = RailDevice(tmp_path, pair=False)
+    before = rail.inspect(book_view()).balances()
+    preview = device.book.preview(
+        "level",
+        rail.TASK,
+        before,
+        "行录 5 级 · 已确认一键收取",
+        {"claim_levels": True},
+        replay=True,
+    )
+    pending = device.book.save(preview, "pending", "已提交")
+    rail.record_receipt(device.book, pending, reward(False), reward(False))
+    device.frames = [reward(False)]
+
+    runner, _ = _make_runner(
+        device,
+        serial="test",
+        options={"claim_levels": True, "warrant_tabs": []},
+        lock_root=tmp_path,
+    )
+    session = PipelineSession(
+        runner=runner,
+        request={"op": "run", "tasks": ["warrant"]},
+        root=tmp_path,
+    )
+    session.queue = ["enter", "warrant"]
+
+    ok, session = execute_graph(
+        session, "Test_EnterWithResume", {}, registry, pipeline_dir=pdir
+    )
+    assert ok
+    assert session.error is None
+    assert captured["resumed"] is True
+    assert runner.level_reviewed is False
+    assert device.book.latest("level")["state"] == "complete"
+    assert device.inputs == [(779, 654)]
+    status, message = session.task_results["warrant"]
+    assert status == "reconciled"
+    assert "已核对上次等级奖励" in message
+
+
+def test_roam_error_is_attributed_to_roam_only(tmp_path):
+    pdir = _pipeline_dir(tmp_path)
+    registry = _build_registry()
+    graph = load_pipeline_graph(pdir)
+
+    class FailingRoamDevice(Replay):
+        def __init__(self):
+            # Starts at home menu -> guide tap leads to unstable/duplicate button
+            super().__init__(_android_home(in_menu=True))
+            self.is_pc = False
+
+        def tap(self, x, y):
+            super().tap(x, y)
+            if (x, y) == (300, 310):
+                # Button stays identical after claim -> second loop sees duplicate text -> Manual
+                self.frames = [_android_roam_view(has_row=True, has_chest=False, score="80")]
+            elif (x, y) == (1125, 219):
+                # Claim never disappears -> next loop fails stability/duplicate check!
+                self.frames = [_android_roam_view(has_row=True, has_chest=False, score="80")]
+            else:
+                raise AssertionError(f"unexpected tap: {(x, y)}")
+
+    device = FailingRoamDevice()
+    runner, _ = _make_runner(
+        device,
+        serial="127.0.0.1:5555",
+        options={"warrant_tabs": ["day"], "claim_warrant": True},
+        lock_root=tmp_path,
+    )
+    session = PipelineSession(
+        runner=runner,
+        request={"op": "run", "tasks": ["roam"]},
+        root=tmp_path,
+    )
+    session.queue = ["enter", "roam"]
+    _entry, override = compile_request(session, graph)
+
+    ok, session = execute_graph(
+        session, "Roam_Start", override, registry, pipeline_dir=pdir
+    )
+    assert not ok
+    assert isinstance(session.error, Manual)
+    assert "城中漫游" in str(session.error)
+    assert runner.task == session.current_task == "roam"
+    assert "warrant" not in session.task_results
+
+
+def test_warrant_daily_stage_verdict_in_check_only_mode(tmp_path):
+    from msa.practice import Practice
+
+    pdir = _pipeline_dir(tmp_path)
+    registry = _build_registry()
+    graph = load_pipeline_graph(pdir)
+
+    # All 4 daily cards present, 3/4 complete (盎司 400/2000 still in progress) -> manual verdict
+    device = Replay(log_page(claimed=(0, 1)))
+    device.is_pc = False
+    runner, _ = _make_runner(
+        device,
+        serial="127.0.0.1:5555",
+        options={"claim_warrant": False, "claim_levels": False, "warrant_tabs": ["day"]},
+        lock_root=tmp_path,
+        daily_stage="燃烧实验",
+    )
+    runner.farm_targets = ["燃烧实验"]
+    battle = Practice(mode="skills", rounds=1, cap=30, reward="single", refill=False)
+    session = PipelineSession(
+        runner=runner,
+        request={
+            "op": "run",
+            "tasks": ["battle", "warrant"],
+            "battle": battle,
+            "intent": "daily_single",
+        },
+        root=tmp_path,
+    )
+    session.in_warrant = True
+    _entry, override = compile_request(session, graph)
+    override = {k: v for k, v in override.items() if k in graph}
+
+    ok, session = execute_graph(
+        session, "Warrant_Start", override, registry, pipeline_dir=pdir
+    )
+    assert session.error is None
+    assert ok
+    status, message = session.task_results["warrant"]
+    assert status == "manual"
+    assert "当日达标 3/4" in message
+    assert "盎司 400/2000" in message
+    assert session.overall_result == "manual"

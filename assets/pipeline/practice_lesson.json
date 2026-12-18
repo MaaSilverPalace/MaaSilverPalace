@@ -1,0 +1,137 @@
+{
+  "Practice_Lesson_Start": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_PracticeLessonBegin"
+      }
+    },
+    "next": ["Practice_Lesson_Check"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Practice_Lesson_Check": {
+    "recognition": { "type": "DirectHit" },
+    "next": ["Practice_Lesson_Run", "Practice_Lesson_Invalid"],
+    "rate_limit": 0,
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Practice_Lesson_Invalid": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_PracticeLessonSetResult",
+        "custom_action_param": {
+          "kind": "invalid"
+        }
+      }
+    },
+    "next": ["Practice_Lesson_Done"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Practice_Lesson_Run": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "MSA_PracticeLessonReady"
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_PracticeLessonRun"
+      }
+    },
+    "next": ["Practice_Lesson_Verify"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Practice_Lesson_Verify": {
+    "recognition": { "type": "DirectHit" },
+    "next": [
+      "Practice_Lesson_Passed",
+      "Practice_Lesson_StillActive",
+      "Practice_Lesson_Changed"
+    ],
+    "rate_limit": 0,
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Practice_Lesson_Passed": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "MSA_PracticeLessonFinal",
+        "custom_recognition_param": {
+          "expect": "practice_hold"
+        }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_PracticeLessonSetResult",
+        "custom_action_param": {
+          "kind": "passed"
+        }
+      }
+    },
+    "next": ["Practice_Lesson_Done"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Practice_Lesson_StillActive": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "MSA_PracticeLessonFinal",
+        "custom_recognition_param": {
+          "expect": "practice_complete"
+        }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_PracticeLessonSetResult",
+        "custom_action_param": {
+          "kind": "still_active"
+        }
+      }
+    },
+    "next": ["Practice_Lesson_Done"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Practice_Lesson_Changed": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_PracticeLessonSetResult",
+        "custom_action_param": {
+          "kind": "changed"
+        }
+      }
+    },
+    "next": ["Practice_Lesson_Done"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Practice_Lesson_Done": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_PracticeLessonDone"
+      }
+    },
+    "next": ["Run_End"],
+    "pre_delay": 0,
+    "post_delay": 0
+  }
+}

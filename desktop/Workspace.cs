@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.IO;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -10,13 +11,23 @@ public class Bindable : INotifyPropertyChanged
 {
     public event PropertyChangedEventHandler? PropertyChanged;
     public void Changed(string name = "") => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+    protected bool SetValue<T>(ref T storage, T value, [CallerMemberName] string name = "")
+    {
+        if (EqualityComparer<T>.Default.Equals(storage, value)) return false;
+        storage = value;
+        Changed(name);
+        return true;
+    }
 }
 
 public record Device(string Serial, string Name)
 {
     public string Display => Name + "   ·   " + Serial;
 }
-public record Entry(string Time, string Text, string Color);
+public record Entry(string Time, string Text, string Color)
+{
+    [JsonIgnore] public string DisplayText => StepResult.DisplayStatus(Text);
+}
 public sealed record StageInfo(string Category, string Name, string Material, int? Cost, string Entry)
 {
     public string CostText => Cost?.ToString() ?? "待确认";
@@ -27,23 +38,28 @@ public sealed record Catalogue(string At, string Serial, string Energy, StageInf
 public sealed record Observation(string At, string Label, string Progress, string Amount, string Speed,
     string Event, int? Seconds, string Source, string Reason, string Serial)
 {
-    public string Date => At.Replace('T',' ');
-    public string EventColor => Event switch
-    {
-        "进入" => "#197B68", "结束" => "#61758E", "进度" or "持续" => "#3B6693", _ => "#996723"
-    };
     public string Info => string.Join(" · ", new[] { Label, Progress, Amount, Speed }.Where(v => !string.IsNullOrWhiteSpace(v)));
     public string Elapsed => Seconds.HasValue ? TimeSpan.FromSeconds(Seconds.Value).ToString(@"hh\:mm\:ss") : "—";
-    public string SourceInfo => Source + "   " + Serial + (string.IsNullOrEmpty(Reason) ? "" : "   ·   " + Reason);
 }
 public record StepResult(string Key, string Label, string State, string Detail, string Status = "", DateTime? At=null)
 {
+    // Keep the original receipt intact when showing runs from older versions.
+    public static string DisplayStatus(string text) => (text ?? "").Replace("仍需处理", "失败").Replace("需处理", "失败");
+    [JsonIgnore] public string DisplayState => Status == "manual" ? "失败" : DisplayStatus(State);
+    [JsonIgnore] public string DisplayDetail => DisplayStatus(FormatDetail(Key, Detail));
+    public static string FormatDetail(string key, string detail)
+    {
+        if (key!="battle" || string.IsNullOrEmpty(detail)) return detail;
+        return System.Text.RegularExpressions.Regex.Replace(detail,
+            @"^第 \d+/\d+ 局 · |(?<=^已完成 )(\d+)/\d+(?= 局)", "$1");
+    }
+
     // Older releases wrote "done" for a check that found an unclaimed reward.
     [JsonIgnore] public bool Available => Status=="available" ||
         Status=="done" && Key is "mail" or "sign" or "estate" &&
         (Detail?.Contains("仅检查")==true && (Detail.Contains("未领取") || Detail.Contains("可领取")));
     [JsonIgnore] public bool Pending => Status == "" ?
-        State is "需处理" or "失败" or "已停止" or "未执行" :
+        DisplayState is "失败" or "已停止" or "未执行" :
         Status is "manual" or "failed" or "stopped" or "skip";
 }
 public record AutomationTiming
@@ -69,47 +85,34 @@ public record AutomationTiming
 public record Settings(bool AutoLaunch, bool Monitor, int TimeoutIndex, string[] Selected,
                        bool SidebarCollapsed = false, AutomationTiming? Timing = null, TaskOptions? Options = null,
     PracticeSettings? Practice = null, bool? FastCapture = null, bool Animations = true, int Version = 0,
-    bool RestartAfterUpdate = true, DailyProfile? Daily = null, bool ShowDebugTools = false);
+    bool RestartAfterUpdate = true, DailyProfile? Daily = null, bool ShowDebugTools = false,
+    string[]? TaskOrder = null, bool CloseAfterRun = false);
 public record Record(string Date, string Device, string Outcome, string Duration,
                      StepResult[] Steps, Entry[] Logs, string Serial = "",
                      TaskOptions? Options = null, string Source = "", DailyReceipt? Daily = null,
                      string Instance = "", string[]? ActionIds = null)
 {
     [JsonIgnore] public bool HasResources => !string.IsNullOrWhiteSpace(Serial) && ActionIds is {Length:>0};
-    private static bool Free(StepResult s) => s.Key is "enter" or "mail" or "sign" or "warrant" or "estate";
-    [JsonIgnore] public bool CanReplay => Steps.Length > 0 && Steps.All(Free);
-    [JsonIgnore] public bool CanResume => Steps.All(s => Free(s) || s.Key=="battle") &&
-        Steps.Any(s => Free(s) && s.Key!="enter" && s.Pending) &&
-        (!CanReplay || Steps.Any(s => !s.Pending && s.Key != "enter"));
-    [JsonIgnore] public string RetryLabel => CanReplay ? "仅重试未完成" : "重试未完成的日常";
     [JsonIgnore] public string Heading => string.IsNullOrWhiteSpace(Source) ? Date : $"{Date}  ·  {Source}";
-
-    public string[] ReplayTasks(bool unfinishedOnly)
+    [JsonIgnore] public string RunTime => DateTime.TryParse(Date, out var at) ? at.ToString("yyyy-MM-dd  HH:mm:ss") : Date;
+    [JsonIgnore] public string RunName
     {
-        if (!CanReplay && !(unfinishedOnly && CanResume)) return [];
-        var selected = Steps.Where(s => Free(s) && (!unfinishedOnly || s.Pending)).Select(s => s.Key).ToArray();
-        return selected.Length == 0 ? [] : selected.Prepend("enter").Distinct().ToArray();
-    }
-
-    public TaskOptions ReplayOptions(TaskOptions current)
-    {
-        // Legacy records have no evidence of which rewards were enabled.
-        if (Options == null) return current.ChecksOnly();
-        var commonEvents = (Options.Events ?? []).Intersect(current.Events).ToArray();
-        return Options.RestrictWarrant(current.ClaimWarrant ? current.WarrantTabs : null,current.ClaimLevels) with
+        get
         {
-            ClaimMail = current.ClaimMail && Options.ClaimMail,
-            ClaimEstate = current.ClaimEstate && Options.ClaimEstate,
-            ClaimSign = current.ClaimSign && Options.ClaimSign && commonEvents.Length > 0,
-            Events = commonEvents.Length > 0 ? commonEvents : current.Events
-        };
+            if (!string.IsNullOrWhiteSpace(Source)) return Source;
+            var jobs = Steps.Where(s => s.Key is not ("enter" or "exit")).ToArray();
+            return jobs.Length switch
+            {
+                0 when Steps.Length != 0 => Steps[0].Label,
+                1 => jobs[0].Label,
+                _ => "运行队列"
+            };
+        }
     }
-    public string Summary => string.Join("    /    ", Steps.Select(s => $"{s.Label} · {s.State}"));
-    public string Details => string.Join(Environment.NewLine,
-        Logs.Select(e => $"{e.Time}     {e.Text}"));
-    public string Color => Outcome switch
+    [JsonIgnore] public string DisplayOutcome => StepResult.DisplayStatus(Outcome);
+    [JsonIgnore] public string Color => DisplayOutcome switch
     {
-        "已完成" => "#247661", "需处理" => "#A06423", "已停止" => "#5C6C83", _ => "#B34747"
+        "已完成" => "#247661", "已停止" => "#5C6C83", _ => "#B34747"
     };
 }
 
@@ -118,7 +121,16 @@ public sealed class TaskRow(string id, string label, string description) : Binda
     public string Id { get; } = id;
     public string Label { get; } = label;
     public string Description { get; private set; } = description;
-    public string SettingsHint => $"设置「{Label}」";
+    public bool IsSingle => Id is "craft" or "gift" or "coffee";
+    public bool CanReorder => IsSingle || Id is "mail" or "sign" or "estate" or "warrant" or "battle" or "roam";
+    public bool HasSettings => Id!="roam";
+    public bool HasControls => Id!="exit";
+    public bool InEditor { get; internal set => SetValue(ref field,value); }
+    public string QueueLabel => Id=="enter" ? "启动游戏" : Label;
+    public string QueueHint => CanReorder ? Caption+"\n按住拖动排序，或聚焦勾选框后按 Alt + ↑ / ↓" :
+        Id=="exit" ? "仅在队列成功结束后关闭游戏。失败或停止时保留现场。" :
+        "勾选后自动打开游戏，取消后需先手动打开。运行前都会检查游戏画面。";
+    public string SettingsHint => Id=="battle" ? "前往体力计划设置战斗" : $"设置「{QueueLabel}」";
     public void Describe(string value)
     {
         if (Description==value) return;
@@ -126,10 +138,13 @@ public sealed class TaskRow(string id, string label, string description) : Binda
         Changed(nameof(Description));
         Changed(nameof(TodayDescription));
         Changed(nameof(Caption));
+        Changed(nameof(QueueHint));
     }
+    public const string WarrantSymbol = "\uE9A3"; // Starred list in Segoe Fluent Icons and MDL2
     public string Symbol => Id switch
     {
-        "enter" => "\uE8AD", "mail" => "\uE715", "sign" => "\uE823", "warrant" => "\uE8D7", "estate"=>"\uEC06", "battle" => "\uE7FC", _ => "\uE7BE"
+        "enter" => "\uE8AD", "mail" => "\uE715", "sign" => "\uE823", "warrant" => WarrantSymbol, "estate"=>"\uEC06", "battle" => "\uE7FC",
+        "craft"=>"\uE710", "gift"=>"\uEB51", "coffee"=>"\uEC32", _ => "\uE7BE"
     };
     private string today="", todayDetail="";
     public void SetToday(string value,string detail)
@@ -145,13 +160,13 @@ public sealed class TaskRow(string id, string label, string description) : Binda
     public string PlanState => Status=="running" ? "进行中" : today.Length>0 ? today : Selected ? "待执行" : "未启用";
     public string PlanColor => PlanState switch
     {
-        "需处理" or "精力不足" or "待领取"=>"#9D5823","未启用"=>"#718093","待执行" or "进行中"=>"#275780",_=>"#177460"
+        "失败"=>"#B34B3D","精力不足" or "待领取"=>"#9D5823","已停止" or "未启用"=>"#718093","待执行" or "进行中"=>"#275780",_=>"#177460"
     };
     public string PlanFill => PlanState switch
     {
-        "需处理" or "精力不足" or "待领取"=>"#FFF2DD","未启用"=>"#F2F4F6","待执行" or "进行中"=>"#E9F1F9",_=>"#E6F5F0"
+        "失败"=>"#FFF1EF","精力不足" or "待领取"=>"#FFF2DD","已停止" or "未启用"=>"#F2F4F6","待执行" or "进行中"=>"#E9F1F9",_=>"#E6F5F0"
     };
-    public string RunHint => $"单独运行「{Label}」";
+    public string RunHint => $"单独运行「{QueueLabel}」";
     public Action<TaskRow>? SelectionChanged;
     private bool selected = id is "enter" or "mail" or "sign";
     public bool Selected
@@ -168,24 +183,24 @@ public sealed class TaskRow(string id, string label, string description) : Binda
     public string Status { get; private set; } = "";
     public DateTime? FinishedAt { get; private set; }
     public string Detail { get; private set; } = "";
-    public string Caption => string.IsNullOrWhiteSpace(Detail) ? Description : Detail;
+    public string Caption => string.IsNullOrWhiteSpace(Detail) ? Description : StepResult.FormatDetail(Id, Detail);
     public string State => Status switch
     {
         "available"=>"待领取", "claimed"=>"已领取", "reconciled"=>"已核实", "satisfied"=>"已达标", "done" when Id=="warrant"=>"已检查",
         "empty" when Id=="estate"=>"冷却中",
         "empty" when Id=="warrant"=>"暂无可领",
-        "running" => "进行中", "done" => "已完成", "empty" => "无需领取", "manual" => "需处理", "limited"=>"精力不足",
+        "running" => "进行中", "done" => "已完成", "empty" => "无需领取", "limited"=>"精力不足",
         "failed" => "失败", "stopped" => "已停止", "skip" => "未执行", "quota" => "已跳过", _ => Selected ? "待执行" : "未选择"
     };
     public string Color => Status switch
     {
-        "done" or "empty" or "claimed" or "reconciled" or "satisfied" => "#147659", "manual" or "available" => "#AA691B", "failed" => "#B34B3D",
+        "done" or "empty" or "claimed" or "reconciled" or "satisfied" => "#147659", "available" => "#AA691B", "failed" => "#B34B3D",
         "running" => "#365D9A", _ => "#647286"
     };
     public void Set(string state, string detail = "")
     {
         FinishedAt = state is "" or "running" ? null : DateTime.Now;
-        Status = state;
+        Status = state == "manual" ? "failed" : state;
         Detail = detail;
         Changed();
     }
@@ -206,7 +221,6 @@ public sealed partial class Workspace : Bindable
         runActions.Clear();
     }
     public ObservableCollection<Record> Records { get; } = [];
-    public ObservableCollection<Observation> Observations { get; } = [];
     private Catalogue? catalogue;
     private string category = "全部分类";
     private static readonly StageInfo[] ReferenceStages = ReadStages();
@@ -219,7 +233,7 @@ public sealed partial class Workspace : Bindable
                 new StageInfo(group.Value.GetProperty("label").GetString()!, stage.Name, stage.Value.GetString()!,
                     group.Value.GetProperty("energy").GetInt32(), "参考"))).ToArray();
     }
-    private StageInfo[] DirectoryItems => catalogue != null && (!Online || catalogue.Serial == DeviceAddress)
+    private StageInfo[] DirectoryItems => catalogue != null && catalogue.Serial == PlanId
         ? catalogue.Items : ReferenceStages;
     public string[] Categories => ["全部分类", .. DirectoryItems.Select(i => i.Category).Distinct()];
     private string search = "";
@@ -251,7 +265,7 @@ public sealed partial class Workspace : Bindable
         (category == "全部分类" || i.Category == category) &&
         (i.Name.Contains(search.Trim(), StringComparison.OrdinalIgnoreCase) ||
          i.Material.Contains(search.Trim(), StringComparison.OrdinalIgnoreCase)));
-    public string Energy => string.IsNullOrWhiteSpace(catalogue?.Energy) ? "未读到" : catalogue.Energy;
+    public string Energy => catalogue?.Serial == PlanId && !string.IsNullOrWhiteSpace(catalogue.Energy) ? catalogue.Energy : "未读到";
     public string ScanInfo => $"本地目录 · {DirectoryItems.Length} 个副本" +
         (DirectoryItems == ReferenceStages ? "" : $"    ·    {catalogue!.At.Replace('T', ' ')}");
     public string ScanHint => Stages.Any() ? "" : "当前分类没有匹配的副本或材料";
@@ -276,42 +290,29 @@ public sealed partial class Workspace : Bindable
     public bool Animations { get; set; } = true;
     public bool ShowDebugTools { get; set; }
     public bool FastCapture { get; set; } = true;
-    public bool DraftFastCapture { get; set; } = true;
-    public bool Monitoring { get; set; } = true;
-    public string ScreenState { get; set; } = "正在检测设备";
-    public string LiveDetail { get; set; } = "";
-    public double? LiveProgress { get; set; }
-    public string LiveTime { get; set; } = "";
-    public string LiveColor { get; set; } = "#728297";
-    public string NothingObserved => Observations.Count == 0 ? "暂无状态记录。开启只读监测或运行任务后，状态变化会显示在这里。" : "";
-
-    public void ReadObservations()
+    public bool Monitoring
     {
-        Observations.Clear();
-        try
+        get;
+        set { SetValue(ref field, value); }
+    } = true;
+    // A single monitor frame may update several fields. Notify only their dependents.
+    public string ScreenState
+    {
+        get;
+        set { SetValue(ref field, value); }
+    } = "正在检测设备";
+    public string LiveDetail
+    {
+        get;
+        set
         {
-            var folder = new DirectoryInfo(Worker.UserFolder);
-            if (!folder.Exists) return;
-            List<Observation> rows = [];
-            foreach (var file in folder.EnumerateFiles("observations*.jsonl").OrderBy(x => x.Name))
-            {
-                using var reader = new StreamReader(new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite));
-                while (reader.ReadLine() is string line)
-                {
-                    try
-                    {
-                        if (JsonSerializer.Deserialize<Observation>(line, JsonOptions) is { } state)
-                            rows.Add(state);
-                    }
-                    catch (JsonException) { /* A partial line can be read during append. */ }
-                }
-            }
-            foreach (var row in rows.OrderBy(r => r.Date, StringComparer.Ordinal).Reverse())
-                Observations.Add(row);
+            if (!SetValue(ref field, value)) return;
+            Changed(nameof(LiveHint));
         }
-        catch (IOException) { Log("无法读取状态记录。", "warning"); }
-        Changed(nameof(NothingObserved));
-    }
+    } = "";
+    public double? LiveProgress { get; set => SetValue(ref field, value); }
+    public string LiveTime { get; set => SetValue(ref field, value); } = "";
+    public string LiveColor { get; set => SetValue(ref field, value); } = "#728297";
     public TaskRow[] Tasks { get; } =
     [
         new("enter", "进入游戏", "等待加载并确认游戏画面"),
@@ -321,43 +322,47 @@ public sealed partial class Workspace : Bindable
         new("battle", "自动战斗", "实战锻炼"),
         new("warrant", "侦探行令", "领取纪事和等级奖励")
     ];
-    public TaskRow[] DailyTasks => Tasks[1..];
+    public TaskRow[] DailyTasks { get; private set; } = [];
     public TaskRow EnterTask => Tasks[0];
-    public TaskRow[] ConfigurableTasks => DailyTasks;
     public string DeviceName { get; set; } = "未连接设备";
     public string DeviceAddress { get; set; } = "—";
     public string GameVersion { get; set; } = "—";
     public string Android { get; set; } = "—";
     public string Resolution { get; set; } = "—";
-    public string Foreground { get; set; } = "—";
+    public string Foreground
+    {
+        get;
+        set { if (SetValue(ref field, value)) Changed(nameof(LiveHint)); }
+    } = "—";
     public bool Online { get; set; }
     public string Indicator => Online ? "#279270" : "#A1A9B6";
     public string SelectedText => $"{DailyTasks.Count(t => t.Selected)} / {DailyTasks.Length}";
     public int TimeoutSeconds => (TimeoutIndex + 1) * 30;
-    public string SelectText => DailyTasks.All(t => t.Selected) ? "取消全选" : "全选";
+    public string SelectText => DailyTasks.All(t => t.Selected) ? "取消全选" : "全选日常";
     public bool Busy { get; set; }
     public bool Idle => !Busy;
-    public string Elapsed { get; set; } = "00:00";
-    public string Phase { get; set; } = "就绪";
+    public string Elapsed { get; set => SetValue(ref field, value); } = "00:00";
+    public string Phase { get; set => SetValue(ref field, value); } = "就绪";
     public string MainButton => Busy ? "停止运行" : IsPc && !PcReady ? "连接设置" :
         Online ? "运行队列" : CanPrepare ? "启动并运行" : "连接设备";
     public string QueueButton => Busy || (!Online && !CanPrepare) ? MainButton :
-        (Online ? "运行队列" : "启动并运行队列") + $" · {DailyTasks.Count(t => t.Selected)} 项";
+        (Online ? "运行队列" : "启动并运行队列") + $" · {QueueCount} 项";
     public string PlaySymbol => Busy ? "\uE71A" : Online || CanPrepare || HasLauncher ? "\uE768" : "\uE839";
-    public string RunHint => Busy ? StopLabel : IsPc ? (PcReady ? "运行 PC 队列，F10 停止输入" : "打开连接设置") :
+    public string RunHint => Busy ? StopLabel : !HasQueue && (Online || AutoBoot) ?
+        (CloseAfterRun ? "关闭游戏需要搭配至少一项日常任务" : "请先勾选任务") : IsPc ? (PcReady ? "运行 PC 队列，F10 停止输入" : "打开连接设置") :
         Online ? "运行已勾选的任务" : CanPrepare ? $"启动 {PlayerChoice!.Name} 并运行已勾选的任务" : "打开连接设置";
     public bool CanStart => Busy || (!Online && !AutoBoot) ||
-        ((!Online || GameVersion != "未安装") && DailyTasks.Any(t => t.Selected));
+        ((!Online || GameVersion != "未安装") && HasQueue);
     // Show a device's own last run only. An emulator name alone is not unique.
     public Record? RecentRun => HistorySerial is { Length:>0 } serial
         ? Records.FirstOrDefault(r => string.Equals(r.Serial, serial, StringComparison.Ordinal))
         : null;
     public string RecentHint => HistorySerial!="" ? "此设备还没有任务记录" : "连接设备后可查看最近一次运行结果";
-    public string EmptyHistory => Records.Count == 0 ? "暂无运行记录。完成一次任务后，可以在这里查看结果。" : "";
 
     public Workspace()
     {
-        foreach (var task in Tasks) task.SelectionChanged = UpdateSelection;
+        ApplyTaskOrder([]);
+        foreach (var task in QueueRows.Concat(SingleTasks)) task.SelectionChanged = UpdateSelection;
         try
         {
             string file = Path.Combine(Worker.UserFolder, "dungeons.json");
@@ -381,7 +386,7 @@ public sealed partial class Workspace : Bindable
         {
             if (File.Exists(SettingsFile) && JsonSerializer.Deserialize<Settings>(File.ReadAllText(SettingsFile)) is { Selected: not null } s)
             {
-                FastCapture = DraftFastCapture = s.FastCapture ?? true;
+                FastCapture = s.FastCapture ?? true;
                 if (s.Practice is { } p)
                 {
                     Presses = p.Presses;
@@ -394,7 +399,6 @@ public sealed partial class Workspace : Bindable
                     BattleCapIndex=p.Cap/10;
                     BattleReserve=p.Reserve;
                     BurstMs=p.BurstMs;
-                    BattleRounds=p.Rounds;
                 }
                 if (s.Options != null) LoadOptions(s.Options);
                 if (s.Daily is {Valid:true}) daily=s.Daily;
@@ -405,12 +409,13 @@ public sealed partial class Workspace : Bindable
                 ShowDebugTools = s.ShowDebugTools;
                 Monitoring = s.Monitor;
                 AutoLaunch = s.AutoLaunch;
+                CloseAfterRun = s.CloseAfterRun;
+                if (s.TaskOrder!=null) ApplyTaskOrder(s.TaskOrder);
                 RestartAfterUpdate = s.RestartAfterUpdate;
                 TimeoutIndex = Math.Clamp(s.TimeoutIndex, 0, 3);
-                foreach (var t in DailyTasks)
+                foreach (var t in OrderedTasks)
                     t.Selected = s.Selected.Contains(t.Id) &&
                         (t.Id!="battle" || s.Practice is { Valid:true });
-                EnterTask.Selected = DailyTasks.Any(t => t.Selected);
             }
         }
         catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
@@ -426,11 +431,11 @@ public sealed partial class Workspace : Bindable
         LoadTimer(DateTime.Now);
         UpdateTodayRows();
     }
-    public void ResetDraft()
+    public void ResetDraft() => SetDraft(new());
+    public void DiscardTiming() => SetDraft(Timing with { });
+    private void SetDraft(AutomationTiming value)
     {
-        Draft = new();
-        DraftFastCapture = true;
-        Changed(nameof(DraftFastCapture));
+        Draft = value;
         Changed(nameof(Draft));
     }
 
@@ -439,7 +444,6 @@ public sealed partial class Workspace : Bindable
         var next = Draft.Validated();
         if (!SaveSettings(next)) return false;
         Timing = next;
-        FastCapture = DraftFastCapture;
         return true;
     }
 
@@ -450,9 +454,10 @@ public sealed partial class Workspace : Bindable
             Directory.CreateDirectory(Worker.UserFolder);
             var preferences = new Settings(AutoLaunch, Monitoring, TimeoutIndex,
                 SelectedQueue, SidebarCollapsed, timing ?? Timing, Options, Practice,
-                timing == null ? FastCapture : DraftFastCapture, Animations, 1, RestartAfterUpdate, daily, ShowDebugTools);
-            File.WriteAllText(SettingsFile + ".tmp", JsonSerializer.Serialize(preferences));
-            File.Move(SettingsFile + ".tmp", SettingsFile, true);
+                FastCapture, Animations, 1, RestartAfterUpdate, daily, ShowDebugTools, SavedOrder, CloseAfterRun);
+            var temporary = SettingsFile + "." + Environment.ProcessId + ".tmp";
+            File.WriteAllText(temporary, JsonSerializer.Serialize(preferences));
+            File.Move(temporary, SettingsFile, true);
             return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -464,16 +469,12 @@ public sealed partial class Workspace : Bindable
 
     private void UpdateSelection(TaskRow task)
     {
-        if (task.Id == "enter")
-        {
-            if (!task.Selected)
-                foreach (var child in DailyTasks) child.Selected = false;
-        }
-        else
-        {
-            EnterTask.Selected = DailyTasks.Any(t => t.Selected);
-        }
         if (!task.Selected) task.Set("");
+        if (task==EnterTask || task==ExitTask)
+        {
+            OptionChanged();
+            return;
+        }
         if (optionsReady && !SaveSettings()) Log("任务选择保存失败","warning");
         Changed();
     }
@@ -497,7 +498,7 @@ public sealed partial class Workspace : Bindable
         RunLog=null;
         runPreviews.Clear();
         runActions.Clear();
-        var steps = AllTasks.Where(t => ids.Contains(t.Id))
+        var steps = RowsFor(ids)
             .Select(t => new StepResult(t.Id, t.Label, t.State, t.Detail, t.Status,t.FinishedAt)).ToArray();
         var instance = IsPlayer && PlayerChoice?.Key==Startup.Instance && Startup.LastSerial==DeviceAddress
             ? Startup.Instance : "";
@@ -506,12 +507,12 @@ public sealed partial class Workspace : Bindable
         if (Records.Count > 40) Records.RemoveAt(Records.Count - 1);
         UpdateTodayRows();
         Changed(nameof(RecentRun));
-        Changed(nameof(EmptyHistory));
         try
         {
             Directory.CreateDirectory(Worker.UserFolder);
-            File.WriteAllText(HistoryFile + ".tmp", JsonSerializer.Serialize(Records));
-            File.Move(HistoryFile + ".tmp", HistoryFile, true);
+            var temporary = HistoryFile + "." + Environment.ProcessId + ".tmp";
+            File.WriteAllText(temporary, JsonSerializer.Serialize(Records));
+            File.Move(temporary, HistoryFile, true);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

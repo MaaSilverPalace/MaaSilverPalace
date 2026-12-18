@@ -1416,6 +1416,19 @@ class Vision:
                     return Hit(rows[0].text.strip(), rect, rows[0].score)
 
             split_training_buttons(result, read_control)
+            # On weekly cards the energy icon can merge with the cost in full-frame OCR.
+            if not result.pc and not result.guard and not screens.overlay(result):
+                for title in list(hits):
+                    x, y = title.point
+                    if (title.icon or title.score < .87 or not (294 < x < 1100 and 155 < y < 200)
+                            or screens.GROUP_BY_NAME.get(title.text) != "cases"):
+                        continue
+                    if any(h.text.isdecimal() and abs(h.point[0]-x-122) < 36
+                           and abs(h.point[1]-y) < 18 for h in hits):
+                        continue
+                    cost = read_control((x + 118, y - 11, 30, 24))
+                    if cost and cost.text == str(screens.energy_cost(title.text)):
+                        hits.append(cost)
             # The energy icon sometimes merges with the amount. Retry just the digits.
             for button in [
                 t

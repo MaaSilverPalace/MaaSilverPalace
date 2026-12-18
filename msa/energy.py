@@ -105,13 +105,13 @@ def reconcile(runner, book, row):
     def inspect():
         view = read(runner)
         if view.scene not in ("training", "battle_stage") or s.overlay(view):
-            raise Manual("请回到历练目录或难度页核对稳定剂，不会再次使用")
+            raise Manual("未识别到历练页面，不会重复使用稳定剂")
         return s.energy(view)
 
     have = inspect()
     runner.wait(0.3)
     if not have or have != inspect():
-        raise Manual("精力读数不稳定，等待手动核对")
+        raise Manual("精力读数不稳定，已停止")
     before = row["before"]
     change = balance(have) - balance(before["have"])
     if change not in (60, 61):
@@ -166,7 +166,7 @@ def restore(runner, book, have):
     runner.wait(0)
     runner.stabilizer_used = True
     pending = book.boundary(
-        row, runner, second.button, "已记录稳定剂和精力，等待核对，不重复提交"
+        row, runner, second.button, "正在使用 1 支稳定剂"
     )
     runner.wait(1.25)
     wait_for(runner, {"battle_stage"}, 10)

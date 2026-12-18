@@ -17,7 +17,7 @@ public partial class MainWindow
         return Perform("正在检测启动目标…",async ct=>
         {
             ResetDevice();
-            vm.ShowMission(null);
+            vm.ResetActivity();
             var result=await worker.Request(new { op="players",pc=vm.IsPc },e=>
             {
                 if(e.Text("event")=="players")
@@ -61,7 +61,7 @@ public partial class MainWindow
     {
         var seconds=launch ? vm.Startup.Timeout : 30;
         ResetDevice();
-        vm.ShowMission(null);
+        vm.ResetActivity();
         vm.DeviceName=p.Name;
         vm.Changed();
         Device? connected=null;
@@ -96,7 +96,6 @@ public partial class MainWindow
         ConnectionScroll.ScrollToTop();
         if (mode==1 && RequestPcAdmin()) return;
         await Scan(applyPc:mode==1);
-        if (mode==1 && !vm.IsAdministrator) DeviceHint.Text="当前为普通权限，可在下方以管理员身份重启。";
     }
 
     private async void PlayerChanged(object sender,SelectionChangedEventArgs e)
@@ -105,7 +104,7 @@ public partial class MainWindow
         await Perform("正在切换实例…",async ct=>
         {
             ResetDevice();
-            vm.ShowMission(null);
+            vm.ResetActivity();
             vm.PickPlayer(p);
             if(p.Running && p.Serial.Length>0) return await ConnectPlayer(p,ct,false);
             Standby(p);
@@ -200,11 +199,12 @@ public partial class MainWindow
         if (!vm.CanElevatePc || closing || active!=null) return false;
         var path=Environment.ProcessPath;
         // Only relaunch this app, never a development host or a user-selected program.
-        if (path==null || !string.Equals(Path.GetFileName(path),"MSA.exe",StringComparison.OrdinalIgnoreCase))
+        if (path==null || !string.Equals(Path.GetFileName(path),"MaaSilverPalace.exe",StringComparison.OrdinalIgnoreCase))
             return false;
         try
         {
             if (!vm.SaveSettings()) throw new IOException("无法保存任务设置，已保留当前窗口。");
+            SaveWindowSize();
             var start=new ProcessStartInfo(path)
             {
                 UseShellExecute=true, Verb="runas", WorkingDirectory=AppContext.BaseDirectory
@@ -213,13 +213,13 @@ public partial class MainWindow
             start.ArgumentList.Add("--pc-restarted");
             if (Environment.GetCommandLineArgs().Contains("--pc-probe"))
                 start.ArgumentList.Add("--pc-probe");
-            using var elevated=Process.Start(start) ?? throw new IOException("未能重新启动 MSA。");
+            using var elevated=Process.Start(start) ?? throw new IOException("未能重新启动 MaaSilverPalace。");
             Close();
             return true;
         }
         catch (Win32Exception ex) when (ex.NativeErrorCode==1223)
         {
-            DeviceHint.Text="已取消 Windows 授权，MSA 继续以普通权限运行。";
+            DeviceHint.Text="已取消 Windows 授权，助手继续以普通权限运行。";
             vm.Log(DeviceHint.Text,"warning");
         }
         catch (Exception ex) when (ex is IOException or Win32Exception or InvalidOperationException)

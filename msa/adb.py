@@ -442,6 +442,18 @@ class Android:
             "foreground": self.foreground(),
         }
 
+    def close_game(self):
+        if not self.foreground():
+            raise FocusLost("游戏不在前台，未关闭游戏")
+        self.check()
+        self.shell("am", "force-stop", PACKAGE)
+        # A failed ADB connection must not be mistaken for a completed shutdown.
+        processes = self.shell("ps", "-A").splitlines()
+        if not processes or "PID" not in processes[0].split():
+            raise DeviceError("无法确认游戏是否已关闭")
+        if any(line.split()[-1:] == [PACKAGE] for line in processes[1:]):
+            raise DeviceError("游戏进程仍在运行，请检查模拟器")
+
     def launch(self):
         result = self.shell(
             "cmd",

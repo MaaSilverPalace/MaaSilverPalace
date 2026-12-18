@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from msa import combat, daily, estate, free_rewards, rewards, warrant_claim
+from msa import combat, daily, free_rewards, rewards, warrant_claim
 from msa.ledger import Ledger
 from tests.test_chronicle import log_page
 from tests.test_combat import board, earning, hit, panel
@@ -143,10 +143,7 @@ def test_full_daily_then_restart_has_no_duplicate_claims(
 ):
     monkeypatch.setattr(combat, "scan", lambda *a, **kw: combat.Hud(7, total=7))
     monkeypatch.setattr(rewards, "selected", lambda _: "single")
-    for module in (estate, daily):
-        monkeypatch.setattr(
-            module, "run", lambda *a, run=module.run: run(*a, root=tmp_path)
-        )
+    monkeypatch.setattr("msa.pipeline.runtime.USER", tmp_path)
     monkeypatch.setattr(warrant_claim, "USER", tmp_path)
     initial = Schedule(collect=collect, repeat=False)
     assert initial.execute(tmp_path, collect) == [
@@ -166,7 +163,7 @@ def test_full_daily_then_restart_has_no_duplicate_claims(
         *(["warrant"] * 4 if collect else []),
     ]
     assert [r["drops"] for r in done[:3]] == [[10], [3], [1]]
-    assert done[4]["matched"] and done[4]["claim"] == "single"
+    assert done[4]["settlement"] == "result" and done[4]["receipt"] and done[4]["claim"] == "single"
     assert done[4]["before"]["cost"] == 30
     if collect:
         assert [r["task"]["name"] for r in done[5:]] == list(daily.GOALS)
@@ -180,3 +177,20 @@ def test_full_daily_then_restart_has_no_duplicate_claims(
         "empty" if collect else "available",
     ]
     assert path.read_bytes() == saved
+
+
+def test_reordered_free_tasks_resume_from_warrant_and_return_to_inbox(monkeypatch, tmp_path):
+    monkeypatch.setattr("msa.pipeline.runtime.USER", tmp_path)
+    game = Schedule(collect=False, repeat=True)
+    game.frames = [game.menu]
+    # Check warrant first, then sign-in, estate and mail on their actual pages.
+    game.steps = [
+        ((1060, 314), earned(4)), ((1185, 42), game.menu),
+        *game.free[2:], game.free[0],
+    ]
+    runner = configured(game, {"claim_estate": False, "warrant_tabs": ["day"]})
+    runner.serial = "virtual"
+    queue = ["enter", "warrant", "sign", "estate", "mail"]
+    assert runner.run(queue) == "done"
+    assert not game.steps
+    assert [e["task"] for k, e in game.events if k == "task" and e["status"] != "running"] == queue

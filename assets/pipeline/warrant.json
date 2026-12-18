@@ -1,0 +1,288 @@
+{
+  "Warrant_Start": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_BeginTask",
+        "custom_action_param": {
+          "task": "warrant",
+          "checking_daily": true
+        }
+      }
+    },
+    "next": ["Warrant_Prepare"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Warrant_Prepare": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Warrant_Prepare" }
+    },
+    "next": ["PC_Warrant_Open", "Android_Warrant_Open"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "PC_Warrant_Open": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "MSA_PlatformMatch",
+        "custom_recognition_param": { "platform": "PC" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Warrant_PC_Open" }
+    },
+    "next": ["PC_Warrant_SwitchView"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "PC_Warrant_SwitchView": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Warrant_PC_SwitchView" }
+    },
+    "next": ["Warrant_Ready"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Android_Warrant_Open": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "MSA_PlatformMatch",
+        "custom_recognition_param": { "platform": "Android" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Warrant_Android_Open" }
+    },
+    "next": ["Android_Warrant_SwitchView"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Android_Warrant_SwitchView": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Warrant_Android_SwitchView" }
+    },
+    "next": ["Warrant_Ready"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Warrant_Ready": {
+    "recognition": { "type": "DirectHit" },
+    "action": { "type": "DoNothing" },
+    "next": ["Warrant_CheckOnly", "Warrant_InspectAndClaim"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Warrant_CheckOnly": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "Warrant_ModeCheck",
+        "custom_recognition_param": { "mode": "check_only" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Warrant_CheckOnly" }
+    },
+    "next": ["Warrant_Done"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Warrant_InspectAndClaim": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "Warrant_ModeCheck",
+        "custom_recognition_param": { "mode": "active" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Warrant_InitInspect" }
+    },
+    "next": ["Warrant_BulkClaim", "Warrant_TabLoop"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Warrant_BulkClaim": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "MSA_ScratchMatch",
+        "custom_recognition_param": {
+          "key": "warrant.try_bulk",
+          "truthy": true
+        }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Warrant_BulkClaim" }
+    },
+    "next": ["Warrant_TabLoop", "Warrant_EmitReport"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Warrant_TabLoop": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "MSA_ScratchMatch",
+        "custom_recognition_param": {
+          "key": "warrant.bulk_done",
+          "falsy": true
+        }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Warrant_CheckTabLoop" }
+    },
+    "next": ["Warrant_ProcessTab", "Warrant_EmitReport"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Warrant_ProcessTab": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "MSA_ScratchMatch",
+        "custom_recognition_param": {
+          "key": "warrant.has_more_tabs",
+          "truthy": true
+        }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Warrant_ProcessTab" }
+    },
+    "next": ["Warrant_TabLoop"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Warrant_EmitReport": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Warrant_EmitReport" }
+    },
+    "next": ["Warrant_LevelRewards", "Warrant_Finalize"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Warrant_LevelRewards": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "MSA_ScratchMatch",
+        "custom_recognition_param": {
+          "key": "warrant.want_levels",
+          "truthy": true
+        }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Warrant_LevelRewards" }
+    },
+    "next": ["Warrant_Finalize"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Warrant_Finalize": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Warrant_Finalize" }
+    },
+    "next": ["Warrant_Done"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Warrant_Done": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_FinishTask",
+        "custom_action_param": { "task": "warrant" }
+      }
+    },
+    "next": ["Run_End"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Warrant_ResumeLevel": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Warrant_ResumeLevel" }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Warrant_ScanDay": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Warrant_ScanDayInit" }
+    },
+    "next": ["PC_Warrant_ScanDayOpen", "Android_Warrant_ScanDayOpen"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "PC_Warrant_ScanDayOpen": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "MSA_PlatformMatch",
+        "custom_recognition_param": { "platform": "PC" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Warrant_ScanDayOpen" }
+    },
+    "next": ["Warrant_ScanDayRead"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Android_Warrant_ScanDayOpen": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "MSA_PlatformMatch",
+        "custom_recognition_param": { "platform": "Android" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Warrant_ScanDayOpen" }
+    },
+    "next": ["Warrant_ScanDayRead"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Warrant_ScanDayRead": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "Warrant_ScanDayRead" }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
+  }
+}

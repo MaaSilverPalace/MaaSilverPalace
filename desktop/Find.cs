@@ -10,40 +10,47 @@ public partial class MainWindow
 
     private IEnumerable<Destination> Destinations()
     {
-        foreach (var task in vm.DailyTasks)
+        foreach (var task in vm.DailyTasks.Where(t => t != vm.BattleTask && t != vm.WarrantTask))
             yield return new(task.Label, "任务设置", task.Symbol, task.Id switch
             {
                 "mail" => "邮箱 附件 领取",
                 "sign" => "十四日推演 开幕 每日 自动领取",
-                "warrant" => "大月卡 战令 纪事 只检查 自动领取 领等级奖励 行录",
                 "estate" => "城市地产 收取 收益 证券 古董币 冷却",
-                "battle" => "刷本计划 副本规划 刷本上限 次数 进度 打本 战斗 实战锻炼 一阶 普攻 技能 间隔 精力补充 预览 快速移动 双倍 多角色轮换 切人 换人 角色蓄力 侦探 灰姑娘 馨西亚二世 周本 " + string.Join(" ", vm.FarmStages.Select(stage => stage.Name)),
                 _ => ""
             }, () => OnOverview("configure", task));
-        yield return new("行令日常", "任务设置", "\uE73A", "每日 代办 托管 单倍 精力 自动战斗 按需 燃烧实验 日常设置 单次挑战 打一局", () => OnOverview("daily", null));
+        yield return new("单次挑战", "体力计划", "\uE73A", "指定副本 单倍 一局 打一局 燃烧实验", OpenSingleStage);
         yield return new("今日简报", "总览", "\uE9D5", "每日 日常 今日执行 结果 收支 汇总 消耗 掉落 核实", () => OnOverview("report", null));
-        yield return new("刷本与体力", "体力计划", "\uE945", "刷本计划 副本规划 难度 自动 智能 预留 预约 稳定剂", OpenCharge);
+        yield return new("刷本与体力", "体力计划", "\uE945", "自动战斗 常规战斗 日常清体力 一阶 普攻 技能 单倍 双倍 多角色轮换 切人 换人 角色蓄力 侦探 灰姑娘 馨西亚二世 刷本计划 副本规划 难度 自动 智能 预留 预约 稳定剂 局数 消耗上限 精力上限 倍率 战斗策略 长按 蓄力时长 刷本上限 次数 进度 打本 快速移动 周本 " +
+            string.Join(" ",vm.FarmStages.Select(stage => stage.Name)), OpenCharge);
+        yield return new("战斗时限、按键与测试", "体力计划", "\uE7FC", "每局时限 普攻间隔 短按时长 仅定位难度页 精力补充 补充预览", () =>
+        {
+            PlanNav.IsChecked=true;
+            PlansPage.ShowCharge(expandAdvanced:true);
+        });
         yield return new("材料目录", "体力计划", "\uE8A9", "历练 材料 精力 副本", () => { PlanNav.IsChecked = true; PlansPage.ShowCatalog("stages"); });
         yield return new("培养目标", "体力计划", "\uE77B", "角色 周奖励 来源 采集区 大世界 材料", () => { PlanNav.IsChecked = true; PlansPage.ShowCatalog("growth"); });
-        yield return new("材料估算", "体力计划", "\uE945", "精力 预算 次数 排序 预留 上限 核对", () => OpenPlans(false));
-        yield return new("定时任务", "体力计划", "\uE823", "计划 时间 自动 星期 每日", () => OpenPlans(true));
-        yield return new("侦探行令", "行令", "\uE8D7", "大月卡 战令 通行证 行录 等级奖励 一键收取 领取行令 经验 本周 当日 本期 纪事 进度", () => WarrantNav.IsChecked = true);
-        yield return new("行令待办", "行令", "\uE8D7", "未完成 剩余 合成 赠礼 送礼 灰姑娘 馨西亚二世 角色侧写 进度 周常 每日 行程 咖啡", () => OnOverview("todo", null));
-        yield return new("咖啡工坊", "行令", "\uE8D7", "日常营业 配单 选关 首通 咖啡豆 杯型 牛奶 糖浆 雪顶 火候", () =>
-        {
-            WarrantNav.IsChecked = true;
-            vm.OpenCoffee();
-        });
-        yield return new("资源记录", "行令", "\uE81C", "合成 赠礼 咖啡工坊 空闲行程 库存 扣除 物品变化 核对", () =>
-        {
-            WarrantNav.IsChecked = true;
-            WarrantPage.ShowFirst("resources");
-        });
+        yield return new("材料估算", "体力计划", "\uE945", "精力 预算 次数 排序 预留 上限 核对", OpenBudget);
+        yield return new("定时任务", "自动化", "\uE823", "计划 时间 自动 星期 每日", OpenTimer);
+        yield return new("侦探行令", "领取设置", TaskRow.WarrantSymbol, "大月卡 战令 通行证 行录 等级奖励 一键收取 领取行令 纪事", () => WarrantNav.IsChecked = true);
+        foreach (var task in vm.SingleTasks)
+            yield return new(task.Label, "单次任务", task.Symbol, task.Id switch
+            {
+                "craft" => "合成 道具 材料 原料 配方",
+                "gift" => "赠送 礼物 送礼 灰姑娘 馨西亚二世 角色侧写",
+                _ => "日常营业 配单 选关 首通 咖啡豆 杯型 牛奶 糖浆 雪顶 火候"
+            }, () => OpenTaskSettings(task));
         yield return new("连接与启动", "设置", "\uE7F4", "进入游戏 登录 启动 超时 更新重启 MuMu ADB 模拟器 地址 运行平台 PC 国服 雷电 LDPlayer 夜神 逍遥 蓝叠 BlueStacks", ShowConnection);
-        yield return new("偏好与高级", "设置", "\uE713", "截图 增强 等待 监测 间隔 超时 动效 调试 侦探教学", () =>
+        yield return new("偏好与高级", "设置", "\uE713", "动效 调试" + (vm.IsAndroid ? " MuMu 增强截图" : ""), () =>
         {
             DeviceNav.IsChecked = true;
             AutomationTab.IsChecked = true;
+        });
+        yield return new("识别与响应时间", "设置", "\uE713", "等待 监测 间隔 超时 调优 " + (vm.IsPc ? "启动并探测 PC" : "侦探教学 安卓普攻测试"), () =>
+        {
+            DeviceNav.IsChecked = true;
+            AutomationTab.IsChecked = true;
+            AdvancedTiming.IsExpanded = true;
+            AdvancedTiming.BringIntoView();
         });
         yield return new("识别调试", "工具", "\uE722", "图标 模板 截图 OCR 校准", () =>
         {
@@ -59,8 +66,7 @@ public partial class MainWindow
             HomeNav.IsChecked = true;
             LogTab.IsChecked = true;
         });
-        yield return new("任务记录", "运行记录", "\uE81C", "历史 结果", () => OpenRecords(RunsTab));
-        yield return new("状态时间线", "运行记录", "\uE81C", "等待 进度", () => OpenRecords(TimelineTab));
+        yield return new("运行记录", "历史", "\uE81C", "任务记录 日志", () => OpenRecords());
         yield return new("总览", "首页", "\uE80F", "计划 快捷启动", () => OverviewNav.IsChecked = true);
     }
 

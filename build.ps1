@@ -11,9 +11,9 @@ try {
         $env:DOTNET_ROOT = "$PSScriptRoot\.local\dotnet"
         $env:DOTNET_CLI_HOME = "$PSScriptRoot\.local\cli"
     }
-    $target = "$PSScriptRoot\out\MSA"
+    $target = "$PSScriptRoot\out\MaaSilverPalace"
     New-Item -ItemType Directory -Force -Path $target | Out-Null
-    & $dotnet publish desktop\MSA.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -o $target
+    & $dotnet publish desktop\MaaSilverPalace.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -o $target
     if ($LASTEXITCODE -ne 0) {throw 'Desktop build failed.'}
 
     if (!$SkipEngine) {
@@ -32,24 +32,26 @@ try {
             $work = "$PSScriptRoot\.local\pack-fast"
         }
         New-Item -ItemType Directory -Force -Path $work | Out-Null
-        & .venv\Scripts\pyinstaller.exe --clean --noconfirm --noupx --console --onedir --name MSA.Engine --icon "$PSScriptRoot\desktop\App.ico" --log-level WARN --workpath "$work\work" --distpath "$work\dist" --specpath $work --paths $PSScriptRoot --add-data "$PSScriptRoot\assets;assets" --add-data "$PSScriptRoot\.venv\Lib\site-packages\maa\bin;maa\bin" --copy-metadata MaaFw --copy-metadata pillow --copy-metadata numpy --copy-metadata strenum @visionArgs "$PSScriptRoot\msa\__main__.py"
+        & .venv\Scripts\pyinstaller.exe --clean --noconfirm --noupx --console --onedir --name MaaSilverPalace.Engine --icon "$PSScriptRoot\desktop\App.ico" --log-level WARN --workpath "$work\work" --distpath "$work\dist" --specpath $work --paths $PSScriptRoot --add-data "$PSScriptRoot\assets;assets" --add-data "$PSScriptRoot\.venv\Lib\site-packages\maa\bin;maa\bin" --copy-metadata MaaFw --copy-metadata pillow --copy-metadata numpy --copy-metadata strenum @visionArgs "$PSScriptRoot\msa\__main__.py"
         if ($LASTEXITCODE -ne 0) { throw 'Worker build failed.' }
         New-Item -ItemType Directory -Force -Path "$target\engine" | Out-Null
-        Copy-Item -Path "$work\dist\MSA.Engine\*" -Destination "$target\engine" -Recurse -Force
+        Copy-Item -Path "$work\dist\MaaSilverPalace.Engine\*" -Destination "$target\engine" -Recurse -Force
     }
 
-    if (Test-Path 'README.md') { Copy-Item -LiteralPath 'README.md' -Destination "$target\README.md" }
-    New-Item -ItemType Directory -Force -Path "$target\docs" | Out-Null
-    Copy-Item -LiteralPath 'docs\capability-audit.md','docs\dungeon-routes.md','docs\automation.md','docs\combat-roles.md','docs\ui-and-combat.md' -Destination "$target\docs"
+    New-Item -ItemType Directory -Force -Path "$target\docs\preview" | Out-Null
+    Copy-Item -LiteralPath 'desktop\Art\AshleyTransparent.png' -Destination "$target\docs\preview"
+    $intro = [IO.File]::ReadAllText("$PSScriptRoot\README.md").Replace('desktop/Art/AshleyTransparent.png', 'docs/preview/AshleyTransparent.png')
+    $intro = $intro -replace '\[([^\]]+)\]\((?:desktop|msa)/[^)]+\)', '$1'
+    [IO.File]::WriteAllText("$target\README.md", $intro, [Text.UTF8Encoding]::new($false))
+    Copy-Item -LiteralPath 'docs\usage.md','docs\reference.md','docs\capability-audit.md','docs\dungeon-routes.md','docs\automation.md','docs\combat-roles.md','docs\ui-and-combat.md' -Destination "$target\docs"
     # The portable distribution includes the compiled engine, not a source tree.
-    foreach ($guideName in 'automation.md', 'ui-and-combat.md') {
+    foreach ($guideName in 'automation.md', 'ui-and-combat.md', 'reference.md') {
         $guidePath = Join-Path "$target\docs" $guideName
         $guide = [IO.File]::ReadAllText($guidePath)
         $guide = $guide -replace '\[([^\]]+)\]\(\.\./(?:desktop|msa|tests|assets)/[^)]+\)', '$1'
         [IO.File]::WriteAllText($guidePath, $guide, [Text.UTF8Encoding]::new($false))
     }
     if (Test-Path -LiteralPath 'docs\preview') {
-        New-Item -ItemType Directory -Force -Path "$target\docs\preview" | Out-Null
         Get-ChildItem -LiteralPath 'docs\preview' -Filter '*.png' -File | Copy-Item -Destination "$target\docs\preview" -Force
         if (Test-Path -LiteralPath 'docs\preview\motion.mp4') {
             Copy-Item -LiteralPath 'docs\preview\motion.mp4' -Destination "$target\docs\preview" -Force
@@ -77,7 +79,7 @@ try {
             }
         }
     }
-    Write-Output "Built $target\MSA.exe"
+    Write-Output "Built $target\MaaSilverPalace.exe"
 }
 finally {
     Pop-Location

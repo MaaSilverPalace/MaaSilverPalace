@@ -1,0 +1,297 @@
+{
+  "Android_OpenPage": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_Android_OpenPageInit" }
+    },
+    "next": ["Android_OpenPage_Locate"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Android_OpenPage_Locate": {
+    "recognition": { "type": "DirectHit" },
+    "action": { "type": "DoNothing" },
+    "rate_limit": 650,
+    "timeout": 12000,
+    "next": [
+      "Android_Nav_Blocked",
+      "Android_OpenPage_AlreadyThere",
+      "Android_OpenPage_InMenuEntry",
+      "Android_OpenPage_NeedMenu",
+      "Android_Nav_DeadlineReached",
+      "Android_OpenPage_LocateWait"
+    ],
+    "on_error": ["Android_Nav_Timeout"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Android_OpenPage_LocateWait": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_Android_NavWaitStep" }
+    },
+    "next": ["Android_OpenPage_Locate"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Android_OpenPage_AlreadyThere": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "MSA_Android_NavState",
+        "custom_recognition_param": { "phase": "locate", "branch": "target" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_Android_OpenPageDone" }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Android_OpenPage_NeedMenu": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "MSA_Android_NavState",
+        "custom_recognition_param": { "phase": "locate", "branch": "need_menu" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_Android_OpenMenu" }
+    },
+    "next": ["Android_OpenPage_WaitMenu"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Android_OpenPage_WaitMenu": {
+    "recognition": { "type": "DirectHit" },
+    "action": { "type": "DoNothing" },
+    "rate_limit": 650,
+    "timeout": 12000,
+    "next": [
+      "Android_Nav_Blocked",
+      "Android_OpenPage_AlreadyThere",
+      "Android_OpenPage_InMenuEntry",
+      "Android_Nav_DeadlineReached",
+      "Android_OpenPage_WaitMenuStep"
+    ],
+    "on_error": ["Android_Nav_Timeout"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Android_OpenPage_WaitMenuStep": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_Android_NavWaitStep" }
+    },
+    "next": ["Android_OpenPage_WaitMenu"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Android_OpenPage_InMenuEntry": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "MSA_Android_NavState",
+        "custom_recognition_param": { "phase": "menu", "branch": "home_entry" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_Android_TapMenuEntry" }
+    },
+    "next": ["Android_OpenPage_WaitTarget"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Android_OpenPage_WaitTarget": {
+    "recognition": { "type": "DirectHit" },
+    "action": { "type": "DoNothing" },
+    "rate_limit": 650,
+    "timeout": 12000,
+    "next": [
+      "Android_Nav_Blocked",
+      "Android_OpenPage_TargetArrived",
+      "Android_Nav_DeadlineReached",
+      "Android_OpenPage_WaitTargetStep"
+    ],
+    "on_error": ["Android_Nav_Timeout"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Android_OpenPage_WaitTargetStep": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_Android_NavWaitStep" }
+    },
+    "next": ["Android_OpenPage_WaitTarget"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Android_OpenPage_TargetArrived": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "MSA_Android_NavState",
+        "custom_recognition_param": { "phase": "target", "branch": "arrived" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_Android_OpenPageDone" }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Android_ReturnHome": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_Android_ReturnHomeInit" }
+    },
+    "next": ["Android_ReturnHome_Locate", "Android_ReturnHome_Act"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Android_ReturnHome_Locate": {
+    "recognition": { "type": "DirectHit" },
+    "action": { "type": "DoNothing" },
+    "rate_limit": 650,
+    "timeout": 12000,
+    "next": [
+      "Android_Nav_Blocked",
+      "Android_ReturnHome_Found",
+      "Android_Nav_DeadlineReached",
+      "Android_ReturnHome_LocateWait"
+    ],
+    "on_error": ["Android_Nav_Timeout"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Android_ReturnHome_LocateWait": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_Android_NavWaitStep" }
+    },
+    "next": ["Android_ReturnHome_Locate"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Android_ReturnHome_Found": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "MSA_Android_NavState",
+        "custom_recognition_param": { "phase": "return_locate", "branch": "found" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_Android_ReturnHomeStore" }
+    },
+    "next": ["Android_ReturnHome_Act"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Android_ReturnHome_Act": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_Android_ReturnHomeAct" }
+    },
+    "next": ["Android_ReturnHome_WaitHome", "Android_ReturnHome_Done"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Android_ReturnHome_WaitHome": {
+    "recognition": { "type": "DirectHit" },
+    "action": { "type": "DoNothing" },
+    "rate_limit": 650,
+    "timeout": 12000,
+    "next": [
+      "Android_Nav_Blocked",
+      "Android_ReturnHome_Arrived",
+      "Android_Nav_DeadlineReached",
+      "Android_ReturnHome_WaitHomeStep"
+    ],
+    "on_error": ["Android_Nav_Timeout"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Android_ReturnHome_WaitHomeStep": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_Android_NavWaitStep" }
+    },
+    "next": ["Android_ReturnHome_WaitHome"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Android_ReturnHome_Arrived": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "MSA_Android_NavState",
+        "custom_recognition_param": { "phase": "return_wait", "branch": "home" }
+      }
+    },
+    "action": { "type": "DoNothing" },
+    "next": ["Android_ReturnHome_Done"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Android_ReturnHome_Done": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_Android_ReturnHomeDone" }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Android_Nav_Blocked": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "MSA_Android_NavState",
+        "custom_recognition_param": { "branch": "blocked" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_Android_NavBlocked" }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Android_Nav_DeadlineReached": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "MSA_Android_NavState",
+        "custom_recognition_param": { "branch": "timeout" }
+      }
+    },
+    "action": { "type": "DoNothing" },
+    "next": ["Android_Nav_Timeout"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Android_Nav_Timeout": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_Android_NavTimeout" }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
+  }
+}

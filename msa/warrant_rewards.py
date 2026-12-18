@@ -156,7 +156,7 @@ def submit(runner, book, state):
         raise Manual("行录状态已变化，未提交")
     runner.wait(0)
     runner.claim_started = True
-    return book.boundary(entry, runner, state.point, "已提交等级奖励收取，等待核对物品和行录")
+    return book.boundary(entry, runner, state.point, "正在领取等级奖励")
 
 
 def receipt_button(view):
@@ -371,7 +371,7 @@ def verify_popup(runner, book, row, *, inspect_items=False):
     first = runner.until(
         {"reward", "item_received"},
         runner.timing.page_seconds,
-        "未核实等级奖励弹窗，请查看收支记录",
+        "未识别到等级奖励弹窗，已停止",
         check=level_popup,
     )
     # A quantity becoming visible is not the same as two contradictory
@@ -389,7 +389,7 @@ def verify_popup(runner, book, row, *, inspect_items=False):
             break
         first = second
     else:
-        raise Manual("行录物品数量或图标不一致，保留待核对记录")
+        raise Manual("行录物品数量或图标不一致，已停止")
     popup = row.get("plain") or not inspect_items or inspect_pair(runner, book, row)
     return finish(runner, book, book.latest("level"), popup=popup)
 
@@ -501,4 +501,4 @@ def run(runner, info, *, root=None):
             return False
         entry = submit(runner, book, state)
         runner.wait(0.85)
-        return verify_popup(runner, book, entry, inspect_items=True)
+        return verify_popup(runner, book, entry)

@@ -31,13 +31,18 @@ def needs_review(row):
         and row["state"] == "complete"
         and bool(row.get("claim"))
         and row.get("matched") is False
+        and row.get("settlement") != "result"
     )
 
 
 @contextmanager
 def exclusive(path, *, busy="另一个窗口正在核对资源，请等它结束"):
     path.mkdir(parents=True, exist_ok=True)
-    with (path / "actions.lock").open("a+b") as lock:
+    try:
+        lock = (path / "actions.lock").open("a+b")
+    except OSError as exc:
+        raise Manual(busy) from exc
+    with lock:
         try:
             if os.name == "nt":
                 import msvcrt
@@ -95,7 +100,7 @@ class Ledger:
                                 data["window"] = row["window"]
                         row = data
                 except (ValueError, KeyError, TypeError) as exc:
-                    raise Manual("操作记录不完整，请先核对，已禁止再次执行") from exc
+                    raise Manual("操作记录读取失败，已停止") from exc
         return row
 
     def save(self, row, state, message, **fields):
@@ -119,19 +124,34 @@ class Ledger:
         self.emit("action", item=event)
         return event
 
+    def end_interrupted(self, kinds):
+        """Close interrupted actions at a request boundary, never while issuing input."""
+        for kind in sorted(kinds):
+            row = self.latest(kind)
+            if not row or not needs_review(row):
+                continue
+            # Only the victory panel proves a payout. Keep attempted submissions
+            # in the history without inventing a debit, balance or successful run.
+            if (kind == "battle" and row["state"] == "verified"
+                    and row.get("receipt") is True and row.get("claim") in ("single", "double", "weekly")
+                    and row.get("matched") is not False):
+                self.save(row, "complete", "已记录历练成功画面", settlement="result")
+            else:
+                self.save(row, "failed", "上次操作未完成，未计入收益")
+
     def preview(self, kind, task, before, summary, options, *, replay=False):
         previous = self.latest(kind)
         if previous and (
             needs_review(previous)
             or (
-                previous["state"] not in ("preview", "complete", "cancelled")
+                previous["state"] not in ("preview", "complete", "cancelled", "failed")
                 and not (
                     previous["state"] == "expired"
                     and kind in ("warrant", "estate", "level", "battle", *ACTIVITIES)
                 )
             )
         ):
-            raise Manual("上次操作已进入执行阶段，请先核对结果，不会重发")
+            raise Manual("本次操作已经提交，不会重发")
         return self.save(
             {
                 "kind": kind,

@@ -17,11 +17,11 @@ internal static class Program
         Directory.CreateDirectory(output);
         Environment.SetEnvironmentVariable("MSA_DATA", Path.Combine(output, Guid.NewGuid().ToString("N")));
         var app = new App();
-        Application.LoadComponent(app, new Uri("/MSA;component/App.xaml", UriKind.Relative));
+        Application.LoadComponent(app, new Uri("/MaaSilverPalace;component/App.xaml", UriKind.Relative));
         if (app.StartupUri != null) throw new InvalidOperationException("Unexpected startup window.");
-        if(Environment.GetEnvironmentVariable("MSA_DIALOG_TEST")=="1")
+        if (Environment.GetEnvironmentVariable("MSA_WINDOW_TEST")=="1")
         {
-            DialogChecks.CheckModal();
+            WindowChecks.Run(app);
             return;
         }
         var window = new MainWindow();
@@ -74,7 +74,7 @@ internal static class Program
             string? route=null;
             dialog.NavigateRequested+=target=>route=target;
             ((Button)dialog.FindName("OpenDetails")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            if(route!="resources") throw new InvalidOperationException("Brief details went to a different view.");
+            if(route!="records") throw new InvalidOperationException("Brief details went to a different view.");
         }
 
         vm.DeviceName = "MuMu 安卓设备 1";
@@ -85,7 +85,7 @@ internal static class Program
         vm.LiveTime = "已持续 00:02:38";
         vm.LiveDetail = "精力 204/240";
         vm.LiveColor = "#21906E";
-        vm.Logs.Add(new("09:20:01", "MSA 已启动，正在检测安卓设备", "#667993"));
+        vm.Logs.Add(new("09:20:01", "MaaSilverPalace 已启动，正在检测安卓设备", "#667993"));
         vm.Logs.Add(new("09:20:02", "已连接 MuMu 安卓设备 1 · Android 15", "#228465"));
         vm.Logs.Add(new("09:20:02", "检测到《白银之城》国服 v1.0.0.0", "#228465"));
         vm.Logs.Add(new("09:20:03", "游戏前台运行，可开始运行", "#667993"));
@@ -95,6 +95,39 @@ internal static class Program
         Save("overview-new");
         Named<RadioButton>("HomeNav").IsChecked = true;
         Save("home");
+        if(Environment.GetEnvironmentVariable("MSA_UI_PERF")=="1")
+        {
+            var receive=typeof(MainWindow).GetMethod("ReceiveState",System.Reflection.BindingFlags.Instance |
+                System.Reflection.BindingFlags.NonPublic)!.CreateDelegate<Action<JsonElement>>(window);
+            var frames=Enumerable.Range(0,100).Select(i => JsonSerializer.SerializeToElement(new {
+                mode="ready", key="battle", label="历练 · 重案回顾", amount="精力 204/240",
+                progress=$"{i}%", hint="", speed="", seconds=i })).ToArray();
+            receive(frames[0]);
+            frame.UpdateLayout();
+            int fullRefreshes=0;
+            vm.PropertyChanged+=(_,e)=>{ if(string.IsNullOrEmpty(e.PropertyName)) fullRefreshes++; };
+            var allocated=GC.GetAllocatedBytesForCurrentThread();
+            var clock=System.Diagnostics.Stopwatch.StartNew();
+            foreach(var message in frames)
+            {
+                receive(message);
+                frame.UpdateLayout();
+            }
+            clock.Stop();
+            var bytes=GC.GetAllocatedBytesForCurrentThread()-allocated;
+            Console.WriteLine($"100 status updates: {clock.Elapsed.TotalMilliseconds:F1} ms, {bytes:N0} bytes on UI thread, {fullRefreshes} full refreshes");
+            if(vm.LiveProgress!=99 || !vm.LiveDetail.Contains("99%") || vm.ForecastCount!="4 局" || fullRefreshes!=0)
+                throw new InvalidOperationException("Live progress or forecast failed to update.");
+            Named<RadioButton>("PlanNav").IsChecked=true;
+            frame.UpdateLayout();
+            receive(JsonSerializer.SerializeToElement(new { mode="ready",key="growth",label="培养目标 · 侦探",
+                amount="精力 45/240",progress="",hint="",speed="",seconds=0 }));
+            frame.UpdateLayout();
+            if(vm.CurrentTarget!="侦探" || vm.LiveProgress!=null || vm.EnergyNumber!="45" ||
+               ((TextBlock)Named<Plans>("PlansPage").FindName("ForecastCostLabel")).Text!="30 点")
+                throw new InvalidOperationException("Live binding for energy, growth or battle cost is stale.");
+            return;
+        }
         Save("home-large", scale: 1.5);
         Save("wide", 1184, 680);
         if (window.Width != 1016 || window.Height != 636 ||
@@ -102,17 +135,118 @@ internal static class Program
             Named<ColumnDefinition>("QueueWidth").ActualWidth != 276)
             throw new InvalidOperationException("Unexpected window or left column sizes.");
         var taskList = Named<ItemsControl>("TaskList");
-        var container = (ContentPresenter)taskList.ItemContainerGenerator.ContainerFromIndex(0);
+        if (StepResult.FormatDetail("battle","第 1/8 局 · 未确认奖励位置")!="未确认奖励位置" ||
+            StepResult.FormatDetail("battle","已完成 2/8 局 · 精力 8/240")!="已完成 2 局 · 精力 8/240")
+            throw new InvalidOperationException("Internal round caps leaked into the task details.");
+        var initialOrder=vm.TaskOrder;
+        var initialSelected=vm.SelectedQueue;
+        ContentPresenter QueueItem(TaskRow task) => (ContentPresenter)taskList.ItemContainerGenerator.ContainerFromItem(task);
+        CheckBox QueueCheck(TaskRow task) => (CheckBox)taskList.ItemTemplate.FindName("QueueCheck",QueueItem(task));
+        void CheckQueueLayout()
+        {
+            if (taskList.Items.Cast<TaskRow>().ToArray() is not [{ Id:"enter" },_,_,_,{Id:"roam"},_,_,{ Id:"exit" }] ||
+                vm.QueueRows.Any(t=>QueueItem(t).ActualHeight is <26 or >48 || QueueItem(t).ActualHeight!=QueueItem(vm.EnterTask).ActualHeight) || Named<ScrollViewer>("QueueScroll").ScrollableHeight>0)
+                throw new InvalidOperationException("The fixed-height queue was clipped or stretched.");
+        }
+        CheckQueueLayout();
+        Save("queue-tall",1184,820);
+        CheckQueueLayout();
+        Save("queue-compact",874,523);
+        CheckQueueLayout();
+        vm.MoveTask(vm.EnterTask,2);
+        vm.MoveTask(vm.ExitTask,3);
+        if (vm.QueueCount!=3 || vm.QueueRows.Length!=8 || vm.EnterTask.CanReorder || vm.ExitTask.CanReorder ||
+            !vm.TaskOrder.SequenceEqual(initialOrder) || QueueCheck(vm.EnterTask).IsChecked!=true ||
+            QueueCheck(vm.ExitTask).IsChecked!=false || vm.ExitTask.HasControls)
+            throw new InvalidOperationException("Invalid startup or shutdown row.");
+
+        var flags=System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var previewMove=typeof(MainWindow).GetMethod("PreviewTaskMove",flags)!.CreateDelegate<Action<TaskRow,double>>(window);
+        var clearMove=typeof(MainWindow).GetMethod("ClearTaskPreview",flags)!.CreateDelegate<Action>(window);
+        double Offset(TaskRow row) => QueueItem(row).RenderTransform.Value.OffsetY;
+        var mail=vm.DailyTasks[0];
+        var signTask=vm.DailyTasks[1];
+        var rowHeight=QueueItem(mail).ActualHeight;
+        previewMove(mail,rowHeight/3);
+        if (Offset(mail)!=rowHeight/3 || Offset(signTask)!=0) throw new InvalidOperationException("Drag preview too sensitive.");
+        previewMove(mail,rowHeight);
+        Save("queue-sort",874,523);
+        if (Offset(mail)!=rowHeight || Offset(signTask)!=-rowHeight || !vm.TaskOrder.SequenceEqual(initialOrder) ||
+            !new Workspace().TaskOrder.SequenceEqual(initialOrder))
+            throw new InvalidOperationException("Preview changed the saved queue before drop.");
+        previewMove(mail,1000);
+        if (Offset(mail)!=5*rowHeight || Offset(vm.ExitTask)!=0) throw new InvalidOperationException("Dragged past shutdown.");
+        clearMove();
+        previewMove(vm.WarrantTask,-1000);
+        if (Offset(mail)!=rowHeight || Offset(vm.WarrantTask)!=-5*rowHeight || Offset(vm.EnterTask)!=0)
+            throw new InvalidOperationException("Dragged past launch.");
+        clearMove();
+        if (vm.QueueRows.Any(t=>Offset(t)!=0) || !vm.SelectedQueue.SequenceEqual(initialSelected))
+            throw new InvalidOperationException("Drag cancellation failed.");
+        vm.MoveTask(mail,1);
+        if (vm.TaskOrder is not ["sign","mail","estate","battle","warrant"] ||
+            vm.SelectedQueue is not ["enter","sign","mail"] || !vm.SelectedQueue.SequenceEqual(new Workspace().SelectedQueue))
+            throw new InvalidOperationException("Moved row or selection was not persisted.");
+        vm.MoveTask(vm.WarrantTask,0);
+        if (vm.DailyQueue is not ["enter","warrant","sign","mail","estate"] ||
+            vm.DailyBattleQueue is not ["enter","warrant","sign","mail","estate","battle"] ||
+            !vm.TimedTasks.Select(t=>t.Id).SequenceEqual(vm.TaskOrder) || new Workspace().TaskOrder[0]!="warrant")
+            throw new InvalidOperationException("Disabled task order missing from a queue.");
+        vm.Busy=true;
+        vm.MoveTask(vm.WarrantTask,3);
+        vm.Busy=false;
+        if (vm.TaskOrder[0]!="warrant") throw new InvalidOperationException("Active queue changed.");
+        vm.RestoreTaskOrder();
+        frame.UpdateLayout();
+        if(!vm.TaskOrder.SequenceEqual(initialOrder) || !vm.SelectedQueue.SequenceEqual(initialSelected) ||
+           vm.CloseAfterRun || !vm.AutoLaunch) throw new InvalidOperationException("Queue restore changed task choices.");
+        QueueCheck(vm.EnterTask).IsChecked=false;
+        QueueCheck(vm.ExitTask).IsChecked=true;
+        if(new Workspace() is not {AutoLaunch:false,CloseAfterRun:true,SelectedQueue:["mail","sign","exit"]} ||
+           vm.QueueTasks is not ["enter","mail","sign"] || vm.QueueCountText!="3 / 8" ||
+           Named<CheckBox>("ToggleAutoLaunch").IsChecked!=false)
+            throw new InvalidOperationException("Launch and close choices did not persist independently of daily tasks.");
+        mail.Selected=signTask.Selected=false;
+        if(vm.CanStart || vm.QueueTasks.Length!=0) throw new InvalidOperationException("Exit-only queue enabled.");
+        vm.AutoLaunch=true;
+        if(vm.CanStart || vm.QueueTasks.Length!=0) throw new InvalidOperationException("Empty launch and exit loop enabled.");
+        vm.CloseAfterRun=false;
+        if(!vm.CanStart || vm.QueueTasks is not ["enter"] || QueueCheck(vm.EnterTask).IsChecked!=true ||
+           QueueCheck(vm.ExitTask).IsChecked!=false) throw new InvalidOperationException("Launch-only queue failed.");
+        mail.Selected=signTask.Selected=true;
+        frame.UpdateLayout();
+        var container=QueueItem(mail);
         var gear = (Button)taskList.ItemTemplate.FindName("TaskGear", container);
         gear.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         if (Named<RadioButton>("OptionsTab").IsChecked != true || vm.Editing.Id != "mail")
             throw new InvalidOperationException("Gear did not open its own options.");
-        var picker = Named<ComboBox>("TaskPicker");
-        foreach (var task in vm.ConfigurableTasks)
+        void EditTask(TaskRow task)
         {
-            picker.SelectedItem = task;
+            frame.UpdateLayout();
+            var row=(ContentPresenter)taskList.ItemContainerGenerator.ContainerFromItem(task);
+            ((Button)taskList.ItemTemplate.FindName("TaskGear",row)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        }
+        foreach (var task in vm.DailyTasks)
+        {
+            EditTask(task);
             Save("task-" + task.Id);
-            if (vm.Editing != task || Named<ScrollViewer>("TaskOptionsPanel").ScrollableHeight > 0)
+            if (task == vm.BattleTask)
+            {
+                if (Named<RadioButton>("PlanNav").IsChecked != true || vm.Editing == task ||
+                    Named<ComboBox>("StrategyPicker") != null)
+                    throw new InvalidOperationException("Battle gear should only open the planner.");
+                Named<RadioButton>("HomeNav").IsChecked = true;
+                continue;
+            }
+            if (task==vm.WarrantTask)
+            {
+                if(Named<RadioButton>("WarrantNav").IsChecked!=true)
+                    throw new InvalidOperationException("Warrant gear should open claims.");
+                Named<RadioButton>("HomeNav").IsChecked=true;
+                continue;
+            }
+            if (vm.Editing != task || Named<TextBlock>("EditingTitle").Text!=task.Label ||
+                Named<ScrollViewer>("TaskOptionsPanel").ScrollableHeight > 0)
                 throw new InvalidOperationException($"Cannot display {task.Id} settings.");
         }
         var planner = Named<Plans>("PlansPage");
@@ -120,10 +254,12 @@ internal static class Program
         planner.ShowCharge();
         Save("farm-empty");
         var farmEditor = (FarmPlanner)planner.FindName("FarmEditor");
-        if (farmEditor.ActualHeight < 120)
-            throw new InvalidOperationException("Missing farm planner in unified stamina plan.");
+        if (((Button)farmEditor.FindName("FarmAdd")).ActualWidth < 50 || ((CheckBox)farmEditor.FindName("FarmSwitch")).Visibility!=Visibility.Collapsed ||
+            farmEditor.ActualHeight is < 32 or > 48)
+            throw new InvalidOperationException("Empty plan should retain the add action and hide unused controls.");
         vm.BattleTask.Selected = true;
-        vm.BattleRounds = 8;
+        if(vm.Practice.Rounds!=8 || vm.Practice.Maximum!=240 || planner.FindName("Charge2")!=null)
+            throw new InvalidOperationException("Regular battle must default to spending available energy.");
         vm.AddFarm(vm.FarmStages.Single(s => s.Name == "实战锻炼"), 4);
         vm.AddFarm(vm.FarmStages.Single(s => s.Name == "动机分析"), 2);
         vm.AddFarm(vm.FarmStages.Single(s => s.Name == "资金筹集"), 1);
@@ -137,7 +273,8 @@ internal static class Program
         FirstFarm<Button>("Mark").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Save("task-farm");
         if (vm.FarmLines is not [{ Limit: 3, Done: 1, Left: 2 }, { Left: 2 }, { Left: 0 }] || !vm.FarmEnabled ||
-            vm.EffectiveBattle(vm.NextBattle) is not { Rounds: 4, Maximum: 240 } || vm.Projected?.Runs != 3)
+            vm.EffectiveBattle(vm.NextBattle) is not { Rounds: 4, Maximum: 240 } || vm.Projected?.Runs != 3 ||
+            !vm.BattleRunSummary(vm.EffectiveBattle(vm.NextBattle)!).Contains("动机分析"))
             throw new InvalidOperationException("Plan editor didn't apply a per-dungeon limit. " + vm.FarmSummary);
         ContextMenu RowMenu() => (ContextMenu)typeof(FarmPlanner).GetMethod("RowMenu",
             System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
@@ -154,7 +291,9 @@ internal static class Program
         SelectRule(0, 3);
         SelectRule(1, 4);
         Save("task-farm");
-        DialogChecks.Run(vm, output);
+        if (!vm.NextRule.Contains("二阶 · 多角色轮换") || !vm.ShowChargeTime ||
+            ((ComboBox)planner.FindName("ChargeTime")).ActualWidth < 100 || vm.BattleMode!="skills" || vm.BattleTier!=0)
+            throw new InvalidOperationException("Plan overrides should explain the next battle without changing the defaults.");
         if (FirstFarm<TextBlock>("Rules").Text != "二阶 · 多角色轮换" || vm.FarmLines[0].Done != 1)
             throw new InvalidOperationException("Failed to configure a single dungeon.");
         var menu = RowMenu();
@@ -174,104 +313,99 @@ internal static class Program
         if (((ScrollViewer)farmEditor.FindName("FarmScroll")).ActualHeight < 70)
             throw new InvalidOperationException("Compact plan should have space for two rows.");
         foreach (var stage in vm.FarmStages) vm.AddFarm(stage);
-        if (vm.FarmLines.Length != 21) throw new InvalidOperationException("Unexpected dungeon list.");
-        for (int i = 0; i < 21; i++) vm.ChangeFarm(vm.FarmLines[0].Goal, "remove");
+        if (vm.FarmLines.Length != vm.FarmStages.Length || !vm.IsWeeklyStage("告别与焚毁")) throw new InvalidOperationException("Unexpected dungeon list.");
+        Save("farm-all");
+        ((MenuItem)RowMenu().Items[^1]).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        if(vm.FarmLines.Length != vm.FarmStages.Length - 1) throw new InvalidOperationException("Menu removal did not apply immediately.");
+        for (int i = 0; i < vm.FarmStages.Length - 1; i++) vm.ChangeFarm(vm.FarmLines[0].Goal, "remove");
         if (vm.HasFarmGoals || vm.CanStartBattle || !vm.FarmEnabled) throw new InvalidOperationException("Removing last goal enabled combat.");
+        if (vm.EffectiveBattle(vm.NextBattle)!=null || !vm.CanRunDaily || !vm.FarmSummary.Contains("已暂停"))
+            throw new InvalidOperationException("Paused farm must let free dailies run without any battle.");
+        Save("farm-paused",874,523);
+        if (((CheckBox)farmEditor.FindName("FarmSwitch")).Visibility!=Visibility.Visible ||
+            !((CheckBox)farmEditor.FindName("FarmSwitch")).IsEnabled)
+            throw new InvalidOperationException("Paused, empty plan needs a usable off switch.");
         vm.FarmEnabled = false;
         vm.BattleTask.Selected = false;
         Named<RadioButton>("HomeNav").IsChecked = true;
-        picker.SelectedItem = vm.BattleTask;
+        EditTask(vm.BattleTask);
         var originalPractice = vm.Practice;
         var normalQueue = vm.SelectedQueue;
-        Named<RadioButton>("DailyBattleTab").IsChecked=true;
+        if (vm.Editing == vm.BattleTask || Named<RadioButton>("PlanNav").IsChecked!=true ||
+            ((RadioButton)planner.FindName("ChargeTab")).IsChecked!=true)
+            throw new InvalidOperationException("Battle settings should redirect to the charge tab.");
+        planner.ShowSingleStage();
         if(!vm.ClaimWarrant || !vm.ClaimLevels || vm.DailyStage!="燃烧实验" || vm.DailyTier!=2 || vm.DailyMode!="party" ||
-           vm.DailyBattle is not {Reward:"single",Cap:30, Rounds:1, Refill:false} ||
+           vm.SingleBattle is not {Reward:"single",Cap:30, Rounds:1, Refill:false} ||
            vm.DailyBattleQueue is not ["enter","mail","sign","estate","battle","warrant"])
             throw new InvalidOperationException("Daily drill defaults or scope incorrect.");
-        var dailyReview=new DailyReview(vm,vm.Options,vm.DailyBattle,vm.DailyStage);
-        if(!dailyReview.Selection.ClaimWarrant || !dailyReview.Selection.ClaimLevels || dailyReview.Target!="燃烧实验 · 二阶" ||
-           dailyReview.Selection.ClaimSign!=vm.ClaimSign || !dailyReview.WarrantCaption.Contains("当日纪事"))
-            throw new InvalidOperationException("Incorrect manual daily review.");
-        ((CheckBox)dailyReview.FindName("Warrant")).IsChecked=false;
-        if(dailyReview.Selection.ClaimWarrant || !vm.ClaimWarrant || !dailyReview.Selection.ClaimLevels ||
-           !dailyReview.Selection.WarrantTabs!.SequenceEqual(vm.Options.WarrantTabs!))
-            throw new InvalidOperationException("One-run claims altered the stored profile or broadened its tabs.");
-        ((CheckBox)dailyReview.FindName("Levels")).IsChecked=false;
-        if(dailyReview.Selection.ClaimLevels || !vm.ClaimLevels)
-            throw new InvalidOperationException("Level allowance leaked outside the review.");
-        ((CheckBox)dailyReview.FindName("Warrant")).IsChecked=true;
-        ((CheckBox)dailyReview.FindName("Levels")).IsChecked=true;
-        var preview=(Grid)dailyReview.Content;
-        dailyReview.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
-        preview.Measure(new Size(482,700));
-        preview.Arrange(new Rect(0,0,482,preview.DesiredSize.Height));
-        preview.UpdateLayout();
-        if(preview.ActualHeight>495 || ((Button)dailyReview.FindName("CancelRun")).IsCancel!=true)
-            throw new InvalidOperationException("Confirmation cannot fit the minimum window or be cancelled.");
-        DialogChecks.Save(dailyReview,output,"daily-review");
-        dailyReview.Close();
-        var trial=new DailyReview(vm,vm.Options with {ClaimWarrant=true},vm.DailyBattle,vm.DailyStage,true);
-        ((CheckBox)trial.FindName("Warrant")).IsChecked=true;
-        ((CheckBox)trial.FindName("Levels")).IsChecked=true;
-        if(trial.ShowClaims || trial.Selection is not {ClaimMail:false, ClaimEstate:false, ClaimWarrant:false, ClaimSign:false,ClaimLevels:false}
-           || trial.StartCaption!="挑战一局" || !trial.RewardNotice.Contains("消耗 30 精力"))
-            throw new InvalidOperationException("Single-stage confirmation broadened scope or missed the cost.");
-        var trialPanel=(Grid)trial.Content;
-        trial.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
-        trialPanel.Measure(new Size(482,700));
-        trialPanel.Arrange(new Rect(0,0,482,trialPanel.DesiredSize.Height));
-        trialPanel.UpdateLayout();
-        if(trialPanel.ActualHeight>350 || ((Button)trial.FindName("StartDaily")).Content as string!="挑战一局")
-            throw new InvalidOperationException($"Single-stage confirmation is not usable ({trialPanel.ActualHeight}, {((Button)trial.FindName("StartDaily")).Content}).");
-        DialogChecks.Save(trial,output,"single-stage");
-        trial.Close();
-        vm.ClaimWarrant=true;
+        if(vm.RoamTask.Selected || vm.DailyQueue.Contains("roam") || vm.TimedTasks.Any(t=>t.Id=="roam") ||
+           Named<Warrant>("WarrantPage").FindName("ToggleClaimRoam")!=null)
+            throw new InvalidOperationException("Roam must be an independent, opt-in queue item.");
+        if(vm.Options.ChecksOnly() is not {ClaimMail:false, ClaimEstate:false, ClaimWarrant:false, ClaimSign:false,ClaimLevels:false}
+           || !vm.SingleStageHint.Contains("30 精力"))
+            throw new InvalidOperationException("Single-stage options or cost are incorrect.");
         Save("daily-drill");
         Save("daily-drill-compact",874,523);
-        var dailyClaims=Named<StackPanel>("DailyClaimsPanel");
-        if(dailyClaims.Children.Cast<CheckBox>().Sum(c=>c.DesiredSize.Width)>dailyClaims.ActualWidth+1)
-            throw new InvalidOperationException("Daily reward choices clipped horizontally.");
-        if(Named<ScrollViewer>("TaskOptionsPanel").ScrollableHeight>0 || !Named<Button>("RunDaily").IsEnabled ||
-           !Named<Button>("SingleStage").IsEnabled)
-            throw new InvalidOperationException("Daily action clipped or disabled in compact mode.");
-        Named<ComboBox>("DailyStageBox").SelectedItem="实战锻炼";
-        Named<ComboBox>("DailyTierBox").SelectedIndex=1;
+        if(((Button)planner.FindName("DailyClaimsLink")).ActualWidth<50 ||
+           !((Button)planner.FindName("SingleStage")).IsEnabled ||
+           ((ComboBox)planner.FindName("DailyStageBox")).ActualWidth<100)
+            throw new InvalidOperationException("Single challenge choices are clipped or disabled in compact mode.");
+        ((ComboBox)planner.FindName("DailyStageBox")).SelectedItem="实战锻炼";
+        ((ComboBox)planner.FindName("DailyTierBox")).SelectedIndex=1;
         if(new Workspace() is not {DailyStage:"实战锻炼",DailyTier:1, ClaimWarrant:true} ||
             vm.Practice!=originalPractice || !vm.SelectedQueue.SequenceEqual(normalQueue))
             throw new InvalidOperationException("Daily settings not restored or modified original queue");
         vm.DailyStage="燃烧实验"; vm.DailyTier=2;
-        vm.Editing=vm.WarrantTask;
+        ((Expander)planner.FindName("SingleChallenge")).IsExpanded=false;
+        ((Button)planner.FindName("DailyClaimsLink")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        if(Named<RadioButton>("WarrantNav").IsChecked!=true || !Equals(Named<RadioButton>("WarrantNav").Tag,vm.WarrantTask.Symbol))
+            throw new InvalidOperationException("Daily claims link or warrant icon mismatch.");
         Save("claim-warrant",874,523);
-        if(Named<ScrollViewer>("TaskOptionsPanel").ScrollableHeight>0)
-            throw new InvalidOperationException("Warrant controls clipped in compact mode.");
+        var warrantPage=Named<Warrant>("WarrantPage");
+        if(warrantPage.FindName("ReadPass")!=null || warrantPage.FindName("TodoPicker")!=null ||
+           warrantPage.FindName("StartActivity")!=null || warrantPage.FindName("ResourceList")!=null ||
+           warrantPage.FindName("ClaimPass") is not Button { Visibility:Visibility.Visible,ActualWidth:>0 })
+            throw new InvalidOperationException("Only claims belong on the Warrant page.");
         vm.WarrantChoices[0].Selected=false;
-        if(vm.CanRunDaily || !vm.CanRunStage) throw new InvalidOperationException("Mixed daily & independent battle scopes.");
+        if(!vm.CanRunDaily || !vm.CanRunStage) throw new InvalidOperationException("Mixed daily & independent battle scopes.");
         vm.WarrantChoices[1].Selected=false;
         vm.WarrantChoices[2].Selected=false;
-        if(vm.Options.ClaimWarrant || Named<CheckBox>("ToggleClaimWarrant").IsEnabled || !vm.ClaimLevels ||
-           !Named<CheckBox>("ToggleClaimLevels").IsEnabled || vm.Options.ChecksOnly().ClaimLevels)
+        if(vm.Options.ClaimWarrant || ((CheckBox)warrantPage.FindName("ToggleClaimWarrant")).IsEnabled || !vm.ClaimLevels ||
+           !((CheckBox)warrantPage.FindName("ToggleClaimLevels")).IsEnabled || vm.Options.ChecksOnly().ClaimLevels)
             throw new InvalidOperationException("No tabs must revoke Chronicle claims");
         foreach(var choice in vm.WarrantChoices) choice.Selected=true;
-        vm.Editing=vm.BattleTask;
-        Named<RadioButton>("CombatOptionsTab").IsChecked=true;
-        Named<ComboBox>("StrategyPicker").SelectedValue="burst";
-        Named<ComboBox>("RewardPicker").SelectedValue="double";
-        vm.BattleRounds=2;
-        vm.BattleReserve=30;
-        if(vm.Practice is not { Mode:"burst",Reward:"double",Reserve:30,Rounds:2,Maximum:120 } || !vm.EditingBattle ||
-           vm.Options.ChecksOnly().ClaimEstate) throw new InvalidOperationException("Battle or estate settings lost.");
+        EditTask(vm.BattleTask);
+        T Charge<T>(string name) where T:DependencyObject => (T)planner.FindName(name);
+        Charge<ComboBox>("Charge4").SelectedValue="burst";
+        Charge<ComboBox>("Charge1").SelectedValue="double";
+        Charge<ComboBox>("CapPicker").SelectedIndex=12;
+        Charge<ComboBox>("ReservePicker").SelectedItem=30;
+        if(vm.Practice is not { Mode:"burst",Reward:"double",Reserve:30,Rounds:2,Maximum:120 } ||
+           vm.EffectiveBattle(vm.NextBattle)!=vm.Practice || vm.Options.ChecksOnly().ClaimEstate)
+            throw new InvalidOperationException("Battle or estate settings lost.");
         Save("task-battle");
-        if(!Named<TextBlock>("RoleHintLabel").Text.Contains("侦探"))
+        if(!Charge<TextBlock>("RoleHintLabel").Text.Contains("侦探"))
             throw new InvalidOperationException("Missing charge instructions.");
-        Named<ComboBox>("StrategyPicker").SelectedValue="party";
-        if(!Named<TextBlock>("RoleHintLabel").Text.Contains("换人"))
+        Charge<ComboBox>("Charge4").SelectedValue="party";
+        if(!Charge<TextBlock>("RoleHintLabel").Text.Contains("换人"))
             throw new InvalidOperationException("Switching strategy did not refresh the role instructions.");
-        Named<ComboBox>("StrategyPicker").SelectedValue="burst";
+        Charge<ComboBox>("Charge4").SelectedValue="burst";
         Save("battle-compact",874,523);
-        vm.BattleMode="skills"; vm.BattleReward="auto"; vm.BattleReserve=0; vm.BattleRounds=1;
-        if (vm.Tasks.Any(t => t.Id is "practice" or "dungeon") || vm.AllTasks.Length != 7 || vm.WarrantTask.Selected || vm.Tasks.Single(t=>t.Id=="estate").Selected || vm.BattleTask.Selected)
+        if(Charge<ComboBox>("Charge1").ActualWidth<100)
+            throw new InvalidOperationException("Compact battle choices are clipped.");
+        Charge<ComboBox>("Charge0").SelectedIndex=3;
+        Charge<ComboBox>("ChargeTime").SelectedItem=1200;
+        if(new Workspace().Practice is not { Tier:3, BurstMs:1200, Rounds:2 } ||
+           !Equals(((ComboBox)planner.FindName("ChargeTime")).SelectedItem,1200))
+            throw new InvalidOperationException("Battle controls must stay in sync after reload.");
+        vm.BattleTier=0;
+        vm.BurstMs=650;
+        vm.BattleMode="skills"; vm.BattleReward="auto"; vm.BattleReserve=0; vm.BattleCapIndex=0;
+        if (vm.Tasks.Any(t => t.Id is "practice" or "dungeon") || vm.AllTasks.Length != 12 || vm.WarrantTask.Selected || vm.Tasks.Single(t=>t.Id=="estate").Selected || vm.BattleTask.Selected)
             throw new InvalidOperationException("Practice must be separate from daily tasks.");
         Named<RadioButton>("LogTab").IsChecked = true;
+        Named<RadioButton>("HomeNav").IsChecked=true;
         Save("compact", 874, 523);
         var statusHeight = Named<Border>("LivePanel").ActualHeight;
         Named<Button>("PaneButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -332,11 +466,47 @@ internal static class Program
         vm.Logs.Add(new("09:23:38", vm.ScreenState, "#667993"));
         Save("lesson", 874, 523);
         vm.Records.RemoveAt(0);
-        Named<RadioButton>("RunsTab").IsChecked = true;
+        var history=Named<ListBox>("RunHistory");
+        var historyLog=Named<ItemsControl>("HistoryLog");
+        Named<RadioButton>("HistoryNav").IsChecked = true;
+        Save("records-no-log",874,523);
+        if(history.SelectedIndex!=0 || historyLog.HasItems || vm.RecentRun!.DisplayOutcome!="失败" ||
+           vm.RecentRun.Steps[2].DisplayState!="失败" || vm.Tasks[2].Status=="manual")
+            throw new InvalidOperationException("Missing log or legacy run state was misrepresented.");
+        var previous=vm.Records[0];
+        vm.Records.Clear();
+        Save("records-empty");
+        if(historyLog.HasItems || history.HasItems) throw new InvalidOperationException("Empty history retained stale logs.");
+        vm.Records.Add(previous with {Logs=[new("09:12:03","签到页面已变化，已停止操作。","#BF493B")]});
+        var logs=new Entry[]{
+            new("09:18:30","免费日常 · 进入游戏、邮件奖励、活动签到、地产收益、侦探行令","#667993"),
+            new("09:18:31","图像识别 · DirectML 快速模式","#667993"),
+            new("09:18:32","进入游戏 · 已进入主界面","#228465"),
+            new("09:18:34","正在检查邮件附件","#667993"),
+            new("09:18:37","邮件奖励 · 没有待领取附件","#228465"),
+            new("09:18:38","正在打开活动列表","#667993"),
+            new("09:18:43","活动签到 · 今日已签到","#228465"),
+            new("09:18:45","正在进入城市地产","#667993"),
+            new("09:18:50","地产收益 · 证券 +3,220 · 古董币 +73","#228465"),
+            new("09:18:53","正在检查侦探行令","#667993"),
+            new("09:19:00","当日纪事 · 识别 4 项，已领取 4 项","#667993"),
+            new("09:19:01","运行结束 · 已完成 · 00:31","#228465")
+        };
+        foreach(var (title,time) in new[]{("单次挑战","09:13:33"),("定时检查","09:15:00"),("免费日常","09:19:01")})
+            vm.Records.Insert(0,new("2026-12-15  "+time,vm.DeviceName,"已完成","00:31",[],
+                title=="免费日常" ? logs : [new(time,title,"#667993")],vm.DeviceAddress,Source:title));
+        Named<RadioButton>("HomeNav").IsChecked=true;
         Named<RadioButton>("HistoryNav").IsChecked = true;
         Save("records");
-        if (Named<Grid>("RunHistory").Visibility != Visibility.Visible)
-            throw new InvalidOperationException("History pane was not displayed.");
+        if(history.SelectedIndex!=0 || historyLog.Items.Count!=logs.Length || !Equals(historyLog.Items[0],logs[0]) ||
+           history.ActualWidth<=0 || history.TranslatePoint(new Point(history.ActualWidth,0),frame).X>=historyLog.TranslatePoint(new Point(),frame).X)
+            throw new InvalidOperationException("The latest run's log must open to the right of the sidebar.");
+        history.SelectedIndex=3;
+        Save("records-selected",874,523);
+        if(historyLog.Items.Count!=1 || !Equals(historyLog.Items[0],vm.Records[3].Logs[0]))
+            throw new InvalidOperationException("Switching runs did not isolate the selected log.");
+        vm.Records.Clear();
+        vm.Records.Add(previous);
         vm.SetCatalogue(new("2026-12-15T09:10:21", vm.DeviceAddress, "196/240", [
             new("日常筹备", "实战锻炼", "阅历提升材料", 30, "前往"),
             new("潜质探索", "燃烧实验", "潜质突破材料 · 燃烧", 30, "前往"),
@@ -350,25 +520,32 @@ internal static class Program
         vm.ObserveEnergy(vm.LiveDetail);
         if (vm.EnergyNumber != "196" || vm.StageCount != "5") throw new InvalidOperationException("Incorrect overview values.");
         vm.DeviceAddress = "disconnected";
-        if (vm.EnergyNumber != "—" || vm.StageCount != "21" || vm.RecentRun != null)
+        if (vm.EnergyNumber != "—" || vm.StageCount != vm.FarmStages.Length.ToString() || vm.RecentRun != null)
             throw new InvalidOperationException("Overview leaked another device's values.");
         vm.DeviceAddress = "127.0.0.1:16416";
         Named<RadioButton>("OverviewNav").IsChecked = true;
+        var dashboard = Named<Overview>("OverviewPage");
+        var plans = (ItemsControl)dashboard.FindName("PlanRows");
+        void CheckTodayRows()
+        {
+            if (plans.Items.Count!=5 || plans.ActualHeight!=170 || plans.Items.Cast<TaskRow>().Any(row=>
+                ((ContentPresenter)plans.ItemContainerGenerator.ContainerFromItem(row)).ActualHeight!=34))
+                throw new InvalidOperationException("Today should only show fixed-height daily tasks.");
+        }
         Save("overview");
+        CheckTodayRows();
         Save("overview-compact", 874, 523);
+        CheckTodayRows();
         Named<Button>("FindButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Named<TextBox>("Query").Text = "增强";
         Save("search", 874, 523);
         if (Named<ListBox>("Found").Items.Count != 1)
             throw new InvalidOperationException("Search does not find capture settings.");
         Named<Grid>("Finder").Visibility = Visibility.Collapsed;
-        var dashboard = Named<Overview>("OverviewPage");
-        var plans = (ItemsControl)dashboard.FindName("PlanRows");
         var item = (ContentPresenter)plans.ItemContainerGenerator.ContainerFromIndex(Array.FindIndex(vm.DailyTasks,t=>t.Id=="battle"));
         var entry = (Button)plans.ItemTemplate.FindName("EditRow", item);
         entry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        if (vm.Editing.Id != "battle" || Named<RadioButton>("HomeNav").IsChecked != true ||
-            Named<RadioButton>("OptionsTab").IsChecked != true)
+        if (Named<RadioButton>("PlanNav").IsChecked != true || Charge<RadioButton>("ChargeTab").IsChecked != true)
             throw new InvalidOperationException("Overview did not open selected task settings.");
         Named<RadioButton>("PlanNav").IsChecked = true;
         planner.ShowCatalog("stages");
@@ -380,7 +557,6 @@ internal static class Program
         planner.ShowCharge();
         Save("charge");
         vm.ObserveEnergy("精力 100/240");
-        vm.BattleRounds=3;
         vm.BattleReserve=10;
         Save("charge-compact",874,523);
         if (vm.Projected is not { Runs:2, Spent:90, Left:10, Doubles:1, Singles:1 } ||
@@ -389,6 +565,14 @@ internal static class Program
             Workspace.Forecast(vm.Practice with {Cap=30},120) is not { Runs:1, Spent:30 } ||
             vm.DailyQueue.Contains("battle"))
             throw new InvalidOperationException("Energy forecast, cap or daily-only task scope mismatch.");
+        var cap=(ComboBox)planner.FindName("CapPicker");
+        cap.SelectedIndex=3;
+        vm.BattleReward="double";
+        Save("charge-invalid",874,523);
+        if(vm.CanStartBattle || !vm.BattleBudget.Contains("60") || !vm.ForecastHint.Contains("双倍"))
+            throw new InvalidOperationException("Insufficient cap should explain the minimum cost and block combat.");
+        cap.SelectedIndex=0;
+        vm.BattleReward="auto";
         ((ComboBox)planner.FindName("Charge0")).SelectedIndex=2;
         if (vm.BattleTier!=2)
             throw new InvalidOperationException("The plan tier editor did not bind.");
@@ -398,9 +582,8 @@ internal static class Program
             throw new InvalidOperationException("One-shot consent incorrectly persisted.");
         vm.UseOneStabilizer=false;
         vm.BattleReserve=0;
-        vm.BattleRounds=1;
         vm.ObserveEnergy("精力 196/240");
-        planner.ShowTab(false);
+        planner.ShowCatalog("budget");
         Save("empty-plan");
         var stages = vm.Stages.ToArray();
         vm.AddStage(stages[0]);
@@ -415,11 +598,10 @@ internal static class Program
         Save("budget-compact", 874, 523);
         if (vm.Estimate is not { Requested: 6, Ready: 4, Spent: 120, Unknown: 1 })
             throw new InvalidOperationException("Wrong plan allocation.");
-        if (!vm.ApplyMaterialPlan() || vm.Practice is not { Rounds:5, Reward:"single", Cap:120, Reserve:30 } || vm.BattleTask.Selected ||
+        if (!vm.ApplyMaterialPlan() || vm.Practice is not { Rounds:4, Reward:"single", Cap:120, Reserve:30 } || vm.BattleTask.Selected ||
             vm.FarmLines is not [{Limit:2},{Limit:3}] || !vm.FarmEnabled)
             throw new InvalidOperationException("Invalid or auto-enabled material goal transfer.");
         vm.FarmEnabled=false;
-        vm.BattleRounds=1;
         vm.BattleReserve=0;
         vm.BattleCapIndex=0;
         vm.BattleReward="auto";
@@ -431,14 +613,18 @@ internal static class Program
             clone.Estimate.Ready != 0 || clone.Estimate.Unknown != 0)
             throw new InvalidOperationException("Missing stages were funded on reload.");
         clone.DeviceAddress = "other";
-        if (clone.HasGoals || clone.Estimate.Budget != null || clone.Stages.Count() != 21)
+        if (clone.HasGoals || clone.Estimate.Budget != null || clone.Stages.Count() != vm.FarmStages.Length)
             throw new InvalidOperationException("Another device received a plan.");
         vm.EditGoal(vm.Estimate.Lines[0].Goal, "less");
         vm.EditGoal(vm.Estimate.Lines[2].Goal, "remove");
         if (vm.Estimate is not { Requested: 4, Ready: 4, Unknown: 0 }) throw new InvalidOperationException("Edit failed.");
         vm.ObserveEnergy("精力 88/240");
         if (vm.Estimate is not { Ready: 1, Spent: 30, Budget: 58 }) throw new InvalidOperationException("Reserve ignored.");
-        planner.ShowTab(true);
+        var timerPage=Named<Schedule>("TimerPage");
+        Named<RadioButton>("TimerNav").IsChecked=true;
+        if (planner.FindName("TimerTab")!=null || planner.Visibility!=Visibility.Collapsed ||
+            timerPage.Visibility!=Visibility.Visible || Named<TextBlock>("PageTitle").Text!="定时任务")
+            throw new InvalidOperationException("Timer should be a top-level destination.");
         Save("timer-off");
         vm.TimerEnabled = true;
         vm.Hour = 8;
@@ -447,24 +633,24 @@ internal static class Program
         if (!vm.SaveTimer(DateTime.Now)) throw new InvalidOperationException("Could not save timer.");
         Save("timer");
         Save("timer-compact", 874, 523);
-        if (((ScrollViewer)planner.FindName("TimerFields")).ScrollableHeight > 0)
+        if (((ScrollViewer)timerPage.FindName("TimerFields")).ScrollableHeight > 0)
             throw new InvalidOperationException("Timer controls exceeded compact window.");
         var combatOption = vm.TimedTasks.Single(t=>t.Id=="battle");
         combatOption.Selected = true;
         Save("timer-battle");
         var previousClaim=vm.ClaimWarrant;
         vm.ClaimWarrant=true;
-        vm.FillDailyTimer();
-        if (!vm.SaveTimer(DateTime.Now) || !vm.TimerScope.Contains("最多 30 精力"))
+        ((Button)timerPage.FindName("FillDaily")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        ((Button)timerPage.FindName("CommitTimer")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        if (!vm.TimerInfo.Contains("已保存") || !vm.TimerScope.Contains(vm.Practice.Budget) || !new Workspace().TimerBattleSelected)
             throw new InvalidOperationException("The saved daily timer must show its own limit.");
         Save("timer-daily",874,523);
-        if (((ScrollViewer)planner.FindName("TimerFields")).ScrollableHeight > 0)
+        if (((ScrollViewer)timerPage.FindName("TimerFields")).ScrollableHeight > 0)
             throw new InvalidOperationException("Daily timer controls exceeded compact window.");
         vm.ClaimWarrant=previousClaim;
         vm.TimedTasks.Single(t=>t.Id=="warrant").Selected=false;
         vm.TimedTasks.Single(t=>t.Id=="estate").Selected=false;
         vm.TimerClaims=false;
-        vm.TimerDaily=false;
         combatOption.Selected = false;
         if (!vm.SaveTimer(DateTime.Now)) throw new InvalidOperationException("Timer fixture reset failed.");
         if (Named<RadioButton>("PreviewNav").Visibility != Visibility.Collapsed)
@@ -510,6 +696,25 @@ internal static class Program
         vm.SaveStartup(initialBoot with {Platform=1});
         vm.SetPC(@"D:\Program Files\SilverPalaceLauncherCN\Launcher.exe");
         Save("settings-pc",874,523);
+        Named<RadioButton>("AutomationTab").IsChecked=true;
+        Named<Expander>("AdvancedTiming").IsExpanded=true;
+        Save("settings-pc-advanced",874,523);
+        if(Named<Border>("FastCaptureRow").Visibility!=Visibility.Collapsed)
+            throw new InvalidOperationException("PC should not offer MuMu capture.");
+        Named<Expander>("AdvancedTiming").IsExpanded=false;
+        Named<RadioButton>("PlanNav").IsChecked=true;
+        planner.ShowCharge();
+        var beforePc=vm.Practice;
+        vm.BattleMode="party";
+        vm.BurstMs=1200;
+        Save("charge-pc",1000,597);
+        if(!((ComboBox)planner.FindName("ChargeTime")).IsEnabled || vm.CanStartBattle || vm.CanAddStage ||
+           !vm.RoleHint.Contains("左键") || !vm.RoleHint.Contains("换人"))
+            throw new InvalidOperationException("Offline PC must allow configuration without permitting a run.");
+        vm.BattleMode=beforePc.Mode;
+        vm.BurstMs=beforePc.BurstMs;
+        Named<RadioButton>("DeviceNav").IsChecked=true;
+        Named<RadioButton>("ConnectionTab").IsChecked=true;
         if(vm.AutoBoot || vm.AndroidIdle || Named<ComboBox>("PlatformPicker").SelectedIndex!=1 ||
            Named<Button>("BootButton").IsVisible || vm.BoundPlayer(mainPlayer.Serial))
             throw new InvalidOperationException("PC selection still targets Android.");
@@ -531,8 +736,17 @@ internal static class Program
         Named<Expander>("AdvancedTiming").IsExpanded = true;
         Save("automation-advanced", 874, 523);
         var delay = Named<ComboBox>("PageDelay");
-        if (!Equals(delay.SelectedItem, 12) || delay.ActualWidth < 100)
+        if (!Equals(delay.SelectedItem, 12) || delay.ActualWidth < 100 || Named<Border>("FastCaptureRow").Visibility!=Visibility.Visible)
             throw new InvalidOperationException("Automation controls did not initialize.");
+        var undo=Named<Button>("UndoTimingButton");
+        var apply=Named<Button>("SaveTimingButton");
+        vm.FastCapture=false;
+        delay.SelectedItem=20;
+        Save("timing-edited",874,523);
+        if(!undo.IsEnabled || !apply.IsEnabled) throw new InvalidOperationException("Draft changes were missed.");
+        undo.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        if(!Equals(delay.SelectedItem,12) || apply.IsEnabled || undo.IsEnabled)
+            throw new InvalidOperationException("Discard did not restore the previous timing.");
         delay.SelectedItem = 20;
         Named<ComboBox>("MonitorDelay").SelectedItem = 5;
         if (vm.Draft.PageSeconds != 20 || vm.Timing.PageSeconds != 12 || !vm.ApplyTiming())
@@ -541,8 +755,11 @@ internal static class Program
         if (vm.Draft.PageSeconds != 12 || vm.Timing.PageSeconds != 20 || !vm.SaveSettings())
             throw new InvalidOperationException("Unapplied reset changed active settings.");
         var reloaded = new Workspace();
-        if (reloaded.Timing.PageSeconds != 20 || reloaded.Draft.MonitorSeconds != 5)
+        if (reloaded.Timing.PageSeconds != 20 || reloaded.Draft.MonitorSeconds != 5 || reloaded.FastCapture)
             throw new InvalidOperationException("Saved timing was lost on reload.");
+        reloaded.ResetDraft();
+        if (!reloaded.ApplyTiming() || new Workspace().FastCapture)
+            throw new InvalidOperationException("Restoring timing changed MuMu capture preference.");
         Named<CheckBox>("ToggleClaimMail").IsChecked = false;
         Named<CheckBox>("ToggleClaimSign").IsChecked = false;
         var restart=Named<CheckBox>("ToggleUpdateRestart");
@@ -560,16 +777,8 @@ internal static class Program
         if (saved.Options.ClaimMail || saved.Options.ClaimSign || saved.Options.Events is not ["fortnight"] ||
             saved.TimeoutSeconds != 60 ||
             saved.AutoLaunch || saved.RestartAfterUpdate || restart.IsEnabled ||
-            saved.Practice != new PracticeSettings(3, 80, 600) || saved.Timing.PageSeconds != 20)
+            saved.Practice != new PracticeSettings(3, 80, 600, Rounds:8) || saved.Timing.PageSeconds != 20)
             throw new InvalidOperationException("Automatic task preferences save/restore failed.");
-        if (new Record("", "", "", "", [new("practice", "", "", "")], []).CanReplay)
-            throw new InvalidOperationException("Practice cannot be triggered from history.");
-        var interrupted = new Record("", "", "", "", [new("enter","","已完成",""), new("mail","","无需领取","", "empty"),
-            new("sign","","需处理","", "manual"), new("battle","","未执行","", "skip"), new("warrant","","未执行","", "skip")], []);
-        if (!interrupted.CanResume || interrupted.CanReplay || interrupted.ReplayTasks(false).Length!=0 ||
-            interrupted.ReplayTasks(true) is not ["enter", "sign","warrant"] ||
-            (interrupted with { Steps=[new("battle", "", "失败", "")] }).CanResume)
-            throw new InvalidOperationException("Resume must skip previously completed work and all spending.");
         Named<RadioButton>("PlanNav").IsChecked = true;
         planner.ShowCatalog("growth");
         var growth = (Growth)planner.FindName("GrowthPage");
@@ -616,7 +825,6 @@ internal static class Program
         if (Environment.GetCommandLineArgs().Contains("--motion"))
             MotionPreview.Run(window, frame, vm, output);
         Named<RadioButton>("WarrantNav").IsChecked = true;
-        var warrantPage = Named<Warrant>("WarrantPage");
         vm.ClaimWarrant=true;
         vm.ClaimLevels=true;
         if(vm.WarrantAction!="领取行令" || vm.Options.ChecksOnly() is not {ClaimLevels:false,ClaimWarrant:false})
@@ -643,13 +851,13 @@ internal static class Program
                 new("season", "累计消耗100000点盎司", "100000/100000", "已领取")
             ]);
         if (vm.SetWarrant(report with { Serial="other" }) || vm.SetWarrant(report with { Items=[] }) ||
-            !vm.SetWarrant(report) || vm.WarrantRows.Length!=4 || vm.WarrantLevelPercent!=60 || vm.WarrantWeekPercent!=30)
+            !vm.SetWarrant(report) || vm.Warrant?.Items.Count(r=>r.Tab=="day")!=4 || WarrantSnapshot.Ratio(report.Xp)!=60 || WarrantSnapshot.Ratio(report.Weekly)!=30)
             throw new InvalidOperationException("Pass snapshot validation or filtering failed.");
         vm.ScreenState="侦探行令 · 本期纪事";
         vm.LiveDetail="5 级 · 600/1000 · 本周 3600/12000";
         if(vm.DailyMeter!="4 / 4") throw new InvalidOperationException("No day meter.");
         var partialReport=report with {Items=report.Items.Skip(1).ToArray()};
-        if(!vm.SetWarrant(partialReport) || vm.DailyMeter!="待核对" || vm.PassExtra=="已达标" ||
+        if(!vm.SetWarrant(partialReport) || vm.DailyMeter!="—" || vm.PassExtra=="已达标" ||
             DailyReceipt.From(partialReport,vm.DeviceAddress,"done")!=null ||
             DailyReceipt.From(report,"other","done")!=null ||
             DailyReceipt.From(report,vm.DeviceAddress,"failed")!=null ||
@@ -688,13 +896,18 @@ internal static class Program
         if(vm.ResultHint!="当日 4/4 · 已领 4 项 · 消耗 30 精力" ||
             JsonSerializer.Deserialize<Record>(JsonSerializer.Serialize(dayResult))?.Daily!=dayResult.Daily)
             throw new InvalidOperationException("Summary lost the run's own receipt.");
-        Save("overview-daily",874,523);
         var overview=Named<Overview>("OverviewPage");
         if(((Button)overview.FindName("DailyRun")).Tag as string!="runDaily" ||
             ((Button)overview.FindName("ReportTile")).Tag as string!="report" ||
             vm.LastHeading!="上次 · 行令日常" || vm.MainButton!="运行队列" ||
             vm.BattleTask.TodayDescription!=dayResult.Steps[^2].Detail)
             throw new InvalidOperationException("Daily shortcut, actual result or queue label missing.");
+        vm.Records[0]=dayResult with {Source="日常清体力", Daily=null};
+        vm.UpdateTodayRows();
+        vm.Changed();
+        if (vm.LastHeading!="上次 · 日常清体力" || vm.RecentRun?.Daily!=null)
+            throw new InvalidOperationException("A planned daily was labeled as the retired single round.");
+        Save("overview-daily",874,523);
         vm.Records.RemoveAt(0);
         vm.Changed();
         var availableRecord=dailyRecord with { Steps=[
@@ -706,8 +919,7 @@ internal static class Program
         vm.UpdateTodayRows();
         vm.Changed();
         if(vm.TodayCount!="2 / 2" || vm.TodayAvailable!="2 项待领" ||
-            vm.Tasks.Count(t=>t.PlanState=="待领取")!=3 || !vm.ResultHint.Contains("尚未领取") ||
-            availableRecord.CanResume)
+            vm.Tasks.Count(t=>t.PlanState=="待领取")!=3 || !vm.ResultHint.Contains("尚未领取"))
             throw new InvalidOperationException("A check-only run looked like a successful claim or a retry.");
         Save("overview-available",874,523);
         vm.Records.RemoveAt(0);
@@ -718,7 +930,7 @@ internal static class Program
         vm.Online=false;
         vm.SetPlayers([stopped,otherPlayer]);
         if(vm.TodayCount!="2 / 2" || vm.RecentRun!=dailyRecord || vm.DailyMeter!="4 / 4" || vm.EnergyNumber!="55" ||
-           vm.CanReadWarrant || vm.CanPreview || vm.CurrentActivity!=null || vm.MainButton!="启动并运行")
+           vm.CanRunActivity || vm.MainButton!="启动并运行")
             throw new InvalidOperationException("Stopped instance lost history or allowed an unconnected action.");
         vm.SetPlayers([stopped with { Serial="different" }]);
         if(vm.TodayCount!="—" || vm.RecentRun!=null || vm.Warrant!=null || vm.EnergyNumber!="—")
@@ -730,56 +942,56 @@ internal static class Program
         vm.SetPlayers([mainPlayer,otherPlayer]);
         Named<RadioButton>("WarrantNav").IsChecked=true;
         Save("warrant");
-        warrantPage.ShowFirst("week");
-        if (vm.WarrantRows.Length!=7 || vm.WarrantRows.Any(r=>r.Tab!="week"))
-            throw new InvalidOperationException("Incorrect weekly pass filter.");
-        Save("warrant-week");
-        warrantPage.ShowFirst("season");
         Save("warrant-compact",874,523);
-        warrantPage.ShowFirst("todo");
-        if (vm.WarrantRows.Length!=8 || vm.WarrantRows.Count(m=>m.CanLocate)!=6 ||
-            report.Items.Any(m=>m.Guide==null) || vm.WarrantRows.Count(m=>m.Tab=="week")!=5)
-            throw new InvalidOperationException("Missing guide or incorrect todo list.");
-        Save("warrant-todo");
-        Save("warrant-todo-compact",874,523);
-        var filter=(ComboBox)warrantPage.FindName("TodoPicker");
-        for(int i=1;i<vm.TodoFilters.Length;i++)
+        Named<RadioButton>("HomeNav").IsChecked=true;
+        var singleList=Named<ItemsControl>("SingleList");
+        if(singleList.Items.Cast<TaskRow>().Select(t=>t.Id).ToArray() is not ["craft","gift","coffee"] ||
+           vm.SingleTasks.Any(t=>!t.CanReorder || vm.QueueRows.Contains(t) || vm.DailyBattleQueue.Contains(t.Id) ||
+               vm.TimedTasks.Any(tt=>tt.Id==t.Id)))
+            throw new InvalidOperationException("Single tasks must be independent of scheduled and daily tasks.");
+        void OpenActivity(string id)
         {
-            filter.SelectedIndex=i;
-            if(vm.WarrantRows.Length!=new[]{0,3,1,2,0,2}[i] ||
-                vm.WarrantRows.Any(m=>m.Handling!=vm.TodoFilters[i]))
-                throw new InvalidOperationException("Wrong todo classification for "+vm.TodoFilters[i]);
+            frame.UpdateLayout();
+            var task=vm.SingleTasks.Single(t=>t.Id==id);
+            var item=(ContentPresenter)singleList.ItemContainerGenerator.ContainerFromItem(task);
+            ((Button)singleList.ItemTemplate.FindName("OpenSingle",item)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            frame.UpdateLayout();
+            if(vm.ActivityKind!=id || !vm.CanRunActivity || Named<RadioButton>("OptionsTab").IsChecked!=true ||
+               Named<TextBlock>("EditingTitle").Text!=task.Label || !Named<Button>("StartActivity").IsEnabled ||
+               vm.ActivityTask!=new ActionTask(id,task.Label,""))
+                throw new InvalidOperationException("Missing one-click task settings for "+id);
         }
-        if(new WarrantMission("week","累计合成5次道具","5/5","可领取") is not {Handling:"待领取",HasShortcut:false})
-            throw new InvalidOperationException("Completed goals should not trigger spending.");
-        filter.SelectedIndex=0;
-        if(vm.WarrantRows.Count(r=>r.HasShortcut)!=4 || report.Items.Any(m=>m.Status=="已领取" && m.HasShortcut))
-            throw new InvalidOperationException("Unsafe editor shortcut.");
-        warrantPage.OpenEditor(vm.WarrantRows.Single(m=>m.Editor=="gift"));
-        if(vm.ActivityKind!="gift" || !vm.GiftPanel || vm.CanCommit || vm.GiftRecipient!="灰姑娘")
-            throw new InvalidOperationException("Gift shortcut must open an unconfirmed editor.");
-        vm.ShowMission(null);
-        var go=(Button)warrantPage.FindName("GoToTask");
-        var detail=(ScrollViewer)warrantPage.FindName("GuideScroll");
-        foreach (var row in vm.WarrantRows)
-        {
-            vm.ShowMission(row);
-            var name=row.Guide!.Route ?? row.Tab;
-            Save("guide-"+name,874,523);
-            if (detail.ScrollableHeight>0 || (go.Visibility==Visibility.Visible)!=row.CanLocate)
-                throw new InvalidOperationException("Unexpected guide layout or action for "+name);
-            if (name=="coffee") Save("warrant-how");
-            if (vm.ShowActivity!=(name is "craft" or "coffee" or "gift"))
-                throw new InvalidOperationException("Activity entry on unexpected task.");
-            if(vm.ShowActivity)
-            {
-                vm.ShowActivitySettings(true);
-                Save("activity-"+name,874,523);
-                if(!vm.CanPreview || vm.CanCommit || ((ScrollViewer)warrantPage.FindName("SettingsScroll")).ScrollableHeight>0)
-                    throw new InvalidOperationException("Execution should require a preview.");
-                vm.ShowActivitySettings(false);
-            }
-        }
+        var beforeSingles=vm.SelectedQueue;
+        var addSingle=typeof(MainWindow).GetMethod("AddToQueue",flags)!.CreateDelegate<Action<TaskRow,int>>(window);
+        var insertAt=typeof(MainWindow).GetMethod("InsertionIndex",flags)!.CreateDelegate<Func<Point,int>>(window);
+        var craft=vm.SingleTasks.Single(t=>t.Id=="craft");
+        var gift=vm.SingleTasks.Single(t=>t.Id=="gift");
+        var coffee=vm.SingleTasks.Single(t=>t.Id=="coffee");
+        frame.UpdateLayout();
+        if(insertAt(new Point(20,0))!=0 || insertAt(new Point(20,taskList.ActualHeight))!=vm.OrderedTasks.Length ||
+           insertAt(new Point(-5,20))!=-1) throw new InvalidOperationException("Invalid insertion limits.");
+        addSingle(craft,1);
+        addSingle(gift,2);
+        addSingle(coffee,3);
+        addSingle(coffee,0);
+        vm.RoamTask.Selected=true;
+        vm.MoveTask(gift,0);
+        Save("queue-activities",874,523);
+        var loadedQueue=new Workspace();
+        if(vm.AvailableSingles.Length!=0 || vm.QueueRows.Length!=11 || !loadedQueue.QueueTasks.SequenceEqual(vm.QueueTasks) ||
+           vm.QueueTasks.Where(id=>id is "gift" or "craft" or "coffee" or "roam").ToArray() is not ["gift","craft","coffee","roam"] ||
+           vm.DailyBattleQueue.Intersect(new[]{"craft","gift","coffee","roam"}).Any() ||
+           Named<ScrollViewer>("QueueScroll").ScrollableHeight>0)
+            throw new InvalidOperationException("Custom order, persisted selection or compact layout is wrong.");
+        vm.RoamTask.Selected=false;
+        foreach(var task in vm.SingleTasks) vm.RemoveSingle(task);
+        typeof(MainWindow).GetMethod("FitTaskRows",flags,null,Type.EmptyTypes,null)!.Invoke(window,null);
+        if(vm.SingleTasks.Any(t=>t.Selected) || !beforeSingles.SequenceEqual(new Workspace().SelectedQueue))
+            throw new InvalidOperationException("Removing single tasks affected daily selections.");
+        OpenActivity("coffee");
+        Save("activity-coffee");
+        OpenActivity("gift");
+        Save("activity-gift",874,523);
         var store=Environment.GetEnvironmentVariable("MSA_DATA")!;
         var ledger=Path.Combine(store,"actions.jsonl");
         void AddActivity(string kind, string state, object before, object? after, string? progress, string message)
@@ -791,73 +1003,48 @@ internal static class Program
             File.AppendAllText(ledger,JsonSerializer.Serialize(e)+Environment.NewLine);
             vm.ApplyActivity(e);
         }
-        warrantPage.OpenEditor(vm.WarrantRows.Single(m=>m.Editor=="gift"));
-        var gifts=(ComboBox)warrantPage.FindName("GiftPicker");
+        var gifts=Named<ComboBox>("GiftPicker");
         if(gifts.Items.Count!=3) throw new InvalidOperationException("Gift visitor options missing.");
-        AddActivity("gift","preview",new {person="馨西亚二世",item="大耳兔奶糖",have=3,cost=1},null,null,"访客不符");
-        if(vm.CanCommit) throw new InvalidOperationException("A preview for another visitor allowed gifting.");
-        AddActivity("gift","preview",new {person="灰姑娘",item="示例礼物",have=3,cost=1},null,null,"灰姑娘 · 预览");
-        if(!vm.CanCommit) throw new InvalidOperationException("Recipient was not confirmed.");
         gifts.SelectedIndex=1;
-        if(vm.CanCommit || vm.GiftRecipient!="馨西亚二世" ||
+        if(!vm.CanRunActivity || vm.GiftRecipient!="馨西亚二世" ||
            new Workspace {Online=true,DeviceAddress=vm.DeviceAddress}.GiftRecipient!="馨西亚二世")
             throw new InvalidOperationException("Changing recipients retained consent or lost the chosen visitor.");
         gifts.SelectedIndex=0;
-        if(vm.CanCommit) throw new InvalidOperationException("Old preview revived after changing visitors twice.");
-        vm.ShowActivitySettings(false);
-        vm.OpenCoffee();
-        var stagePicker=(ComboBox)warrantPage.FindName("StagePicker");
+        OpenActivity("coffee");
+        var stagePicker=Named<ComboBox>("StagePicker");
         Save("coffee-independent",874,523);
-        if(!vm.CanPreview || !vm.CoffeePanel || vm.AllowFirst || stagePicker.Items.Count!=6)
+        if(!vm.CanRunActivity || !vm.CoffeePanel || vm.AllowFirst || stagePicker.Items.Count!=6)
             throw new InvalidOperationException("Cannot open independent café practice.");
         stagePicker.SelectedIndex=4;
         vm.AllowFirst=true;
-        var initial=new ActivityEntry("coffee","firstTry",vm.DeviceAddress,DateTime.Now,"preview",
-            new("coffee","咖啡工坊",""),"大胆的新尝试 · 首次挑战 · 行程 300/300 · 跳过 15 点奖励",
-            JsonSerializer.SerializeToElement(new {item="大胆的新尝试",have=300,cost=15}),
-            JsonSerializer.SerializeToElement<object?>(null),null,null,true);
-        File.AppendAllText(ledger,JsonSerializer.Serialize(initial)+Environment.NewLine);
-        vm.ApplyActivity(initial);
         Save("coffee-first",874,523);
-        if(!vm.CanCommit || !vm.AllowFirst || vm.ChosenStage.Id!="bold" ||
-           ((ScrollViewer)warrantPage.FindName("SettingsScroll")).ScrollableHeight>0)
+        if(!vm.CanRunActivity || !vm.AllowFirst || vm.ChosenStage.Id!="bold" ||
+           Named<ScrollViewer>("TaskOptionsPanel").ScrollableHeight>0)
             throw new InvalidOperationException("First clear preview is not bound to its stage.");
         stagePicker.SelectedIndex=5;
-        if(vm.CanCommit || vm.AllowFirst || vm.ChosenStage.Id!="challenge")
+        if(!vm.CanRunActivity || vm.AllowFirst || vm.ChosenStage.Id!="challenge")
             throw new InvalidOperationException("Changing stages retained first clear approval.");
         var stageReader=new Workspace {DeviceAddress=vm.DeviceAddress,Online=true};
-        stageReader.OpenCoffee();
-        if(stageReader.ChosenStage.Id!="challenge" || stageReader.AllowFirst || stageReader.CanCommit)
+        stageReader.Editing=stageReader.SingleTasks.Single(t=>t.Id=="coffee");
+        if(stageReader.ChosenStage.Id!="challenge" || stageReader.AllowFirst || !stageReader.CanRunActivity)
             throw new InvalidOperationException("Replay stage or consent incorrectly restored.");
-        vm.ShowActivitySettings(false);
-        vm.ShowMission(vm.WarrantRows.Single(m=>m.Guide?.Route=="craft"));
-        vm.ShowActivitySettings(true);
+        OpenActivity("craft");
         vm.ActivityReserve=3;
         var stock=new {item="英雄的心得",have=6,cost=3,owned=0,money=882170};
-        AddActivity("craft","preview",stock,null,null,"英雄的心得 × 1 · 原料 6 → 3 · 预留 3");
-        if(!vm.CanCommit || vm.ResourceRows.Length!=0 || vm.ActivityReserve!=3) throw new InvalidOperationException("Bad preview.");
-        Save("activity-preview",874,523);
+        if(!vm.CanRunActivity || vm.ResourceRows.Length!=0 || vm.ActivityReserve!=3)
+            throw new InvalidOperationException("Single action requires an extra step.");
+        Save("activity-craft",874,523);
         vm.ActivityReserve=1;
-        if(vm.CanCommit) throw new InvalidOperationException("Reserve change did not invalidate preview.");
-        AddActivity("craft","pending",stock,null,null,"等待核对合成");
-        if(!vm.NeedsCheck || vm.CanPreview || vm.CanCommit || vm.ResourceRows.Any(x=>x.Evidence!="待核对"))
-            throw new InvalidOperationException("Unconfirmed spend shown as verified.");
-        vm.ResourcePeriod=3;
-        if(vm.VisibleResources.Length==0 || vm.VisibleResources.Any(x=>!x.NeedsReview))
-            throw new InvalidOperationException("Review filter lost an unconfirmed resource change.");
-        AddActivity("craft","complete",stock,new {have=3,owned=1,money=882170},"1/5","合成进度已核对");
-        if(vm.VisibleResources.Length!=0 || vm.ResourceEmpty.Length==0)
-            throw new InvalidOperationException("A resolved entry is still pending.");
-        vm.ResourcePeriod=0;
+        AddActivity("craft","pending",stock,null,null,"已提交合成");
+        if(!vm.CanRunActivity || vm.ResourceRows.Length!=0 || vm.ResourcePeriods.Length!=3)
+            throw new InvalidOperationException("An interrupted spend was credited or blocked a new run.");
+        AddActivity("craft","complete",stock,new {have=3,owned=1,money=882170},"1/5","合成完成");
         AddActivity("gift","complete",new {item="大耳兔奶糖",person="馨西亚二世",today=11,limit=2,trust="0/500",cost=1,have=1},
             new {today=10,limit=1,trust="200/500"},"2/5","赠礼进度已核对");
         AddActivity("coffee","complete",new {item="入门指南",cost=4,have=300},new {have=300},"5/5","营业进度已核对");
-        warrantPage.ShowFirst("resources");
         if(vm.ResourceRows.Length!=11 || !vm.ResourceRows.Any(x=>x.Delta=="-3") ||
            vm.ResourceRows.Single(x=>x.Name=="空闲行程").Delta!="0" || vm.ResourceRows.Single(x=>x.Evidence=="推算").After!="0")
             throw new InvalidOperationException("Unexpected resource amount.");
-        Save("resource-changes");
-        Save("resource-compact",874,523);
         var baseLedger=File.ReadAllBytes(ledger);
         var pixels=new byte[40*40*3];
         for(int pixel=0;pixel<pixels.Length;pixel+=3)
@@ -885,7 +1072,7 @@ internal static class Program
         CheckIcon(reward,true);
         vm.ResourcePeriod=1;
         vm.ResourceSource=Array.IndexOf(vm.ResourceSources,"邮件");
-        if(vm.VisibleResources is not [{Delta:"×1"}] || vm.DailyLoot?.Contains("邮件 · 核对 1 次")!=true)
+        if(vm.VisibleResources is not [{Delta:"×1"}] || vm.DailyLoot?.Contains("邮件 · 收到 1 次")!=true)
             throw new InvalidOperationException("Mail receipt not present in today's totals.");
         vm.CheckCalendar(DateTime.Now.AddDays(1));
         if(vm.VisibleResources.Length>0 || vm.DailyLoot!=null)
@@ -916,61 +1103,19 @@ internal static class Program
             File.AppendAllText(ledger,JsonSerializer.Serialize(value)+Environment.NewLine);
             vm.ApplyActivity(value);
         }
-        // The review target must be a visible row, even when another resource
-        // has a newer pending record, or the user opened a particular run.
-        var reviewButton=(Button)warrantPage.FindName("ReviewResource");
         var beforePending=File.ReadAllBytes(ledger);
         var blank=JsonSerializer.SerializeToElement<object?>(null);
-        var oldPayout=payout with {Matched=false,ClaimAt=when,After=JsonSerializer.SerializeToElement(new {have="83/240"})};
-        WriteEvent(oldPayout);
-        if(vm.PendingEntry?.Id!="burn" || !vm.ShowResourceArchive || !vm.HasPending)
-            throw new InvalidOperationException("Legacy unmatched payment lost its review entry.");
-        WriteEvent(oldPayout with {State="expired"});
-        if(vm.HasPending || vm.ShowResourceArchive || vm.ResourceRows.Any(r=>r.ActionId=="burn" && r.Evidence!="未核实"))
-            throw new InvalidOperationException("Archived payment was counted as confirmed.");
-        var rail=new ActivityEntry("level","rail",vm.DeviceAddress,when,"verified",
-            new("level","行录等级奖励",""),"已有物品回执",JsonSerializer.SerializeToElement(new {item="行录等级奖励"}),
-            blank,null,null,Drops:[1,6],Receipt:true);
-        WriteEvent(rail);
-        if(!vm.ShowResourceArchive || vm.PendingEntry?.Id!="rail")
-            throw new InvalidOperationException("Missing explicit level archive.");
-        Save("resource-archive",874,523);
-        vm.ResourceSource=Array.IndexOf(vm.ResourceSources,"邮件");
-        if(vm.ShowResourceArchive) throw new InvalidOperationException("Filtered archive still available.");
-        vm.ResourceSource=0;
-        WriteEvent(rail with {State="expired"});
-        if(vm.ResourceRows.Any(r=>r.ActionId=="rail" && r.Evidence!="未核实"))
-            throw new InvalidOperationException("Archived level credited an unverified reward.");
+        WriteEvent(payout with {Matched=false,ClaimAt=when});
+        WriteEvent(income with {State="pending",After=blank});
+        if(warrantPage.FindName("ReviewResource")!=null || warrantPage.FindName("ArchiveResource")!=null ||
+           vm.ResourceRows.Any(row=>row.ActionId is "bonds" or "burn"))
+            throw new InvalidOperationException("An unfinished action exposed a receipt or a review prompt.");
+        WriteEvent(payout with {Matched=false,Settlement="result",After=blank});
+        if(vm.ResourceRows.Single(r=>r.ActionId=="burn" && r.Name.StartsWith("精力")) is not {After:"—",Delta:"-30"} ||
+           vm.BriefBattles!="1 局" || vm.BriefSpent!="30 点")
+            throw new InvalidOperationException("Result screen should count once without inventing a balance.");
         File.WriteAllBytes(ledger,beforePending);
         vm.RefreshActivities();
-        WriteEvent(payout with {State="verified",Matched=false,After=blank});
-        WriteEvent(income with {State="pending",At=when.AddSeconds(1),After=blank});
-        if(vm.PendingEntry?.Id!="bonds" || !vm.HasPending || !vm.ShowResourceReview)
-            throw new InvalidOperationException("Missing latest resource review.");
-        vm.ResourceSource=Array.IndexOf(vm.ResourceSources,"实战");
-        vm.ResourcePeriod=3;
-        Save("resource-recheck",874,523);
-        if(vm.PendingEntry?.Id!="burn" || !vm.ResourceHint.Contains("燃烧实验") ||
-           reviewButton.Visibility!=Visibility.Visible ||
-           reviewButton.ToolTip is not string explanation || !explanation.Contains("核对掉落"))
-            throw new InvalidOperationException("Review ignored the chosen source.");
-        vm.ResourceSource=Array.IndexOf(vm.ResourceSources,"邮件");
-        if(!vm.HasPending || vm.PendingEntry!=null || vm.ShowResourceReview)
-            throw new InvalidOperationException("Filtered-out operation is actionable.");
-        vm.ResourceSource=0;
-        vm.ResourcePeriod=1;
-        vm.CheckCalendar(when.AddDays(1));
-        if(!vm.HasPending || vm.ShowResourceReview)
-            throw new InvalidOperationException("Review ignored the date filter.");
-        vm.CheckCalendar(when);
-        if(!vm.FilterRun(dailyRecord with {Serial=vm.DeviceAddress,ActionIds=["burn"]}) ||
-           vm.PendingEntry?.Id!="burn" || !vm.ShowResourceReview)
-            throw new InvalidOperationException("Review targeted a different run.");
-        vm.ClearRunFilter();
-        File.WriteAllBytes(ledger,beforePending);
-        vm.RefreshActivities();
-        if(vm.HasPending || vm.PendingEntry!=null || vm.ShowResourceReview)
-            throw new InvalidOperationException("Removed review retained a target.");
         WriteEvent(payout with {Id="another",Loot=new(){["盎司"]=1600}});
         vm.BeginRecord();
         WriteEvent(income with {State="preview"});
@@ -989,12 +1134,9 @@ internal static class Program
             throw new InvalidOperationException("Wrong receipt scope or legacy history guessed.");
         Named<RadioButton>("HomeNav").IsChecked=true;
         Named<RadioButton>("ResultTab").IsChecked=true;
-        Save("recent-resources",874,523);
-        var receiptsButton=Named<Button>("RecentResources");
-        if(receiptsButton.Visibility!=Visibility.Visible) throw new InvalidOperationException("No receipt action.");
-        receiptsButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        Save("resource-run",874,523);
-        if(!vm.ResourceTab || !vm.HasRunFilter || vm.ShowResourcePeriod || vm.VisibleResources.Length!=6 ||
+        if(window.FindName("RecentResources")!=null || !vm.FilterRun(savedRun))
+            throw new InvalidOperationException("Receipt action should be absent, local history preserved.");
+        if(!vm.HasRunFilter || vm.ShowResourcePeriod || vm.VisibleResources.Length!=6 ||
            vm.VisibleResources.Any(x=>x.ActionId!="burn" && x.ActionId!="bonds") ||
            vm.ResourceSummary?.Contains("2,300")!=true || !vm.ResourceHint.Contains("30 精力") ||
            vm.VisibleResources.Single(x=>x.Name.StartsWith("精力")).Delta!="-29")
@@ -1004,7 +1146,7 @@ internal static class Program
         if(vm.VisibleResources.Length!=2 || !vm.ResourceHint.Contains("30 精力") || vm.DailyLoot!=null)
             throw new InvalidOperationException("Scoped receipts changed with the day or type filter.");
         vm.CheckCalendar(when);
-        ((Button)warrantPage.FindName("ClearRunFilter")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        vm.ClearRunFilter();
         if(vm.HasRunFilter || vm.ResourceSource!=0 || vm.VisibleResources.Length!=vm.ResourceRows.Length)
             throw new InvalidOperationException("Could not clear the receipt filter.");
         var stoppedBattle=savedRun with {Source="单次挑战",ActionIds=["burn"],Outcome="需处理",
@@ -1013,7 +1155,7 @@ internal static class Program
         vm.Records.Insert(0,stoppedBattle);
         vm.SetWarrant(report);
         vm.UpdateTodayRows();
-        if(vm.BattleTask.PlanState!="已核实" || !vm.ResultHint.Contains("中断后已核实") ||
+        if(vm.BattleTask.PlanState!="失败" || !vm.ResultHint.Contains("等待战斗标志") ||
            vm.RecentRun!.Steps[0].State!="需处理" || vm.BriefClaimed!="4 项" ||
            vm.BriefBattles!="2 局" || vm.BriefSpent!="60 点" || !vm.BriefTotals.Any(t=>t is {Name:"盎司",Value:"+3,900"}))
             throw new InvalidOperationException($"Incorrect daily report · {vm.BattleTask.PlanState} {vm.ResultHint} {vm.BriefClaimed} {vm.BriefBattles} {vm.BriefSpent} {vm.DailyLoot}");
@@ -1023,7 +1165,7 @@ internal static class Program
         {
             vm.Records[0]=unmatched;
             vm.UpdateTodayRows();
-            if(vm.BattleTask.PlanState!="需处理") throw new InvalidOperationException("Unrelated or partial battle cleared a failure.");
+            if(vm.BattleTask.PlanState!="失败") throw new InvalidOperationException("Unrelated or partial battle cleared a failure.");
         }
         vm.CheckCalendar(when.AddDays(1));
         if(vm.BriefBattles!="0 局" || vm.BriefSpent!="0 点" || vm.BriefClaimed!="—")
@@ -1075,28 +1217,31 @@ internal static class Program
             if (!vm.SetWarrant(sample) || vm.ResourceRows.Length==0)
                 throw new InvalidOperationException("Could not read the replay journal.");
             Save("local-ledger",1010,752);
-            Console.WriteLine($"Replayed {vm.ResourceRows.Length} resource rows, {vm.ResourceRows.Count(r=>r.Evidence=="推算")} inferred, {vm.ResourceRows.Count(r=>r.Evidence=="待核对")} pending.");
+            Console.WriteLine($"Replayed {vm.ResourceRows.Length} resource rows, {vm.ResourceRows.Count(r=>r.Evidence=="推算")} inferred.");
             File.WriteAllBytes(ledger,original);
             vm.SetWarrant(report);
             vm.RefreshActivities();
         }
-        warrantPage.ShowFirst("todo");
-        var stale=new WarrantMission("season","通关5次咖啡工坊","4/8","进行中");
-        if (stale.CanLocate || stale.Remaining!="待核对" || stale.Guide!=null ||
-            (stale with {Progress="5/5"}).CanLocate || (stale with {Progress="4/5", Status="可领取"}).CanLocate)
-            throw new InvalidOperationException("Invalid task allowed navigation.");
-        vm.ShowMission(null);
         foreach (var choice in vm.WarrantChoices) choice.Selected = false;
         var passReader = new Workspace { Online=true, DeviceAddress=vm.DeviceAddress };
         if (passReader.Options.WarrantTabs is not [] || passReader.Warrant?.Items.Length!=15)
             throw new InvalidOperationException("Pass selections and report must survive a restart.");
         if (passReader.ResourceRows.Length!=11) throw new InvalidOperationException("Lost ledger on restart.");
         passReader.DeviceAddress="other";
-        if (passReader.Warrant!=null || passReader.WarrantRows.Length!=0 || passReader.ResourceRows.Length!=0)
+        if (passReader.Warrant!=null || passReader.ResourceRows.Length!=0)
             throw new InvalidOperationException("Pass report exposed on wrong device.");
         foreach (var choice in vm.WarrantChoices) choice.Selected = true;
         PlanningChecks.Run(vm);
         FarmChecks.Run(store);
+        var oldDaily = new TimerPlan(Guid.NewGuid(), "device", true, 9, 0, Enum.GetValues<DayOfWeek>(),
+            ["enter","mail","sign","estate","battle","warrant"], true,
+            Battle:vm.SingleBattle, Version:4, DailyStage:"燃烧实验");
+        File.WriteAllText(Path.Combine(store,"schedule.json"),JsonSerializer.Serialize(oldDaily));
+        var freeTimer = new Workspace();
+        if (!freeTimer.TimerEnabled || !freeTimer.TimerClaims || freeTimer.TimerBattleSelected ||
+            freeTimer.TimedTasks.Where(t=>t.Selected).Select(t=>t.Id).ToArray() is not ["mail","sign","estate","warrant"] ||
+            !freeTimer.TimerInfo.Contains("移除战斗"))
+            throw new InvalidOperationException("Retired one-round timer was not migrated to free tasks only.");
         var legacy = new TimerPlan(Guid.NewGuid(), "device", true, 9, 0,
             Enum.GetValues<DayOfWeek>(), ["enter","sign","dungeon"],false);
         File.WriteAllText(Path.Combine(store,"schedule.json"),JsonSerializer.Serialize(legacy));
@@ -1105,11 +1250,11 @@ internal static class Program
         var migrated = new Workspace();
         if (migrated.ClaimLevels || migrated.ClaimWarrant || !migrated.RestartAfterUpdate || migrated.Tasks.Where(t=>t.Selected).Select(t=>t.Id).ToArray() is not ["enter","mail"] ||
             !migrated.TimerEnabled || migrated.TimedTasks.Where(t=>t.Selected).Select(t=>t.Id).ToArray() is not ["sign"] ||
-            migrated.Practice is not { Mode:"basic", Reward:"auto", Rounds:1 } || migrated.Options.Events is not ["opening"])
+            migrated.Practice is not { Mode:"basic", Reward:"auto", Rounds:8 } || migrated.Options.Events is not ["opening"])
             throw new InvalidOperationException("Legacy settings enabled combat or lost unrelated preferences.");
         migrated.BattleTask.Selected=true;
-        migrated.BattleRounds=3;
-        if (!migrated.SaveSettings() || new Workspace() is not { BattleTask.Selected: true, BattleRounds: 3, BattleReward: "auto" })
+        migrated.BattleCapIndex=9;
+        if (!migrated.SaveSettings() || new Workspace() is not { BattleTask.Selected: true, Practice.Rounds: 3, BattleReward: "auto" })
             throw new InvalidOperationException("Queue combat settings did not survive a restart.");
         if (Environment.GetEnvironmentVariable("MSA_LAYOUT_REPLAY") is string from)
         {

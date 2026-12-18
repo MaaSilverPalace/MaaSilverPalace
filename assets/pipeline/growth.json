@@ -1,0 +1,100 @@
+{
+  "Growth_Start": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_GrowthBegin"
+      }
+    },
+    "next": ["Growth_VerifyPage"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Growth_VerifyPage": {
+    "recognition": { "type": "DirectHit" },
+    "next": ["Growth_PageValid", "Growth_PageInvalid"],
+    "rate_limit": 0,
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Growth_PageValid": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "MSA_GrowthPageCheck"
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_GrowthRecordTarget"
+      }
+    },
+    "next": ["Growth_RewindTop"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Growth_PageInvalid": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_GrowthFail",
+        "custom_action_param": {
+          "message": "请打开「待办事项 → 历练 → 培养目标」，并保持同一角色"
+        }
+      }
+    },
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Growth_RewindTop": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_GrowthRewind"
+      }
+    },
+    "next": ["Growth_ScanPages"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Growth_ScanPages": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_GrowthScanPages"
+      }
+    },
+    "next": ["Growth_RewindAfter"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Growth_RewindAfter": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_GrowthRewind"
+      }
+    },
+    "next": ["Growth_EmitResult"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Growth_EmitResult": {
+    "recognition": { "type": "DirectHit" },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "MSA_GrowthEmitResult"
+      }
+    },
+    "next": ["Run_End"],
+    "pre_delay": 0,
+    "post_delay": 0
+  }
+}
