@@ -8,6 +8,7 @@ from time import monotonic, sleep
 
 from . import screens, warrant
 from .adb import DeviceError, FocusLost
+from .probes import home_visible, menu_visible, wait_for_arrival
 from .states import State, identify, inactive
 from .vision import EVENT_NAMES, Hit, View, Vision
 
@@ -162,6 +163,8 @@ class Runner:
         self.battle_tier = ""
         self.battle_name = screens.DRILL
         self.battle_total = 0
+        self.repeat_stage = False
+        self.same_next = False
         self.previous = ""
         self.sent = Counter()
         self.confirmed_signs = []
@@ -191,8 +194,12 @@ class Runner:
     def log(self, message):
         self.emit("log", message=message)
 
-    def observe(self, *, accepted_entrances=(), accept_update=False) -> View:
-        view = self.vision.read(self.device.screenshot())
+    def observe(
+        self, *, accepted_entrances=(), accept_update=False, image=None
+    ) -> View:
+        if image is None:
+            image = self.device.screenshot()
+        view = self.vision.read(image)
         state = identify(view)
         # The shop keeps rendering its order controls until the round timer ends.
         if (
@@ -209,6 +216,11 @@ class Runner:
             and state.key == view.scene
         ):
             state = replace(state, mode="ready")
+        if accept_update and self.task == "enter" and (
+            state.key == "confirm_download" or
+            (state.key in {"download", "verify", "unknown"} and screens.update_download(view))
+        ):
+            state = State("confirm_download", "核对游戏资源下载", "wait")
         if accept_update and state.key == "restart" and self.task == "enter":
             state = replace(
                 state, label="更新完成 · 核对重启提示", mode="wait", hint=""
@@ -217,6 +229,30 @@ class Runner:
         if state.mode == "manual":
             raise Manual(state.label + "，请在模拟器中手动处理")
         return view
+
+    @property
+    def fast_frames(self):
+        return getattr(self.vision, "backend", None) == "fast" and getattr(
+            self.device, "enhanced_capture", False
+        )
+
+    def early_page(self, delay, sample, ready):
+        """Spend only the extra animation delay. A probe can request a full read."""
+        if not self.fast_frames:
+            self.wait(delay)
+            return None
+        end = self.clock() + delay
+        image = sample()
+        if image is not None:
+            view = self.observe(image=image)
+            if (
+                self.last_state.mode == "ready"
+                and not screens.overlay(view)
+                and ready(view)
+            ):
+                return view
+        self.wait(max(0, end - self.clock()))
+        return None
 
     def until(
         self,
@@ -227,15 +263,54 @@ class Runner:
         check=None,
         startup=False,
         transition="",
+        leaving_menu=False,
+        arrival="",
     ) -> View:
         deadline = self.clock() + seconds
         progress = None
         login_since = None
+        poll = self.timing.poll_ms / 1000
+        settling = 0
+        saw_loading = False
+        image = None
         while True:
+            if (
+                image is None
+                and leaving_menu
+                and self.last_state
+                and self.last_state.key == "menu"
+                and self.fast_frames
+                and poll <= 0.7
+                and self.clock() + poll < deadline
+            ):
+                # During map unload the old menu can remain fully visible.
+                # Two matching icons only allow one wait, never an action.
+                image = self.device.screenshot()
+                if menu_visible(self.vision, image):
+                    self.wait(poll)
+                    image = None
             current = self.observe(
                 accepted_entrances=scenes,
                 accept_update=startup and self.restart_after_update,
+                image=image,
             )
+            image = None
+            if self.last_state.key == "confirm_download":
+                button = screens.update_download(current)
+                if not button:
+                    raise Manual("无法核实游戏资源下载提示")
+                self.wait(.35)
+                fresh = self.observe(accept_update=True)
+                if not stable(current, button, fresh, screens.update_download(fresh)):
+                    raise Manual("更新提示已变化，未提交")
+                if not self.sent["download"]:
+                    self.device.tap(*button.point)
+                    self.sent["download"] += 1
+                    self.log("已确认下载游戏资源")
+                if self.clock() > deadline:
+                    raise Manual("游戏资源下载未开始，不重复提交")
+                self.wait(1)
+                continue
             if self.last_state.key == "restart":
                 return current
             if startup and current.scene == "reward":
@@ -282,7 +357,22 @@ class Runner:
                 self.log(f"{transition}切换较慢，继续等待 20 秒，不重复点击")
                 transition = ""
                 deadline = self.clock() + 20
-            self.wait(self.timing.poll_ms / 1000)
+            if arrival and self.fast_frames and poll <= 0.7 and self.clock() < deadline:
+                if current.scene in scenes and settling < 2:
+                    # The heading may precede the wallet or the Warrant controls.
+                    settling += 1
+                    self.wait(0.2)
+                    continue
+                if current.scene == "world_loading":
+                    saw_loading = True
+                if current.scene in ("unknown", "black") or (
+                    arrival == "menu" and current.scene == "world_loading"
+                ):
+                    # Keep the normal rate before the long estate loading card.
+                    early = arrival == "estate" and not saw_loading
+                    image = wait_for_arrival(self, arrival, poll, deadline, early=early)
+                    continue
+            self.wait(poll)
 
     def press(self, view: View, key: str, label: str, *, bottom=0.0, scope=""):
         if self.task in {"warrant", "locate"}:
@@ -330,7 +420,21 @@ class Runner:
         ):
             raise Manual("行令页面正在变化，未点击")
         verify = button(fresh)
-        if self.last_state.mode != "ready" or not stable(view, target, fresh, verify):
+        if (key in {"events", "guide", "estate", "mail", "warrant"}
+                and view.in_menu and fresh.in_menu and view.scene == fresh.scene == "home"
+                and not stable(view, target, fresh, verify)):
+            # An animating menu can expose the OCR label before the icon.
+            # Wait for one stable pair in the same menu, without a second tap.
+            for _ in range(3):
+                self.wait(.32)
+                view, target = fresh, verify
+                fresh = self.observe()
+                verify = button(fresh)
+                if not fresh.in_menu or fresh.scene != "home" or screens.overlay(fresh):
+                    raise Manual("已离开菜单，未点击" + label)
+                if target and stable(view, target, fresh, verify):
+                    break
+        if not target or self.last_state.mode != "ready" or not stable(view, target, fresh, verify):
             raise Manual(f"{label}位置或页面已变化，未点击")
         if key == "sign_take" and (
             fresh.sign_status != "available" or view.event_name != fresh.event_name
@@ -343,7 +447,10 @@ class Runner:
             raise Manual("识别结果超出画面范围")
         if key in {"mail_all", "sign_take"}:
             self.claim_started = True
-        self.device.tap(x, y)
+        if key == "menu" and getattr(self.device, "is_pc", False) is True:
+            self.device.back()
+        else:
+            self.device.tap(x, y)
         self.sent[action] += 1
         self.log("已点击" + label)
         self.wait(self.timing.post_tap_ms / 1000)
@@ -426,7 +533,7 @@ class Runner:
             if next_task in ("mail", "sign"):
                 valid.add("item_received")
         if self.options.claim_levels and (next_task == "warrant" or before_warrant):
-            valid.update(("reward", "item_detail"))
+            valid.update(("reward", "item_detail", "item_received"))
         for attempt in range(2):
             screen = self.until(
                 valid | {"title"}, self.timeout, "等待进入游戏超时", startup=True
@@ -443,6 +550,21 @@ class Runner:
             if attempt:
                 raise Manual("更新后再次出现重启提示，已停止以避免循环")
             self._restart_updated_game(screen)
+        if screen.scene == "item_received" and self.options.claim_levels and (
+            next_task == "warrant" or before_warrant
+        ):
+            from . import warrant_rewards
+
+            previous = self.task
+            try:
+                self.task = "warrant"
+                if warrant_rewards.resume(self):
+                    self.level_reviewed = True
+                    screen = self.until(
+                        {"warrant_book"}, self.timing.page_seconds, "未确认返回行录"
+                    )
+            finally:
+                self.task = previous
         if screen.scene == "item_received":
             self.dismiss_award(screen, "已有物品结果", "previous")
             screen = self.until(
@@ -487,7 +609,28 @@ class Runner:
             self.return_home(screen)
         return "done", "已完成更新重启并确认游戏画面" if attempt else "已确认游戏画面"
 
-    def open_page(self, key, label, scenes):
+    def _mailbox_ready(self, view):
+        # A sliding panel can already identify as mail before the buttons
+        # reach their final positions. Only check a calibrated close icon.
+        if not (view.find("mail_empty") or view.single("mail_all", bottom=0.42)):
+            return False
+        templates = getattr(self.vision, "templates", None)
+        box = templates.get("close") if isinstance(templates, dict) else None
+        if not box or len(box) != 6 or tuple(box[4:]) != view.size:
+            return True
+        close = view.single("close")
+        if not close:
+            return not view.find("close")  # A mailbox may use Android Back.
+        x, y, right, bottom = box[:4]
+        return (
+            max(
+                abs(close.point[0] - (x + right) / 2),
+                abs(close.point[1] - (y + bottom) / 2),
+            )
+            <= 6
+        )
+
+    def open_page(self, key, label, scenes, *, ready=None):
         screen = self.until(
             {"home"} | scenes, self.timing.page_seconds, "未找到任务入口"
         )
@@ -506,11 +649,18 @@ class Runner:
                 f"未能确认菜单中的{label}入口",
                 check=lambda v: v.scene in scenes or v.single(key),
                 transition="菜单",
+                arrival="menu" if key == "warrant" else "",
             )
         if screen.scene == "home":
             self.press(screen, key, label)
             screen = self.until(
-                scenes, self.timing.page_seconds, label + "页面未打开", transition=label
+                scenes,
+                self.timing.page_seconds,
+                label + "页面未打开",
+                check=self._mailbox_ready if key == "mail" else ready,
+                transition=label,
+                leaving_menu=screen.in_menu and key in ("mail", "events", "warrant"),
+                arrival="warrant" if key == "warrant" else "",
             )
         return screen
 
@@ -636,6 +786,33 @@ class Runner:
             return "available", "仅检查 · 发现领取入口，未领取"
         return self.claim(box, "mail_all", "领取全部邮件附件", "mail_empty")
 
+    def _fortnight(self, page):
+        # A week of future cards is a loaded page, not proof of today's claim.
+        # If resuming on that page, go back and verify the first week.
+        if page.sign_status not in {"other_week", "done"}:
+            return page
+        if page.single("fortnight_prev"):
+            if page.sign_status == "done":
+                return page
+            key, other, label = "fortnight_prev", "fortnight_next", "第 1 至 7 天"
+        elif page.single("fortnight_next"):
+            key, other, label = "fortnight_next", "fortnight_prev", "第 8 至 14 天"
+        else:
+            return page
+        self.press(page, key, "十四日推演" + label)
+        self.wait(.9)
+        fresh = self.until(
+            {"signin"}, self.timing.page_seconds, "未核实十四日推演" + label,
+            check=lambda v: v.event_name == "fortnight" and v.single(other)
+                and v.sign_status != "unknown",
+        )
+        if fresh.sign_status == "other_week":
+            if page.sign_status == "done" or fresh.find("tomorrow") or page.find("tomorrow"):
+                self.log("十四日推演 · 已检查两页，今天已领取")
+                return None
+            raise Manual("十四日推演两页都未确认今日可领奖励")
+        return fresh
+
     def sign(self):
         page = self.open_page("events", "城中大事", {"event_list", "signin"})
         # The left menu appears first. The reward grid and tomorrow/today
@@ -690,6 +867,13 @@ class Runner:
                     v.event_name == expected and v.sign_status != "unknown"
                 ),
             )
+            if name == "fortnight":
+                current = self._fortnight(page)
+                if current is None:
+                    checked.append(name)
+                    page = self.observe()
+                    continue
+                page = current
             if page.sign_status == "done":
                 self.log(
                     label
@@ -733,9 +917,25 @@ class Runner:
             )
         return "done", f"已检查{summary}，领取 {claimed} 项"
 
+    def _wait_closed(self, label, hint):
+        def sample():
+            # The menu icons typically reappear well after the first 700 ms.
+            # Sample inside the existing window, respecting a longer tap delay.
+            self.wait(max(0, min(0.64, 1.32 - self.timing.post_tap_ms / 1000)))
+            image = self.device.screenshot()
+            return image if home_visible(self.vision, image) else None
+
+        def ready(view):
+            return view.scene == "home" and (view.in_menu or view.single("menu"))
+
+        if self.early_page(0.8, sample, ready) is None:
+            self.until(
+                {"home"}, self.timing.page_seconds, hint, transition="关闭" + label
+            )
+
     def return_home(self, screen=None):
         screen = screen or self.until(
-            {"home", "mailbox", "event_list", "signin", "estate", "training"}
+            {"home", "mailbox", "event_list", "signin", "estate"} | GUIDE_PAGES
             | set(warrant.PAGES),
             self.timing.page_seconds,
             "请关闭奖励提示并回到主界面",
@@ -752,13 +952,7 @@ class Runner:
             if not warrant.exit_button(screen):
                 raise Manual("未确认侦探行令关闭图标")
             self.press(screen, "warrant_close", "关闭侦探行令")
-            self.wait(0.8)
-            self.until(
-                {"home"},
-                self.timing.page_seconds,
-                "请关闭行令返回主界面",
-                transition="关闭行令",
-            )
+            self._wait_closed("行令", "请关闭行令返回主界面")
         elif screen.scene in {"mailbox", "event_list", "signin"} | GUIDE_PAGES:
             if screen.scene == "training":
                 close = screen.single("close")
@@ -773,6 +967,7 @@ class Runner:
             )
             if screen.single("close"):
                 self.press(screen, "close", "关闭" + label)
+                self._wait_closed(label, f"无法从{label}返回主界面")
             else:
                 if (
                     screen.scene != "mailbox"
@@ -781,13 +976,13 @@ class Runner:
                 ):
                     raise Manual("页面已变化，未发送返回键")
                 self.device.back()
-            self.wait(0.8)
-            self.until(
-                {"home"},
-                self.timing.page_seconds,
-                f"无法从{label}返回主界面",
-                transition="关闭" + label,
-            )
+                self.wait(0.8)
+                self.until(
+                    {"home"},
+                    self.timing.page_seconds,
+                    f"无法从{label}返回主界面",
+                    transition="关闭" + label,
+                )
 
     def _daily(self, task):
         if task == "mail":
@@ -795,6 +990,17 @@ class Runner:
         if task == "sign":
             return self.sign()
         if task == "warrant":
+            if getattr(self, "roam", False):
+                from .roam import collect
+                self.task = "roam"
+                try:
+                    self.return_home()
+                    note = collect(self)
+                    self.return_home()
+                finally:
+                    self.task = "warrant"
+                status, summary = warrant.run_warrant(self)
+                return status, note + " · " + summary
             return warrant.run_warrant(self)
         if task == "estate":
             from .estate import run
@@ -904,8 +1110,10 @@ class Runner:
         in_warrant = False
         # A dedicated daily drill checks real progress again before a fight.
         # Restart only in the non-combat phases, never a fight or a submission.
-        can_recover = self.auto_launch is True and (
-            "battle" not in queue or bool(self.daily_stage)
+        can_recover = (
+            getattr(self.device, "is_pc", False) is not True
+            and self.auto_launch is True
+            and ("battle" not in queue or bool(self.daily_stage))
         )
         for index, task in enumerate(queue):
             self.task = task

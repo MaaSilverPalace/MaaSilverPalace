@@ -10,7 +10,7 @@ namespace MSA;
 
 public partial class MainWindow
 {
-    private Task<string> Scan(string address="", bool opening=false)
+    private Task<string> Scan(string address="", bool opening=false, bool applyPc=false)
     {
         worker.PlayerPath=vm.Startup.ConsolePath;
         if(vm.IsAdb) return ScanAdb(address);
@@ -29,7 +29,10 @@ public partial class MainWindow
             if(vm.IsPc)
             {
                 vm.Log(vm.Phase);
-                return opening && vm.Startup.PcOnOpen && vm.HasLauncher ? LaunchPC(ct) : "done";
+                worker.PcLauncher=vm.LauncherPath;
+                var display=await ReadPcDisplay(ct,applyPc);
+                if(opening && vm.Startup.PcOnOpen && vm.HasLauncher && !Environment.GetCommandLineArgs().Contains("--pc-probe")) LaunchPC(ct);
+                return display;
             }
             if(vm.PlayerChoice is not { } target)
             {
@@ -91,7 +94,9 @@ public partial class MainWindow
         if(mode==vm.Startup.Platform) return;
         vm.SaveStartup(vm.Startup with { Platform=mode });
         ConnectionScroll.ScrollToTop();
-        await Scan();
+        if (mode==1 && RequestPcAdmin()) return;
+        await Scan(applyPc:mode==1);
+        if (mode==1 && !vm.IsAdministrator) DeviceHint.Text="当前为普通权限，可在下方以管理员身份重启。";
     }
 
     private async void PlayerChanged(object sender,SelectionChangedEventArgs e)
@@ -161,6 +166,87 @@ public partial class MainWindow
         await Scan();
     }
 
+    private Task<string> ReadPcDisplay(CancellationToken ct,bool apply) =>
+        worker.Request(new {op="pc_display",apply}, e=>
+        {
+            if(e.Text("event")!="pc_status") { Handle(e); return; }
+            var serial=e.Text("serial");
+            if(!vm.IsPc || !Workspace.IsPcSerial(serial))
+                throw new InvalidDataException("PC 安装目录未核实");
+            device=new Device(serial,"PC 国服");
+            vm.DeviceAddress=serial;
+            vm.DeviceName="PC 国服";
+            vm.Android="Windows";
+            vm.GameVersion="PC 国服";
+            vm.Resolution=e.Text("size").Replace("x"," × ");
+            vm.Foreground=e.Text("mode")=="未启动" ? "未启动" :
+                e.GetProperty("foreground").GetBoolean() ? "前台运行" : "未在前台";
+            vm.PcDisplay=e.Text("mode")+"  ·  "+vm.Resolution;
+            var warning=e.Text("warning");
+            if(warning.Length>0)
+            {
+                DeviceHint.Text=warning;
+                vm.Log(warning,"warning");
+            }
+            vm.Phase=e.Text("message");
+            vm.Online=true;
+            vm.RefreshActivities();
+            vm.Log(vm.Phase);
+            vm.Changed();
+        },ct);
+
+    private bool RequestPcAdmin()
+    {
+        if (!vm.CanElevatePc || closing || active!=null) return false;
+        var path=Environment.ProcessPath;
+        // Only relaunch this app, never a development host or a user-selected program.
+        if (path==null || !string.Equals(Path.GetFileName(path),"MSA.exe",StringComparison.OrdinalIgnoreCase))
+            return false;
+        try
+        {
+            if (!vm.SaveSettings()) throw new IOException("无法保存任务设置，已保留当前窗口。");
+            var start=new ProcessStartInfo(path)
+            {
+                UseShellExecute=true, Verb="runas", WorkingDirectory=AppContext.BaseDirectory
+            };
+            start.ArgumentList.Add("--pc");
+            start.ArgumentList.Add("--pc-restarted");
+            if (Environment.GetCommandLineArgs().Contains("--pc-probe"))
+                start.ArgumentList.Add("--pc-probe");
+            using var elevated=Process.Start(start) ?? throw new IOException("未能重新启动 MSA。");
+            Close();
+            return true;
+        }
+        catch (Win32Exception ex) when (ex.NativeErrorCode==1223)
+        {
+            DeviceHint.Text="已取消 Windows 授权，MSA 继续以普通权限运行。";
+            vm.Log(DeviceHint.Text,"warning");
+        }
+        catch (Exception ex) when (ex is IOException or Win32Exception or InvalidOperationException)
+        {
+            Fail("管理员启动失败，保留当前窗口。"+ex.Message);
+        }
+        return false;
+    }
+
+    private void ElevatePc(object sender, RoutedEventArgs e) => RequestPcAdmin();
+
+    private async void ProbePcClick(object sender, RoutedEventArgs e)
+    {
+        if (vm.PcReady && !vm.Busy) await ProbePc();
+    }
+
+    private Task<string> ProbePc()
+    {
+        return Perform("正在检测 PC 国服窗口和画面…",ct=>worker.Request(
+            new {op="pc_probe",serial=vm.DeviceAddress},Handle,ct),185);
+    }
+
+    private async void ApplyPcDisplay(object sender,RoutedEventArgs e)
+    {
+        if(vm.IsPc && !vm.Busy) await Scan(applyPc:true);
+    }
+
     private static bool IsLauncher(string path) => Path.IsPathFullyQualified(path) &&
         !path.StartsWith(@"\\",StringComparison.Ordinal) &&
         string.Equals(Path.GetFileName(path),"Launcher.exe",StringComparison.OrdinalIgnoreCase) && File.Exists(path);
@@ -181,7 +267,7 @@ public partial class MainWindow
         {
             using var process=Process.Start(new ProcessStartInfo(path)
             {
-                WorkingDirectory=Path.GetDirectoryName(path)!,UseShellExecute=false
+                WorkingDirectory=Path.GetDirectoryName(path)!,UseShellExecute=true
             }) ?? throw new IOException("无法打开国服启动器。");
         }
         vm.Phase=running ? "PC 国服启动器已在运行" : "已启动 PC 国服启动器";

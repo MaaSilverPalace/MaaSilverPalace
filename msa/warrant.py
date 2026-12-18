@@ -7,6 +7,8 @@ from dataclasses import asdict, dataclass, replace
 
 from PIL import ImageStat
 
+from .probes import native_frame, regions_still, settled_list_frame
+
 TABS = {"day": "当日纪事", "week": "本周纪事", "season": "本期纪事"}
 PAGES = {"warrant_book": "行录", "warrant_log": "纪事", "warrant_preview": "动机预览"}
 BUTTONS = {
@@ -53,6 +55,16 @@ def page(view):
     return matches[0] if len(matches) == 1 else ""
 
 
+def _highlighted_tab(image):
+    light = [
+        ImageStat.Stat(image.crop((365, y, 409, y + 15)).convert("L")).mean[0]
+        for y in (292, 372, 452)
+    ]
+    if sum(x > 160 for x in light) == 1 and sum(x < 105 for x in light) == 2:
+        return list(TABS)[light.index(max(light))]
+    return ""
+
+
 def enrich(view, image, recognize):
     """Read ambiguous digits with a small ROI. Identify the actual highlighted tab."""
     from .vision import Hit
@@ -63,6 +75,23 @@ def enrich(view, image, recognize):
     box = (168, 104, 46, 45)
     level = recognize(box)
     if re.fullmatch(r"[1-9]\d{0,2}", level):
+        # The thin leading 1 can disappear in full-screen OCR. Discard a
+        # right-hand suffix only when a wider crop confirms the whole number.
+        if (
+            level.startswith("1")
+            and len(level) > 1
+            and recognize((164, 103, 57, 46)) == level
+        ):
+            view.hits[:] = [
+                h
+                for h in view.hits
+                if not (
+                    not h.icon
+                    and h.text == level[1:]
+                    and 198 <= h.point[0] <= 216
+                    and 110 <= h.point[1] <= 144
+                )
+            ]
         view.hits.append(Hit(level, box, 1, "warrant_level"))
     info = metadata(view)
     if not info["remaining"]:
@@ -77,6 +106,12 @@ def enrich(view, image, recognize):
             view.hits.append(Hit(weekly, box, 1))
     if kind != "warrant_log":
         return
+    from . import screens
+
+    if not screens.at(view, "一键收取", 818, 664, 24, 12):
+        box = (773, 647, 94, 35)
+        if recognize(box) == "一键收取" and recognize((779, 651, 84, 27)) == "一键收取":
+            view.hits.append(Hit("一键收取", box))
     if (
         not view.find("warrant_day")
         and view.single("warrant_week")
@@ -94,13 +129,10 @@ def enrich(view, image, recognize):
             view.hits.append(replace(candidates[0], text=TABS["day"]))
     if not all(view.single("warrant_" + k) for k in TABS):
         return
-    light = [
-        ImageStat.Stat(image.crop((365, y, 409, y + 15)).convert("L")).mean[0]
-        for y in (292, 372, 452)
-    ]
-    if sum(x > 160 for x in light) != 1 or sum(x < 105 for x in light) != 2:
+    tab = _highlighted_tab(image)
+    if not tab:
         return
-    view.active_warrant = list(TABS)[light.index(max(light))]
+    view.active_warrant = tab
     # The full-frame pass can drop 角 or 角色 in this narrow title. Confirm against
     # the actual pixels and the same count, never fill in a guessed target.
     for i, h in enumerate(view.hits):
@@ -257,6 +289,11 @@ def missions(view):
     return rows
 
 
+def _list_still(first, second):
+    """Check the tab and every title/progress row, excluding animated reward glints."""
+    return regions_still(first, second, ((242, 270, 413, 475), (508, 215, 875, 606)))
+
+
 def walk_tab(runner, view, tab, *, compact=False):
     """Yield settled frames only, stopping at confirmed list boundaries."""
     from .flow import Manual
@@ -296,7 +333,12 @@ def walk_tab(runner, view, tab, *, compact=False):
             runner.device.scroll_warrant(True, compact=True)
         else:
             runner.device.scroll_warrant(up)
-        runner.wait(1.45)
+        # The gesture has completed. Use two fresh crops to detect inertia;
+        # only a full read of the latest frame can supply rows or authorize input.
+        image = settled_list_frame(runner, _list_still, 1.45)
+        if image is not None:
+            return verify(runner.observe(image=image))
+        # Original two-read check for animations and unsupported resolutions.
         return settled(verify(runner.observe()))
 
     # Tab changes can retain the previous vertical offset.
@@ -379,20 +421,37 @@ def scan_tab(runner, view, tab, *, expected=(), compact=False):
 
 
 def open_warrant(runner, tabs, *, scope=""):
-    def wait_for(kind, check):
-        return runner.until(
-            {kind}, runner.timing.page_seconds, "未能确认侦探行令页面", check=check
+    def switch_to_book(view):
+        return view.scene == "warrant_preview" or (
+            not tabs and view.scene == "warrant_log"
         )
 
-    view = runner.open_page("warrant", "侦探行令", set(PAGES))
-    if view.scene == "warrant_preview" or (not tabs and view.scene == "warrant_log"):
-        runner.press(view, "warrant_book", "行录", scope=scope)
-        view = wait_for("warrant_book", lambda f: bool(metadata(f)["xp"]))
-    info = metadata(view)
-    required = ("level", "xp", "weekly")
-    if not all(info[k] for k in required):
-        view = wait_for(view.scene, lambda f: all(metadata(f)[k] for k in required))
+    def ready(view):
+        if switch_to_book(view):
+            return view.single("warrant_book")
         info = metadata(view)
+        if not all(info[k] for k in ("level", "xp", "weekly")):
+            return False
+        if tabs and view.scene == "warrant_book":
+            return view.single("warrant_log")
+        return not tabs or view.active_warrant in TABS
+
+    def wait_for(kind, check):
+        return runner.until(
+            {kind},
+            runner.timing.page_seconds,
+            "未能确认侦探行令页面",
+            check=check,
+            arrival="warrant",
+        )
+
+    view = runner.open_page("warrant", "侦探行令", set(PAGES), ready=ready)
+    if not ready(view):
+        view = wait_for(view.scene, ready)
+    if switch_to_book(view):
+        runner.press(view, "warrant_book", "行录", scope=scope)
+        view = wait_for("warrant_book", ready)
+    info = metadata(view)
     if tabs and view.scene == "warrant_book":
         runner.press(view, "warrant_log", "行录纪事")
         view = wait_for("warrant_log", lambda f: f.active_warrant in TABS)
@@ -400,9 +459,30 @@ def open_warrant(runner, tabs, *, scope=""):
 
 
 def open_tab(runner, view, tab):
+    def sample():
+        first = runner.device.screenshot()
+        if not native_frame(first) or _highlighted_tab(first) != tab:
+            return None
+        runner.wait(0.16)
+        second = runner.device.screenshot()
+        if _list_still(first, second) and _highlighted_tab(second) == tab:
+            return second
+        return None
+
+    def ready(current):
+        # The highlight can switch before the list does. An unchanged or
+        # incomplete set of titles must take the normal wait and a fresh read.
+        if current.scene != "warrant_log" or current.active_warrant != tab:
+            return False
+        before = {row.name for row in missions(view)}
+        after = {row.name for row in missions(current)}
+        return bool(before and after and before.isdisjoint(after))
+
     if view.active_warrant != tab:
         runner.press(view, "warrant_" + tab, TABS[tab])
-        runner.wait(0.7)
+        early = runner.early_page(0.7, sample, ready)
+        if early is not None:
+            return early
     return runner.until(
         {"warrant_log"},
         runner.timing.page_seconds,
@@ -417,6 +497,7 @@ class Inspection:
     rows: list[Mission]
     claimed: int
     reconciled: bool
+    bulk: bool = False
 
 
 def inspect(runner, tabs, *, claim=False, root=None) -> Inspection:
@@ -437,6 +518,64 @@ def inspect(runner, tabs, *, claim=False, root=None) -> Inspection:
     view, info = open_warrant(runner, tabs)
     found = []
     claimed = 0
+    if claim and not pending and set(tabs) == set(TABS):
+        from . import screens
+        from .flow import stable
+
+        def bulk(v):
+            if v.scene == "warrant_log" and exit_button(v) and not screens.overlay(v):
+                return screens.at(v, "一键收取", 818, 664, 24, 12, 0.90)
+
+        # An all-tabs claim uses the game's own aggregate action. A read-only
+        # scan, a restricted selection or a pending receipt still needs rows.
+        button = bulk(view)
+        if not button:
+            runner.wait(0.4)
+            view = runner.observe()
+            if (
+                view.scene != "warrant_log"
+                or not exit_button(view)
+                or screens.overlay(view)
+            ):
+                raise Manual("未确认纪事页面，未领取")
+            button = bulk(view)
+        if button:
+            runner.wait(0.35)
+            fresh = runner.observe()
+            if not stable(view, button, fresh, bulk(fresh)):
+                raise Manual("行令一键收取位置已变化")
+            runner.claim_started = True
+            runner.device.tap(*button.point)
+            runner.log("侦探行令 · 已点击纪事一键收取")
+            runner.wait(2.3)
+            view = runner.until(
+                {"warrant_log", "item_received"}, 15, "未确认行令一键收取结果"
+            )
+            if view.scene == "item_received":
+                runner.dismiss_award(view, "行令一键收取", "chronicle")
+                view = runner.until({"warrant_log"}, 12, "未返回纪事")
+            if bulk(view):
+                raise Manual("行令一键收取结果未确认，未重复提交")
+            runner.claim_started = False
+            claimed = 1
+
+        # Record only the rows actually visible. Full progress is needed for
+        # the daily verdict, but not for collecting free level rewards.
+        from .daily import progress
+
+        info = metadata(view)
+        visible = missions(view)
+        if not any(row.status == "可领取" for row in visible):
+            if runner.daily_stage and not progress(visible):
+                view = open_tab(runner, view, "day")
+                visible = scan_tab(runner, view, "day")
+            if day != game_day.start():
+                raise Manual("行令已换日，请重新检查")
+            runner.log("纪事一键收取完成" if claimed else "纪事暂无一键收取奖励")
+            return Inspection(info, visible, claimed, False, bulk=True)
+        if claimed:
+            raise Manual("纪事仍显示可领取，未重复提交")
+        runner.log("纪事有可领取项，但一键收取未识别，核对任务明细")
     for tab in order:
         view = open_tab(runner, view, tab)
         current = metadata(view)
@@ -480,10 +619,13 @@ def run_warrant(runner, root=None):
         runner.level_reviewed = False
     report = inspect(runner, tabs, claim=claim, root=root)
     info, found, claimed = report.info, report.rows, report.claimed
-    runner.emit("warrant", **info, tabs=list(tabs), items=[asdict(t) for t in found])
+    observed = [tab for tab in tabs if any(row.tab == tab for row in found)]
+    runner.emit("warrant", **info, tabs=observed, items=[asdict(t) for t in found])
     # Claim Chronicle XP first. A level earned in this run can then be collected.
     level_done = False
     tail = f" · 已核对领取 {claimed} 项" if claimed else ""
+    if report.bulk:
+        tail = " · 纪事已一键收取" if claimed else " · 纪事暂无可收取奖励"
     if report.reconciled:
         tail += " · 已核对上次纪事领取"
     if runner.options.claim_levels:
@@ -495,9 +637,9 @@ def run_warrant(runner, root=None):
             if resumed
             else " · 暂无等级奖励"
         )
-    summary = (
-        f"行录 {info['level']} 级 · 本周 {info['weekly']} · 已检查 {len(found)} 项纪事"
-    )
+    summary = f"行录 {info['level']} 级 · 本周 {info['weekly']}"
+    if not report.bulk:
+        summary += f" · 已检查 {len(found)} 项纪事"
     if runner.daily_stage:
         from .daily import verdict
 
@@ -513,5 +655,7 @@ def run_warrant(runner, root=None):
     if resumed or report.reconciled:
         return "reconciled", summary + tail
     if claim or runner.options.claim_levels:
-        return "empty", summary + (" · 暂无可领取纪事" if claim else "") + tail
+        return "empty", summary + (
+            " · 暂无可领取纪事" if claim and not report.bulk else ""
+        ) + tail
     return "done", summary + " · 仅检查，未领奖"

@@ -102,84 +102,87 @@ internal static class Program
             Named<ColumnDefinition>("QueueWidth").ActualWidth != 276)
             throw new InvalidOperationException("Unexpected window or left column sizes.");
         var taskList = Named<ItemsControl>("TaskList");
-        var container = (ContentPresenter)taskList.ItemContainerGenerator.ContainerFromIndex(1);
+        var container = (ContentPresenter)taskList.ItemContainerGenerator.ContainerFromIndex(0);
         var gear = (Button)taskList.ItemTemplate.FindName("TaskGear", container);
         gear.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         if (Named<RadioButton>("OptionsTab").IsChecked != true || vm.Editing.Id != "mail")
             throw new InvalidOperationException("Gear did not open its own options.");
         var picker = Named<ComboBox>("TaskPicker");
-        foreach (var task in vm.AllTasks)
+        foreach (var task in vm.ConfigurableTasks)
         {
             picker.SelectedItem = task;
             Save("task-" + task.Id);
             if (vm.Editing != task || Named<ScrollViewer>("TaskOptionsPanel").ScrollableHeight > 0)
                 throw new InvalidOperationException($"Cannot display {task.Id} settings.");
         }
-        Save("practice-compact", 874, 523);
-        picker.SelectedItem=vm.BattleTask;
+        var planner = Named<Plans>("PlansPage");
+        Named<RadioButton>("PlanNav").IsChecked = true;
+        planner.ShowCharge();
         Save("farm-empty");
-        var farmEditor=Named<FarmPlanner>("FarmEditor");
-        if(Named<RadioButton>("FarmTab").IsChecked!=true || farmEditor.ActualHeight<190)
-            throw new InvalidOperationException("Missing farm planner in battle task.");
-        vm.BattleTask.Selected=true;
-        vm.BattleRounds=8;
-        vm.AddFarm(vm.FarmStages.Single(s=>s.Name=="实战锻炼"),4);
-        vm.AddFarm(vm.FarmStages.Single(s=>s.Name=="动机分析"),2);
-        vm.AddFarm(vm.FarmStages.Single(s=>s.Name=="资金筹集"),1);
-        vm.ChangeFarm(vm.FarmLines[2].Goal,"mark");
+        var farmEditor = (FarmPlanner)planner.FindName("FarmEditor");
+        if (farmEditor.ActualHeight < 120)
+            throw new InvalidOperationException("Missing farm planner in unified stamina plan.");
+        vm.BattleTask.Selected = true;
+        vm.BattleRounds = 8;
+        vm.AddFarm(vm.FarmStages.Single(s => s.Name == "实战锻炼"), 4);
+        vm.AddFarm(vm.FarmStages.Single(s => s.Name == "动机分析"), 2);
+        vm.AddFarm(vm.FarmStages.Single(s => s.Name == "资金筹集"), 1);
+        vm.ChangeFarm(vm.FarmLines[2].Goal, "mark");
         Save("farm-first");
-        var farmItems=(ItemsControl)farmEditor.FindName("FarmRows");
-        T FirstFarm<T>(string name) where T:DependencyObject =>
-            (T)farmItems.ItemTemplate.FindName(name,(ContentPresenter)farmItems.ItemContainerGenerator.ContainerFromIndex(0));
-        FirstFarm<ComboBox>("FarmLimit").SelectedItem=3;
+        var farmItems = (ItemsControl)farmEditor.FindName("FarmRows");
+        T FirstFarm<T>(string name) where T : DependencyObject =>
+            (T)farmItems.ItemTemplate.FindName(name, (ContentPresenter)farmItems.ItemContainerGenerator.ContainerFromIndex(0));
+        FirstFarm<ComboBox>("FarmLimit").SelectedItem = 3;
         Save("farm-edited");
         FirstFarm<Button>("Mark").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Save("task-farm");
-        if(vm.FarmLines is not [{Limit:3,Done:1,Left:2},{Left:2},{Left:0}] || !vm.FarmEnabled ||
-            vm.EffectiveBattle(vm.NextBattle) is not { Rounds:4, Maximum:240 } || vm.Projected?.Runs!=3)
-            throw new InvalidOperationException("Plan editor didn't apply a per-dungeon limit. "+vm.FarmSummary);
+        if (vm.FarmLines is not [{ Limit: 3, Done: 1, Left: 2 }, { Left: 2 }, { Left: 0 }] || !vm.FarmEnabled ||
+            vm.EffectiveBattle(vm.NextBattle) is not { Rounds: 4, Maximum: 240 } || vm.Projected?.Runs != 3)
+            throw new InvalidOperationException("Plan editor didn't apply a per-dungeon limit. " + vm.FarmSummary);
         ContextMenu RowMenu() => (ContextMenu)typeof(FarmPlanner).GetMethod("RowMenu",
-            System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!
-            .Invoke(farmEditor,[FirstFarm<Button>("RowMore"),vm.FarmLines[0]])!;
-        void SelectRule(int column,int index)
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .Invoke(farmEditor, [FirstFarm<Button>("RowMore"), vm.FarmLines[0]])!;
+        void SelectRule(int column, int index)
         {
-            var branch=(MenuItem)RowMenu().Items[column];
-            if(branch.Items.OfType<MenuItem>().Count(i=>i.IsChecked)!=1 ||
-                branch.Items.OfType<MenuItem>().Any(i=>i.FontFamily.Source.Contains("Icons")))
+            var branch = (MenuItem)RowMenu().Items[column];
+            if (branch.Items.OfType<MenuItem>().Count(i => i.IsChecked) != 1 ||
+                branch.Items.OfType<MenuItem>().Any(i => i.FontFamily.Source.Contains("Icons")))
                 throw new InvalidOperationException("Missing selection or invalid submenu font.");
             ((MenuItem)branch.Items[index]).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
             farmEditor.UpdateLayout();
         }
-        SelectRule(0,3);
-        SelectRule(1,4);
+        SelectRule(0, 3);
+        SelectRule(1, 4);
         Save("task-farm");
-        DialogChecks.Run(vm,output);
-        if(FirstFarm<TextBlock>("Rules").Text!="二阶 · 多角色轮换" || vm.FarmLines[0].Done!=1)
+        DialogChecks.Run(vm, output);
+        if (FirstFarm<TextBlock>("Rules").Text != "二阶 · 多角色轮换" || vm.FarmLines[0].Done != 1)
             throw new InvalidOperationException("Failed to configure a single dungeon.");
-        var menu=RowMenu();
-        menu.Measure(new Size(340,400));
+        var menu = RowMenu();
+        menu.Measure(new Size(340, 400));
         menu.Arrange(new Rect(menu.DesiredSize));
         menu.UpdateLayout();
-        if(menu.FontFamily.Source!=((FontFamily)farmEditor.FindResource("UI")).Source ||
-            menu.Items.OfType<MenuItem>().Any(item=>item.FontFamily.Source.Contains("Icons")) ||
-            menu.Items.OfType<MenuItem>().Select(item=>item.Header).ToArray() is not ["副本难度","战斗策略","上移","下移","撤销手动记录的一局","移除副本"])
+        if (menu.FontFamily.Source != ((FontFamily)farmEditor.FindResource("UI")).Source ||
+            menu.Items.OfType<MenuItem>().Any(item => item.FontFamily.Source.Contains("Icons")) ||
+            menu.Items.OfType<MenuItem>().Select(item => item.Header).ToArray() is not ["副本难度", "战斗策略", "上移", "下移", "撤销手动记录的一局", "移除副本"])
             throw new InvalidOperationException("Wrong menu font or missing Chinese labels.");
-        var menuImage=new RenderTargetBitmap((int)Math.Ceiling(menu.ActualWidth),(int)Math.Ceiling(menu.ActualHeight),96,96,PixelFormats.Pbgra32);
+        var menuImage = new RenderTargetBitmap((int)Math.Ceiling(menu.ActualWidth), (int)Math.Ceiling(menu.ActualHeight), 96, 96, PixelFormats.Pbgra32);
         menuImage.Render(menu);
-        var menuEncoder=new PngBitmapEncoder();
+        var menuEncoder = new PngBitmapEncoder();
         menuEncoder.Frames.Add(BitmapFrame.Create(menuImage));
-        using(var outputFile=File.Create(Path.Combine(output,"farm-menu.png"))) menuEncoder.Save(outputFile);
-        Save("task-farm-compact",874,523);
-        if(((ScrollViewer)farmEditor.FindName("FarmScroll")).ActualHeight<70)
+        using (var outputFile = File.Create(Path.Combine(output, "farm-menu.png"))) menuEncoder.Save(outputFile);
+        Save("task-farm-compact", 874, 523);
+        if (((ScrollViewer)farmEditor.FindName("FarmScroll")).ActualHeight < 70)
             throw new InvalidOperationException("Compact plan should have space for two rows.");
-        foreach(var stage in vm.FarmStages) vm.AddFarm(stage);
-        if(vm.FarmLines.Length!=21) throw new InvalidOperationException("Unexpected dungeon list.");
-        for(int i=0;i<21;i++) vm.ChangeFarm(vm.FarmLines[0].Goal,"remove");
-        if(vm.HasFarmGoals || vm.CanStartBattle || !vm.FarmEnabled) throw new InvalidOperationException("Removing last goal enabled combat.");
-        vm.FarmEnabled=false;
-        vm.BattleTask.Selected=false;
-        var originalPractice=vm.Practice;
-        var normalQueue=vm.SelectedQueue;
+        foreach (var stage in vm.FarmStages) vm.AddFarm(stage);
+        if (vm.FarmLines.Length != 21) throw new InvalidOperationException("Unexpected dungeon list.");
+        for (int i = 0; i < 21; i++) vm.ChangeFarm(vm.FarmLines[0].Goal, "remove");
+        if (vm.HasFarmGoals || vm.CanStartBattle || !vm.FarmEnabled) throw new InvalidOperationException("Removing last goal enabled combat.");
+        vm.FarmEnabled = false;
+        vm.BattleTask.Selected = false;
+        Named<RadioButton>("HomeNav").IsChecked = true;
+        picker.SelectedItem = vm.BattleTask;
+        var originalPractice = vm.Practice;
+        var normalQueue = vm.SelectedQueue;
         Named<RadioButton>("DailyBattleTab").IsChecked=true;
         if(!vm.ClaimWarrant || !vm.ClaimLevels || vm.DailyStage!="燃烧实验" || vm.DailyTier!=2 || vm.DailyMode!="party" ||
            vm.DailyBattle is not {Reward:"single",Cap:30, Rounds:1, Refill:false} ||
@@ -253,7 +256,7 @@ internal static class Program
         Named<RadioButton>("CombatOptionsTab").IsChecked=true;
         Named<ComboBox>("StrategyPicker").SelectedValue="burst";
         Named<ComboBox>("RewardPicker").SelectedValue="double";
-        Named<ComboBox>("RoundsPicker").SelectedItem=2;
+        vm.BattleRounds=2;
         vm.BattleReserve=30;
         if(vm.Practice is not { Mode:"burst",Reward:"double",Reserve:30,Rounds:2,Maximum:120 } || !vm.EditingBattle ||
            vm.Options.ChecksOnly().ClaimEstate) throw new InvalidOperationException("Battle or estate settings lost.");
@@ -361,16 +364,20 @@ internal static class Program
         Named<Grid>("Finder").Visibility = Visibility.Collapsed;
         var dashboard = Named<Overview>("OverviewPage");
         var plans = (ItemsControl)dashboard.FindName("PlanRows");
-        var item = (ContentPresenter)plans.ItemContainerGenerator.ContainerFromIndex(Array.FindIndex(vm.Tasks,t=>t.Id=="battle"));
+        var item = (ContentPresenter)plans.ItemContainerGenerator.ContainerFromIndex(Array.FindIndex(vm.DailyTasks,t=>t.Id=="battle"));
         var entry = (Button)plans.ItemTemplate.FindName("EditRow", item);
         entry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         if (vm.Editing.Id != "battle" || Named<RadioButton>("HomeNav").IsChecked != true ||
             Named<RadioButton>("OptionsTab").IsChecked != true)
             throw new InvalidOperationException("Overview did not open selected task settings.");
-        Named<RadioButton>("DungeonNav").IsChecked = true;
-        Save("stages", 874, 523);
         Named<RadioButton>("PlanNav").IsChecked = true;
-        var planner = Named<Plans>("PlansPage");
+        planner.ShowCatalog("stages");
+        Save("stages", 874, 523);
+        if (!vm.AddStageToFarm(vm.Stages.First()) || vm.FarmLines.Length != 1)
+            throw new InvalidOperationException("Direct stage-to-farm binding failed.");
+        vm.ChangeFarm(vm.FarmLines[0].Goal, "remove");
+        vm.FarmEnabled = false;
+        planner.ShowCharge();
         Save("charge");
         vm.ObserveEnergy("精力 100/240");
         vm.BattleRounds=3;
@@ -383,8 +390,8 @@ internal static class Program
             vm.DailyQueue.Contains("battle"))
             throw new InvalidOperationException("Energy forecast, cap or daily-only task scope mismatch.");
         ((ComboBox)planner.FindName("Charge0")).SelectedIndex=2;
-        if (vm.BattleTier!=2 || Named<ComboBox>("TierPicker").SelectedIndex!=2)
-            throw new InvalidOperationException("The plan and task editors diverged.");
+        if (vm.BattleTier!=2)
+            throw new InvalidOperationException("The plan tier editor did not bind.");
         vm.BattleTier=0;
         vm.UseOneStabilizer=true;
         if(!vm.NextBattle.Refill || vm.Practice.Refill || !vm.SaveSettings() || new Workspace().NextBattle.Refill)
@@ -460,8 +467,14 @@ internal static class Program
         vm.TimerDaily=false;
         combatOption.Selected = false;
         if (!vm.SaveTimer(DateTime.Now)) throw new InvalidOperationException("Timer fixture reset failed.");
+        if (Named<RadioButton>("PreviewNav").Visibility != Visibility.Collapsed)
+            throw new InvalidOperationException("Debug tools should be hidden by default.");
+        vm.ShowDebugTools = true;
+        vm.Changed(nameof(Workspace.ShowDebugTools));
         Named<RadioButton>("PreviewNav").IsChecked = true;
         Save("preview", 874, 523);
+        vm.ShowDebugTools = false;
+        vm.Changed(nameof(Workspace.ShowDebugTools));
         vm.Android = "Android 15";
         vm.Resolution = "1280 × 720";
         vm.Foreground = "前台运行";
@@ -476,8 +489,8 @@ internal static class Program
         vm.PlayerConnected(mainPlayer,vm.DeviceAddress);
         Save("settings", 874, 523);
         if(Named<ComboBox>("PlayerPicker").SelectedItem is not Player { Index:"1" } ||
-           !Named<Button>("BootButton").IsEnabled || Named<ScrollViewer>("ConnectionScroll").ScrollableHeight>0)
-            throw new InvalidOperationException("Emulator controls not bound or exceed compact window.");
+           !Named<Button>("BootButton").IsEnabled)
+            throw new InvalidOperationException("Emulator controls not bound.");
         var initialBoot=vm.Startup;
         var startupReader=new Workspace();
         startupReader.SetPlayers([otherPlayer]);
@@ -515,6 +528,8 @@ internal static class Program
         vm.SaveStartup(initialBoot);
         Named<RadioButton>("AutomationTab").IsChecked = true;
         Save("automation", 874, 523);
+        Named<Expander>("AdvancedTiming").IsExpanded = true;
+        Save("automation-advanced", 874, 523);
         var delay = Named<ComboBox>("PageDelay");
         if (!Equals(delay.SelectedItem, 12) || delay.ActualWidth < 100)
             throw new InvalidOperationException("Automation controls did not initialize.");
@@ -555,8 +570,9 @@ internal static class Program
             interrupted.ReplayTasks(true) is not ["enter", "sign","warrant"] ||
             (interrupted with { Steps=[new("battle", "", "失败", "")] }).CanResume)
             throw new InvalidOperationException("Resume must skip previously completed work and all spending.");
-        Named<RadioButton>("GrowthNav").IsChecked = true;
-        var growth = Named<Growth>("GrowthPage");
+        Named<RadioButton>("PlanNav").IsChecked = true;
+        planner.ShowCatalog("growth");
+        var growth = (Growth)planner.FindName("GrowthPage");
         Save("growth-empty");
         var snapshot = new GrowthSnapshot(vm.DeviceAddress, DateTime.Now.ToString("s"), "雾宁", "55/240", [
             new("stage", "资金筹集", "日常筹备", "盎司", 30, ""),

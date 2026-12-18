@@ -20,13 +20,15 @@ public partial class Overview : UserControl
     {
         if (DataContext is not Workspace vm) return;
         var menu = new ContextMenu { PlacementTarget = (Button)sender, Placement = PlacementMode.Bottom };
-        var check = new MenuItem { Header="仅检查免费日常", Tag="check", ToolTip="邮件、签到、地产和行令，不点击领取" };
-        check.Click+=Route;
+        var free = new MenuItem { Header = "免费日常（自动领取）", Tag = "free", ToolTip = vm.FreeHint };
+        free.Click += Route;
+        menu.Items.Add(free);
+        var check = new MenuItem { Header = "仅检查免费日常", Tag = "check", ToolTip = "邮件、签到、地产和行令，不点击领取" };
+        check.Click += Route;
         menu.Items.Add(check);
         menu.Items.Add(new Separator());
-        foreach (var task in vm.AllTasks)
+        foreach (var task in vm.Tasks)
         {
-            if (task == vm.PracticeTask) menu.Items.Add(new Separator());
             var row = new MenuItem { Header = task.Label, DataContext = task, Tag = "single",
                 Icon = new TextBlock { Text = task.Symbol, Style = (Style)FindResource("Symbol") } };
             row.Click += Route;
@@ -60,7 +62,7 @@ public sealed partial class Workspace
         < 18 => "下午好，侦探", _ => "晚上好，侦探"
     };
     public string OverviewStatus => Busy ? "运行中" : IsPc ? "PC 国服" : !Online ? AutoBoot ? "待启动" : "未连接" : GameVersion == "未安装" ? "未安装" : "就绪";
-    public string OverviewPlan => IsPc ? "打开国服启动器，自动化任务仅在安卓运行" :
+    public string OverviewPlan => IsPc ? (PcReady ? $"前台运行 {SelectedQueue.Length} 项 · F10 停止" : "请检测 PC 国服安装目录") :
         Tasks.All(t => !t.Selected) ? "选择要运行的任务" : $"本次将运行 {Tasks.Count(t => t.Selected)} 项任务";
     public double SelectedPercent => Tasks.Count(t => t.Selected) * 100.0 / Tasks.Length;
     public string StageUnit => "个";
@@ -74,7 +76,7 @@ public sealed partial class Workspace
         get
         {
             var serial=HistorySerial;
-            if (serial=="") return ("","连接安卓设备后查看");
+            if (serial=="") return ("","连接游戏后查看");
             var scan=catalogue?.Serial==serial ? catalogue : null;
             var goal=goalsByDevice.GetValueOrDefault(serial);
             var useGoal=goal!=null && !string.IsNullOrWhiteSpace(goal.Energy) &&
@@ -123,5 +125,5 @@ public sealed partial class Workspace
     public string LastColor => RecentRun?.Color ?? "#64778D";
     public string LiveHint => !Online && !Busy && HistorySerial!="" ? "下方显示此实例上次连接的记录" :
         !string.IsNullOrWhiteSpace(LiveDetail) ? LiveDetail :
-        (IsPc ? "PC 启动器模式" : Online ? Foreground : AutoBoot ? "任务开始时连接所选实例" : "打开设置选择启动平台");
+        (IsPc ? PcDisplay : Online ? Foreground : AutoBoot ? "任务开始时连接所选实例" : "打开设置选择启动平台");
 }

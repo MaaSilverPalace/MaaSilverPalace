@@ -58,6 +58,7 @@ def _glyph(layout):
 # The mascot cluster stays on the attack button after the chevron disappears
 # and the ultimate darkens. Its white area changes when the glow fades.
 _MASCOT_FORMS = (
+    _glyph("00144210 54755700 35765861 65899993 56899775 76756745 55678461 03677311"),
     _glyph("00044100 33741600 03742650 14777883 05789650 15644620 00678410 00021001"),
     _glyph("00033100 33741600 03641550 14766772 05688550 15632620 00677410 00021001"),
 )
@@ -138,6 +139,30 @@ def _gravity(bar):
     return bool(full.mean() > 0.84 and full[:, -18:].mean() > 0.8)
 
 
+def _charged_skill(image, bar, skill_shape):
+    # The detective's full meter pulses almost white. The lit skill ring
+    # also changes its outline, but the pistol and the V above it remain.
+    r, g, b = bar[49:53, 10:270].transpose(2, 0, 1)
+    lit = (b > 218) & (g > 128) & (r > 120) & (b - r > 9) & (b - g > 10)
+    if lit.mean() < .60 or lit[:, -18:].mean() < .60:
+        return False
+    pistol = _prototype(DETECTIVE, 1)
+    if skill_shape.mean() > .43 or np.minimum(skill_shape,pistol).sum() < .82 * pistol.sum():
+        return False
+    # The skill chevron bobs vertically even with a completely full meter.
+    region = np.asarray(image.crop((880, 397, 909, 433)).convert("RGB")).min(2) > 210
+    for offset in range(17):
+        arrow = region[offset : offset + 20]
+        if (
+            arrow[7:12, 6:11].sum() >= 9
+            and arrow[7:12, 17:22].sum() >= 9
+            and arrow[12:18, 11:17].sum() >= 15
+            and arrow[6:10, 12:17].sum() <= 9
+        ):
+            return True
+    return False
+
+
 def _flame(bar):
     # The horizontal strip (80) supplies the skill. The nine lit swords
     # above it track heat (120); the centre sword lights up last.
@@ -187,12 +212,13 @@ def read_controls(image):
     r, g, b = _patch(image, (446, 641), 15).transpose(2, 0, 1)
     reactor = bool(((r > 120) & (g > 76) & (b < 100) & (r - b > 67)).sum() > 255)
     if role == DETECTIVE:
+        charged = _charged_skill(image, bar, skill_shape)
         return Controls(
             role,
-            bool(skill),
+            bool(skill or charged),
             ultimate,
             rounds=_bullets(bar),
-            gravity_full=_gravity(bar),
+            gravity_full=_gravity(bar) or charged,
             reactor=reactor,
         )
     fuel, heat = _flame(bar) if role == CINDER else (False, False)

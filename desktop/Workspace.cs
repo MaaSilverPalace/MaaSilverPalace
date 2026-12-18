@@ -69,7 +69,7 @@ public record AutomationTiming
 public record Settings(bool AutoLaunch, bool Monitor, int TimeoutIndex, string[] Selected,
                        bool SidebarCollapsed = false, AutomationTiming? Timing = null, TaskOptions? Options = null,
     PracticeSettings? Practice = null, bool? FastCapture = null, bool Animations = true, int Version = 0,
-    bool RestartAfterUpdate = true, DailyProfile? Daily = null);
+    bool RestartAfterUpdate = true, DailyProfile? Daily = null, bool ShowDebugTools = false);
 public record Record(string Date, string Device, string Outcome, string Duration,
                      StepResult[] Steps, Entry[] Logs, string Serial = "",
                      TaskOptions? Options = null, string Source = "", DailyReceipt? Daily = null,
@@ -274,7 +274,8 @@ public sealed partial class Workspace : Bindable
     public AutomationTiming Draft { get; private set; } = new();
     public bool SidebarCollapsed { get; set; }
     public bool Animations { get; set; } = true;
-    public bool FastCapture { get; private set; } = true;
+    public bool ShowDebugTools { get; set; }
+    public bool FastCapture { get; set; } = true;
     public bool DraftFastCapture { get; set; } = true;
     public bool Monitoring { get; set; } = true;
     public string ScreenState { get; set; } = "正在检测设备";
@@ -320,6 +321,9 @@ public sealed partial class Workspace : Bindable
         new("battle", "自动战斗", "实战锻炼"),
         new("warrant", "侦探行令", "领取纪事和等级奖励")
     ];
+    public TaskRow[] DailyTasks => Tasks[1..];
+    public TaskRow EnterTask => Tasks[0];
+    public TaskRow[] ConfigurableTasks => DailyTasks;
     public string DeviceName { get; set; } = "未连接设备";
     public string DeviceAddress { get; set; } = "—";
     public string GameVersion { get; set; } = "—";
@@ -328,22 +332,22 @@ public sealed partial class Workspace : Bindable
     public string Foreground { get; set; } = "—";
     public bool Online { get; set; }
     public string Indicator => Online ? "#279270" : "#A1A9B6";
-    public string SelectedText => $"{Tasks.Count(t => t.Selected)} / {Tasks.Length}";
+    public string SelectedText => $"{DailyTasks.Count(t => t.Selected)} / {DailyTasks.Length}";
     public int TimeoutSeconds => (TimeoutIndex + 1) * 30;
-    public string SelectText => Tasks.All(t => t.Selected) ? "取消全选" : "全选";
+    public string SelectText => DailyTasks.All(t => t.Selected) ? "取消全选" : "全选";
     public bool Busy { get; set; }
     public bool Idle => !Busy;
     public string Elapsed { get; set; } = "00:00";
     public string Phase { get; set; } = "就绪";
-    public string MainButton => Busy ? "停止运行" : IsPc ? (HasLauncher ? "打开启动器" : "选择路径") :
+    public string MainButton => Busy ? "停止运行" : IsPc && !PcReady ? "连接设置" :
         Online ? "运行队列" : CanPrepare ? "启动并运行" : "连接设备";
-    public string QueueButton => Busy || IsPc || (!Online && !CanPrepare) ? MainButton :
-        (Online ? "运行队列" : "启动并运行队列") + $" · {SelectedQueue.Length} 项";
+    public string QueueButton => Busy || (!Online && !CanPrepare) ? MainButton :
+        (Online ? "运行队列" : "启动并运行队列") + $" · {DailyTasks.Count(t => t.Selected)} 项";
     public string PlaySymbol => Busy ? "\uE71A" : Online || CanPrepare || HasLauncher ? "\uE768" : "\uE839";
-    public string RunHint => Busy ? "停止运行 (Esc)" : IsPc ? "打开 PC 国服启动器" :
+    public string RunHint => Busy ? StopLabel : IsPc ? (PcReady ? "运行 PC 队列，F10 停止输入" : "打开连接设置") :
         Online ? "运行已勾选的任务" : CanPrepare ? $"启动 {PlayerChoice!.Name} 并运行已勾选的任务" : "打开连接设置";
-    public bool CanStart => Busy || IsPc || (!Online && !AutoBoot) ||
-        ((!Online || GameVersion != "未安装") && Tasks.Any(t => t.Selected));
+    public bool CanStart => Busy || (!Online && !AutoBoot) ||
+        ((!Online || GameVersion != "未安装") && DailyTasks.Any(t => t.Selected));
     // Show a device's own last run only. An emulator name alone is not unique.
     public Record? RecentRun => HistorySerial is { Length:>0 } serial
         ? Records.FirstOrDefault(r => string.Equals(r.Serial, serial, StringComparison.Ordinal))
@@ -398,13 +402,15 @@ public sealed partial class Workspace : Bindable
                 Draft = Timing with { };
                 SidebarCollapsed = s.SidebarCollapsed;
                 Animations = s.Animations;
+                ShowDebugTools = s.ShowDebugTools;
                 Monitoring = s.Monitor;
                 AutoLaunch = s.AutoLaunch;
                 RestartAfterUpdate = s.RestartAfterUpdate;
                 TimeoutIndex = Math.Clamp(s.TimeoutIndex, 0, 3);
-                foreach (var t in Tasks)
+                foreach (var t in DailyTasks)
                     t.Selected = s.Selected.Contains(t.Id) &&
                         (t.Id!="battle" || s.Practice is { Valid:true });
+                EnterTask.Selected = DailyTasks.Any(t => t.Selected);
             }
         }
         catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
@@ -443,8 +449,8 @@ public sealed partial class Workspace : Bindable
         {
             Directory.CreateDirectory(Worker.UserFolder);
             var preferences = new Settings(AutoLaunch, Monitoring, TimeoutIndex,
-                Tasks.Where(t => t.Selected).Select(t => t.Id).ToArray(), SidebarCollapsed, timing ?? Timing, Options, Practice,
-                timing == null ? FastCapture : DraftFastCapture, Animations, 1, RestartAfterUpdate,daily);
+                SelectedQueue, SidebarCollapsed, timing ?? Timing, Options, Practice,
+                timing == null ? FastCapture : DraftFastCapture, Animations, 1, RestartAfterUpdate, daily, ShowDebugTools);
             File.WriteAllText(SettingsFile + ".tmp", JsonSerializer.Serialize(preferences));
             File.Move(SettingsFile + ".tmp", SettingsFile, true);
             return true;
@@ -458,11 +464,15 @@ public sealed partial class Workspace : Bindable
 
     private void UpdateSelection(TaskRow task)
     {
-        if (task.Id == "enter" && !task.Selected)
+        if (task.Id == "enter")
         {
-            foreach (var child in Tasks.Skip(1)) child.Selected = false;
+            if (!task.Selected)
+                foreach (var child in DailyTasks) child.Selected = false;
         }
-        else if (task.Selected) Tasks[0].Selected = true;
+        else
+        {
+            EnterTask.Selected = DailyTasks.Any(t => t.Selected);
+        }
         if (!task.Selected) task.Set("");
         if (optionsReady && !SaveSettings()) Log("任务选择保存失败","warning");
         Changed();

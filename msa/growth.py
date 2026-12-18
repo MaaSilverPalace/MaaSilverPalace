@@ -6,6 +6,7 @@ import re
 from dataclasses import asdict, dataclass
 
 from .dungeons import GROUPS
+from .probes import regions_still, settled_list_frame
 
 STAGES = {
     stage: (group["label"], material)
@@ -116,6 +117,13 @@ def same_page(a: GoalView, b: GoalView):
     )
 
 
+def _list_still(first, second):
+    # Character, source titles and the cost / destination columns. Animated
+    # material thumbnails between the columns are unrelated to scrolling.
+    regions = ((80, 195, 220, 238), (295, 194, 583, 557), (950, 202, 1165, 556))
+    return regions_still(first, second, regions)
+
+
 def scan_growth(runner):
     """Explicit scan only. No taps, menu navigation or automatic launches."""
     from .flow import Manual
@@ -123,9 +131,9 @@ def scan_growth(runner):
     target = ""
     energy = ""
 
-    def read():
+    def read(image=None):
         nonlocal energy
-        view = runner.observe()
+        view = runner.observe(image=image)
         frame = growth_view(view)
         if (
             not frame
@@ -147,8 +155,8 @@ def scan_growth(runner):
             ] or not same_page(guard, read()):
                 raise Manual("培养清单发生变化，已停止滚动")
         runner.device.scroll_growth(up)
-        runner.wait(1.15 if up else 1.65)
-        return read()
+        image = settled_list_frame(runner, _list_still, 1.15 if up else 1.65)
+        return read(image)
 
     def rewind(page):
         for _ in range(7):

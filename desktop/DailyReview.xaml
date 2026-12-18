@@ -2,27 +2,31 @@
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="行令日常" Width="512"
  Style="{StaticResource DialogWindow}" WindowStartupLocation="CenterOwner" FocusManager.FocusedElement="{Binding ElementName=CancelRun}">
  <Grid>
-  <StackPanel Margin="20,6,20,18">
-   <DockPanel LastChildFill="True" Margin="0,0,0,10">
-    <Button x:Name="EditDaily" DockPanel.Dock="Right" Content="日常设置" Style="{StaticResource InlineLink}" Click="EditClick" Margin="0,0,-7,0"/>
+  <StackPanel Margin="18,12,18,16">
+   <DockPanel LastChildFill="True" Margin="2,0,2,9">
+    <Button x:Name="EditDaily" DockPanel.Dock="Right" Content="日常设置" Style="{StaticResource InlineLink}" Height="28" Click="EditClick" Margin="0,0,-7,0"/>
     <TextBlock Text="{Binding Heading}" Style="{StaticResource DialogHeading}"/>
    </DockPanel>
    <Border Style="{StaticResource Panel}" Padding="15,12">
     <StackPanel>
      <DockPanel Margin="0,0,0,7">
-      <TextBlock DockPanel.Dock="Right" Text="最多 30 精力" Foreground="#915814" VerticalAlignment="Center"/>
+      <Border DockPanel.Dock="Right" Background="#FCEEE6" BorderBrush="#F2C8B0" BorderThickness="1" CornerRadius="10" Padding="9,2" VerticalAlignment="Center">
+       <TextBlock Text="最多 30 精力" Foreground="#B34D1E" FontSize="12"/>
+      </Border>
       <StackPanel Orientation="Horizontal">
-       <TextBlock Style="{StaticResource Symbol}" Text="&#xE7FC;" Foreground="{StaticResource Link}" Margin="0,0,9,0"/>
+       <Border Width="26" Height="26" CornerRadius="6" Background="#EEF4FB" Margin="0,0,9,0">
+        <TextBlock Style="{StaticResource Symbol}" Text="&#xE7FC;" FontSize="14" Foreground="{StaticResource Link}"/>
+       </Border>
        <TextBlock Text="{Binding Target}" Style="{StaticResource Title}"/>
       </StackPanel>
      </DockPanel>
-     <TextBlock Style="{StaticResource Sub}" Text="{Binding Strategy}" Margin="0,0,0,9"/>
-     <TextBlock TextWrapping="Wrap" LineHeight="21" Text="{Binding RewardNotice}" />
+     <TextBlock Style="{StaticResource Sub}" FontSize="13" Text="{Binding Strategy}" Margin="0,0,0,8"/>
+     <TextBlock TextWrapping="Wrap" LineHeight="21" Foreground="#364B63" Text="{Binding RewardNotice}"/>
     </StackPanel>
    </Border>
-   <DockPanel Margin="2,15,2,8" Visibility="{Binding ShowClaims,Converter={StaticResource VisibleWhenTrue}}">
-    <TextBlock DockPanel.Dock="Right" Text="只对本次生效" Style="{StaticResource Sub}"/>
-    <TextBlock Text="领取范围" Style="{StaticResource Title}"/>
+   <DockPanel Margin="2,12,2,7" Visibility="{Binding ShowClaims,Converter={StaticResource VisibleWhenTrue}}">
+    <TextBlock DockPanel.Dock="Right" Text="只对本次生效" Style="{StaticResource Sub}" FontSize="12.5"/>
+    <TextBlock Text="领取范围" Style="{StaticResource Title}" FontSize="14.5"/>
    </DockPanel>
    <Border Style="{StaticResource Panel}" Padding="15,8,15,10" Visibility="{Binding ShowClaims,Converter={StaticResource VisibleWhenTrue}}">
     <StackPanel>
@@ -34,14 +38,14 @@
      <CheckBox x:Name="Sign" Style="{StaticResource Check}" Content="{Binding SignCaption}"/>
      <CheckBox x:Name="Warrant" Style="{StaticResource Check}" Content="{Binding WarrantCaption}"/>
      <CheckBox x:Name="Levels" Style="{StaticResource Check}" Content="行录等级奖励 · 只收取已解锁的物品"/>
-     <TextBlock Style="{StaticResource Sub}" Text="未勾选的项目不领取。不购买等级或解锁付费行录。" TextWrapping="Wrap" Margin="0,6,0,0"/>
+     <TextBlock Style="{StaticResource Sub}" FontSize="12.5" Text="未勾选的项目不领取。不购买等级或解锁付费行录。" TextWrapping="Wrap" Margin="0,6,0,0"/>
     </StackPanel>
    </Border>
-   <TextBlock Style="{StaticResource Sub}" Text="{Binding Scope}" TextWrapping="Wrap" Margin="2,10,0,17"/>
+   <TextBlock Style="{StaticResource Sub}" FontSize="12.5" Text="{Binding Scope}" TextWrapping="Wrap" Margin="2,9,0,14"/>
    <DockPanel>
-    <Button DockPanel.Dock="Right" Width="88" Margin="8,0,0,0" Content="取消" IsCancel="True" x:Name="CancelRun"/>
+    <Button DockPanel.Dock="Right" Style="{StaticResource SecondaryButton}" Width="84" Height="34" Margin="9,0,0,0" Content="取消" IsCancel="True" x:Name="CancelRun"/>
     <Button x:Name="StartDaily" DockPanel.Dock="Right" Width="112" Style="{StaticResource GoldAction}" Content="{Binding StartCaption}" Click="RunClick"/>
-    <TextBlock Style="{StaticResource Sub}" Text="{Binding Device}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Device}" Margin="1,0,8,0"/>
+    <TextBlock Style="{StaticResource Sub}" FontSize="12.5" Text="{Binding Device}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Device}" Margin="2,0,8,0"/>
    </DockPanel>
   </StackPanel>
  </Grid>

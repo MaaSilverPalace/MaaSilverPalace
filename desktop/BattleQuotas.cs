@@ -65,7 +65,7 @@ public sealed partial class Workspace
     private Dictionary<string,DateTime> unconfirmedClaims=[];
     private (string Serial,FarmPlan? Plan,DateTime Day) farmCache;
     private FarmLine[] farmLines=[];
-    private string FarmSerial => IsPc ? "" : HistorySerial;
+    private string FarmSerial => IsPc && !PcReady ? "" : HistorySerial;
     private FarmPlan? CurrentFarm => farmPlans.GetValueOrDefault(FarmSerial);
     public static int[] FarmCounts { get; }=Enumerable.Range(1,99).ToArray();
     public static string[] FarmPeriods { get; }=["每日","累计"];
@@ -265,6 +265,25 @@ public sealed partial class Workspace
             || plan.Goals.Any(g=>g.Matches(stage)) || limit is <1 or >99) return;
         SaveFarm(plan with { Enabled=plan.Enabled || plan.Goals.Length==0,
             Goals=[..plan.Goals,new(stage.Category,stage.Name,limit,[])] });
+    }
+    public bool AddStageToFarm(StageInfo stage)
+    {
+        if(!FarmEditable) return false;
+        var matched=ReferenceStages.FirstOrDefault(s=>s.Category==stage.Category && s.Name==stage.Name);
+        if(matched==null) return false;
+        var existing=FarmLines.FirstOrDefault(l=>l.Goal.Matches(matched));
+        if(existing!=null)
+        {
+            if(existing.Goal.Limit>=99) { PlanFeedback=$"「{matched.Name}」已达上限 99 局"; Changed(nameof(PlanFeedback)); return false; }
+            ChangeFarm(existing.Goal,"limit",existing.Goal.Limit+1);
+            PlanFeedback=$"刷本计划「{matched.Name}」已加至 {existing.Goal.Limit+1} 局";
+            Changed(nameof(PlanFeedback));
+            return true;
+        }
+        AddFarm(matched,1);
+        PlanFeedback=$"已加入刷本计划「{matched.Name}」";
+        Changed(nameof(PlanFeedback));
+        return true;
     }
     public void ImportFarm()
     {

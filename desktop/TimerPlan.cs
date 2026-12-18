@@ -206,8 +206,9 @@ public sealed partial class Workspace
                 Changed();
                 return null;
             }
-            bool match = !IsPc && (string.IsNullOrEmpty(schedule.Instance) ||
-                IsPlayer && PlayerChoice?.Key==schedule.Instance);
+            bool match = IsPc==IsPcSerial(schedule.Serial) && (IsPc
+                ? PcReady && string.IsNullOrEmpty(schedule.Instance) && schedule.Serial==DeviceAddress
+                : string.IsNullOrEmpty(schedule.Instance) || IsPlayer && PlayerChoice?.Key==schedule.Instance);
             bool reconnect=match && !string.IsNullOrEmpty(schedule.Instance) && BoundPlayer(schedule.Serial);
             var reason = now >= due.AddMinutes(1) ? "已错过运行时间" :
                 Busy ? "有任务正在运行" :

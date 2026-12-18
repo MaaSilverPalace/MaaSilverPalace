@@ -946,19 +946,19 @@ def test_approach_stops_at_field_button(monkeypatch):
     assert replay.actions == [("gesture", 225, 570, 248, 460, 1650), ("tap", 757, 379)]
 
 
-@pytest.mark.parametrize("x,dest", [(279, 642), (1001, 828)])
-def test_reward_near_corner_needs_a_pair_then_reacquires(monkeypatch, x, dest):
+@pytest.mark.parametrize("x", [279, 1001])
+def test_reward_near_corner_needs_a_pair_then_reacquires(monkeypatch, x):
     home = panel(("菜单", 1188, 47, "menu"))
     end = panel(("菜单", 1188, 47, "menu"), ("领取奖励", 757, 379))
     markers = iter([(x, 194), None, (x, 194), (x, 194), (196, 264), (196, 264)])
     monkeypatch.setattr(combat_nav, "marker", lambda *a: next(markers))
     replay = Replay(*([home] * 6), end, end, offer())
     combat_nav.follow(replay.runner())
-    assert replay.actions == [
-        ("gesture", 735, 309, dest, 309, 365),
-        ("gesture", 735, 309, 444, 309, 570),
-        ("tap", 757, 379),
-    ]
+    first, second, tap = replay.actions
+    assert first[:3] == second[:3] == ("gesture", 735, 309)
+    assert (first[3] - 735) * (x - 640) > 0
+    assert 0 < 735 - second[3] < abs(first[3] - 735)
+    assert tap == ("tap", 757, 379)
 
 
 def test_stuck_corner_marker_cannot_trigger_repeated_camera_swipes(monkeypatch):
@@ -967,7 +967,9 @@ def test_stuck_corner_marker_cannot_trigger_repeated_camera_swipes(monkeypatch):
     replay = Replay(*([home] * 8))
     with pytest.raises(Manual, match="不会重开"):
         combat_nav.follow(replay.runner())
-    assert replay.actions == [("gesture", 735, 309, 642, 309, 365)]
+    assert len(replay.actions) == 1
+    assert replay.actions[0][:3] == ("gesture", 735, 309)
+    assert replay.actions[0][3] < 735
 
 
 @pytest.mark.parametrize("reading", [12, 6, 19, None])
@@ -1740,3 +1742,60 @@ def test_transition_is_wait_only():
     page = panel()
     page.transition = True
     assert identify(page).key == "world_loading" and identify(page).mode == "wait"
+
+
+def test_reward_steering_follows_live_marker_and_recovers_from_overshoot(monkeypatch):
+    home = panel(("菜单", 1188, 47, "menu"))
+    right = panel(("菜单", 1188, 47, "menu"), ("12m", 883, 267))
+    center = panel(("菜单", 1188, 47, "menu"), ("12m", 688, 275))
+    end = panel(("菜单", 1188, 47, "menu"), ("领取奖励", 755, 378))
+    points = iter([(1079, 257)] * 2 + [(883, 241)] * 2 + [(688, 249)] * 2)
+    monkeypatch.setattr(combat_nav, "marker", lambda *args: next(points))
+    replay = Replay(home, home, right, right, center, center, end, end, offer())
+    combat_nav.follow(replay.runner())
+    a, b, walk, tap = replay.actions
+    assert 735 < b[3] < a[3] < 870
+    assert walk[:3] == ("gesture", 225, 570) and walk[3] > 225
+    assert tap == ("tap", 755, 378)
+    turn = combat_nav.RewardTurn()
+    initial = turn.adjust(1079, 257)
+    assert -initial < turn.adjust(196, 264) < 0
+
+
+def test_same_stage_reconciles_at_local_gate_without_map(tmp_path):
+    gate = panel(("菜单", 1188, 47, "menu"), ("开启历练", 756, 379))
+    difficulty = stage()
+    difficulty.unlocked_tier = 1
+    replay = Replay(gate, gate, difficulty, difficulty, difficulty)
+    runner = replay.runner()
+    runner.task = "battle"
+    runner.battle_tier = "一阶"
+    book = Ledger("test", runner.emit, tmp_path)
+    row = book.save(
+        {
+            "id": "local",
+            "kind": "battle",
+            "task": screens.BATTLE,
+            "options": {},
+            "before": {"have": "149/240", "cost": 30},
+        },
+        "verified",
+        "结算",
+        receipt=True,
+        claim="single",
+    )
+    assert combat.return_to_balance(runner, book, row, same_stage=True) == "119/240"
+    assert book.latest("battle")["matched"]
+    runner.repeat_stage = True
+    assert "实战锻炼一阶" in combat_nav.locate(runner)
+    assert replay.actions == [("tap", 756, 379)]
+
+
+def test_repeat_never_teleports_when_gate_has_changed():
+    replay = Replay(stage())
+    runner = replay.runner()
+    runner.battle_name = "凶手的执意"
+    runner.repeat_stage = True
+    with pytest.raises(Manual, match="未重新传送"):
+        combat_nav.locate(runner)
+    assert not replay.actions

@@ -1,0 +1,251 @@
+"""Offline Windows integration: no launcher, desktop input, energy or real data."""
+
+from dataclasses import replace
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+from PIL import Image
+
+from msa import pc, pc_hud
+from msa.adb import DeviceError, FocusLost
+from msa.combat_nav import world_motion
+from msa.pc_window import Channel, Desktop, Window
+from msa.rotation import BASIC, Move
+from msa.viewport import ScreenDevice
+from msa.vision import Hit, View
+
+READY = Window(12, 50, (200, 100), (1920, 1080), True)
+
+
+class FakeDesktop:
+    def __init__(self, window=READY):
+        self.window = window
+        self.actions = []
+
+    def read(self, hwnd):
+        return self.window
+
+    def locate(self, exe):
+        return self.window
+
+    def elevated(self, pid):
+        return False
+
+    def activate(self, window):
+        self.actions.append("activate")
+
+    def focused(self, window):
+        return window is not None and window == self.window
+
+    def guard(self, window):
+        if not self.focused(window):
+            raise FocusLost("失焦")
+
+    def resize(self, window):
+        self.actions.append("resize")
+        self.window = READY
+
+
+def test_real_client_size_has_to_match_after_activation():
+    desktop = FakeDesktop(replace(READY, size=(1600, 900)))
+    assert pc.prepare_window(desktop, desktop.window, lambda t: None) == READY
+    assert desktop.actions == ["activate", "resize"]
+    desktop.window = replace(READY, size=(1280, 720))
+    desktop.resize = lambda window: None
+    with pytest.raises(DeviceError, match="客户区"):
+        pc.prepare_window(desktop, desktop.window, lambda t: None)
+
+
+def test_fullscreen_once_then_measure_actual_result(monkeypatch):
+    desktop = FakeDesktop(replace(READY, framed=False))
+    toggle = Mock()
+    toggle.hold.side_effect = lambda *args: setattr(desktop, "window", READY)
+    monkeypatch.setattr(pc, "Channel", lambda *args: toggle)
+    assert pc.prepare_window(desktop, desktop.window, lambda t: None) == READY
+    toggle.hold.assert_called_once_with([18, 13], 70)
+    desktop.window = replace(READY, framed=False)
+    toggle.hold.side_effect = None
+    with pytest.raises(DeviceError, match="窗口模式"):
+        pc.prepare_window(desktop, desktop.window, lambda t: None)
+    assert toggle.hold.call_count == 2
+
+
+def test_window_pid_change_and_privilege_mismatch_cancel_before_activation():
+    desktop = FakeDesktop(replace(READY, pid=900))
+    with pytest.raises(FocusLost):
+        pc.prepare_window(desktop, READY, lambda t: None)
+    desktop.actions.clear()
+    desktop.elevated = lambda pid: pid == READY.pid
+    with pytest.raises(DeviceError, match="管理员"):
+        pc.prepare_window(desktop, READY, lambda t: None)
+    assert desktop.actions == []
+
+
+def test_never_touch_ini_when_verified_game_present(tmp_path, monkeypatch):
+    desktop = FakeDesktop()
+    monkeypatch.setattr(pc, "install", lambda: (tmp_path, tmp_path / "game.ini"))
+    monkeypatch.setattr(pc, "Desktop", lambda: desktop)
+    monkeypatch.setattr(pc, "USER", tmp_path)
+    update = Mock(return_value=({}, None))
+    monkeypatch.setattr(pc, "update", update)
+    emit = Mock()
+    pc.scan(emit, lambda t: None, apply=True)
+    assert emit.call_args.kwargs["size"] == "1920x1080"
+    assert not update.called and not desktop.actions
+    desktop.window = None
+    pc.scan(emit, lambda t: None)
+    assert emit.call_args.kwargs["size"] == "待启动核实"
+    assert update.call_args.args[1] == pc.WINDOWED_1080P
+    with pytest.raises(DeviceError, match="安装目录"):
+        pc.PCDevice(pc.identity(tmp_path / "other"), lambda t: None, emit)
+
+
+def test_foreground_geometry_and_covered_point_guards():
+    desktop = Desktop.__new__(Desktop)
+    desktop.u = Mock()
+    desktop.u.GetAsyncKeyState.return_value = 0
+    desktop.u.GetForegroundWindow.return_value = READY.hwnd
+    desktop.u.IsIconic.return_value = False
+    desktop.u.WindowFromPoint.return_value = READY.hwnd
+    desktop.u.GetAncestor.return_value = READY.hwnd
+    desktop.read = lambda hwnd: READY
+    desktop.guard(READY, (0, 0))
+    with pytest.raises(DeviceError, match="超出"):
+        desktop.guard(READY, (1920, 0))
+    desktop.u.GetAncestor.return_value = 99
+    with pytest.raises(FocusLost, match="遮挡"):
+        desktop.guard(READY, (960, 540))
+    with pytest.raises(FocusLost):
+        desktop.guard(replace(READY, origin=(208, 100)))
+    desktop.u.GetForegroundWindow.return_value = 33
+    with pytest.raises(FocusLost):
+        desktop.guard(READY)
+    desktop.u.GetAsyncKeyState.return_value = -32768
+    with pytest.raises(DeviceError, match="F10"):
+        desktop.guard(READY)
+
+
+def test_pc_screen_maps_menu_taps_scroll_and_combat_separately():
+    raw = pc.PCDevice.__new__(pc.PCDevice)
+    raw.channel = Mock()
+    raw.channel.image.return_value = Image.new("RGB", READY.size)
+    screen = ScreenDevice(raw)
+    with pytest.raises(DeviceError):
+        screen.tap(100, 100)
+    assert screen.screenshot().size == (1280, 720)
+    screen.tap(200, 320)
+    raw.channel.click.assert_called_once_with(300, 480)
+    screen.scroll_warrant(True)
+    assert raw.channel.drag.call_count == 1
+    world_motion(screen, 225, 570, 225, 430, 400)
+    raw.channel.hold.assert_called_once_with([ord("W")], 400)
+    screen.combat_action(BASIC, 65)
+    raw.channel.attack.assert_called_once_with(65)
+    screen.combat_action(Move("技能"), 70)
+    raw.channel.hold.assert_called_with([ord("E")], 70)
+    screen.interact()
+    raw.channel.hold.assert_called_with([ord("F")], 85)
+    screen.back()
+    raw.channel.hold.assert_called_with([27], 65)
+
+
+def test_key_and_mouse_released_on_cancellation():
+    io = Channel.__new__(Channel)
+    job = Mock()
+    job.wait.return_value = SimpleNamespace(succeeded=True)
+    io.io = Mock()
+    io.io.post_key_down.return_value = job
+    io.io.post_touch_down.return_value = job
+    io.guard = Mock()
+    io.window = READY
+    io.pause = Mock(side_effect=FocusLost("stop"))
+    with pytest.raises(FocusLost):
+        io.hold([87, 68], 400)
+    assert [args.args[0] for args in io.io.post_key_up.call_args_list] == [68, 87]
+    with pytest.raises(FocusLost):
+        io.attack(60)
+    io.io.post_touch_up.assert_called_once()
+
+
+def label(text, x, y):
+    return Hit(text, (x - 8, y - 8, 16, 16), 0.99)
+
+
+def test_play_only_unique_in_launch_region():
+    hit = label("开始游戏", 1130, 588)
+    view = View((1296, 736), [hit])
+    assert pc.play_button(view) == (1130, 588)
+    for other in [hit, label("扫码登录", 640, 325), label("确认购买", 931, 140)]:
+        assert not pc.play_button(View(view.size, [hit, other]))
+    assert not pc.play_button(View(view.size, [label("开始游戏", 100, 110)]))
+
+
+def test_pc_hud_requires_independent_anchors():
+    skills = [label("E", 961, 630), label("Q", 1090, 621)]
+    base = [label("Esc", 51, 65), label("F1", 958, 55), label("F2", 1000, 55)]
+    page = View((1280, 720), base + skills, pc=True)
+    pc_hud.enrich(page)
+    assert page.single("menu") and page.scene == "home"
+    page.hits.append(label("开启历练", 792, 360))
+    assert not pc_hud.interaction(page, "开启历练")
+    page.hits.append(label("F", 712, 360))
+    assert pc_hud.interaction(page, "开启历练").point == (792, 360)
+    page.hits.append(label("确认", 817, 500))
+    assert not pc_hud.interaction(page, "开启历练")
+    hud = skills + [
+        label("击败所有敌人2/7", 153, 227),
+        label("02:17.25", 640, 103),
+        label("530/640", 630, 663),
+    ]
+    view = View(page.size, hud, pc=True)
+    active = pc_hud.battle(view, expected_total=7)
+    assert (active.hp, active.kills, active.total, active.seconds) == (
+        "530/640",
+        2,
+        7,
+        137,
+    )
+    assert not pc_hud.battle(view, expected_total=10)
+    for hit in hud:
+        assert not pc_hud.battle(View(page.size, [h for h in hud if h != hit]))
+    assert not pc_hud.battle(View(page.size, hud + [label("确认", 640, 350)]))
+
+
+def test_pc_probe_detects_window_and_never_enters_game(monkeypatch, tmp_path):
+    from msa import __main__ as engine
+    from msa.states import Journal
+
+    device = Mock(is_pc=True)
+    device.screenshot.return_value = Image.new("RGB", (1920, 1080))
+    observed = []
+    home = View((1280, 720), [Hit("菜单", (1180, 35, 10, 10), 1, "menu")], pc=True)
+    vision = Mock(backend="fast")
+    vision.read.side_effect = [View((1280, 720), [], pc=True), home]
+    monkeypatch.setattr(engine, "Vision", lambda pc: vision)
+    monkeypatch.setattr(
+        engine, "emit", lambda kind, **data: observed.append((kind, data))
+    )
+    monkeypatch.setattr(engine, "wait", lambda *args: None)
+    monkeypatch.setattr(
+        engine, "Journal", lambda s, name: Journal(s, name, tmp_path / "probe.jsonl")
+    )
+    assert engine.track(device, {"serial": "pc-cn-test", "op": "pc_probe"}) == "done"
+    device.prepare.assert_called_once_with(vision, True)
+    assert device.screenshot.call_count == 2
+    assert any(k == "state" and data["key"] == "home" for k, data in observed)
+    assert all(
+        call[0] in {"prepare", "screenshot", "close_focus_reader"}
+        for call in device.method_calls
+    )
+    device.close_focus_reader.assert_called_once()
+
+
+def test_pc_probe_rejects_android(monkeypatch):
+    from msa import __main__ as engine
+
+    device = Mock()
+    monkeypatch.setattr(engine, "Android", lambda *args: device)
+    with pytest.raises(ValueError, match="PC 国服"):
+        engine.handle({"serial": "127.0.0.1:12345", "op": "pc_probe"})
+    assert not device.method_calls

@@ -8,6 +8,7 @@ from . import screens as s
 from .combat import line, read
 from .dungeons import GROUP_BY_NAME, GROUPS, catalogue, energy_cost
 from .flow import GUIDE_PAGES, Manual
+from .probes import world_controls_absent
 from .states import State, identify
 from .vision import as_bgr
 
@@ -71,7 +72,10 @@ def stable_tap(runner, first, which, label, *, settling=None):
         b = checked(view)
         if a and b and max(abs(x - y) for x, y in zip(a.point, b.point)) <= 8:
             runner.wait(0)
-            runner.device.tap(*b.point)
+            if which is open_gate and getattr(runner.device, "is_pc", False) is True:
+                runner.device.interact()
+            else:
+                runner.device.tap(*b.point)
             runner.log("已点击" + label)
             runner.wait(1.45)
             return
@@ -168,6 +172,10 @@ def travel_to(runner, view, name):
 
 def open_gate(view):
     if identify(view).key == "home" and view.single("menu"):
+        if getattr(view, "pc", False):
+            from .pc_hud import interaction
+
+            return interaction(view, "开启历练")
         return s.at(view, "开启历练", 756, 379, 14, 9, 0.95)
 
 
@@ -186,6 +194,16 @@ def gate_step(runner, image, view):
         ):
             return name
     return None
+
+
+def world_motion(device, x, y, xx, yy, ms):
+    """Only called after two matching world observations, never for UI scrolling."""
+    if getattr(device, "is_pc", False) is not True:
+        device.gesture(x, y, xx, yy, ms)
+    elif (x, y) == (225, 570):
+        device.walk(xx - x, yy - y, ms)
+    else:
+        device.turn(xx - x, yy - y, ms)
 
 
 def approach(runner):
@@ -212,10 +230,43 @@ def approach(runner):
             break
         runner.report(State("battle_gate", "正在靠近实战锻炼沙漏", "wait"))
         runner.wait(0)
-        runner.device.gesture(225, 570, *steps[key])
+        world_motion(runner.device, 225, 570, *steps[key])
         allowed = {"near"} if key == "far" else set()
         runner.wait(0.7)
     raise Manual("沙漏位置未按预期变化，已停止移动")
+
+
+def local_stage(runner, view, target):
+    """Stay at the last cleared gate. Never dispatch a repeat to the map."""
+    from .route import seek_gate
+
+    if view.scene in GUIDE_PAGES:
+        runner.return_home(view)
+        view = wait_for(runner, {"home", "menu"}, 8)
+    if view.scene == "home" and view.in_menu:
+
+        def menu_close(page):
+            button = page.single("close")
+            if (
+                identify(page).key == "menu"
+                and page.in_menu
+                and not s.overlay(page)
+                and button
+                and abs(button.point[0] - 1185) <= 12
+                and abs(button.point[1] - 42) <= 10
+            ):
+                return button
+
+        if not menu_close(view):
+            view = wait_for(runner, {"menu"}, 6, check=menu_close)
+        stable_tap(runner, view, menu_close, "关闭游戏菜单")
+        view = wait_for(runner, {"home"}, 10)
+    if view.scene == "home":
+        view = seek_gate(runner, target)
+    if view.scene != "battle_stage" or s.stage_name(view) != target:
+        raise Manual(f"未核实原地「{target}」入口，未重新传送")
+    runner.log(f"同关连刷 · 沿用「{target}」入口")
+    return view
 
 
 def locate(runner, tier=0, *, settings=None):
@@ -223,6 +274,8 @@ def locate(runner, tier=0, *, settings=None):
 
     target = runner.battle_name
     view = read(runner)
+    if getattr(runner, "repeat_stage", False):
+        view = local_stage(runner, view, target)
     if (
         view.scene == "home"
         and not open_gate(view)
@@ -402,7 +455,15 @@ def prize_edges(vision, image, x, y, w, h):
         return False
     if not hasattr(vision, "prize_reference"):
         try:
-            with Image.open(USER / "templates" / "battle_prize.png") as source:
+            path = USER / "templates" / "battle_prize.png"
+            custom = USER / "templates-pc" / path.name
+            if (
+                getattr(vision, "pc", False)
+                and custom.is_file()
+                and custom.with_suffix(".json").is_file()
+            ):
+                path = custom
+            with Image.open(path) as source:
                 vision.prize_reference = edge(source) if source.size == (w, h) else None
         except OSError:
             return False
@@ -439,7 +500,12 @@ def marker(vision, image):
 
 
 def waypoint(vision, img, view):
-    button = s.reward_button(view)
+    if getattr(view, "pc", False):
+        from .pc_hud import interaction
+
+        button = interaction(view, "领取奖励")
+    else:
+        button = s.reward_button(view)
     if button:
         return ("arrived", *button.point, 0)
     if (
@@ -454,26 +520,63 @@ def waypoint(vision, img, view):
     if not center:
         return None
     x, y = center
-    if 310 <= x <= 970 and 505 <= y <= 574:
+    offset = x - s.BASE[0] // 2
+    if 505 <= y <= 574 and abs(offset) <= 330:
         return ("behind", x, y, 0)
-    if 195 <= y <= 505 and (x >= 1070 or x <= 210):
-        return ("rotate", x, y, 1 if x > 640 else -1)
-    # A projected reward icon can sit just below the minimap, between the
-    # side arrow and the central distance label. Only adjust the camera here.
-    if 150 <= y <= 340 and (210 < x < 300 or 980 < x < 1070):
-        return ("align", x, y, 1 if x > 640 else -1)
-    if 300 <= x <= 980 and 90 <= y <= 340:
+    # A side indicator is clamped to the edge of the field. It can move
+    # vertically while the camera turns, even when its x hardly changes.
+    if abs(offset) > 340 and y < 505:
+        return ("turn", x, y, 1 if offset > 0 else -1)
+    if y < 505:
         hit = s.at(view, r"\d{1,2}m", x, y + 26, 12, 9, 0.80)
         text = hit.text if hit else line(vision, img, (x - 24, y + 15, x + 24, y + 39))
         if re.fullmatch(r"[1-9]\d?m", text) and int(text[:-1]) <= 30:
             return ("walk", x, y, int(text[:-1]))
-        if y <= 128 and 430 <= x <= 850:
+        if y <= 128 and abs(offset) <= 210:
             return ("near", x, y, 0)
-        # A marker projected onto the top/side of the screen may have no
-        # metres label. Only use it for bounded approach after verified victory.
         if y <= 250:
             return ("bearing", x, y, 0)
+        if abs(offset) > 180:
+            return ("turn", x, y, 1 if offset > 0 else -1)
     return None
+
+
+class RewardTurn:
+    """Estimate camera response from successive confirmed positions, per approach."""
+
+    def __init__(self):
+        self.previous = None
+        self.gain = 0.23
+        self.reversals = 0
+        self.turns = 0
+
+    def adjust(self, x, y):
+        error = x - s.BASE[0] // 2
+        if self.previous:
+            old, old_y, shift = self.previous
+            if abs(old - error) <= 9 and abs(old_y - y) <= 9:
+                # A frozen frame is not evidence that the camera moved.
+                return 0
+            if error * old < 0:
+                self.reversals += 1
+                self.gain = min(self.gain * 0.55, abs(shift / (old - error)) * 0.7)
+            elif abs(error) < abs(old) - 9:
+                # The pin has moved towards centre. Aim part-way there to
+                # account for perspective and changes in camera sensitivity.
+                self.gain = min(0.34, abs(shift / (old - error)) * 0.7)
+            elif abs(error) > abs(old) + 9:
+                self.gain *= 0.65
+            else:
+                # The direction arrow is still pinned to a side, but its
+                # vertical movement confirms that the last turn registered.
+                self.gain = min(0.34, self.gain * 1.15)
+        if self.turns >= 8 or self.reversals >= 3:
+            return 0
+        amount = max(18, min(124, round(abs(error) * self.gain)))
+        shift = amount if error > 0 else -amount
+        self.previous = error, y, shift
+        self.turns += 1
+        return shift
 
 
 def confirm_distance(runner, goal):
@@ -496,11 +599,12 @@ def confirm_distance(runner, goal):
 
 def follow(runner):
     deadline = runner.clock() + 100
+    recheck = 0
     last = None
-    rotations = near = stalls = 0
+    turn = RewardTurn()
+    near = stalls = 0
     bearings = 0
     tilted = False
-    aligned = False
     corrected = False
     backwards = 0
     distance = 31
@@ -508,6 +612,12 @@ def follow(runner):
     while runner.clock() < deadline and steps < 18:
         runner.wait(0.22)
         img = runner.device.screenshot()
+        # During the victory animation no overworld controls are available.
+        # A partial check can only prolong waiting, never count as either of
+        # the two full reads required for a movement or reward interaction.
+        if runner.clock() < recheck and world_controls_absent(runner.vision, img):
+            continue
+        recheck = 0
         view = runner.vision.read(img)
         goal = waypoint(runner.vision, img, view)
         if not goal:
@@ -518,6 +628,12 @@ def follow(runner):
             ):
                 raise Manual(state.summary + "，未继续寻路")
             last = None
+            if state.key in {
+                "unknown",
+                "battle_hud",
+                "battle_goal",
+            } and not view.single("menu"):
+                recheck = runner.clock() + 0.8
             runner.report(State("battle_search", "正在寻找历练奖励标记", "wait"))
             continue
         if (
@@ -533,22 +649,33 @@ def follow(runner):
         runner.wait(0)
         if kind == "arrived":
             runner.report(identify(view))
-            runner.device.tap(x, y)
+            if getattr(runner.device, "is_pc", False) is True:
+                runner.device.interact()
+            else:
+                runner.device.tap(x, y)
             runner.wait(1.45)
             wait_for(runner, {"battle_claim"}, 8)
             return
-        if kind == "align":
-            if aligned:
+        if kind == "turn" or (kind != "behind" and abs(x - 640) > 180):
+            shift = turn.adjust(x, y)
+            if not shift:
+                runner.log(f"奖励标记 ({x}, {y}) 未能继续对准，停止转动视角")
                 break
-            aligned = True
-            runner.report(State("battle_turn", "微调视角，重新确认奖励标记", "wait"))
-            runner.device.gesture(735, 309, 735 + n * 93, 309, 365)
-        elif kind == "behind":
+            runner.report(State("battle_turn", "转向奖励标记", "wait"))
+            runner.log(f"奖励标记 ({x}, {y}) · 视角横移 {shift:+d} 像素")
+            world_motion(runner.device, 735, 309, 735 + shift, 309, 300 + abs(shift))
+            steps += 1
+            runner.wait(0.65)
+            continue
+        # Walking changes the projection independently of camera sensitivity.
+        turn = RewardTurn()
+        if kind == "behind":
             backwards += 1
             if backwards > 3:
                 break
             runner.report(State("battle_turn", "奖励标记在身后，调整方向", "wait"))
-            runner.device.gesture(
+            world_motion(
+                runner.device,
                 225,
                 570,
                 225 + max(-116, min(116, round((x - 640) * 0.42))),
@@ -557,19 +684,12 @@ def follow(runner):
             )
             if tilted and (backwards >= 2 or abs(x - 640) >= 115):
                 runner.wait(0.35)
-                runner.device.gesture(730, 448, 730, 271, 460)
+                world_motion(runner.device, 730, 448, 730, 271, 460)
                 tilted = False
         elif kind == "near" and near >= 1 and not tilted:
             runner.report(State("battle_turn", "俯视确认奖励点方向", "wait"))
-            runner.device.gesture(714, 219, 713, 478, 480)
+            world_motion(runner.device, 714, 219, 713, 478, 480)
             tilted = True
-        elif kind == "rotate" or abs(x - 640) > 250:
-            rotations += 1
-            if rotations > 3:
-                break
-            runner.report(State("battle_turn", "转向奖励标记", "wait"))
-            shift = n * 291 if kind == "rotate" else round((x - 640) * 0.21)
-            runner.device.gesture(735, 309, 735 + shift, 309, 570)
         else:
             if kind == "bearing":
                 bearings += 1
@@ -619,9 +739,9 @@ def follow(runner):
                 )
             )
             runner.wait(0)
-            runner.device.gesture(
-                225, 570, 225 + round((x - 640) * 0.17), 460, duration
-            )
+            dx = round((x - 640) * 0.17)
+            runner.log(f"奖励标记 ({x}, {y}) · 摇杆偏移 {dx:+d} · 前进 {duration} 毫秒")
+            world_motion(runner.device, 225, 570, 225 + dx, 460, duration)
         steps += 1
         runner.wait(0.75)
     raise Manual("未能确认奖励位置，已停止移动，不会重开")

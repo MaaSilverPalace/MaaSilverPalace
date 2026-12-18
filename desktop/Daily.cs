@@ -66,13 +66,13 @@ public sealed partial class Workspace
     public PracticeSettings DailyBattle => daily.WithBudget(Practice);
     public string[] DailyBattleQueue => ["enter","mail","sign","estate","battle","warrant"];
     public bool HasDailyTab => WarrantChoices.Any(t=>t.Id=="day" && t.Selected);
-    public bool CanRunStage => AndroidIdle && DailyBattle.Valid;
+    public bool CanRunStage => TaskIdle && DailyBattle.Valid;
     public bool CanRunDaily => CanRunStage && HasDailyTab;
     public string DailyHint => !HasDailyTab ? "请在侦探行令设置里勾选「当日纪事」。" :
         !DailyBattle.Valid ? "战斗上限或预留不足一局，请调整战斗设置。" :
         "免费日常 + 按需打 1 局，最多 30 精力";
     public string DailyTargetHint => $"{DailyStage} · {DailyBattle.TierLabel} · {DailyBattle.Strategy} · 预留 {DailyBattle.Reserve}";
-    public string SingleStageHint => DailyTargetHint+"\n单独挑战 1 局并领取单倍奖励。即使行令已达标也会消耗 30 精力，开始前需确认。";
+    public string SingleStageHint => DailyTargetHint+"\n单独挑战 1 局并领取单倍奖励。即使行令已达标也会消耗 30 精力，点击即执行。";
     private string DailyScope(string[] tasks, bool allowClaims)
     {
         bool enabled(string key) => tasks.Contains(key) && allowClaims;
@@ -93,7 +93,7 @@ public sealed partial class Workspace
         "\n\n先检查当日纪事。只有「消耗任意精力」未完成时才打一局，单倍领奖最多消耗 30 精力。不会使用稳定剂、晶体或周奖励。"+
         "\n\n只打这里指定的普通本，同名副本仍受计划上限限制。战后复查当日纪事，不追加战斗。";
     public string DailyShortcut => "设置行令日常和定时 · "+DailyTargetHint+"\n"+DailyHint;
-    public string DailyRunHint => CanRunDaily ? DailyTargetHint+"\n"+DailyHint+"。开始前可确认本次领取范围。" : DailyHint;
+    public string DailyRunHint => CanRunDaily ? DailyTargetHint+"\n"+DailyHint+"。按当前设置直接执行，包含城中漫游和地产协助。" : DailyHint;
     public void FillDailyTimer()
     {
         if(!CanRunDaily) return;

@@ -64,8 +64,12 @@ internal static class StartupSmoke
                 Console.WriteLine($"Connected {vm.PlayerChoice!.Brand} and saved timeout {vm.Startup.Timeout}.");
                 var platform=Get<ComboBox>("PlatformPicker");
                 platform.SelectedIndex=1;
-                await Until(()=>vm.IsPc && !vm.Online && !vm.AutoBoot && !vm.AndroidIdle);
-                Console.WriteLine($"PC detected {vm.HasLauncher}, Android disabled.");
+                await Until(()=>vm.IsPc && !vm.AutoBoot && !vm.AndroidIdle && (!vm.Online || vm.PcReady));
+                if(Environment.GetEnvironmentVariable("MSA_EXPECT_PC")=="1" &&
+                    (!vm.PcReady || vm.DeviceAddress==first || !vm.TaskIdle || !vm.CanRunDaily ||
+                     !vm.FarmEditable || vm.MainButton!="运行队列"))
+                    throw new InvalidOperationException("PC tasks unavailable or bound to Android · "+vm.Phase);
+                Console.WriteLine($"PC detected {vm.HasLauncher} · {vm.PcDisplay} · tasks {vm.TaskIdle}");
                 platform.SelectedIndex=2;
                 await Until(()=>vm.IsAdb && !vm.AutoBoot);
                 Console.WriteLine($"ADB mode, {Get<ComboBox>("DevicePicker").Items.Count} devices.");

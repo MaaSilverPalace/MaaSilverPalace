@@ -7,6 +7,7 @@ namespace MSA;
 
 public sealed class Worker
 {
+    public string PcLauncher { get; set; } = "";
     public string PlayerPath { get; set; } = "";
     public static readonly string Root = FindRoot();
     public static readonly string UserFolder = Environment.GetEnvironmentVariable("MSA_DATA")
@@ -39,6 +40,7 @@ public sealed class Worker
         };
         start.Environment["MSA_DATA"] = UserFolder;
         start.Environment["MSA_PIPE"] = "1";
+        if(PcLauncher.Length>0) start.Environment["MSA_PC_LAUNCHER"]=PcLauncher;
         if(PlayerPath.Length>0) start.Environment["MSA_PLAYER_PATH"]=PlayerPath;
         using var process = new Process { StartInfo = start };
         cancel.ThrowIfCancellationRequested();

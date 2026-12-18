@@ -15,6 +15,11 @@ public partial class Growth : UserControl
         if (DataContext is Workspace vm && sender is Button { DataContext: MaterialSource row })
             vm.AddMaterial(row);
     }
+    private void AddToFarm(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is Workspace vm && sender is Button { DataContext: MaterialSource row })
+            vm.AddMaterialToFarm(row);
+    }
     private void Filter(object sender, RoutedEventArgs e)
     {
         if (DataContext is not Workspace vm || sender is not RadioButton { Tag: string tag }) return;

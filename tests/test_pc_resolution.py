@@ -1,0 +1,95 @@
+import json
+
+import pytest
+
+from tools import pc_resolution as pc
+
+ORIGINAL = (
+    b"\xef\xbb\xbf[Other]\r\nResolutionSizeX=7\r\nraw=\xff\r\n"
+    b"[/Script/Engine.GameUserSettings]\r\n"
+    b"ResolutionSizeX=3440\r\nResolutionSizeY=1440\r\n"
+    b"LastUserConfirmedResolutionSizeX=3440\r\nLastUserConfirmedResolutionSizeY=1440\r\n"
+    b"FullscreenMode = 1 \r\nLastConfirmedFullscreenMode=1\r\n"
+    b"PreferredFullscreenMode=1\r\nDesiredScreenWidth=1280\r\n[Other2]\r\nFullscreenMode=0"
+)
+
+
+@pytest.fixture
+def ini(tmp_path, monkeypatch):
+    root = tmp_path / "Silver Palace"
+    path = root / pc.INI
+    path.parent.mkdir(parents=True)
+    path.write_bytes(ORIGINAL)
+    (root / "SilverPalaceClient.exe").touch()
+    binding = tmp_path / "SilverPalaceLauncherCN/game_install_binding.conf.dat"
+    binding.parent.mkdir()
+    binding.write_text(
+        json.dumps([{"SilverPalacerPath": str(root), "version": 1}]) + "\n" + "a" * 64,
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setattr(pc, "BACKUPS", tmp_path / "backups")
+    return path
+
+
+def test_reads_launcher_binding_without_writing(ini):
+    assert pc.find_settings() == ini
+    settings, backup = pc.update(ini, None)
+    assert settings["ResolutionSizeX"] == 3440
+    assert not pc.BACKUPS.exists() and backup is None
+    assert ini.read_bytes() == ORIGINAL
+
+
+def test_windowed_backup_noop_and_selective_restore(ini, monkeypatch):
+    monkeypatch.setattr(pc, "check_stopped", lambda: None)
+    current, backup = pc.update(ini, pc.WINDOWED_1080P)
+    assert backup.read_bytes() == ORIGINAL
+    assert current == pc.WINDOWED_1080P
+    expected = ORIGINAL.replace(b"3440", b"1920").replace(b"1440", b"1080")
+    expected = expected.replace(b"Mode = 1 ", b"Mode = 2 ").replace(
+        b"ConfirmedFullscreenMode=1", b"ConfirmedFullscreenMode=2"
+    )
+    assert ini.read_bytes() == expected
+    assert pc.update(ini, pc.WINDOWED_1080P) == (current, None)
+    assert list(pc.BACKUPS.iterdir()) == [backup]
+    ini.write_bytes(expected.replace(b"1280", b"1600"))
+    pc.update(ini, pc.display_settings(backup.read_bytes())[0])
+    assert ini.read_bytes() == ORIGINAL.replace(b"1280", b"1600")
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        ORIGINAL.replace(b"ResolutionSizeY=1440", b"Other=1440"),
+        ORIGINAL.replace(b"3440", b"unknown"),
+        ORIGINAL.replace(
+            b"ResolutionSizeX=3440", b"ResolutionSizeX=3440\nResolutionSizeX=1280"
+        ),
+        ORIGINAL + b"\n" + pc.SECTION,
+    ],
+)
+def test_refuse_unrecognized_ini(ini, invalid):
+    ini.write_bytes(invalid)
+    with pytest.raises(ValueError):
+        pc.update(ini, pc.WINDOWED_1080P)
+    assert ini.read_bytes() == invalid and not pc.BACKUPS.exists()
+
+
+def test_do_not_overwrite_concurrent_changes(ini, monkeypatch):
+    monkeypatch.setattr(pc, "check_stopped", lambda: ini.write_bytes(ORIGINAL + b"\n"))
+    with pytest.raises(ValueError, match="发生变化"):
+        pc.update(ini, pc.WINDOWED_1080P)
+    assert ini.read_bytes() == ORIGINAL + b"\n"
+    assert list(ini.parent.iterdir()) == [ini]
+
+
+@pytest.mark.skipif(pc.os.name != "nt", reason="Windows process inventory")
+@pytest.mark.parametrize(
+    "client", [b"SilverPalaceClient.exe", b"SilverPalaceClient-Win64-Shipping.exe"]
+)
+def test_running_client_blocks_write(ini, monkeypatch, client):
+    listing = b'"tasklist.exe","123"\r\n"' + client + b'","456"\r\n'
+    monkeypatch.setattr(pc.subprocess, "check_output", lambda *a, **kw: listing)
+    with pytest.raises(ValueError, match="先退出"):
+        pc.update(ini, pc.WINDOWED_1080P)
+    assert ini.read_bytes() == ORIGINAL and not pc.BACKUPS.exists()

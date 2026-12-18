@@ -13,6 +13,7 @@ from PIL import Image
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from msa import combat
 from msa.adb import Android, DeviceError
+from msa.probes import HomeMonitor
 from msa.states import identify
 from msa.viewport import ScreenDevice, Viewport
 from msa.vision import Vision
@@ -57,13 +58,21 @@ def replay(vision, paths, rounds, hud):
     }
 
 
-def live(vision, serial, rounds):
+def live(vision, serial, rounds, *, watch=False):
     raw = Android(serial)
     if not raw.info()["foreground"]:
         raise DeviceError("请先将游戏切到前台。")
-    raw.prefer_mumu()
-    device = ScreenDevice(raw)
+    raw.prefer_mumu(reuse_focus=True)
+    try:
+        return measure_live(vision, ScreenDevice(raw), rounds, watch=watch)
+    finally:
+        raw.close_focus_reader()
+
+
+def measure_live(vision, device, rounds, *, watch):
     grabs, reads, totals = [], [], []
+    monitor = HomeMonitor() if watch else None
+    partial_times, full_times = [], []
     states = Counter()
     warmup = 3
     for i in range(warmup + rounds):
@@ -72,22 +81,38 @@ def live(vision, serial, rounds):
             device.screenshot()
         )  # Includes both foreground checks and normalization.
         captured = perf_counter()
-        view = vision.read(frame)
-        recognized = perf_counter()
-        state = identify(view)
+        if monitor:
+            count = monitor.full_reads
+            state = monitor.read(vision, frame)
+            recognized = perf_counter()
+        else:
+            view = vision.read(frame)
+            recognized = perf_counter()
+            state = identify(view)
         end = perf_counter()
         if i >= warmup:
             grabs.append((captured - start) * 1000)
             reads.append((recognized - captured) * 1000)
             totals.append((end - start) * 1000)
+            if monitor:
+                times = full_times if count != monitor.full_reads else partial_times
+                times.append(totals[-1])
             states[state.key] += 1
     return {
-        "mode": "live",
+        "mode": "watch" if watch else "live",
         "warmup": warmup,
         "capture": stats(grabs),
         "recognition": stats(reads),
         "end_to_end": stats(totals),
         "states": states,
+        **(
+            {
+                "full_total": stats(full_times) if full_times else None,
+                "partial_total": stats(partial_times) if partial_times else None,
+            }
+            if monitor
+            else {}
+        ),
     }
 
 
@@ -102,11 +127,18 @@ def main():
     )
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument(
+        "--watch",
+        action="store_true",
+        help="Use passive home monitoring on --live frames, without polling sleeps",
+    )
+    parser.add_argument(
         "--hud", action="store_true", help="Measure combat.scan on PNGs"
     )
     args = parser.parse_args()
     if args.live is not None and (not args.live or args.images or args.hud):
         parser.error("Use --live SERIAL without PNGs or --hud.")
+    if args.watch and not args.live:
+        parser.error("Use --watch with --live SERIAL.")
     paths = [
         png
         for arg in args.images
@@ -121,7 +153,7 @@ def main():
     startup = (perf_counter() - started) * 1000
     try:
         measurements = (
-            live(vision, args.live, args.rounds)
+            live(vision, args.live, args.rounds, watch=args.watch)
             if args.live
             else replay(vision, paths, args.rounds, args.hud)
         )

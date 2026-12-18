@@ -72,6 +72,7 @@ class View:
         default=(), repr=False, compare=False
     )
     detail_icons: tuple[bytes, ...] = field(default=(), repr=False, compare=False)
+    pc: bool = False
 
     def find(self, key: str, *, partial=False, bottom=0.0) -> list[Hit]:
         test = re.search if partial else re.fullmatch
@@ -117,6 +118,8 @@ class View:
                 and h.score >= 0.90
             ]
         if key == "guide":
+            if self.pc and self.in_menu and len(hits) == 1 and hits[0].score >= 0.94:
+                return hits[0]
             hits = [
                 h
                 for h in hits
@@ -125,6 +128,8 @@ class View:
                 and h.score >= 0.90
             ]
         if key == "estate":
+            if self.pc and self.in_menu and len(hits) == 1 and hits[0].score >= 0.94:
+                return hits[0]
             return (
                 screens.at(self, "地产", 970, 414, 18, 10, 0.94)
                 if self.in_menu
@@ -164,7 +169,7 @@ class View:
     def _check_guard(self):
         for key, reason in [
             ("agreement", "请手动阅读并处理用户协议与隐私政策"),
-            ("login", "请在模拟器中完成登录或身份验证"),
+            ("login", "请在游戏中完成登录或身份验证"),
             ("download", "请等待游戏资源更新完成"),
             ("blocked", "发现需要手动确认的提示"),
         ]:
@@ -245,6 +250,19 @@ class View:
         ]
 
     @property
+    def fortnight_grid(self):
+        if self.event_name != "fortnight" or self.size != screens.BASE:
+            return ()
+        if self.single("fortnight_prev"):
+            rows = ((385,(720,858,996,1134)), (574,(720,858,1065)))
+        elif self.single("fortnight_next"):
+            rows = ((385,(720,858,1065)), (574,(720,858,996,1134)))
+        else:
+            return ()
+        return tuple(screens.value(self, "待签到|已领取|待领取", x, y, 24, 15, .82)
+                     for y, cols in rows for x in cols)
+
+    @property
     def sign_status(self):
         if self.find("sign_cost", partial=True):
             return "blocked"
@@ -261,6 +279,12 @@ class View:
             self.event_name and self.find("tomorrow") and self.find("taken")
         ):
             return "done"
+        grid = self.fortnight_grid
+        if grid and all(grid):
+            if self.single("fortnight_prev") and grid.count("已领取") == 7:
+                return "done"
+            if grid.count("待签到") == 7 or grid.count("已领取") == 7:
+                return "other_week"
         return "unknown"
 
     @property
@@ -621,6 +645,7 @@ def daylight_match(scores, *, reward=False):
         or (a >= 0.73 and b >= 0.66 and m >= 0.54 and a + b + m >= 1.97)
         # Looking down at the reward beam washes out all three icons.
         # Require the unique non-spending world interaction as a fourth anchor.
+        or (reward and a >= 0.62 and b >= 0.65 and m >= 0.72 and a+b+m >= 2.08)
         or (reward and a >= 0.56 and b >= 0.73 and m >= 0.60 and a + b + m >= 1.94)
     )
 
@@ -734,7 +759,7 @@ def split_training_buttons(view, read):
             view.hits.extend((cost, button))
 
 
-def save_icon(frame: Image.Image, key: str, box: list[int]):
+def save_icon(frame: Image.Image, key: str, box: list[int], *, pc=False):
     if key not in ICONS or len(box) != 4 or not all(type(n) is int for n in box):
         raise ValueError("无效的模板类型或范围。")
     x, y, w, h = box
@@ -754,12 +779,33 @@ def save_icon(frame: Image.Image, key: str, box: list[int]):
     cropped = image.crop(roi)
     if min(cropped.size) < 10 or ImageStat.Stat(cropped.convert("L")).stddev[0] < 12:
         raise ValueError("画面特征太少，请重新框选清晰的图标。")
-    folder = USER / "templates"
+    folder = USER / ("templates-pc" if pc else "templates")
     folder.mkdir(parents=True, exist_ok=True)
     cropped.save(folder / (key + ".png"))
     (folder / (key + ".json")).write_text(
         json.dumps([*roi, *image.size]), encoding="utf-8"
     )
+
+
+def fortnight_arrows(view, image):
+    """The two weeks share the title. Only one arrow is visible at a time."""
+    import numpy as np
+
+    def visible(x):
+        tile = np.asarray(image.crop((x-30, 375, x+30, 444)).convert("RGB"))
+        return (tile.max(axis=2) < 115).sum() > 900 and (
+            tile[24:46, 18:44].min(axis=2) > 213
+        ).sum() > 12
+
+    left, right = visible(631), visible(1220)
+    if left == right or screens.overlay(view):
+        return
+    if right and (screens.at(view, "07", 1159, 442, 24, 14, .8)
+                  or screens.at(view, "04", 743, 442, 24, 14, .8)):
+        view.hits.append(Hit("下一页", (1206,394,30,30), 1, "fortnight_next"))
+    if left and (screens.at(view, "08", 744, 253, 24, 14, .8)
+                 or screens.at(view, "09", 881, 253, 24, 14, .8)):
+        view.hits.append(Hit("上一页", (616,394,30,30), 1, "fortnight_prev"))
 
 
 def estate_fields(view, read):
@@ -862,7 +908,8 @@ class Vision:
             raise RuntimeError("MaaFramework 图像控制器初始化失败。")
         return tasker, resource, selected
 
-    def __init__(self, *, provider: str | None = None):
+    def __init__(self, *, provider: str | None = None, pc=False):
+        self.pc = pc
         self.tasker, self.resource, self.provider = self._engine(provider)
         self._line_engine = None
         self._batch = None
@@ -882,6 +929,9 @@ class Vision:
         self.mail_parts = []
         for key in ICONS:
             path = USER / "templates" / (key + ".png")
+            custom = USER / "templates-pc" / path.name
+            if pc and custom.is_file() and custom.with_suffix(".json").is_file():
+                path = custom
             if path.is_file() and path.with_suffix(".json").is_file():
                 with Image.open(path) as icon:
                     pattern = as_bgr(icon)
@@ -891,11 +941,22 @@ class Vision:
                             path.with_suffix(".json").read_text()
                         )
                         if (
-                            key in ("home_anchor", "bag", "menu")
+                            key
+                            in (
+                                "home_anchor",
+                                "bag",
+                                "menu",
+                                "mail",
+                                "events",
+                                "close",
+                                "warrant_book",
+                                "warrant_log",
+                            )
                             and min(icon.size) >= 10
                         ):
                             self.edges[key] = icon_edges(icon)
-                            self.menu_icons[key] = icon.copy()
+                            if key in ("home_anchor", "bag", "menu"):
+                                self.menu_icons[key] = icon.copy()
                         if key == "mail" and min(icon.size) >= 16:
                             # Keep both folds of the envelope. The top right
                             # corner changes when an unread indicator appears.
@@ -1181,7 +1242,11 @@ class Vision:
                 hits.append(Hit(ICONS[key], raw(match.box), match.score, key))
         if allowed_templates is None:
             self.daylight_menu(screen, hits, raw)
-        result = View(image.size, hits)
+        result = View(image.size, hits, pc=getattr(self, "pc", False))
+        if result.pc:
+            from .pc_hud import enrich
+
+            enrich(result)
         if (
             screen.size == (1280, 720)
             and result.in_menu
@@ -1205,14 +1270,38 @@ class Vision:
                 hits.append(envelope)
         if result.size == screens.BASE:
 
-            def read_field(box):
+            def read_field(box, threshold=0.94):
                 rows = self.recognize(
                     JRecognitionType.OCR,
-                    JOCR(roi=box, only_rec=True, threshold=0.94),
+                    JOCR(roi=box, only_rec=True, threshold=threshold),
                     data,
                 )
                 return re.sub(r"\s+", "", rows[0].text) if len(rows) == 1 else ""
 
+            if not result.pc and result.single("menu") and not result.guard:
+                rect = (720, 366, 80, 28)
+                if not screens.at(result, "开启历练", 756, 379, 14, 9, .95) and read_field(rect) == "开启历练":
+                    hits.append(Hit("开启历练", rect))
+                # Small floating gate titles can lose a character in full-frame OCR.
+                # Anchor the crop to the category and require an exact catalogue entry.
+                for h in tuple(hits):
+                    x, y = h.point
+                    if h.icon or h.score < .85 or not (300 <= x < 1040 and 78 <= y <= 405):
+                        continue
+                    group = next((g for g in GROUPS.values() if h.text == g["label"]), None)
+                    if not group or any(t.text in group["stages"] and abs(t.point[0]-x) < 24
+                                        and abs(t.point[1]-y+20) < 10 for t in hits):
+                        continue
+                    for rect in ((x-37,y-26,76,18),(x-38,y-27,80,21)):
+                        label = read_field(rect, threshold=.84)
+                        if label in group["stages"]:
+                            hits.append(Hit(label,rect))
+                            break
+            if result.event_name == "fortnight" and not result.guard:
+                fortnight_arrows(result, screen)
+            if result.scene == "guide":
+                from .roam import mark_chests
+                mark_chests(result, screen)
             estate_fields(result, read_field)
             if any(h.text in ("侧写", "选择角色") for h in result.hits):
                 from . import gift_profile
@@ -1278,10 +1367,11 @@ class Vision:
                 return re.sub(r"\s+", "", rows[0].text) if len(rows) == 1 else ""
 
             if not screens.tier(result):
-                rect = (853, 77, 175, 30)
-                label = region(rect)
-                if re.fullmatch(re.escape(name) + r"·?[一二三四五六]阶", label):
-                    hits.append(Hit(label, rect))
+                for rect in ((853, 77, 175, 30), (847, 75, 183, 33)):
+                    label = region(rect)
+                    if re.fullmatch(re.escape(name) + r"·?[一二三四五六]阶", label):
+                        hits.append(Hit(label, rect))
+                        break
             if not screens.at(result, r"消耗[：:]\d+", 1039, 617, 18, 8, 0.94):
                 title = screens.at(
                     result, r"消耗[：:][.。·]?\d+", 1039, 617, 20, 10, 0.79

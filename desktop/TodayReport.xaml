@@ -2,73 +2,82 @@
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="总览" AutomationProperties.Name="今日简报" Width="554"
  Style="{StaticResource DialogWindow}" WindowStartupLocation="CenterOwner" PreviewKeyDown="ReportKey">
  <Window.Resources>
-  <Style x:Key="BriefValue" TargetType="TextBlock">
+  <Style x:Key="BriefValue" TargetType="TextBlock" BasedOn="{StaticResource KpiNumber}">
    <Setter Property="FontSize" Value="18"/>
    <Setter Property="Margin" Value="0,3,0,0"/>
-   <Setter Property="Foreground" Value="#25496D"/>
-   <Setter Property="Typography.NumeralAlignment" Value="Tabular"/>
+   <Setter Property="Foreground" Value="#2A4C96"/>
   </Style>
  </Window.Resources>
  <Grid>
-  <StackPanel Margin="18,6,18,16">
-   <DockPanel Margin="1,0,1,9">
+  <StackPanel Margin="18,11,18,15">
+   <DockPanel Margin="2,0,2,9">
     <TextBlock Text="今日简报" DockPanel.Dock="Left" Style="{StaticResource DialogHeading}"/>
-    <TextBlock Text="{Binding BriefDate}" Style="{StaticResource Sub}" HorizontalAlignment="Right"/>
+    <TextBlock Text="{Binding BriefDate}" Style="{StaticResource Sub}" FontSize="12.5" HorizontalAlignment="Right"/>
    </DockPanel>
-   <Border Style="{StaticResource Panel}" Padding="17,7,6,7">
+   <Border Style="{StaticResource SummaryStrip}" Padding="0,9">
     <UniformGrid Rows="1" Columns="4">
-     <StackPanel>
-      <TextBlock Text="当日纪事" Style="{StaticResource Sub}"/>
+     <StackPanel Margin="15,0,6,0">
+      <TextBlock Text="当日纪事" Style="{StaticResource Sub}" FontSize="12.5"/>
       <TextBlock Text="{Binding DailyMeter}" Style="{StaticResource BriefValue}"/>
      </StackPanel>
-     <StackPanel>
-      <TextBlock Text="当日已领" Style="{StaticResource Sub}"/>
-      <TextBlock Text="{Binding BriefClaimed}" Style="{StaticResource BriefValue}"/>
-     </StackPanel>
-     <StackPanel>
-      <TextBlock Text="战斗结算" Style="{StaticResource Sub}"/>
-      <TextBlock Text="{Binding BriefBattles}" Style="{StaticResource BriefValue}"/>
-     </StackPanel>
-     <StackPanel>
-      <TextBlock Text="精力消耗" Style="{StaticResource Sub}"/>
-      <TextBlock Text="{Binding BriefSpent}" Style="{StaticResource BriefValue}"/>
-     </StackPanel>
+     <Border BorderBrush="#DCE6F2" BorderThickness="1,0,0,0" Padding="15,0,6,0">
+      <StackPanel>
+       <TextBlock Text="当日已领" Style="{StaticResource Sub}" FontSize="12.5"/>
+       <TextBlock Text="{Binding BriefClaimed}" Style="{StaticResource BriefValue}"/>
+      </StackPanel>
+     </Border>
+     <Border BorderBrush="#DCE6F2" BorderThickness="1,0,0,0" Padding="15,0,6,0">
+      <StackPanel>
+       <TextBlock Text="战斗结算" Style="{StaticResource Sub}" FontSize="12.5"/>
+       <TextBlock Text="{Binding BriefBattles}" Style="{StaticResource BriefValue}"/>
+      </StackPanel>
+     </Border>
+     <Border BorderBrush="#DCE6F2" BorderThickness="1,0,0,0" Padding="15,0,6,0">
+      <StackPanel>
+       <TextBlock Text="精力消耗" Style="{StaticResource Sub}" FontSize="12.5"/>
+       <TextBlock Text="{Binding BriefSpent}" Style="{StaticResource BriefValue}"/>
+      </StackPanel>
+     </Border>
     </UniformGrid>
    </Border>
-   <Border Style="{StaticResource Panel}" Margin="0,9,0,0" Padding="13,5">
-    <ItemsControl ItemsSource="{Binding BriefTasks}">
-     <ItemsControl.ItemTemplate>
-      <DataTemplate>
-       <Grid Height="29" ToolTip="{Binding RowHint}" Background="Transparent">
-        <Grid.ColumnDefinitions>
-         <ColumnDefinition Width="20"/><ColumnDefinition Width="77"/><ColumnDefinition/><ColumnDefinition Width="74"/>
-        </Grid.ColumnDefinitions>
-        <TextBlock Text="{Binding Symbol}" Style="{StaticResource Symbol}" Foreground="{StaticResource Link}" FontSize="15"/>
-        <TextBlock Grid.Column="1" Text="{Binding Label}" VerticalAlignment="Center" Margin="8,0,0,0"/>
-        <TextBlock Grid.Column="2" Text="{Binding TodayDescription}" Style="{StaticResource Sub}" TextTrimming="CharacterEllipsis" Margin="6,0,3,0"/>
-        <Border Grid.Column="3" CornerRadius="4" MinWidth="60" Padding="7,3" HorizontalAlignment="Right" Background="{Binding PlanFill}" VerticalAlignment="Center">
-         <TextBlock Text="{Binding PlanState}" FontSize="12" Foreground="{Binding PlanColor}" HorizontalAlignment="Center"/>
-        </Border>
-       </Grid>
+   <Border Style="{StaticResource Panel}" Margin="0,9,0,0" Padding="13,4">
+    <Grid ClipToBounds="True">
+     <ItemsControl ItemsSource="{Binding BriefTasks}" Margin="0,-1,0,0">
+      <ItemsControl.ItemTemplate>
+       <DataTemplate>
+        <Border BorderBrush="{StaticResource Separator}" BorderThickness="0,1,0,0" Padding="0,1">
+        <Grid Height="29" ToolTip="{Binding RowHint}" Background="Transparent">
+         <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="22"/><ColumnDefinition Width="77"/><ColumnDefinition/><ColumnDefinition Width="76"/>
+         </Grid.ColumnDefinitions>
+         <TextBlock Text="{Binding Symbol}" Style="{StaticResource Symbol}" Foreground="{StaticResource Link}" FontSize="14"/>
+         <TextBlock Grid.Column="1" Text="{Binding Label}" Foreground="{StaticResource InkStrong}" VerticalAlignment="Center" Margin="7,0,0,0"/>
+         <TextBlock Grid.Column="2" Text="{Binding TodayDescription}" Style="{StaticResource Sub}" FontSize="12.5" TextTrimming="CharacterEllipsis" Margin="6,0,4,0"/>
+         <Border Grid.Column="3" CornerRadius="10" MinWidth="60" Padding="8,2" HorizontalAlignment="Right" Background="{Binding PlanFill}" VerticalAlignment="Center">
+          <TextBlock Text="{Binding PlanState}" FontSize="11.5" Foreground="{Binding PlanColor}" HorizontalAlignment="Center"/>
+         </Border>
+        </Grid>
+       </Border>
       </DataTemplate>
      </ItemsControl.ItemTemplate>
     </ItemsControl>
+    </Grid>
    </Border>
-   <Border Style="{StaticResource Panel}" Margin="0,9,0,0" Padding="14,4,12,8">
+   <Border Style="{StaticResource Panel}" Margin="0,9,0,0" Padding="14,5,12,8">
     <StackPanel>
      <DockPanel>
-      <Button x:Name="OpenDetails" Content="查看明细" Style="{StaticResource InlineLink}" DockPanel.Dock="Right" Click="Navigate" Tag="resources" Margin="0,0,-6,0"
+      <Button x:Name="OpenDetails" Content="查看明细" Style="{StaticResource InlineLink}" Height="28" DockPanel.Dock="Right" Click="Navigate" Tag="resources" Margin="0,0,-6,0"
          ToolTip="查看今天的资源变化。有待核对记录时优先查看待核对项。"/>
-      <TextBlock Text="今日累计收益" Style="{StaticResource Title}" ToolTip="{Binding DailyLoot}"/>
+      <TextBlock Text="今日累计收益" Style="{StaticResource Title}" FontSize="14.5" ToolTip="{Binding DailyLoot}"/>
      </DockPanel>
-     <ScrollViewer Margin="0,2,0,0" MaxHeight="88" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+     <ScrollViewer Margin="0,3,0,0" MaxHeight="84" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
       <Grid>
        <ItemsControl x:Name="Totals" ItemsSource="{Binding BriefTotals}">
         <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="2"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
         <ItemsControl.ItemTemplate>
          <DataTemplate>
-          <DockPanel Margin="0,0,19,0" Height="22" Background="Transparent" ToolTip="{Binding Hint}">
-           <TextBlock Text="{Binding Value}" DockPanel.Dock="Right" Style="{StaticResource Sub}" Foreground="{Binding Color}" Margin="8,0,0,0"/>
+          <DockPanel Margin="0,0,18,0" Height="22" Background="Transparent" ToolTip="{Binding Hint}">
+           <TextBlock Text="{Binding Value}" DockPanel.Dock="Right" FontSize="13" Typography.NumeralAlignment="Tabular" Foreground="{Binding Color}" VerticalAlignment="Center" Margin="8,0,0,0"/>
            <TextBlock Text="{Binding Name}" Style="{StaticResource Sub}" TextTrimming="CharacterEllipsis"/>
           </DockPanel>
          </DataTemplate>
@@ -86,18 +95,18 @@
      </ScrollViewer>
     </StackPanel>
    </Border>
-   <TextBlock Text="{Binding BriefNote}" Margin="2,6,0,10" TextWrapping="Wrap">
+   <TextBlock Text="{Binding BriefNote}" FontSize="12.5" Margin="2,7,0,11" TextWrapping="Wrap">
     <TextBlock.Style>
      <Style TargetType="TextBlock" BasedOn="{StaticResource Sub}">
-      <Style.Triggers><DataTrigger Binding="{Binding BriefPending}" Value="True"><Setter Property="Foreground" Value="#97591B"/></DataTrigger></Style.Triggers>
+      <Style.Triggers><DataTrigger Binding="{Binding BriefPending}" Value="True"><Setter Property="Foreground" Value="#9B5E15"/><Setter Property="FontWeight" Value="Normal"/></DataTrigger></Style.Triggers>
      </Style>
     </TextBlock.Style>
    </TextBlock>
    <DockPanel>
-    <Button DockPanel.Dock="Right" Width="82" Margin="8,0,0,0" Content="关闭" Click="Dismiss"/>
-    <Button DockPanel.Dock="Right" Width="92" Content="任务中心" Tag="tasks" Click="Navigate"/>
+    <Button DockPanel.Dock="Right" Style="{StaticResource Action}" Width="82" Margin="8,0,0,0" Content="关闭" Click="Dismiss"/>
+    <Button DockPanel.Dock="Right" Style="{StaticResource SecondaryButton}" Height="34" Width="92" Content="任务中心" Tag="tasks" Click="Navigate"/>
     <Button DockPanel.Dock="Right" Style="{StaticResource InlineLink}" Content="运行记录" Tag="records" Click="Navigate" Margin="0,0,6,0"/>
-    <TextBlock Text="{Binding BriefDevice}" Style="{StaticResource Sub}" TextTrimming="CharacterEllipsis" ToolTip="{Binding BriefDevice}" Margin="2,0,4,0"/>
+    <TextBlock Text="{Binding BriefDevice}" Style="{StaticResource Sub}" FontSize="12.5" TextTrimming="CharacterEllipsis" ToolTip="{Binding BriefDevice}" Margin="2,0,4,0"/>
    </DockPanel>
   </StackPanel>
  </Grid>
