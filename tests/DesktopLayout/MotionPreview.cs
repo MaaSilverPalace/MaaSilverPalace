@@ -19,12 +19,11 @@ internal static class MotionPreview
         var folder = Directory.CreateDirectory(Path.Combine(output, "motion")).FullName;
         T Find<T>(string key) where T : FrameworkElement => (T)window.FindName(key);
         var overview = Find<RadioButton>("OverviewNav");
-        var targets = Find<RadioButton>("GrowthNav");
-        var growth = Find<Growth>("GrowthPage");
         var plans = Find<RadioButton>("PlanNav");
+        var panel = Find<Plans>("PlansPage");
+        var growth = (Growth)panel.FindName("GrowthPage");
         var home = Find<RadioButton>("HomeNav");
         var stageTab = (RadioButton)growth.FindName("Stages");
-        var panel = Find<Plans>("PlansPage");
         panel.ShowTab(false);
         vm.Online = true;
         vm.Busy = false;
@@ -80,13 +79,13 @@ internal static class MotionPreview
         files.Clear();
         Draw(.9);
         Console.WriteLine($"System motion: {SystemParameters.ClientAreaAnimation}, offscreen: {frame.IsVisible}.");
-        Change(() => targets.IsChecked = true,1.1);
-        Console.WriteLine($"Growth transform: {growth.RenderTransform.GetType().Name}");
-        if (growth.IsVisible && SystemParameters.ClientAreaAnimation && growth.RenderTransform is not TranslateTransform)
+        Change(() => { plans.IsChecked = true; panel.ShowCatalog("growth"); }, 1.1);
+        Console.WriteLine($"Plans transform: {panel.RenderTransform.GetType().Name}");
+        if (panel.IsVisible && SystemParameters.ClientAreaAnimation && panel.RenderTransform is not TranslateTransform)
             throw new InvalidOperationException("Page animation did not start");
         Change(() => stageTab.IsChecked = true);
         Change(growth.ResetFilter);
-        Change(() => plans.IsChecked = true);
+        Change(() => panel.ShowCharge());
         Change(() => panel.ShowTab(true));
         var toggle = Find<CheckBox>("MonitorSwitch");
         Change(() => home.IsChecked = true);
@@ -94,8 +93,8 @@ internal static class MotionPreview
         Change(() => toggle.IsChecked = true,.45);
         Change(() => overview.IsChecked = true);
         vm.Animations = false;
-        targets.IsChecked = true;
-        if (growth.Opacity != 1 || growth.RenderTransform is TranslateTransform { Y: not 0 })
+        plans.IsChecked = true;
+        if (panel.Opacity != 1 || panel.RenderTransform is TranslateTransform { Y: not 0 })
             throw new InvalidOperationException("Motion disabled but still animating");
         files.Add($"file 'frame-{files.Count-1:000}.png'");
         File.WriteAllLines(Path.Combine(folder,"frames.txt"),files);

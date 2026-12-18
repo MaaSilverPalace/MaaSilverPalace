@@ -33,7 +33,7 @@ public sealed partial class Workspace
         set { if(field!=value) { field=value; Changed(); } }
     }
     public PracticeSettings NextBattle => Practice with { Refill = UseOneStabilizer };
-    public bool CanStartBattle => AndroidIdle && EffectiveBattle(Practice) is { Valid:true };
+    public bool CanStartBattle => TaskIdle && EffectiveBattle(Practice) is { Valid:true };
     public bool ScheduledDiffers => schedule is { Enabled: true, Battle: { } saved } && saved != Practice;
     public string BattleNotice => FarmInEffect ? FarmSummary : ScheduledDiffers ? "已保存的定时仍按原参数运行，需另行保存定时。" :
         IsBurst ? "按角色判断蓄力时机。每局重新确认档位和余额。" : "参数与任务队列同步。每局以游戏实际精力为准。";

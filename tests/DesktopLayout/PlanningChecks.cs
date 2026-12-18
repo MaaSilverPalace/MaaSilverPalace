@@ -151,7 +151,7 @@ internal static class PlanningChecks
         Check(vm.TakeDue(next.AddSeconds(5))==null && vm.TimerDaily && vm.TimerClaims,"Daily draft fired or did not fill");
         Check(vm.DailyConfirmation.Contains("与左侧队列勾选无关") &&
             vm.DailyTimerConfirmation.Contains("领取已达标的当日纪事") &&
-            vm.QueueButton.Contains(vm.SelectedQueue.Length+" 项"), "Unclear timer or primary queue scope");
+            vm.QueueButton.Contains(vm.DailyTasks.Count(t => t.Selected)+" 项"), "Unclear timer or primary queue scope");
         vm.TimerClaims=false;
         Check(vm.DailyTimerConfirmation.Contains("免费领取 · 无") && vm.DailyTimerConfirmation.Contains("行令纪事 · 仅检查"),
             "Check-only daily confirmation implies receipt");
@@ -177,5 +177,27 @@ internal static class PlanningChecks
             vm.TakeDue(later.AddSeconds(30))==null, "No durable daily result or changed the scheduled target");
         vm.UseOneStabilizer=false;
         vm.ClaimWarrant=false;
+        var original=vm.Startup;
+        var previousAddress=vm.DeviceAddress;
+        vm.SaveStartup(original with {Platform=1});
+        vm.DeviceAddress="pc-cn-0123456789abcdef";
+        Check(vm.PcReady && vm.TaskIdle && !vm.AndroidIdle && vm.CanRunDaily &&
+              vm.FarmEditable && vm.TakeDue(later.AddDays(7))==null,
+              "PC could not prepare a daily or consumed the Android schedule");
+        var pcDue=later.AddDays(14);
+        vm.TimerClaims=false;
+        Check(vm.SaveTimer(pcDue.AddMinutes(-2)), "PC daily schedule was not saved");
+        var pcRun=vm.TakeDue(pcDue);
+        Check(pcRun is { Instance:"", Battle:{Rounds:1, Cap:30, Refill:false} } &&
+              pcRun.Serial==vm.DeviceAddress && !pcRun.RunOptions(all).ClaimWarrant &&
+              vm.TakeDue(pcDue.AddSeconds(1))==null, "PC timer expanded the budget, claimed or repeated");
+        Check(!vm.MatchesReplayDevice(retry,target.Serial) &&
+              vm.MatchesReplayDevice(legacyRetry with {Serial=vm.DeviceAddress},vm.DeviceAddress),
+              "PC retry is not isolated");
+        vm.DeviceAddress="pc-cn-abcdef1234567890";
+        Check(vm.TakeDue(pcDue.AddDays(7))==null, "PC timer followed a different installation");
+        vm.SaveStartup(original);
+        vm.DeviceAddress=previousAddress;
+        Check(vm.TakeDue(pcDue.AddDays(14))==null,"Android executed a PC schedule");
     }
 }

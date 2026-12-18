@@ -196,7 +196,7 @@ public sealed partial class Workspace
     private TaskRow? editing;
     public TaskRow Editing
     {
-        get => editing ?? Tasks[0];
+        get => editing ?? DailyTasks[0];
         set
         {
             if (value == null || value == Editing || !AllTasks.Contains(value)) return;

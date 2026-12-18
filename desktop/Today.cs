@@ -20,7 +20,8 @@ public sealed partial class Workspace
         Changed();
     }
     public string[] DailyQueue => ["enter","mail","sign","estate","warrant"];
-    public string[] SelectedQueue => Tasks.Where(t => t.Selected).Select(t => t.Id).ToArray();
+    public string[] SelectedQueue => DailyTasks.Where(t => t.Selected).Select(t => t.Id).ToArray() is { Length: > 0 } ids
+        ? ["enter", .. ids] : [];
     private IEnumerable<StepResult> TodaySteps
     {
         get
@@ -105,7 +106,7 @@ public sealed partial class Workspace
     public string BriefSpent => HasLedger ? $"{TodayBattles.Sum(e=>e.Claim=="single" ? 30 : 60)} 点" : "—";
     public ResourceTotal[] BriefTotals => !HasLedger ? [] :
         Tally(TodayBattles,ResourceRows.Where(r=>!r.NeedsReview && GameDayStart(r.RecordedAt)==day).ToArray()).ToArray();
-    public string BriefEmpty => !HasLedger ? (ledgerError!="" ? ledgerError : "连接安卓设备后可查看本机记录。") :
+    public string BriefEmpty => !HasLedger ? (ledgerError!="" ? ledgerError : "连接游戏后可查看本机记录。") :
         TodayBattles.Length>0 ? "已核实结算，未读到掉落明细。" : "今天还没有核实的日常收益。";
     public bool BriefPending => HasPending;
     public string BriefNote => BriefPending ? "有操作待核对，未计入已核实的收支。" :
@@ -134,9 +135,9 @@ public sealed partial class Workspace
     public string CurrentRun { get; set; } = "";
     public string RunPreview => Busy && CurrentRun.Length>0 ?
         CurrentRun + (AllTasks.FirstOrDefault(t=>t.Status=="running") is {} running ? " · "+running.Label : "") :
-        IsPc ? "PC 国服 · 仅打开启动器" :
-        SelectedQueue.Length==0 ? "尚未勾选任务" :
-        $"队列 {SelectedQueue.Length} 项 · " + (BattleTask.Selected ?
+        IsPc && !PcReady ? "PC 国服 · 请先检测游戏" :
+        DailyTasks.All(t => !t.Selected) ? "尚未勾选任务" :
+        $"已选 {DailyTasks.Count(t => t.Selected)} 项 · " + (BattleTask.Selected ?
             EffectiveBattle(Practice) is not {} battle ? "跳过战斗 · "+FarmSummary :
             battle.Valid ? $"{BattleName} · {NextTier} · 最多消耗 {battle.Maximum} 精力" : "请检查体力计划" : "不消耗精力");
     public string FreeHint => "进入游戏，按设置收取邮件、签到、地产、行令纪事及等级奖励。不进本，不赠礼，不用道具。";

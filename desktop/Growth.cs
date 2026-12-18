@@ -123,6 +123,14 @@ public sealed partial class Workspace
         IncludeStage(source.Category, source.Name);
         NoteGrowth(PlanFeedback);
     }
+    public void AddMaterialToFarm(MaterialSource source)
+    {
+        if (!CanPlanGoal || !source.IsStage || Target?.Sources.Contains(source) != true) return;
+        var matched = ReferenceStages.FirstOrDefault(g => g.Category == source.Category && g.Name == source.Name);
+        if (matched == null) { AddMaterial(source); return; }
+        if (AddStageToFarm(matched)) NoteGrowth(PlanFeedback);
+        else NoteGrowth("请先连接设备或查看刷本计划");
+    }
 
     // A later directory scan supersedes a goal list. World and weekly links
     // never count as ordinary repeatable stages, even if they have a cost.

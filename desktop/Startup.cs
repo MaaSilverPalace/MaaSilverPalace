@@ -20,10 +20,25 @@ public sealed partial class Workspace
     public int[] BootTimeouts { get; } = [60,90,120,150,180,240,300];
     public bool IsPlayer => Startup.Platform==0;
     public bool IsPc => Startup.Platform==1;
+    internal void UsePcForSession() => Startup=Startup with { Platform=1 };
+    public bool IsAdministrator { get; } = IsElevated();
+    public bool CanElevatePc => IsPc && !IsAdministrator && Idle;
+    public string PcPermission => IsAdministrator ? "管理员权限已启用" : "当前为普通权限";
+    private static bool IsElevated()
+    {
+        using var identity=System.Security.Principal.WindowsIdentity.GetCurrent();
+        return new System.Security.Principal.WindowsPrincipal(identity)
+            .IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator);
+    }
     public bool IsAdb => Startup.Platform==2;
     public bool IsAndroid => !IsPc;
+    public string StopLabel => IsPc ? "停止  F10" : "停止  Esc";
     public string PlatformLabel => IsPc ? "PC 国服" : "安卓国服";
     public bool AndroidIdle => IsAndroid && Idle;
+    public bool PcReady => IsPc && Online && IsPcSerial(DeviceAddress);
+    public static bool IsPcSerial(string serial) => serial.StartsWith("pc-cn-", StringComparison.Ordinal);
+    public bool TaskIdle => Idle && (IsAndroid || PcReady);
+    public string PcDisplay { get; set; } = "等待检测游戏窗口";
     public Player[] Players { get; private set; }=[];
     public Player? PlayerChoice { get; private set; }
     public bool CanConnectPlayer => IsPlayer && PlayerChoice!=null && Idle;
@@ -32,7 +47,7 @@ public sealed partial class Workspace
         Startup.LastSerial==serial && (!Online || DeviceAddress==serial);
     public bool MatchesReplayDevice(Record record, string? connected)
     {
-        if(!AndroidIdle || string.IsNullOrWhiteSpace(record.Serial)) return false;
+        if(!TaskIdle || string.IsNullOrWhiteSpace(record.Serial) || IsPc!=IsPcSerial(record.Serial)) return false;
         var bound=!string.IsNullOrWhiteSpace(record.Instance);
         if(bound && (!IsPlayer || PlayerChoice?.Key!=record.Instance || Startup.Instance!=record.Instance ||
             Startup.LastSerial!=record.Serial)) return false;
@@ -111,6 +126,7 @@ public sealed partial class Workspace
         detectedPc=path;
         DeviceName="PC 国服";
         DeviceAddress="Windows";
+        PcDisplay="等待检测游戏窗口";
         Phase=HasLauncher ? "已检测到《白银之城》国服启动器" : "请指定 PC 国服启动器";
         Changed();
     }

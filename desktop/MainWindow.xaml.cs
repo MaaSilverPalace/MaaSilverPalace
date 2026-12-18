@@ -34,21 +34,21 @@ public partial class MainWindow : Window
     private DateTime? liveSince;
     private string livePrefix = "";
     private bool closing;
-    private bool reviewing;
     private readonly TaskCompletionSource firstObservation = new();
 
     public MainWindow()
     {
         InitializeComponent();
+        if (Environment.GetCommandLineArgs().Contains("--pc")) vm.UsePcForSession();
         DataContext = vm;
         Motion.Connect(this);
         WarrantPage.CheckRequested += async () =>
         {
-            if (vm.AndroidIdle) await Execute(["enter","warrant"],vm.Options.ChecksOnly(),"检查行令");
+            if (vm.TaskIdle) await Execute(["enter","warrant"],vm.Options.ChecksOnly(),"检查行令");
         };
         WarrantPage.ClaimRequested += async () =>
         {
-            if(vm.AndroidIdle && vm.HasWarrantClaims)
+            if(vm.TaskIdle && vm.HasWarrantClaims)
                 await Execute(["enter","warrant"],vm.Options,vm.WarrantAction);
         };
         WarrantPage.ConfigureRequested += () => OnOverview("configure", vm.WarrantTask);
@@ -56,10 +56,9 @@ public partial class MainWindow : Window
         WarrantPage.ActivityRequested += RunActivity;
         WarrantPage.BudgetRequested += OpenCharge;
         WarrantPage.EstateRequested += () => OnOverview("configure", vm.Tasks.Single(t=>t.Id=="estate"));
-        GrowthPage.ReadRequested += ReadGrowth;
-        GrowthPage.BudgetRequested += () => OpenPlans(false);
         OverviewPage.Requested += OnOverview;
         PlansPage.Requested += OnPlanAction;
+        PlansPage.ReadGrowthRequested += ReadGrowth;
         SetSidebar(vm.SidebarCollapsed);
         timer.Tick += (_, _) =>
         {
@@ -79,8 +78,14 @@ public partial class MainWindow : Window
 
     private async void OnLoaded(object sender, RoutedEventArgs e)
     {
+        if (vm.IsPc && !Environment.GetCommandLineArgs().Contains("--pc-restarted") &&
+            RequestPcAdmin()) return;
         vm.Log("MSA 已启动，正在检测运行平台");
+        if (vm.IsPc) vm.Log(vm.PcPermission);
         await Scan(opening:true);
+        if (vm.IsPc && vm.IsAdministrator && vm.PcReady &&
+            Environment.GetCommandLineArgs().Contains("--pc-probe") && !closing)
+            await ProbePc();
         if (!closing) liveTimer.Tick += CheckSchedule;
 #if DEBUG
         if (Environment.GetCommandLineArgs().Contains("--smoke")) await SmokeTest();
@@ -97,7 +102,7 @@ public partial class MainWindow : Window
                 break;
             case "queue":
                 if (active != null) { active.Cancel(); break; }
-                if(vm.IsPc) { await OpenPC(); break; }
+                if(vm.IsPc && !vm.PcReady) { ShowConnection(); break; }
                 HomeNav.IsChecked = true;
                 await Execute(vm.SelectedQueue);
                 break;
@@ -113,7 +118,7 @@ public partial class MainWindow : Window
                 HomeNav.IsChecked = true;
                 await Execute(vm.DailyQueue,vm.Options,"免费日常");
                 break;
-            case "runDaily" when vm.AndroidIdle:
+            case "runDaily" when vm.TaskIdle:
                 if (!vm.CanRunDaily) OnOverview("daily",null);
                 else await Execute(vm.DailyBattleQueue,vm.Options,"行令日常",dailyStage:vm.DailyStage);
                 break;
@@ -160,14 +165,17 @@ public partial class MainWindow : Window
             case "budget": OpenPlans(false); break;
             case "records": OpenRecords(RunsTab); break;
             case "stages":
-                if (vm.CurrentTarget.Length > 0 || vm.HasTarget) GrowthNav.IsChecked = true;
-                else DungeonNav.IsChecked = true;
+                PlanNav.IsChecked = true;
+                PlansPage.ShowCatalog(vm.CurrentTarget.Length > 0 || vm.HasTarget ? "growth" : "stages");
                 break;
             case "tasks":
+                HomeNav.IsChecked = true;
+                break;
             case "configure":
+                if (task == vm.EnterTask) { ShowConnection(); break; }
                 HomeNav.IsChecked = true;
                 if (task != null) vm.Editing = task;
-                if (task==vm.BattleTask) FarmTab.IsChecked=true;
+                if (task == vm.BattleTask) CombatOptionsTab.IsChecked = true;
                 OptionsTab.IsChecked = true;
                 TaskOptionsPanel.ScrollToTop();
                 break;
@@ -182,8 +190,6 @@ public partial class MainWindow : Window
         HomePage.Visibility = nav == HomeNav ? Visibility.Visible : Visibility.Collapsed;
         PlansPage.Visibility = nav == PlanNav ? Visibility.Visible : Visibility.Collapsed;
         WarrantPage.Visibility = nav == WarrantNav ? Visibility.Visible : Visibility.Collapsed;
-        GrowthPage.Visibility = nav == GrowthNav ? Visibility.Visible : Visibility.Collapsed;
-        DungeonPage.Visibility = nav == DungeonNav ? Visibility.Visible : Visibility.Collapsed;
         HistoryPage.Visibility = nav == HistoryNav ? Visibility.Visible : Visibility.Collapsed;
         PreviewPage.Visibility = nav == PreviewNav ? Visibility.Visible : Visibility.Collapsed;
         DevicePage.Visibility = nav == DeviceNav ? Visibility.Visible : Visibility.Collapsed;
@@ -252,7 +258,7 @@ public partial class MainWindow : Window
     private void StartMonitor()
     {
         if (closing || vm.Busy || monitor != null) return;
-        if(vm.IsPc) { SetLiveText("PC 国服 · 仅启动器"); return; }
+        if(vm.IsPc && !vm.PcReady) { SetLiveText("等待 PC 国服配置"); return; }
         if (!vm.Monitoring || !vm.Online || vm.GameVersion == "未安装" || device == null)
         {
             SetLiveText(!vm.Monitoring ? "只读监测已关闭" : vm.Online ? "游戏未安装" : "等待设备连接");
@@ -378,7 +384,7 @@ public partial class MainWindow : Window
             case "growth":
                 if (vm.SetGrowth(e.Deserialize<GrowthSnapshot>(Workspace.JsonOptions)))
                 {
-                    GrowthPage.ResetFilter();
+                    PlansPage.ResetGrowthFilter();
                     vm.Log($"已读取{vm.TargetName}的培养清单，共 {vm.Target!.Sources.Length} 个来源", "ok");
                 }
                 else Fail("培养来源与当前设备不符，请重新读取。");
@@ -393,9 +399,10 @@ public partial class MainWindow : Window
                 Fail(msg);
                 break;
             case "info":
-                vm.Android = "Android " + e.Text("android");
+                vm.Android = vm.IsPc ? "Windows" : "Android " + e.Text("android");
                 vm.GameVersion = e.Text("version") is { Length: >0 } v ? v : "未安装";
                 vm.Resolution = e.Text("size").Replace("x", " × ");
+                if(vm.IsPc) vm.PcDisplay=e.Text("mode")+"  ·  "+vm.Resolution;
                 vm.Foreground = e.GetProperty("foreground").GetBoolean() ? "前台运行" : "未在前台";
                 vm.Online = true;
                 vm.Changed();
@@ -542,14 +549,14 @@ public partial class MainWindow : Window
 
     private void SelectAll(object sender, RoutedEventArgs e)
     {
-        bool select = !vm.Tasks.All(t => t.Selected);
-        foreach (var t in vm.Tasks) t.Selected = select;
+        bool select = !vm.DailyTasks.All(t => t.Selected);
+        foreach (var t in vm.DailyTasks) t.Selected = select;
     }
 
     private async void StartStop(object sender, RoutedEventArgs e)
     {
         if (active != null) { active.Cancel(); return; }
-        if(vm.IsPc) { await OpenPC(); return; }
+        if(vm.IsPc && !vm.PcReady) { ShowConnection(); return; }
         await Execute(vm.SelectedQueue);
     }
 
@@ -558,7 +565,7 @@ public partial class MainWindow : Window
         if (sender is Button { DataContext: TaskRow t })
         {
             vm.Editing = t;
-            if (t==vm.BattleTask) FarmTab.IsChecked=true;
+            if (t == vm.BattleTask) CombatOptionsTab.IsChecked = true;
             OptionsTab.IsChecked = true;
             TaskOptionsPanel.ScrollToTop();
         }
@@ -606,6 +613,25 @@ public partial class MainWindow : Window
     {
         vm.Animations = AnimationSwitch.IsChecked == true;
         if (!vm.SaveSettings()) vm.Log("无法保存界面动效偏好", "warning");
+    }
+
+    private async void SaveFastCapture(object sender, RoutedEventArgs e)
+    {
+        vm.FastCapture = vm.DraftFastCapture = FastCaptureSwitch.IsChecked == true;
+        if (!vm.SaveSettings()) vm.Log("无法保存截图加速偏好", "warning");
+        if (monitor != null)
+        {
+            await StopMonitor();
+            StartMonitor();
+        }
+    }
+
+    private void SaveDebugTools(object sender, RoutedEventArgs e)
+    {
+        vm.ShowDebugTools = DebugToolsSwitch.IsChecked == true;
+        vm.Changed(nameof(Workspace.ShowDebugTools));
+        if (!vm.ShowDebugTools && PreviewNav.IsChecked == true) DeviceNav.IsChecked = true;
+        if (!vm.SaveSettings()) vm.Log("无法保存调试工具显示偏好", "warning");
     }
 
     private async void ReadGrowth()
@@ -712,25 +738,21 @@ public partial class MainWindow : Window
 
     private void OpenBudget(object sender, RoutedEventArgs e) => OpenPlans(false);
 
-    private void AddToBudget(object sender, RoutedEventArgs e)
-    {
-        if (sender is Button { DataContext: StageInfo stage }) vm.AddStage(stage);
-    }
-
     private void OnPlanAction(string action)
     {
-        if (action == "browse") DungeonNav.IsChecked = true;
-        else if (action=="timedBattle" && vm.TimerDaily) OnOverview("daily",null);
-        else if (action is "battle" or "timedBattle") { OnOverview("configure", vm.BattleTask); CombatOptionsTab.IsChecked=true; AdvancedBattle.IsExpanded=true; }
-        else if (action == "farm") { OnOverview("configure", vm.BattleTask); FarmTab.IsChecked=true; }
-        else if (action=="run") OnOverview("single",vm.BattleTask);
-        else if (action=="growth") GrowthNav.IsChecked=true;
-        else if (action=="charge") OpenCharge();
+        if (action == "browse") { PlanNav.IsChecked = true; PlansPage.ShowCatalog("stages"); }
+        else if (action == "daily" || (action == "timedBattle" && vm.TimerDaily)) OnOverview("daily", null);
+        else if (action is "battle" or "timedBattle") { PlanNav.IsChecked = true; PlansPage.ShowCharge(expandAdvanced: true); }
+        else if (action == "farm" || action == "charge") OpenCharge();
+        else if (action == "run") OnOverview("single", vm.BattleTask);
+        else if (action == "growth") { PlanNav.IsChecked = true; PlansPage.ShowCatalog("growth"); }
+        else if (action == "locate") LocateBattle(this, new RoutedEventArgs());
+        else if (action == "refill") PreviewRefill(this, new RoutedEventArgs());
     }
 
     private async void CheckSchedule(object? sender, EventArgs e)
     {
-        if (closing || reviewing) return;
+        if (closing) return;
         var due = vm.TakeDue(DateTime.Now);
         if(due==null) return;
         if(vm.Busy || (device?.Serial!=due.Serial && !vm.BoundPlayer(due.Serial)))
@@ -744,12 +766,6 @@ public partial class MainWindow : Window
             !string.IsNullOrEmpty(due.Instance), scheduledBattle: due.Battle,dailyStage:due.DailyStage);
         var latest=vm.Records.FirstOrDefault();
         vm.FinishTimer(due,ReferenceEquals(before,latest) ? null : latest,vm.Phase);
-    }
-
-    private void ClearFilter(object sender, RoutedEventArgs e)
-    {
-        StageFilter.Clear();
-        StageFilter.Focus();
     }
 
     private async void Replay(object sender, RoutedEventArgs e)
@@ -773,7 +789,7 @@ public partial class MainWindow : Window
 
     private async Task Execute(string[] tasks, TaskOptions? options = null, string source = "",string? requiredSerial=null,bool preparePlayer=true,string intent="lesson", PracticeSettings? scheduledBattle=null,string? dailyStage=null,string? singleStage=null)
     {
-        if (active != null || reviewing || tasks.Length == 0) return;
+        if (active != null || tasks.Length == 0) return;
         var daily = dailyStage!=null;
         var chosenStage=dailyStage ?? singleStage;
         var battle = tasks.Contains("battle") ? scheduledBattle ?? (chosenStage!=null ? vm.DailyBattle : vm.NextBattle) : null;
@@ -789,29 +805,9 @@ public partial class MainWindow : Window
             Fail("请确认行令日常设置，并勾选当日纪事。本次未执行。");
             return;
         }
-        if (vm.IsPc) { ShowConnection(); return; }
-        if (chosenStage!=null && scheduledBattle==null)
-        {
-            // Review before a cold start. Cancel and settings must not start
-            // Android or change any of the saved task or timer switches.
-            if (!vm.AutoBoot && (!vm.Online || device==null)) { ShowConnection(); return; }
-            var expected=vm.AutoBoot ? vm.PlayerChoice!.Key : device!.Serial;
-            var review = new DailyReview(vm,options!,battle!,chosenStage,singleStage!=null) { Owner=this };
-            bool confirmed;
-            reviewing=true;
-            try { confirmed=review.ShowDialog()==true; }
-            finally { reviewing=false; }
-            if (closing || active!=null || vm.IsPc) return;
-            if (review.EditRequested) { OnOverview("daily",null); return; }
-            if (!confirmed) return;
-            if (expected!=(vm.AutoBoot ? vm.PlayerChoice?.Key : device?.Serial))
-            {
-                Fail("目标设备已变化，请重新确认本次运行。");
-                return;
-            }
-            options=review.Selection;
-            HomeNav.IsChecked=true;
-        }
+        if (vm.IsPc && !vm.PcReady) { ShowConnection(); return; }
+        if(vm.IsPc && tasks is ["practice"] && intent=="lesson")
+        { Fail("普攻教学仅适用于安卓。PC 可选择自动战斗或仅定位难度页。"); return; }
         if (preparePlayer && vm.AutoBoot && tasks[0]=="enter" && vm.PlayerChoice is { } target)
         {
             var prepared=await Perform("正在核对模拟器…",ct=>ConnectPlayer(target,ct,true,requiredSerial),
@@ -842,8 +838,7 @@ public partial class MainWindow : Window
                     vm.BattleTask.Set("quota",skipBattle);
                     vm.Log("跳过自动战斗 · "+skipBattle);
                     vm.Phase=skipBattle;
-                    OnOverview("configure",vm.BattleTask);
-                    FarmTab.IsChecked=true;
+                    OpenCharge();
                     vm.Changed();
                     StartMonitor();
                     return;
@@ -858,14 +853,6 @@ public partial class MainWindow : Window
         }
         if (battle != null)
         {
-            var expected = device.Serial;
-            if (chosenStage==null && scheduledBattle == null &&
-                (!ActionDialog.Battle(vm,battle).Ask(this)
-                 || active != null || device?.Serial != expected || vm.IsPc || closing))
-            {
-                if (active == null && !closing) StartMonitor();
-                return;
-            }
             intent = daily ? "daily_single" : singleStage!=null ? "stage_single" :
                 "fight_" + battle.Reward + (battle.Refill ? "_refill_once" : "");
             if (chosenStage==null && scheduledBattle==null) vm.UseOneStabilizer=false;
@@ -893,6 +880,7 @@ public partial class MainWindow : Window
         {
             op = tasks is ["practice"] ? "practice" : "run", serial,
             tasks=skipBattle==null ? tasks : tasks.Where(t=>t!="battle").ToArray(),
+            roam = tasks.Contains("warrant") && tasks.Length > 2 && options.ClaimWarrant,
             dailyStage, singleStage, farmRevision, farmTargets=chosenStage!=null ? [chosenStage] : battle!=null ? vm.BattleSequence(battle.Rounds) : null,
             allowWeekly=scheduledBattle==null && battle is {WeeklyRounds:>0}, autoLaunch = vm.AutoLaunch,
             restartAfterUpdate = vm.AutoLaunch && vm.RestartAfterUpdate,
@@ -1000,7 +988,7 @@ public partial class MainWindow : Window
     {
         if (vm.Busy) return;
         ClearImage();
-        if (device == null || !vm.Online) { Fail("未连接模拟器，可导入本地图片。"); return; }
+        if (device == null || !vm.Online) { Fail("未连接游戏，可导入本地图片。"); return; }
         Scene.Text = "正在截取游戏画面并识别…";
         var serial = device.Serial;
         var status = await Perform(Scene.Text, ct => worker.Request(new { op = "preview", serial }, Handle, ct));
@@ -1020,7 +1008,7 @@ public partial class MainWindow : Window
         {
             if (new FileInfo(file).Length > 18 * 1024 * 1024) throw new IOException("图片超过 18 MB，请先缩小截图。");
             var data = Convert.ToBase64String(await File.ReadAllBytesAsync(file, ct));
-            return await worker.Request(new { op = "inspect", png = data }, Handle, ct);
+            return await worker.Request(new { op = "inspect", pc=vm.IsPc, png = data }, Handle, ct);
         });
         if (png == null) Scene.Text = vm.Phase;
     }
@@ -1071,7 +1059,7 @@ public partial class MainWindow : Window
                 "后续运行将使用当前选区识别并操作。", action+"模板",
                 replace ? DialogTone.Destructive : DialogTone.Normal).Ask(this)) return;
         var outcome = await Perform("正在验证模板…", ct =>
-            worker.Request(new { op = "calibrate", key, png, box }, Handle, ct));
+            worker.Request(new { op = "calibrate", pc=vm.IsPc, key, png, box }, Handle, ct));
         if (outcome == "done") Scene.Text = "模板已保存   ·   " + Scene.Text;
     }
 
@@ -1103,6 +1091,18 @@ public partial class MainWindow : Window
         liveTimer.Stop();
     }
     private void TogglePane(object sender, RoutedEventArgs e) => SetSidebar(!vm.SidebarCollapsed);
+
+    private void MinimizeWindow(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
+    private void MaximizeWindow(object sender, RoutedEventArgs e) =>
+        WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+    private void CloseWindow(object sender, RoutedEventArgs e) => Close();
+    private void OnStateChanged(object? sender, EventArgs e)
+    {
+        bool max = WindowState == WindowState.Maximized;
+        Frame.Margin = max ? new Thickness(7) : new Thickness(0);
+        MaximizeButton.Content = max ? "\uE923" : "\uE922";
+        MaximizeButton.ToolTip = max ? "向下还原" : "最大化";
+    }
 
     private void SetSidebar(bool collapsed)
     {
@@ -1153,15 +1153,17 @@ public partial class MainWindow : Window
             vm.Busy = false;
             vm.Tasks[0].Set("");
             vm.Changed();
-            DungeonNav.IsChecked = true;
-            await Save("dungeons");
+            PlanNav.IsChecked = true;
+            await Save("plans");
             HistoryNav.IsChecked = true;
-            await Save("timeline");
-            RunsTab.IsChecked = true;
-            ShowHistory(RunsTab, new RoutedEventArgs());
             await Save("records");
+            TimelineTab.IsChecked = true;
+            ShowHistory(TimelineTab, new RoutedEventArgs());
+            await Save("timeline");
             DeviceNav.IsChecked = true;
             await Save("settings");
+            vm.ShowDebugTools = true;
+            vm.Changed(nameof(Workspace.ShowDebugTools));
             PreviewNav.IsChecked = true;
             if (File.Exists(Path.Combine(temp, "frame.png"))) await InspectFile(Path.Combine(temp, "frame.png"));
             await Save("debug");
@@ -1170,20 +1172,9 @@ public partial class MainWindow : Window
             Height = MinHeight;
             await Task.Delay(150);
             await Save("compact");
-            DungeonNav.IsChecked = true;
+            PlanNav.IsChecked = true;
+            PlansPage.ShowCatalog("stages");
             await Save("compact-stages");
-            if (vm.Categories.Length > 1)
-            {
-                CategoryTabs.SelectedIndex = 1;
-                string? first = vm.Stages.FirstOrDefault()?.Name;
-                if (first != null)
-                {
-                    StageFilter.Text = first;
-                    StageFilter.GetBindingExpression(TextBox.TextProperty)?.UpdateSource();
-                    await Save("filtered");
-                    if (vm.Stages.Count() != 1) throw new InvalidOperationException("副本筛选未生效");
-                }
-            }
             Console.WriteLine("UI checks completed");
         }
         finally { Close(); }

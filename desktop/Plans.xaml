@@ -3,7 +3,7 @@
  FontFamily="{StaticResource UI}" FontSize="14" FontWeight="Normal" Foreground="{StaticResource Ink}">
  <UserControl.Resources>
   <Style x:Key="RowAction" TargetType="Button" BasedOn="{StaticResource PanelIcon}">
-   <Setter Property="Width" Value="27"/><Setter Property="Height" Value="29"/><Setter Property="FontSize" Value="13"/>
+   <Setter Property="Width" Value="26"/><Setter Property="Height" Value="26"/><Setter Property="FontSize" Value="12"/>
   </Style>
   <Style x:Key="ColumnLabel" TargetType="TextBlock" BasedOn="{StaticResource HeadingCell}">
    <Setter Property="HorizontalAlignment" Value="Center"/>
@@ -13,182 +13,330 @@
    <Setter Property="Typography.NumeralAlignment" Value="Tabular"/>
   </Style>
  </UserControl.Resources>
- <Border Style="{StaticResource Panel}" Padding="17,0">
+ <Border Style="{StaticResource Panel}" Padding="18,0">
   <Grid>
    <Grid.RowDefinitions><RowDefinition Height="46"/><RowDefinition/></Grid.RowDefinitions>
-   <DockPanel>
-    <TextBlock DockPanel.Dock="Right" Text="{Binding PlanDevice}" Style="{StaticResource Sub}"/>
-    <TextBlock DockPanel.Dock="Right" Text="{Binding PlanScanDate}" Style="{StaticResource Sub}" Margin="0,0,16,0"
-               Visibility="{Binding ElementName=BudgetTab, Path=IsChecked, Converter={StaticResource VisibleWhenTrue}}"/>
-    <StackPanel Orientation="Horizontal">
-     <RadioButton x:Name="ChargeTab" Content="体力计划" GroupName="Plans" Style="{StaticResource HistoryTab}" IsChecked="True"/>
-     <RadioButton x:Name="BudgetTab" Content="材料估算" GroupName="Plans" Style="{StaticResource HistoryTab}"/>
-     <RadioButton x:Name="TimerTab" Content="定时任务" GroupName="Plans" Style="{StaticResource HistoryTab}"/>
-    </StackPanel>
-   </DockPanel>
-   <DockPanel Grid.Row="1" Visibility="{Binding ElementName=ChargeTab,Path=IsChecked,Converter={StaticResource VisibleWhenTrue}}">
-    <DockPanel DockPanel.Dock="Bottom" Margin="0,8,0,14">
-     <Button DockPanel.Dock="Right" Content="仅运行战斗" Style="{StaticResource Action}" Width="118" Click="ActionClick" Tag="run" IsEnabled="{Binding CanStartBattle}"/>
-     <Button DockPanel.Dock="Right" Content="高级设置" Style="{StaticResource InlineLink}" Margin="0,0,10,0" Click="ActionClick" Tag="battle"/>
-     <Button DockPanel.Dock="Right" Content="刷本计划" Style="{StaticResource InlineLink}" Click="ActionClick" Tag="farm"/>
-     <TextBlock Text="{Binding BattleNotice}" ToolTip="{Binding BattleNotice}" TextTrimming="CharacterEllipsis" Style="{StaticResource Sub}"/>
+   <Border BorderBrush="{StaticResource Separator}" BorderThickness="0,0,0,1">
+    <DockPanel>
+     <TextBlock DockPanel.Dock="Right" Text="{Binding PlanDevice}" Style="{StaticResource Sub}" FontSize="12.5" Typography.NumeralAlignment="Tabular"/>
+     <StackPanel Orientation="Horizontal">
+      <RadioButton x:Name="ChargeTab" Content="刷本与体力" GroupName="Plans" Style="{StaticResource HistoryTab}" IsChecked="True"/>
+      <RadioButton x:Name="CatalogTab" Content="培养与目录" GroupName="Plans" Style="{StaticResource HistoryTab}"/>
+      <RadioButton x:Name="TimerTab" Content="定时任务" GroupName="Plans" Style="{StaticResource HistoryTab}"/>
+     </StackPanel>
     </DockPanel>
-    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" x:Name="ChargeScroll">
-     <StackPanel IsEnabled="{Binding AndroidIdle}" Margin="0,4,2,0">
-      <DockPanel Height="50">
+   </Border>
+
+   <!-- Tab 1: Unified Stamina & Farm Plan -->
+   <DockPanel local:Motion.Reveal="True" Grid.Row="1" Visibility="{Binding ElementName=ChargeTab,Path=IsChecked,Converter={StaticResource VisibleWhenTrue}}">
+    <Border DockPanel.Dock="Bottom" BorderBrush="{StaticResource Separator}" BorderThickness="0,1,0,0" Padding="0,9,0,11">
+     <DockPanel>
+      <Button DockPanel.Dock="Right" Content="仅运行战斗" Style="{StaticResource Action}" Width="116" Click="ActionClick" Tag="run" IsEnabled="{Binding CanStartBattle}"/>
+      <Button DockPanel.Dock="Right" Content="行令日常" Style="{StaticResource InlineLink}" Margin="0,0,8,0" Click="ActionClick" Tag="daily" ToolTip="配置 1 局行令日常与定时"/>
+      <TextBlock Text="{Binding BattleNotice}" ToolTip="{Binding BattleNotice}" TextTrimming="CharacterEllipsis" Style="{StaticResource Sub}"/>
+     </DockPanel>
+    </Border>
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" x:Name="ChargeScroll" Margin="0,0,-10,0">
+     <StackPanel IsEnabled="{Binding TaskIdle}" Margin="0,4,12,8">
+      <DockPanel Height="36">
        <CheckBox DockPanel.Dock="Right" Content="加入任务队列" IsChecked="{Binding BattleTask.Selected,Mode=TwoWay}" Style="{StaticResource Check}" AutomationProperties.Name="加入任务队列"/>
-       <TextBlock Text="{Binding BattleName}" FontSize="18" VerticalAlignment="Center"/>
-       <TextBlock Text="{Binding BattleMaterial}" TextTrimming="CharacterEllipsis" Style="{StaticResource Sub}" Margin="12,0,0,0"/>
+       <TextBlock Text="{Binding BattleName}" FontSize="16.5" Foreground="{StaticResource InkStrong}" VerticalAlignment="Center"/>
+       <TextBlock Text="{Binding BattleMaterial}" TextTrimming="CharacterEllipsis" Style="{StaticResource Sub}" Margin="10,0,0,0"/>
       </DockPanel>
-      <Border Background="#EEF4FB" CornerRadius="7" Padding="16,12" Margin="0,0,0,9">
+      <Border Style="{StaticResource SummaryStrip}" Padding="0,7" Margin="0,0,0,5">
        <UniformGrid Columns="4">
-        <StackPanel ToolTip="{Binding EnergyHint}">
-         <TextBlock Text="最近精力" Style="{StaticResource Sub}"/>
-         <TextBlock Text="{Binding EnergyNumber}" FontSize="20" Margin="0,3,0,0"/>
+        <StackPanel Margin="15,0,8,0" ToolTip="{Binding EnergyHint}">
+         <TextBlock Text="最近精力" Style="{StaticResource Sub}" FontSize="12"/>
+         <TextBlock Text="{Binding EnergyNumber}" Style="{StaticResource KpiNumber}" FontSize="17.5" Margin="0,1,0,0"/>
         </StackPanel>
-        <StackPanel>
-         <TextBlock Text="预计局数" Style="{StaticResource Sub}"/>
-         <TextBlock Text="{Binding ForecastCount}" FontSize="20" Margin="0,3,0,0"/>
-        </StackPanel>
-        <StackPanel>
-         <TextBlock Text="预计消耗" Style="{StaticResource Sub}"/>
-         <TextBlock Text="{Binding ForecastCost}" FontSize="20" Margin="0,3,0,0"/>
-        </StackPanel>
-        <StackPanel>
-         <TextBlock Text="预计剩余" Style="{StaticResource Sub}"/>
-         <TextBlock Text="{Binding ForecastBalance}" FontSize="20" Foreground="{StaticResource Link}" Margin="0,3,0,0"/>
-        </StackPanel>
+        <Border BorderBrush="#DCE6F2" BorderThickness="1,0,0,0" Padding="15,0,8,0">
+         <StackPanel>
+          <TextBlock Text="预计局数" Style="{StaticResource Sub}" FontSize="12"/>
+          <TextBlock Text="{Binding ForecastCount}" Style="{StaticResource KpiNumber}" FontSize="17.5" Margin="0,1,0,0"/>
+         </StackPanel>
+        </Border>
+        <Border BorderBrush="#DCE6F2" BorderThickness="1,0,0,0" Padding="15,0,8,0">
+         <StackPanel>
+          <TextBlock Text="预计消耗" Style="{StaticResource Sub}" FontSize="12"/>
+          <TextBlock Text="{Binding ForecastCost}" Style="{StaticResource KpiNumber}" FontSize="17.5" Margin="0,1,0,0"/>
+         </StackPanel>
+        </Border>
+        <Border BorderBrush="#DCE6F2" BorderThickness="1,0,0,0" Padding="15,0,8,0">
+         <StackPanel>
+          <TextBlock Text="预计剩余" Style="{StaticResource Sub}" FontSize="12"/>
+          <TextBlock Text="{Binding ForecastBalance}" Style="{StaticResource KpiNumber}" FontSize="17.5" Foreground="{StaticResource Link}" Margin="0,1,0,0"/>
+         </StackPanel>
+        </Border>
        </UniformGrid>
       </Border>
-      <DockPanel Margin="0,0,0,9">
-       <TextBlock Text="{Binding EnergyHint}" Style="{StaticResource Sub}" DockPanel.Dock="Right"/>
-       <TextBlock Text="{Binding ForecastHint}" TextTrimming="CharacterEllipsis" Style="{StaticResource Sub}"/>
+      <DockPanel Margin="0,0,0,4">
+       <TextBlock Text="{Binding BattleBudget}" Style="{StaticResource Sub}" FontSize="12.5" DockPanel.Dock="Right"/>
+       <TextBlock Text="{Binding ForecastHint}" TextTrimming="CharacterEllipsis" Style="{StaticResource Sub}" FontSize="12.5"/>
       </DockPanel>
       <UniformGrid Columns="2" Margin="0,0,-20,0">
-             <DockPanel Height="42" Margin="0,0,20,0">
-              <ComboBox x:Name="Charge0" DockPanel.Dock="Right" Width="170" ItemsSource="{x:Static local:PracticeSettings.Tiers}" VerticalAlignment="Center"
-                        SelectedIndex="{Binding BattleTier,Mode=TwoWay}" AutomationProperties.Name="指定副本难度"/>
-              <TextBlock Text="副本难度" VerticalAlignment="Center" ToolTip="指定副本难度"/>
-             </DockPanel>
-             <DockPanel Height="42" Margin="0,0,20,0">
-              <ComboBox x:Name="Charge1" DockPanel.Dock="Right" Width="170" ItemsSource="{x:Static local:PracticeSettings.Rewards}" VerticalAlignment="Center"
-                        SelectedValuePath="Id" DisplayMemberPath="Label" SelectedValue="{Binding BattleReward,Mode=TwoWay}" AutomationProperties.Name="奖励倍率"/>
-              <TextBlock Text="奖励倍率" VerticalAlignment="Center" ToolTip="奖励倍率"/>
-             </DockPanel>
-             <DockPanel Height="42" Margin="0,0,20,0">
-              <ComboBox x:Name="Charge2" DockPanel.Dock="Right" Width="170" ItemsSource="{x:Static local:PracticeSettings.RoundChoices}" VerticalAlignment="Center"
-                        ItemStringFormat="{}{0} 局" SelectedItem="{Binding BattleRounds,Mode=TwoWay}" AutomationProperties.Name="最多运行局数"/>
-              <TextBlock Text="最多局数" VerticalAlignment="Center" ToolTip="最多运行局数"/>
-             </DockPanel>
-             <DockPanel Height="42" Margin="0,0,20,0">
-              <ComboBox DockPanel.Dock="Right" Width="170" ItemsSource="{x:Static local:PracticeSettings.Reserves}" VerticalAlignment="Center"
-                        ItemStringFormat="{}{0} 点" SelectedItem="{Binding BattleReserve,Mode=TwoWay}" AutomationProperties.Name="预留精力"/>
-              <TextBlock Text="预留精力" VerticalAlignment="Center" ToolTip="预留精力"/>
-             </DockPanel>
-             <DockPanel Height="42" Margin="0,0,20,0">
-              <ComboBox x:Name="Charge4" DockPanel.Dock="Right" Width="170" ItemsSource="{x:Static local:PracticeSettings.Modes}" VerticalAlignment="Center"
-                        SelectedValuePath="Id" DisplayMemberPath="Label" SelectedValue="{Binding BattleMode,Mode=TwoWay}" AutomationProperties.Name="战斗策略"/>
-              <TextBlock Text="战斗策略" VerticalAlignment="Center" ToolTip="战斗策略"/>
-             </DockPanel>
-             <DockPanel Height="42" Margin="0,0,20,0">
-              <ComboBox DockPanel.Dock="Right" Width="170" ItemsSource="{Binding CapChoices}" VerticalAlignment="Center"
-                        SelectedIndex="{Binding BattleCapIndex,Mode=TwoWay}" AutomationProperties.Name="本次精力消耗上限"/>
-              <TextBlock Text="消耗上限" VerticalAlignment="Center" ToolTip="本次精力消耗上限"/>
-             </DockPanel>
-      </UniformGrid>
-      <TextBlock Text="{Binding BattleHint}" Style="{StaticResource Sub}" Margin="0,5,0,8"/>
-      <Border BorderBrush="{StaticResource Separator}" BorderThickness="0,1,0,0" Padding="0,8,0,0">
-       <DockPanel>
-        <TextBlock Text="{Binding BattleBudget}" Style="{StaticResource Sub}" DockPanel.Dock="Right"/>
-        <CheckBox Content="仅下次手动运行允许使用 1 支稳定剂（+60）" Style="{StaticResource Check}" IsChecked="{Binding UseOneStabilizer, Mode=TwoWay}" FontSize="13"/>
+       <DockPanel Height="35" Margin="0,0,20,0">
+        <ComboBox x:Name="Charge0" DockPanel.Dock="Right" Width="168" ItemsSource="{x:Static local:PracticeSettings.Tiers}" VerticalAlignment="Center"
+                  SelectedIndex="{Binding BattleTier,Mode=TwoWay}" AutomationProperties.Name="指定副本难度"/>
+        <TextBlock Text="副本难度" VerticalAlignment="Center"/>
        </DockPanel>
+       <DockPanel Height="35" Margin="0,0,20,0">
+        <ComboBox x:Name="Charge1" DockPanel.Dock="Right" Width="168" ItemsSource="{x:Static local:PracticeSettings.Rewards}" VerticalAlignment="Center"
+                  SelectedValuePath="Id" DisplayMemberPath="Label" SelectedValue="{Binding BattleReward,Mode=TwoWay}" AutomationProperties.Name="奖励倍率"/>
+        <TextBlock Text="奖励倍率" VerticalAlignment="Center"/>
+       </DockPanel>
+       <DockPanel Height="35" Margin="0,0,20,0">
+        <ComboBox x:Name="Charge4" DockPanel.Dock="Right" Width="168" ItemsSource="{x:Static local:PracticeSettings.Modes}" VerticalAlignment="Center"
+                  SelectedValuePath="Id" DisplayMemberPath="Label" SelectedValue="{Binding BattleMode,Mode=TwoWay}" AutomationProperties.Name="战斗策略"/>
+        <TextBlock Text="战斗策略" VerticalAlignment="Center"/>
+       </DockPanel>
+       <DockPanel Height="35" Margin="0,0,20,0">
+        <ComboBox DockPanel.Dock="Right" Width="168" ItemsSource="{x:Static local:PracticeSettings.Reserves}" VerticalAlignment="Center"
+                  ItemStringFormat="{}{0} 点" SelectedItem="{Binding BattleReserve,Mode=TwoWay}" AutomationProperties.Name="预留精力"/>
+        <TextBlock Text="预留精力" VerticalAlignment="Center"/>
+       </DockPanel>
+      </UniformGrid>
+      <TextBlock x:Name="RoleHintLabel" Text="{Binding RoleHint}" Style="{StaticResource Sub}" FontSize="12" Margin="0,2,0,6"/>
+
+      <Border Style="{StaticResource SoftBox}" Padding="12,6,12,6" Margin="0,0,0,7">
+       <local:FarmPlanner x:Name="FarmEditor" MinHeight="120" MaxHeight="208"/>
       </Border>
-      <DockPanel Margin="0,4,0,0">
-       <Button DockPanel.Dock="Right" Content="培养目标" Style="{StaticResource InlineLink}" Tag="growth" Click="ActionClick"/>
-       <Button DockPanel.Dock="Right" Content="材料目录" Style="{StaticResource InlineLink}" Tag="browse" Click="ActionClick"/>
-       <TextBlock Style="{StaticResource Sub}" Text="仅当可用精力不足 30 时补充，不用晶体。定时不使用道具。" TextTrimming="CharacterEllipsis"/>
-      </DockPanel>
+
+      <Expander x:Name="AdvancedBattle" Style="{StaticResource SectionExpander}" Header="更多限制与高级参数" FontSize="13">
+       <StackPanel Margin="0,4,0,2">
+        <UniformGrid Columns="2" Margin="0,0,-20,0">
+         <DockPanel Height="36" Margin="0,0,20,0">
+          <ComboBox x:Name="Charge2" DockPanel.Dock="Right" Width="154" ItemsSource="{x:Static local:PracticeSettings.RoundChoices}" VerticalAlignment="Center"
+                    ItemStringFormat="{}{0} 局" SelectedItem="{Binding BattleRounds,Mode=TwoWay}" AutomationProperties.Name="最多运行局数"/>
+          <TextBlock Text="单次最多局数" VerticalAlignment="Center"/>
+         </DockPanel>
+         <DockPanel Height="36" Margin="0,0,20,0">
+          <ComboBox DockPanel.Dock="Right" Width="154" ItemsSource="{Binding CapChoices}" VerticalAlignment="Center"
+                    SelectedIndex="{Binding BattleCapIndex,Mode=TwoWay}" AutomationProperties.Name="本次精力消耗上限"/>
+          <TextBlock Text="本次消耗上限" VerticalAlignment="Center"/>
+         </DockPanel>
+         <DockPanel Height="36" Margin="0,0,20,0">
+          <ComboBox DockPanel.Dock="Right" Width="154" ItemsSource="{x:Static local:PracticeSettings.Limits}" VerticalAlignment="Center"
+                    ItemStringFormat="{}{0} 秒" SelectedItem="{Binding BattleSeconds,Mode=TwoWay}" AutomationProperties.Name="每局战斗时限"/>
+          <TextBlock Text="每局战斗时限" VerticalAlignment="Center"/>
+         </DockPanel>
+         <DockPanel Height="36" Margin="0,0,20,0">
+          <ComboBox DockPanel.Dock="Right" Width="154" ItemsSource="{x:Static local:PracticeSettings.Intervals}" VerticalAlignment="Center"
+                    ItemStringFormat="{}{0} 毫秒" SelectedItem="{Binding IntervalMs,Mode=TwoWay}" AutomationProperties.Name="普攻间隔"/>
+          <TextBlock Text="普攻间隔" VerticalAlignment="Center"/>
+         </DockPanel>
+         <DockPanel Height="36" Margin="0,0,20,0">
+          <ComboBox DockPanel.Dock="Right" Width="154" ItemsSource="{x:Static local:PracticeSettings.Durations}" VerticalAlignment="Center"
+                    ItemStringFormat="{}{0} 毫秒" SelectedItem="{Binding HoldMs,Mode=TwoWay}" AutomationProperties.Name="普攻按压时长"/>
+          <TextBlock Text="短按时长" VerticalAlignment="Center"/>
+         </DockPanel>
+         <DockPanel Height="36" Margin="0,0,20,0" Visibility="{Binding IsBurst,Converter={StaticResource VisibleWhenTrue}}">
+          <ComboBox DockPanel.Dock="Right" Width="154" ItemsSource="{x:Static local:PracticeSettings.Holds}" VerticalAlignment="Center"
+                    ItemStringFormat="{}{0} 毫秒" SelectedItem="{Binding BurstMs,Mode=TwoWay}" AutomationProperties.Name="角色蓄力时长"/>
+          <TextBlock Text="蓄力时长" VerticalAlignment="Center"/>
+         </DockPanel>
+        </UniformGrid>
+        <DockPanel Margin="0,6,0,2">
+         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+          <Button Content="仅定位难度页" Tag="locate" Click="ActionClick" Style="{StaticResource InlineLink}" Height="28"/>
+          <Button Content="补充预览" Tag="refill" Click="ActionClick" ToolTip="从历练目录运行，查看补充方式后取消" Style="{StaticResource InlineLink}" Height="28"/>
+         </StackPanel>
+         <CheckBox Content="仅下次手动运行允许使用 1 支稳定剂（+60）" Style="{StaticResource Check}" IsChecked="{Binding UseOneStabilizer, Mode=TwoWay}" FontSize="13"
+                   ToolTip="仅当可用精力不足 30 时补充，不用晶体。定时不使用道具。"/>
+        </DockPanel>
+       </StackPanel>
+      </Expander>
      </StackPanel>
     </ScrollViewer>
    </DockPanel>
-   <Grid local:Motion.Reveal="True" Grid.Row="1" Visibility="{Binding ElementName=BudgetTab, Path=IsChecked, Converter={StaticResource VisibleWhenTrue}}">
-    <Grid.RowDefinitions>
-     <RowDefinition Height="59"/><RowDefinition Height="76"/><RowDefinition Height="46"/><RowDefinition/><RowDefinition Height="44"/>
-    </Grid.RowDefinitions>
-    <DockPanel>
-     <Button DockPanel.Dock="Right" Click="UseGoal" Style="{StaticResource Action}" Height="34" Margin="10,0,0,0" Width="138"
-             Content="导入刷本计划" ToolTip="{Binding GoalHint}" IsEnabled="{Binding CanUseGoal}"/>
-     <Button DockPanel.Dock="Right" Click="ActionClick" Tag="browse" Content="添加副本" Height="34" Width="96"/>
-     <StackPanel Orientation="Horizontal" IsEnabled="{Binding Idle}">
-      <TextBlock Text="预留精力" VerticalAlignment="Center" Margin="0,0,10,0"/>
-      <ComboBox ItemsSource="{Binding EnergyChoices}" SelectedItem="{Binding Reserve, Mode=TwoWay}" AutomationProperties.Name="预留精力"
-                Width="82" VerticalAlignment="Center" IsEnabled="{Binding HasGoals}"/>
-      <TextBlock Text="消耗上限" Margin="20,0,10,0" VerticalAlignment="Center"/>
-      <ComboBox ItemsSource="{Binding CapChoices}" SelectedIndex="{Binding LimitIndex,Mode=TwoWay}" AutomationProperties.Name="消耗上限"
-                Width="86" VerticalAlignment="Center" IsEnabled="{Binding HasGoals}"/>
-     </StackPanel>
+
+   <!-- Tab 2: Unified Growth, Dungeon Catalog & Budget -->
+   <Grid local:Motion.Reveal="True" Grid.Row="1" Visibility="{Binding ElementName=CatalogTab, Path=IsChecked, Converter={StaticResource VisibleWhenTrue}}">
+    <Grid.RowDefinitions><RowDefinition Height="46"/><RowDefinition/></Grid.RowDefinitions>
+    <DockPanel Margin="0,6,0,6">
+     <TextBlock DockPanel.Dock="Right" Text="{Binding PlanScanDate}" Style="{StaticResource Sub}" FontSize="12.5" VerticalAlignment="Center"
+                Visibility="{Binding ElementName=BudgetSubTab, Path=IsChecked, Converter={StaticResource VisibleWhenTrue}}"/>
+     <TextBlock DockPanel.Dock="Right" Text="{Binding ScanInfo}" ToolTip="{Binding ScanInfo}" Style="{StaticResource Sub}" FontSize="12.5" VerticalAlignment="Center"
+                Visibility="{Binding ElementName=StagesSubTab, Path=IsChecked, Converter={StaticResource VisibleWhenTrue}}"/>
+     <Border HorizontalAlignment="Left" VerticalAlignment="Center" Background="{StaticResource Tint}" BorderBrush="#DFE7F2" BorderThickness="1" CornerRadius="7" Padding="2">
+      <StackPanel Orientation="Horizontal">
+       <RadioButton x:Name="StagesSubTab" Content="材料目录" GroupName="CatalogSub" Style="{StaticResource PillTab}" IsChecked="True"/>
+       <RadioButton x:Name="GrowthSubTab" Content="培养目标" GroupName="CatalogSub" Style="{StaticResource PillTab}"/>
+       <RadioButton x:Name="BudgetSubTab" Content="材料估算" GroupName="CatalogSub" Style="{StaticResource PillTab}" Margin="0"/>
+      </StackPanel>
+     </Border>
     </DockPanel>
-    <Border Grid.Row="1" CornerRadius="6" Background="#F0F5FB" Padding="17,0">
-     <UniformGrid Columns="4" VerticalAlignment="Center">
-      <StackPanel ToolTip="{Binding EnergyHint}">
-       <TextBlock Text="最近精力" Style="{StaticResource Sub}"/>
-       <TextBlock Text="{Binding Estimate.Energy,TargetNullValue=—}" FontSize="19" Margin="0,3,0,0"/>
-      </StackPanel>
-      <StackPanel>
-       <TextBlock Text="可安排 / 计划" Style="{StaticResource Sub}"/>
-       <TextBlock Text="{Binding Estimate.ReadyText}" FontSize="19" Margin="0,3,0,0"/>
-      </StackPanel>
-      <StackPanel>
-       <TextBlock Text="预计消耗 / 预算" Style="{StaticResource Sub}"/>
-       <TextBlock Text="{Binding Estimate.SpendText}" FontSize="19" Margin="0,3,0,0"/>
-      </StackPanel>
-      <StackPanel>
-       <TextBlock Text="预估剩余精力" Style="{StaticResource Sub}"/>
-       <TextBlock Text="{Binding Estimate.RemainingText}" FontSize="19" Foreground="{StaticResource Link}" Margin="0,3,0,0"/>
-      </StackPanel>
-     </UniformGrid>
-    </Border>
-    <Grid Grid.Row="2" Margin="0,6,0,0">
-     <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="60"/><ColumnDefinition Width="108"/><ColumnDefinition Width="65"/><ColumnDefinition Width="72"/><ColumnDefinition Width="83"/><ColumnDefinition Width="90"/></Grid.ColumnDefinitions>
-     <TextBlock Style="{StaticResource HeadingCell}" Text="副本名称" Margin="7,0,0,0"/>
-     <TextBlock Grid.Column="1" Text="单次" Style="{StaticResource ColumnLabel}"/>
-     <TextBlock Grid.Column="2" Text="计划次数" Style="{StaticResource ColumnLabel}"/>
-     <TextBlock Grid.Column="3" Text="可安排" Style="{StaticResource ColumnLabel}"/>
-     <TextBlock Grid.Column="4" Text="预计消耗" Style="{StaticResource ColumnLabel}"/>
-     <TextBlock Grid.Column="5" Text="状态" Style="{StaticResource ColumnLabel}"/>
-     <TextBlock Grid.Column="6" Text="调整" Style="{StaticResource ColumnLabel}"/>
+
+    <!-- Sub 2A: Material Catalog -->
+    <Grid Grid.Row="1" Visibility="{Binding ElementName=StagesSubTab, Path=IsChecked, Converter={StaticResource VisibleWhenTrue}}">
+     <Grid.RowDefinitions><RowDefinition Height="40"/><RowDefinition Height="30"/><RowDefinition/><RowDefinition Height="36"/></Grid.RowDefinitions>
+     <DockPanel Margin="0,0,0,8">
+      <Grid DockPanel.Dock="Right" Width="184" Height="32">
+       <TextBox x:Name="StageFilter" FontSize="13.5" Text="{Binding Search, UpdateSourceTrigger=PropertyChanged}" Padding="30,3,26,3"
+                VerticalContentAlignment="Center" MaxLength="48" ToolTip="在当前分类中查找" AutomationProperties.Name="搜索副本或材料"/>
+       <TextBlock Text="&#xE721;" Style="{StaticResource Symbol}" FontSize="13" Foreground="{StaticResource Hint}" HorizontalAlignment="Left" Margin="10,0,0,0" IsHitTestVisible="False"/>
+       <TextBlock Text="搜索副本或材料" IsHitTestVisible="False" Margin="31,0,0,0" FontSize="13">
+        <TextBlock.Style>
+         <Style TargetType="TextBlock" BasedOn="{StaticResource Sub}">
+          <Setter Property="Foreground" Value="{StaticResource Hint}"/>
+          <Setter Property="Visibility" Value="Hidden"/>
+          <Style.Triggers><DataTrigger Binding="{Binding Search}" Value=""><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers>
+         </Style>
+        </TextBlock.Style>
+       </TextBlock>
+       <Button Click="ClearFilter" HorizontalAlignment="Right" Margin="0,0,3,0" Width="24" Height="24" Content="&#xE711;" ToolTip="清除搜索" FontSize="11">
+        <Button.Style>
+         <Style TargetType="Button" BasedOn="{StaticResource Icon}">
+          <Style.Triggers><DataTrigger Binding="{Binding Search}" Value=""><Setter Property="Visibility" Value="Collapsed"/></DataTrigger></Style.Triggers>
+         </Style>
+        </Button.Style>
+       </Button>
+      </Grid>
+      <ListBox x:Name="CategoryTabs" ItemsSource="{Binding Categories}" SelectedItem="{Binding Category, Mode=TwoWay}" FontSize="13"
+               ItemContainerStyle="{StaticResource CategoryTab}" BorderThickness="0" Padding="0" Background="Transparent"
+               VerticalAlignment="Center" ScrollViewer.VerticalScrollBarVisibility="Disabled" ScrollViewer.HorizontalScrollBarVisibility="Hidden">
+       <ListBox.ItemsPanel><ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate></ListBox.ItemsPanel>
+      </ListBox>
+     </DockPanel>
+     <Border Grid.Row="1" Background="{StaticResource Quiet}" BorderBrush="#E4EBF3" BorderThickness="1" CornerRadius="6">
+      <Grid>
+       <Grid.ColumnDefinitions><ColumnDefinition Width="132"/><ColumnDefinition Width="86"/><ColumnDefinition/><ColumnDefinition Width="64"/><ColumnDefinition Width="140"/></Grid.ColumnDefinitions>
+       <TextBlock Text="副本名称" Margin="14,0,0,0" Style="{StaticResource HeadingCell}"/>
+       <TextBlock Grid.Column="1" Text="所属分类" Style="{StaticResource HeadingCell}"/>
+       <TextBlock Grid.Column="2" Text="主要材料" Style="{StaticResource HeadingCell}"/>
+       <TextBlock Grid.Column="3" Text="精力" Style="{StaticResource HeadingCell}" HorizontalAlignment="Center"/>
+       <TextBlock Grid.Column="4" Text="操作" Style="{StaticResource HeadingCell}" HorizontalAlignment="Center"/>
+      </Grid>
+     </Border>
+     <TextBlock Grid.Row="2" Text="{Binding ScanHint}" HorizontalAlignment="Center" Style="{StaticResource Sub}"/>
+     <ListBox Grid.Row="2" Style="{StaticResource Table}" ItemsSource="{Binding Stages}">
+      <ListBox.ItemTemplate>
+       <DataTemplate>
+        <Grid Height="38" TextBlock.FontSize="14">
+         <Grid.ColumnDefinitions><ColumnDefinition Width="132"/><ColumnDefinition Width="86"/><ColumnDefinition/><ColumnDefinition Width="64"/><ColumnDefinition Width="140"/></Grid.ColumnDefinitions>
+         <TextBlock Grid.Column="0" Text="{Binding Name}" Foreground="{StaticResource InkStrong}" Margin="14,0,4,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+         <TextBlock Grid.Column="1" Text="{Binding Category}" Style="{StaticResource Sub}" FontSize="12.5"/>
+         <TextBlock Grid.Column="2" Text="{Binding Material}" ToolTip="{Binding Material}" TextTrimming="CharacterEllipsis" Foreground="{StaticResource Subtle}" Margin="0,0,10,0" VerticalAlignment="Center" FontSize="13.5"/>
+         <TextBlock Grid.Column="3" Text="{Binding CostText}" Typography.NumeralAlignment="Tabular" VerticalAlignment="Center" FontSize="13.5" HorizontalAlignment="Center"/>
+         <StackPanel Grid.Column="4" Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+          <Button Click="AddStageToFarm" Style="{StaticResource InlineLink}" Height="28" Padding="6,2" FontSize="12.5"
+                  ToolTip="直接加入刷本计划（再点一次上限 +1）" IsEnabled="{Binding DataContext.FarmEditable, RelativeSource={RelativeSource AncestorType=UserControl}}">
+           <StackPanel Orientation="Horizontal">
+            <TextBlock Text="&#xE710;" Style="{StaticResource Symbol}" FontSize="10.5" Margin="0,0,4,0"/>
+            <TextBlock Text="加入刷本"/>
+           </StackPanel>
+          </Button>
+          <Button Click="AddToBudget" Style="{StaticResource PanelIcon}" Width="26" Height="26" FontSize="12" Content="&#xE8EF;"
+                  ToolTip="加入材料估算" IsEnabled="{Binding DataContext.CanAddStage, RelativeSource={RelativeSource AncestorType=UserControl}}"/>
+         </StackPanel>
+        </Grid>
+       </DataTemplate>
+      </ListBox.ItemTemplate>
+     </ListBox>
+     <Border Grid.Row="3" BorderThickness="0,1,0,0" BorderBrush="{StaticResource Separator}">
+      <DockPanel>
+       <Button DockPanel.Dock="Right" Click="ShowChargeClick" Content="查看刷本队列" Style="{StaticResource InlineLink}" Height="28"/>
+       <TextBlock DockPanel.Dock="Right" Text="{Binding PlanFeedback}" Foreground="{StaticResource Link}" FontSize="13" VerticalAlignment="Center" Margin="10,0"/>
+       <TextBlock Text="点「加入刷本」直接加入执行队列，右侧图标可加入材料估算。" TextTrimming="CharacterEllipsis" Style="{StaticResource Sub}" FontSize="12.5"/>
+      </DockPanel>
+     </Border>
     </Grid>
-    <Border Grid.Row="3" BorderBrush="{StaticResource Separator}" BorderThickness="0,1">
-     <Grid>
+
+    <!-- Sub 2B: Character Growth Targets -->
+    <local:Growth x:Name="GrowthPage" Grid.Row="1" Visibility="{Binding ElementName=GrowthSubTab, Path=IsChecked, Converter={StaticResource VisibleWhenTrue}}"/>
+
+    <!-- Sub 2C: Stamina Budget Estimator -->
+    <Grid Grid.Row="1" Visibility="{Binding ElementName=BudgetSubTab, Path=IsChecked, Converter={StaticResource VisibleWhenTrue}}">
+     <Grid.RowDefinitions>
+      <RowDefinition Height="46"/><RowDefinition Height="66"/><RowDefinition Height="38"/><RowDefinition/><RowDefinition Height="36"/>
+     </Grid.RowDefinitions>
+     <DockPanel>
+      <Button DockPanel.Dock="Right" Click="UseGoal" Style="{StaticResource Action}" Height="32" Margin="8,0,0,0" Width="128"
+              Content="导入刷本计划" ToolTip="{Binding GoalHint}" IsEnabled="{Binding CanUseGoal}"/>
+      <Button DockPanel.Dock="Right" Click="ShowStagesClick" Style="{StaticResource SecondaryButton}" Content="添加副本" Height="32" Width="88"/>
+      <StackPanel Orientation="Horizontal" IsEnabled="{Binding Idle}">
+       <TextBlock Text="预留精力" VerticalAlignment="Center" Margin="0,0,8,0"/>
+       <ComboBox ItemsSource="{Binding EnergyChoices}" SelectedItem="{Binding Reserve, Mode=TwoWay}" AutomationProperties.Name="预留精力"
+                 Width="80" VerticalAlignment="Center" IsEnabled="{Binding HasGoals}"/>
+       <TextBlock Text="消耗上限" Margin="16,0,8,0" VerticalAlignment="Center"/>
+       <ComboBox ItemsSource="{Binding CapChoices}" SelectedIndex="{Binding LimitIndex,Mode=TwoWay}" AutomationProperties.Name="消耗上限"
+                 Width="84" VerticalAlignment="Center" IsEnabled="{Binding HasGoals}"/>
+      </StackPanel>
+     </DockPanel>
+     <Border Grid.Row="1" Style="{StaticResource SummaryStrip}" Padding="0,8">
+      <UniformGrid Columns="4" VerticalAlignment="Center">
+       <StackPanel Margin="15,0,8,0" ToolTip="{Binding EnergyHint}">
+        <TextBlock Text="最近精力" Style="{StaticResource Sub}" FontSize="12"/>
+        <TextBlock Text="{Binding Estimate.Energy,TargetNullValue=—}" Style="{StaticResource KpiNumber}" FontSize="18" Margin="0,2,0,0"/>
+       </StackPanel>
+       <Border BorderBrush="#DCE6F2" BorderThickness="1,0,0,0" Padding="15,0,8,0">
+        <StackPanel>
+         <TextBlock Text="可安排 / 计划" Style="{StaticResource Sub}" FontSize="12"/>
+         <TextBlock Text="{Binding Estimate.ReadyText}" Style="{StaticResource KpiNumber}" FontSize="18" Margin="0,2,0,0"/>
+        </StackPanel>
+       </Border>
+       <Border BorderBrush="#DCE6F2" BorderThickness="1,0,0,0" Padding="15,0,8,0">
+        <StackPanel>
+         <TextBlock Text="预计消耗 / 预算" Style="{StaticResource Sub}" FontSize="12"/>
+         <TextBlock Text="{Binding Estimate.SpendText}" Style="{StaticResource KpiNumber}" FontSize="18" Margin="0,2,0,0"/>
+        </StackPanel>
+       </Border>
+       <Border BorderBrush="#DCE6F2" BorderThickness="1,0,0,0" Padding="15,0,8,0">
+        <StackPanel>
+         <TextBlock Text="预估剩余精力" Style="{StaticResource Sub}" FontSize="12"/>
+         <TextBlock Text="{Binding Estimate.RemainingText}" Style="{StaticResource KpiNumber}" FontSize="18" Foreground="{StaticResource Link}" Margin="0,2,0,0"/>
+        </StackPanel>
+       </Border>
+      </UniformGrid>
+     </Border>
+     <Border Grid.Row="2" Background="{StaticResource Quiet}" BorderBrush="#E4EBF3" BorderThickness="1" CornerRadius="6" Margin="0,8,0,0" Padding="4,0">
+      <Grid>
+       <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="56"/><ColumnDefinition Width="108"/><ColumnDefinition Width="60"/><ColumnDefinition Width="68"/><ColumnDefinition Width="78"/><ColumnDefinition Width="88"/></Grid.ColumnDefinitions>
+       <TextBlock Style="{StaticResource HeadingCell}" Text="副本名称" Margin="8,0,0,0"/>
+       <TextBlock Grid.Column="1" Text="单次" Style="{StaticResource ColumnLabel}"/>
+       <TextBlock Grid.Column="2" Text="计划次数" Style="{StaticResource ColumnLabel}"/>
+       <TextBlock Grid.Column="3" Text="可安排" Style="{StaticResource ColumnLabel}"/>
+       <TextBlock Grid.Column="4" Text="预计消耗" Style="{StaticResource ColumnLabel}"/>
+       <TextBlock Grid.Column="5" Text="状态" Style="{StaticResource ColumnLabel}"/>
+       <TextBlock Grid.Column="6" Text="调整" Style="{StaticResource ColumnLabel}"/>
+      </Grid>
+     </Border>
+     <Grid Grid.Row="3">
       <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
        <StackPanel.Style>
         <Style TargetType="StackPanel">
          <Style.Triggers><DataTrigger Binding="{Binding HasGoals}" Value="True"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger></Style.Triggers>
         </Style>
        </StackPanel.Style>
-       <TextBlock Text="还没有安排副本" HorizontalAlignment="Center" FontSize="16" Margin="0,0,0,6"/>
-       <TextBlock Style="{StaticResource Sub}" Text="从材料目录点 ＋ 添加关卡，再按优先级分配精力。"/>
+       <TextBlock Text="还没有安排估算副本" HorizontalAlignment="Center" FontSize="15" Foreground="{StaticResource InkStrong}" Margin="0,0,0,4"/>
+       <TextBlock Style="{StaticResource Sub}" Text="可在材料目录或培养目标添加关卡来试算精力分配。"/>
       </StackPanel>
       <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="0,0,-10,0" IsEnabled="{Binding Idle}">
        <ItemsControl ItemsSource="{Binding Estimate.Lines}" Margin="0,0,10,0">
         <ItemsControl.ItemTemplate>
          <DataTemplate>
-          <Border BorderThickness="0,0,0,1" BorderBrush="{StaticResource Separator}" Height="50">
+          <Border BorderThickness="0,0,0,1" BorderBrush="{StaticResource Separator}" Padding="4,0" Height="46">
+           <Border.Style>
+            <Style TargetType="Border"><Setter Property="Background" Value="Transparent"/>
+             <Style.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="#F5F9FE"/></Trigger></Style.Triggers>
+            </Style>
+           </Border.Style>
            <Grid>
-            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="60"/><ColumnDefinition Width="108"/><ColumnDefinition Width="65"/><ColumnDefinition Width="72"/><ColumnDefinition Width="83"/><ColumnDefinition Width="90"/></Grid.ColumnDefinitions>
-            <StackPanel VerticalAlignment="Center" Margin="7,0,3,0">
-             <TextBlock Text="{Binding Goal.Name}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Goal.Name}"/>
-             <TextBlock Text="{Binding Goal.Category}" Style="{StaticResource Sub}" FontSize="12" Margin="0,2,0,0"/>
+            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="56"/><ColumnDefinition Width="108"/><ColumnDefinition Width="60"/><ColumnDefinition Width="68"/><ColumnDefinition Width="78"/><ColumnDefinition Width="88"/></Grid.ColumnDefinitions>
+            <StackPanel VerticalAlignment="Center" Margin="8,0,3,0">
+             <TextBlock Text="{Binding Goal.Name}" Foreground="{StaticResource InkStrong}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Goal.Name}"/>
+             <TextBlock Text="{Binding Goal.Category}" Style="{StaticResource Sub}" FontSize="12" Margin="0,1,0,0"/>
             </StackPanel>
             <TextBlock Grid.Column="1" Text="{Binding PriceText}" Style="{StaticResource DataCell}"/>
-            <StackPanel Grid.Column="2" VerticalAlignment="Center" Orientation="Horizontal" HorizontalAlignment="Center">
-             <Button Style="{StaticResource RowAction}" Content="&#xE738;" Tag="less" Click="ChangeGoal" IsEnabled="{Binding Less}" ToolTip="减少一次"/>
-             <TextBlock Text="{Binding Goal.Count}" Width="33" TextAlignment="Center" VerticalAlignment="Center"/>
-             <Button Style="{StaticResource RowAction}" Content="&#xE710;" Tag="more" Click="ChangeGoal" IsEnabled="{Binding More}" ToolTip="增加一次"/>
-            </StackPanel>
+            <Border Grid.Column="2" HorizontalAlignment="Center" VerticalAlignment="Center" Background="{StaticResource Quiet}" BorderBrush="#DCE4EE" BorderThickness="1" CornerRadius="6" Padding="2">
+             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+              <Button Style="{StaticResource RowAction}" Width="24" Height="24" Content="&#xE738;" Tag="less" Click="ChangeGoal" IsEnabled="{Binding Less}" ToolTip="减少一次"/>
+              <TextBlock Text="{Binding Goal.Count}" Width="26" Typography.NumeralAlignment="Tabular" TextAlignment="Center" VerticalAlignment="Center"/>
+              <Button Style="{StaticResource RowAction}" Width="24" Height="24" Content="&#xE710;" Tag="more" Click="ChangeGoal" IsEnabled="{Binding More}" ToolTip="增加一次"/>
+             </StackPanel>
+            </Border>
             <TextBlock Grid.Column="3" Text="{Binding FundedText}" Style="{StaticResource DataCell}"/>
             <TextBlock Grid.Column="4" Text="{Binding SpentText}" Style="{StaticResource DataCell}"/>
-            <TextBlock Grid.Column="5" Text="{Binding Reason}" Style="{StaticResource DataCell}" Foreground="{Binding FlagColor}" FontSize="13"/>
+            <TextBlock Grid.Column="5" Text="{Binding Reason}" Style="{StaticResource DataCell}" Foreground="{Binding FlagColor}" FontSize="12.5"/>
             <StackPanel Grid.Column="6" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Center">
              <Button Style="{StaticResource RowAction}" Click="ChangeGoal" Tag="up" IsEnabled="{Binding CanUp}" Content="&#xE74A;" ToolTip="上移"/>
              <Button Style="{StaticResource RowAction}" Click="ChangeGoal" Tag="down" IsEnabled="{Binding CanDown}" Content="&#xE74B;" ToolTip="下移"/>
@@ -201,81 +349,88 @@
        </ItemsControl>
       </ScrollViewer>
      </Grid>
-    </Border>
-    <DockPanel Grid.Row="4">
-     <TextBlock Text="{Binding GoalHint}" DockPanel.Dock="Right" Style="{StaticResource Sub}" MaxWidth="360" TextTrimming="CharacterEllipsis"/>
-     <TextBlock Text="{Binding PlanNotes}" Visibility="{Binding HasGoals, Converter={StaticResource VisibleWhenTrue}}" Style="{StaticResource Sub}" TextTrimming="CharacterEllipsis"/>
-    </DockPanel>
+     <Border Grid.Row="4" BorderBrush="{StaticResource Separator}" BorderThickness="0,1,0,0">
+      <DockPanel>
+       <TextBlock Text="{Binding GoalHint}" DockPanel.Dock="Right" Style="{StaticResource Sub}" FontSize="12.5" MaxWidth="360" TextTrimming="CharacterEllipsis"/>
+       <TextBlock Text="{Binding PlanNotes}" Visibility="{Binding HasGoals, Converter={StaticResource VisibleWhenTrue}}" Style="{StaticResource Sub}" FontSize="12.5" TextTrimming="CharacterEllipsis"/>
+      </DockPanel>
+     </Border>
+    </Grid>
    </Grid>
+
+   <!-- Tab 3: Scheduled Automation -->
    <DockPanel local:Motion.Reveal="True" Grid.Row="1" Visibility="{Binding ElementName=TimerTab, Path=IsChecked, Converter={StaticResource VisibleWhenTrue}}">
-    <DockPanel DockPanel.Dock="Bottom" Margin="0,8,0,13">
-     <Button x:Name="CommitTimer" DockPanel.Dock="Right" Style="{StaticResource Action}" Content="{Binding TimerButton}" Width="116" Click="ApplyTimer" IsEnabled="{Binding Idle}"/>
-     <TextBlock Text="{Binding TimerInfo}" Style="{StaticResource Sub}" TextTrimming="CharacterEllipsis"/>
-    </DockPanel>
+    <Border DockPanel.Dock="Bottom" BorderBrush="{StaticResource Separator}" BorderThickness="0,1,0,0" Padding="0,9,0,11">
+     <DockPanel>
+      <Button x:Name="CommitTimer" DockPanel.Dock="Right" Style="{StaticResource Action}" Content="{Binding TimerButton}" Width="114" Click="ApplyTimer" IsEnabled="{Binding Idle}"/>
+      <TextBlock Text="{Binding TimerInfo}" Style="{StaticResource Sub}" TextTrimming="CharacterEllipsis"/>
+     </DockPanel>
+    </Border>
     <ScrollViewer x:Name="TimerFields" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" IsEnabled="{Binding Idle}">
-     <StackPanel Margin="0,3,2,0">
-      <Border Padding="15,6" Background="#F0F5FB" CornerRadius="6">
+     <StackPanel Margin="0,7,2,0">
+      <Border Style="{StaticResource SummaryStrip}" Padding="15,8">
        <Grid>
         <Grid.ColumnDefinitions><ColumnDefinition Width="1.2*"/><ColumnDefinition/></Grid.ColumnDefinitions>
-        <StackPanel>
+        <StackPanel Margin="0,0,12,0">
          <StackPanel Orientation="Horizontal">
-          <TextBlock Text="下次运行" Style="{StaticResource Sub}"/>
-          <TextBlock Text="{Binding ScheduleSummary}" FontSize="17" Margin="10,0,0,0"/>
+          <TextBlock Text="下次运行" Style="{StaticResource Sub}" FontSize="12.5"/>
+          <TextBlock Text="{Binding ScheduleSummary}" FontSize="16.5" Foreground="{StaticResource InkStrong}" Typography.NumeralAlignment="Tabular" Margin="9,0,0,0"/>
          </StackPanel>
-         <TextBlock Text="{Binding TimerScope}" Margin="0,6,8,0" Style="{StaticResource Sub}" TextTrimming="CharacterEllipsis" ToolTip="{Binding TimerDetails}"/>
+         <TextBlock Text="{Binding TimerScope}" Margin="0,4,4,0" Style="{StaticResource Sub}" FontSize="12.5" TextTrimming="CharacterEllipsis" ToolTip="{Binding TimerDetails}"/>
         </StackPanel>
-        <StackPanel Grid.Column="1" VerticalAlignment="Center">
-         <TextBlock Text="{Binding ScheduledDevice}" TextTrimming="CharacterEllipsis" FontSize="13"/>
-         <TextBlock Text="{Binding TimerResult}" Style="{StaticResource Sub}" Margin="0,6,0,0" TextTrimming="CharacterEllipsis" ToolTip="{Binding TimerResult}"/>
-        </StackPanel>
+        <Border Grid.Column="1" BorderBrush="#DCE6F2" BorderThickness="1,0,0,0" Padding="14,0,0,0" VerticalAlignment="Center">
+         <StackPanel>
+          <TextBlock Text="{Binding ScheduledDevice}" TextTrimming="CharacterEllipsis" FontSize="13"/>
+          <TextBlock Text="{Binding TimerResult}" Style="{StaticResource Sub}" FontSize="12.5" Margin="0,4,0,0" TextTrimming="CharacterEllipsis" ToolTip="{Binding TimerResult}"/>
+         </StackPanel>
+        </Border>
        </Grid>
       </Border>
-      <DockPanel Margin="0,5,0,1">
+      <DockPanel Margin="0,8,0,2">
        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-        <TextBlock Text="本机时间" Style="{StaticResource Sub}" Margin="0,0,12,0"/>
-        <ComboBox Width="78" ItemsSource="{Binding Hours}" SelectedIndex="{Binding Hour,Mode=TwoWay}" AutomationProperties.Name="小时"/>
-        <TextBlock Style="{StaticResource Sub}" Text="∶" Margin="3,0"/>
-        <ComboBox Width="78" ItemsSource="{Binding Minutes}" SelectedIndex="{Binding Minute,Mode=TwoWay}" AutomationProperties.Name="分钟"/>
+        <TextBlock Text="本机时间" Style="{StaticResource Sub}" Margin="0,0,10,0"/>
+        <ComboBox Width="76" ItemsSource="{Binding Hours}" SelectedIndex="{Binding Hour,Mode=TwoWay}" AutomationProperties.Name="小时"/>
+        <TextBlock Style="{StaticResource Sub}" Text="∶" Margin="4,0"/>
+        <ComboBox Width="76" ItemsSource="{Binding Minutes}" SelectedIndex="{Binding Minute,Mode=TwoWay}" AutomationProperties.Name="分钟"/>
        </StackPanel>
        <StackPanel Orientation="Horizontal">
-        <TextBlock Text="启用定时任务" VerticalAlignment="Center" Margin="0,0,14,0"/>
+        <TextBlock Text="启用定时任务" VerticalAlignment="Center" Margin="0,0,12,0"/>
         <CheckBox Style="{StaticResource Toggle}" IsChecked="{Binding TimerEnabled, Mode=TwoWay}" AutomationProperties.Name="启用定时任务"/>
        </StackPanel>
       </DockPanel>
-      <TextBlock Text="重复日期" Margin="0,3,0,1"/>
-        <ItemsControl ItemsSource="{Binding Days}">
-         <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="7"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
-         <ItemsControl.ItemTemplate>
-          <DataTemplate>
-           <CheckBox Style="{StaticResource Check}" Content="{Binding Label}" FontSize="14"
-                     MinHeight="31" IsChecked="{Binding Selected, Mode=TwoWay}"/>
-          </DataTemplate>
-         </ItemsControl.ItemTemplate>
-        </ItemsControl>
-      <Border BorderThickness="0,1,0,0" BorderBrush="{StaticResource Separator}" Margin="0,3,0,0" Padding="0,4,0,0">
+      <TextBlock Text="重复日期" FontSize="13.5" Margin="0,4,0,4"/>
+      <ItemsControl ItemsSource="{Binding Days}" Margin="0,0,-6,4">
+       <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="7"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+       <ItemsControl.ItemTemplate>
+        <DataTemplate>
+         <CheckBox Style="{StaticResource DayChip}" Content="{Binding Label}" IsChecked="{Binding Selected, Mode=TwoWay}"/>
+        </DataTemplate>
+       </ItemsControl.ItemTemplate>
+      </ItemsControl>
+      <Border BorderThickness="0,1,0,0" BorderBrush="{StaticResource Separator}" Margin="0,4,0,0" Padding="0,6,0,0">
        <StackPanel>
-        <DockPanel Margin="0,0,0,5">
+        <DockPanel Margin="0,0,0,4">
          <TextBlock DockPanel.Dock="Left" Text="进入游戏后执行"/>
-         <TextBlock Style="{StaticResource Sub}" Text="不勾选时仅进入游戏" Margin="12,0,0,0"/>
+         <TextBlock Style="{StaticResource Sub}" FontSize="12.5" Text="不勾选时仅进入游戏" Margin="10,0,0,0"/>
         </DockPanel>
         <ItemsControl ItemsSource="{Binding TimedTasks}">
          <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="5"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
          <ItemsControl.ItemTemplate>
           <DataTemplate>
-           <CheckBox Style="{StaticResource Check}" Content="{Binding Label}" FontSize="14"
-                     MinHeight="31" IsChecked="{Binding Selected, Mode=TwoWay}"/>
+           <CheckBox Style="{StaticResource Check}" Content="{Binding Label}" FontSize="13.5"
+                     MinHeight="30" IsChecked="{Binding Selected, Mode=TwoWay}"/>
           </DataTemplate>
          </ItemsControl.ItemTemplate>
         </ItemsControl>
         <DockPanel Visibility="{Binding TimerBattleSelected,Converter={StaticResource VisibleWhenTrue}}">
-         <Button DockPanel.Dock="Right" Click="ActionClick" Tag="timedBattle" Style="{StaticResource InlineLink}" Content="战斗设置"/>
-         <CheckBox DockPanel.Dock="Left" Style="{StaticResource Check}" FontSize="14" IsChecked="{Binding TimerDaily,Mode=TwoWay}" Content="行令日常" Margin="0,0,12,0" ToolTip="只在当日精力纪事未完成时打一局，需同时选择侦探行令"/>
-         <TextBlock Style="{StaticResource Sub}" Text="{Binding TimerBattleHint}" TextWrapping="Wrap" VerticalAlignment="Center"/>
+         <Button DockPanel.Dock="Right" Click="ActionClick" Tag="timedBattle" Style="{StaticResource InlineLink}" Height="28" Content="战斗设置"/>
+         <CheckBox DockPanel.Dock="Left" Style="{StaticResource Check}" FontSize="13.5" IsChecked="{Binding TimerDaily,Mode=TwoWay}" Content="行令日常" Margin="0,0,12,0" ToolTip="只在当日精力纪事未完成时打一局，需同时选择侦探行令"/>
+         <TextBlock Style="{StaticResource Sub}" FontSize="12.5" Text="{Binding TimerBattleHint}" TextWrapping="Wrap" VerticalAlignment="Center"/>
         </DockPanel>
-        <CheckBox Style="{StaticResource Check}" Margin="0,6,0,0" FontSize="14" IsChecked="{Binding TimerClaims,Mode=TwoWay}" Content="按任务设置领取邮件、签到、地产、纪事和等级奖励"
+        <CheckBox Style="{StaticResource Check}" Margin="0,4,0,0" FontSize="13.5" IsChecked="{Binding TimerClaims,Mode=TwoWay}" Content="按任务设置领取邮件、签到、地产、纪事和等级奖励"
                   ToolTip="仅领取保存时和运行时都允许的纪事及等级奖励。改动领取范围后请重新保存定时。"/>
-        <TextBlock Style="{StaticResource Sub}" Margin="0,1,0,0" TextWrapping="Wrap" LineHeight="18"
-                   Text="请保持 MSA 运行。自动启动仅用于已绑定的模拟器，地址不匹配、忙碌或错过时间时跳过。"/>
+        <TextBlock Style="{StaticResource Sub}" FontSize="12.5" Margin="0,2,0,0" TextWrapping="Wrap" LineHeight="17"
+                   Text="请保持 MSA 运行。PC 任务需要前台窗口。设备不符、忙碌或错过时间时跳过。"/>
        </StackPanel>
       </Border>
      </StackPanel>

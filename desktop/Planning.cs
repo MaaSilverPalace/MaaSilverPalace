@@ -88,7 +88,7 @@ public sealed partial class Workspace
     private Dictionary<string, DungeonPlan> plans = [];
     private const string PlanFile = "plans.json";
     private string PlanId => Online ? DeviceAddress : catalogue?.Serial ?? "";
-    public string PlanDevice => PlanId is "" or "—" ? "请先连接设备" : (Online ? "ADB  " : "离线  ") + PlanId;
+    public string PlanDevice => PlanId is "" or "—" ? "请先连接设备" : (Online ? (IsPc ? "PC  " : "ADB  ") : "离线  ") + PlanId;
     public string PlanScanDate => NewerGoal ? $"培养清单 · {ShortTime(Target!.At)}" :
         catalogue?.Serial == PlanId ? $"本地记录 · {ShortTime(catalogue.At)}" : "本地参考目录";
     public bool CanAddStage => Idle && PlanId is not ("" or "—");

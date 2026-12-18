@@ -60,7 +60,7 @@ public partial class Warrant : UserControl
     private void Check(object sender, RoutedEventArgs e) => CheckRequested?.Invoke();
     private void Claim(object sender, RoutedEventArgs e)
     {
-        if(DataContext is not Workspace { AndroidIdle:true } vm) return;
+        if(DataContext is not Workspace { TaskIdle:true } vm) return;
         if(vm.HasWarrantClaims) ClaimRequested?.Invoke();
         else ConfigureRequested?.Invoke();
     }
