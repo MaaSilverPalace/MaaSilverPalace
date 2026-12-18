@@ -4,7 +4,7 @@ import base64
 import re
 from dataclasses import dataclass
 
-from . import screens, warrant
+from . import free_rewards, screens, warrant
 from .flow import Manual
 from .ledger import Ledger, exclusive
 from .vision import USER, Hit
@@ -233,9 +233,25 @@ def read_drops(view, image, read):
         view.rail_drops = tuple(drops)
 
 
+def level_popup(view):
+    # Some free levels only show a centered item and a blank-area close.
+    if view.scene == "item_received":
+        return free_rewards.close_button(view)
+    return receipt_button(view)
+
+
 def receipt(first, second):
     from .free_rewards import stable_icon
 
+    if first.scene == "item_received":
+        icon = free_rewards.confirmed_icon(first, second)
+        if icon:
+            return {
+                "plain": True,
+                "drops": free_rewards.confirmed_counts(first, second),
+                "icons": [icon],
+            }
+        return None
     if not receipt_button(first) or not receipt_button(second):
         return None
     counts = [n for n, _ in first.rail_drops]
@@ -270,6 +286,22 @@ def matches_receipt(row, view):
     """The quantity alone is insufficient if a saved icon is available."""
     from .free_rewards import stable_icon
 
+    if row.get("plain"):
+        icons = row.get("icons")
+        if not isinstance(icons, list) or len(icons) != 1:
+            return False
+        try:
+            return bool(
+                free_rewards.close_button(view)
+                and row.get("drops") == free_rewards.confirmed_counts(view, view)
+                and stable_icon(
+                    base64.b64decode(icons[0], validate=True), view.reward_rgb
+                )
+            )
+        except (ValueError, TypeError):
+            return False
+    if view.scene == "item_received":
+        return False
     if row.get("drops") == []:
         return not view.rail_drops and not row.get("icons")
     if row.get("drops") != [n for n, _ in view.rail_drops]:
@@ -295,7 +327,7 @@ def finish(runner, book, row, *, popup=False):
         raise Manual("缺少行录领取回执，不会重复提交")
     if popup:
         view = runner.observe()
-        button = receipt_button(view)
+        button = level_popup(view)
         if (
             not button
             or runner.last_state.mode != "ready"
@@ -323,10 +355,10 @@ def verify_popup(runner, book, row, *, inspect_items=False):
     from .warrant_items import inspect_pair
 
     first = runner.until(
-        {"reward"},
+        {"reward", "item_received"},
         runner.timing.page_seconds,
         "未核实等级奖励弹窗，请查看收支记录",
-        check=receipt_button,
+        check=level_popup,
     )
     # A quantity becoming visible is not the same as two contradictory
     # receipts. Require a consecutive matching pair before saving or closing.
@@ -334,7 +366,7 @@ def verify_popup(runner, book, row, *, inspect_items=False):
     for _ in range(4):
         runner.wait(0.4)
         second = runner.observe()
-        if not receipt_button(second) or runner.last_state.mode != "ready":
+        if not level_popup(second) or runner.last_state.mode != "ready":
             raise Manual("行录物品弹窗已变化，未确认")
         proof = receipt(first, second)
         seen_drops = seen_drops or bool(second.rail_drops)
@@ -344,7 +376,7 @@ def verify_popup(runner, book, row, *, inspect_items=False):
         first = second
     else:
         raise Manual("行录物品数量或图标不一致，保留待核对记录")
-    popup = not inspect_items or inspect_pair(runner, book, row)
+    popup = row.get("plain") or not inspect_items or inspect_pair(runner, book, row)
     return finish(runner, book, book.latest("level"), popup=popup)
 
 
@@ -386,7 +418,7 @@ def review(runner, book, row):
     now = runner.observe()
     if runner.last_state.mode != "ready":
         raise Manual("正在等待行录画面稳定，未操作")
-    if now.scene in ("reward", "item_detail"):
+    if now.scene in ("reward", "item_detail", "item_received"):
         age = (datetime.now() - datetime.fromisoformat(row["at"])).total_seconds()
         if not 0 <= age <= 180:
             raise Manual("物品回执已超时或不符，请手动回到行录核对")
@@ -396,7 +428,7 @@ def review(runner, book, row):
             now = resume_detail(runner, row, now)
             if now.scene == "warrant_book":
                 return finish(runner, book, row)
-        if not receipt_button(now):
+        if not level_popup(now):
             raise Manual("物品回执不符，请手动回到行录核对")
         if row["state"] == "pending":
             return verify_popup(runner, book, row)

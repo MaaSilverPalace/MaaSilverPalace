@@ -144,9 +144,12 @@ class BatchOCR:
     def read(self, data, *, line, threshold):
         h, w = data.shape[:2]
         if line:
-            if w * 48 > 320 * h:
+            if w * 48 > 800 * h:
                 return None
-            return list(self._lines(data, [(0, 0, w, h)], 1, 320, threshold))
+            # Reuse the full-page recognizer's long-line graph. _lines pads
+            # the unused slot and decodes only the supplied crop.
+            batch, width = (1, 320) if w * 48 <= 320 * h else (2, 800)
+            return list(self._lines(data, [(0, 0, w, h)], batch, width, threshold))
         if (w, h) != (1280, 720):
             return None
         boxes = self._detect(data)

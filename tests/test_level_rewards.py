@@ -394,3 +394,80 @@ def test_unrelated_or_unauthorized_popup_never_closed_by_daily(
         == "manual"
     )
     assert d.inputs == previous
+
+
+def test_level_suffix_ignored_only_when_two_crops_match():
+    for wider in ("14", "4"):
+        page = book_view()
+        page.hits[2] = hit("4", 202, 126)
+        warrant.enrich(
+            page,
+            None,
+            lambda box, wider=wider: {
+                (168, 104, 46, 45): "14",
+                (164, 103, 57, 46): wider,
+            }.get(box, ""),
+        )
+        assert warrant.metadata(page)["level"] == ("14" if wider == "14" else "")
+
+
+def test_bulk_chronicle_then_first_tab_plain_drop_no_scroll(tmp_path):
+    from tests.test_chronicle import log_page
+
+    def xp_page(done):
+        page = log_page([0, 1] if done else [])
+        page.hits.extend(
+            [icon("warrant_close", 1185, 42), icon("warrant_book", 100, 126)]
+        )
+        if not done:
+            page.hits.append(hit("一键收取", 818, 664))
+        return page
+
+    def level_page(ready):
+        page = book_view(ready)
+        page.hits[2:5] = xp_page(True).hits[2:5]
+        return page
+
+    class FastClaim(Replay):
+        def tap(self, x, y):
+            self.inputs.append((x, y))
+            if (x, y) == (818, 664):
+                self.frames = [xp_page(True)]
+            elif (x, y) == (100, 126):
+                self.frames = [level_page(True)]
+            elif (x, y) == rail.CLAIM:
+                self.frames = [
+                    View(
+                        BASE,
+                        [
+                            hit("已获得", 640, 194),
+                            hit("6", 640, 463),
+                            hit("点击空白区域关闭", 640, 664),
+                        ],
+                        reward_rgb=RGB,
+                    )
+                ]
+            elif (x, y) == (640, 664):
+                self.frames = [level_page(False)]
+            else:
+                pytest.fail(f"Unexpected input {x}, {y}")
+
+        def scroll_warrant(self, *a, **kw):
+            pytest.fail("Bulk collection must not page through missions")
+
+    d = FastClaim(xp_page(False))
+    r = configured(
+        d,
+        {
+            "warrant_tabs": list(warrant.TABS),
+            "claim_warrant": True,
+            "claim_levels": True,
+        },
+    )
+    r.serial, r.task = "test", "warrant"
+    assert warrant.run_warrant(r, tmp_path)[0] == "claimed"
+    assert d.inputs == [(818, 664), (100, 126), rail.CLAIM, (640, 664)]
+    row = Ledger("test", None, tmp_path).latest("level")
+    assert row["state"] == "complete" and row["drops"] == [6]
+    report = next(data for kind, data in d.events if kind == "warrant")
+    assert report["tabs"] == ["day"]

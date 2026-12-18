@@ -255,6 +255,32 @@ def test_fast_read_is_optional_and_does_not_guess_on_ambiguous_icons():
     )
 
 
+@pytest.mark.parametrize(
+    "size, expected",
+    [
+        ((160, 24), (1, 320)),
+        ((194, 28), (2, 800)),
+        ((400, 24), (2, 800)),
+        ((401, 24), None),
+    ],
+)
+def test_single_line_uses_smallest_fitting_graph_or_falls_back(size, expected):
+    batch = pytest.importorskip("msa.batch_ocr", exc_type=ImportError)
+    reader = batch.BatchOCR.__new__(batch.BatchOCR)
+    calls = []
+
+    def lines(data, boxes, count, width, threshold):
+        calls.append((count, width))
+        assert boxes == [(0, 0, *size)] and threshold == 0.87
+        yield "single"
+
+    reader._lines = lines
+    w, h = size
+    results = reader.read(np.zeros((h, w, 3), np.uint8), line=True, threshold=0.87)
+    assert calls == ([expected] if expected else [])
+    assert results == (["single"] if expected else None)
+
+
 def test_batch_decode_keeps_repeated_digits_separated_by_ctc_blank():
     batch = pytest.importorskip("msa.batch_ocr", exc_type=ImportError)
     keys = ["", "1", "0"]
@@ -380,6 +406,36 @@ class _MockAdbServer:
 
 def _v2_packet(pkt_id: int, data: bytes) -> bytes:
     return struct.pack("<BI", pkt_id, len(data)) + data
+
+
+def test_focus_channel_rejects_out_of_order_reply_and_ignores_stderr():
+    def respond(conn, recv_cmd, log):
+        log.append(recv_cmd(conn))
+        conn.sendall(b"OKAY")
+        log.append(recv_cmd(conn))
+        conn.sendall(b"OKAY")
+        for _ in range(2):
+            packet = adb._recv_exact(conn, 7)
+            log.append(packet)
+            line = f"mCurrentFocus=Window{{2 u0 {adb.PACKAGE}/.Game}}\n".encode()
+            conn.sendall(
+                _v2_packet(1, line[:10])
+                + _v2_packet(1, line[10:])
+                + _v2_packet(2, b"Broken pipe\n")
+                + _v2_packet(1, b"MSA:1\n")
+            )
+
+    with _MockAdbServer(respond) as server:
+        reader = adb._FocusReader(("127.0.0.1", server.port), "test")
+        try:
+            assert adb.PACKAGE in reader.read()
+            with pytest.raises(OSError, match="stale"):
+                reader.read()
+        finally:
+            reader.close()
+        assert server.requests[0] == "host:transport:test"
+        assert adb.DISPLAY_FOCUS in server.requests[1]
+        assert server.requests[2:] == [_v2_packet(0, b"1\n"), _v2_packet(0, b"2\n")]
 
 
 def test_adb_socket_shell_v2_focus_and_errors(monkeypatch):

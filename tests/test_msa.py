@@ -633,6 +633,39 @@ def test_pending_sign_beats_historical_and_future_cards(event, x, y):
     assert live.sign_status == "blocked"
 
 
+def fortnight_week(second, labels):
+    frame = activity("十四日推演")
+    x, key = (631, "fortnight_prev") if second else (1220, "fortnight_next")
+    frame.hits.append(Hit("翻页", (x - 15, 394, 30, 30), 1, key))
+    short, long = (720, 858, 1065), (720, 858, 996, 1134)
+    rows = (long, short) if second else (short, long)
+    points = [(x, y) for y, cols in zip((385, 574), rows) for x in cols]
+    frame.hits.extend(hit(t, *point) for t, point in zip(labels, points))
+    return frame
+
+
+@pytest.mark.parametrize("resume", [False, True])
+def test_fortnight_future_week_allows_opening_and_resume(resume):
+    first = fortnight_week(False, ["已领取"] * 5 + ["待签到"] * 2)
+    first.hits.append(hit("明日可领", 970, 419))
+    future = fortnight_week(True, ["待签到"] * 7)
+    assert identify(future).mode == "ready"
+    assert future.sign_status == "other_week" and not future.single("sign_take")
+    a,b = (future,first) if resume else (first,future)
+    opening = activity("开幕签到", "今日已领取")
+    replay = Replay(a,a,a,a,b,b,b,opening)
+    assert replay.run("sign") == "done"
+    assert replay.inputs == [((631 if resume else 1220),409), (134,256)]
+    assert replay.events[-1][1]["status"] == "empty"
+
+
+def test_fortnight_future_week_alone_never_counts_as_a_claim():
+    future = fortnight_week(True, ["待签到"] * 7)
+    replay = Replay(future)
+    assert replay.run("sign") == "manual"
+    assert replay.inputs == [(631,409)]
+
+
 def test_two_events_require_active_title_and_feedback():
     first = activity("十四日推演", "已领取", "明日可领")
     second = activity("开幕签到", "明日可领", "已领取")

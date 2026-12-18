@@ -20,6 +20,7 @@ from .capture import connect_mumu
 PACKAGE = "com.happyelements.silverpalace"
 MUMU = Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "Netease/MuMu/nx_main"
 HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+DISPLAY_FOCUS = "dumpsys window displays | grep -m1 mCurrentFocus"
 
 
 class DeviceError(RuntimeError):
@@ -281,6 +282,54 @@ def _adb_socket_shell(
         return ""
 
 
+class _FocusReader:
+    """One read-only shell. Each screen check still requires a new numbered reply."""
+
+    def __init__(self, address, serial):
+        self.seq = 0
+        self.sock = socket.create_connection(address, timeout=1)
+        try:
+            self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            for command in (
+                f"host:transport:{serial}",
+                "shell,v2,raw:while read n; do "
+                + DISPLAY_FOCUS
+                + '; echo "MSA:$n"; done',
+            ):
+                _adb_send(self.sock, command)
+                if not _adb_status(self.sock)[0]:
+                    raise OSError("focus reader unavailable")
+        except (OSError, EOFError, ValueError):
+            self.close()
+            raise
+
+    def read(self):
+        self.seq += 1
+        token = f"{self.seq}\n".encode("ascii")
+        self.sock.sendall(struct.pack("<BI", 0, len(token)) + token)
+        output = bytearray()
+        for _ in range(16):
+            kind, size = struct.unpack("<BI", _recv_exact(self.sock, 5))
+            if kind not in (1, 2) or not 0 < size <= 4096:
+                break
+            payload = _recv_exact(self.sock, size)
+            if kind == 2:
+                # grep -m1 closes its input early. Never parse stderr as focus.
+                continue
+            output.extend(payload)
+            if output.endswith(b"\n") and b"MSA:" in output:
+                lines = output.splitlines()
+                if lines[-1] != b"MSA:" + token.rstrip():
+                    break
+                if len(lines) == 2 and b"mCurrentFocus=" in lines[0]:
+                    return lines[0].decode("utf-8", "replace")
+                break
+        raise OSError("incomplete or stale focus reply")
+
+    def close(self):
+        self.sock.close()
+
+
 class Android:
     def __init__(self, serial: str, check=lambda: None):
         self.check = check
@@ -294,9 +343,24 @@ class Android:
         self._adb_host = "127.0.0.1"
         self._adb_port: int | None = None
         self._use_socket = os.getenv("MSA_ADB_DIRECT", "1").strip() != "0"
+        self._focus_reader = None
+        self._reuse_focus = False
 
-    def prefer_mumu(self):
+    def prefer_mumu(self, *, reuse_focus=False):
         self._try_mumu = True
+        self._reuse_focus = (
+            reuse_focus and self._use_socket and self.serial.startswith("127.0.0.1:")
+        )
+
+    @property
+    def enhanced_capture(self):
+        return self._capture is not None
+
+    def close_focus_reader(self):
+        self._reuse_focus = False
+        if self._focus_reader is not None:
+            self._focus_reader.close()
+            self._focus_reader = None
 
     def shell(self, *args: str, **kwargs) -> str:
         if self._use_socket and not kwargs.get("binary", False):
@@ -317,6 +381,24 @@ class Android:
         windows = self.shell("dumpsys window | grep -m1 mCurrentFocus", allow_fail=True)
         line = next((s for s in windows.splitlines() if "mCurrentFocus=" in s), "")
         return bool(re.search(r"\s" + re.escape(PACKAGE) + r"/", line))
+
+    def _capture_focus(self):
+        # Keep input authorization on the independent, one-shot foreground check.
+        if self._reuse_focus and self._capture is not None:
+            try:
+                if self._focus_reader is None:
+                    address = (self._adb_host, self._adb_port or _adb_server_port())
+                    self._focus_reader = _FocusReader(address, self.serial)
+                line = self._focus_reader.read()
+            except (OSError, EOFError, ValueError):
+                # Missing the displays subsection, partial reply or disconnected.
+                # Start a new full query; never use an earlier focus decision.
+                self.close_focus_reader()
+            else:
+                if not re.search(r"\s" + re.escape(PACKAGE) + r"/", line):
+                    raise FocusLost("《白银之城》未在前台，已停止读取画面和操作。")
+                return
+        self.require_focus()
 
     def at_launcher(self) -> bool | None:
         """Only True authorizes launching. None is a focus transition, never an app."""
@@ -388,7 +470,7 @@ class Android:
             raise DeviceError("启动游戏失败，请在模拟器中手动打开。")
 
     def screenshot(self) -> Image.Image:
-        self.require_focus()
+        self._capture_focus()
         if self._try_mumu or self._capture is not None:
             try:
                 if self._try_mumu:
@@ -405,12 +487,13 @@ class Android:
                         and tuple(sorted(image.size)) != self._display_size
                     ):
                         raise ValueError("增强截图与安卓输入分辨率不一致")
-                    self.require_focus()
+                    self._capture_focus()
                     return image
             except FocusLost:
                 raise
             except (RuntimeError, ValueError, OSError, ImportError, AttributeError):
                 self._capture = None
+                self.close_focus_reader()
                 self.require_focus()
         return self._adb_screenshot()
 

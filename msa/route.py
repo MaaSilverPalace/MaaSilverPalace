@@ -24,13 +24,13 @@ def landmark(view, name):
 
 def seek_gate(runner, name):
     from .combat import read
-    from .combat_nav import open_gate, stable_tap, wait_for
+    from .combat_nav import open_gate, stable_tap, wait_for, world_motion
 
     # After direct travel the label may appear slightly later than the HUD.
     # No tracking pins, camera sweeps or detours. Never walk on a stale label.
     previous = None
     steps = 0
-    deadline = runner.clock() + 18
+    deadline = runner.clock() + 28
     while runner.clock() < deadline:
         runner.wait(0.25)
         view = read(runner)
@@ -46,18 +46,24 @@ def seek_gate(runner, name):
             break
         point = landmark(view, name)
         if not point:
-            previous = None
-            if steps:
+            if steps and any(h.text == name for h in view.hits):
+                # The name is visible but the category is inconsistent.
                 break
+            previous = None
+            # The floating name slides behind the minimap before the
+            # interaction prompt appears. Wait in place for the new HUD.
             continue
         if not previous or max(abs(a - b) for a, b in zip(point, previous)) > 12:
             previous = point
             continue
         x, y = point
+        if not steps:
+            deadline = runner.clock() + 18
         steps += 1
         runner.report(State("battle_gate", f"正在靠近{name}沙漏", "wait"))
         runner.wait(0)
-        runner.device.gesture(
+        world_motion(
+            runner.device,
             225,
             570,
             225 + max(-88, min(88, round((x - 553) * 0.26))),

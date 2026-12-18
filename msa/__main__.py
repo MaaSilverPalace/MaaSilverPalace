@@ -12,12 +12,13 @@ from datetime import datetime
 from PIL import Image
 
 from msa import jobs
-from msa.adb import Android, DeviceError, discover
+from msa.adb import Android, DeviceError, FocusLost, discover
 from msa.flow import Manual, Runner, TaskOptions, Timing
 from msa.growth import scan_growth
 from msa.ledger import Ledger, control, exclusive
 from msa.mission import locate
 from msa.practice import Practice
+from msa.probes import HomeMonitor
 from msa.states import Journal, State, identify, inactive
 from msa.viewport import ScreenDevice, Viewport
 from msa.vision import ICONS, USER, Vision, save_icon
@@ -38,11 +39,11 @@ def emit(kind, **data):
     print(json.dumps(dict(event=kind, **data), ensure_ascii=False), flush=True)
 
 
-def preview(image: Image.Image):
+def preview(image: Image.Image, *, pc=False):
     viewport = Viewport.detect(image)
     if viewport:
         image = viewport.image(image)
-    result = Vision().read(image)
+    result = (Vision(pc=True) if pc else Vision()).read(image)
     state = identify(result)
     buffer = io.BytesIO()
     image.save(buffer, format="PNG")
@@ -66,6 +67,7 @@ def track(device, data):
     options = TaskOptions.parse(data.get("options"))
     source = {
         "watch": "只读监测",
+        "pc_probe": "PC 国服探测",
         "growth": "培养目标",
         "practice": "战斗工具",
         "locate": "纪事定位",
@@ -101,23 +103,50 @@ def track(device, data):
         emit(kind, **fields)
 
     try:
-        vision = Vision()
+        pc = getattr(device, "is_pc", False) is True
+        vision = Vision(pc=True) if pc else Vision()
         if vision.backend == "fast":
             emit("log", message="图像识别 · DirectML 快速模式")
         elif vision.fallback:
-            emit("log", message=f"快速模式不可用，已切回 MaaFramework · {vision.fallback}")
-        if data.get("fastCapture", True) is True:
-            device.prefer_mumu()
+            emit(
+                "log",
+                message=f"快速模式不可用，已切回 MaaFramework · {vision.fallback}",
+            )
+        if pc and not monitoring:
+            device.prepare(
+                vision,
+                data["op"] in ("run", "pc_probe")
+                and data.get("autoLaunch", True) is True,
+            )
+        elif not pc and data.get("fastCapture", True) is True:
+            device.prefer_mumu(reuse_focus=True)
         device = ScreenDevice(device)
+        if data["op"] == "pc_probe":
+            # The launcher can start the client. Never call Runner.enter or
+            # send input to the game during recognition of the first page.
+            for _ in range(35):
+                wait(0.6)
+                state = identify(vision.read(device.screenshot()))
+                report(state)
+                if state.key not in ("unknown", "black", "world_loading"):
+                    reason = "已核实 PC 窗口与画面"
+                    emit("log", message=reason + " · " + state.summary)
+                    return "done"
+            reason = "PC 截图正常，尚未识别出稳定页面"
+            emit("error", message=reason)
+            return "manual"
         if monitoring:
+            home = HomeMonitor()
             while True:
                 wait()
                 try:
-                    if not device.foreground():
-                        state = inactive(device)
-                    else:
-                        state = identify(vision.read(device.screenshot()))
+                    # screenshot() checks focus before and after each capture.
+                    state = home.read(vision, device.screenshot())
+                except FocusLost:
+                    home.reset()
+                    state = inactive(device)
                 except DeviceError:
+                    home.reset()
                     # A restart may interrupt the capture between the two focus checks.
                     state = State("interrupted", "画面中断，正在重新检测", "wait")
                 wait()
@@ -139,6 +168,7 @@ def track(device, data):
         )
         runner.allow_weekly = data.get("allowWeekly") is True
         runner.farm_targets = data.get("farmTargets")
+        runner.roam = data.get("roam") is True and options.claim_warrant
         runner.daily_stage = data.get("dailyStage")
         runner.single_stage = data.get("singleStage")
         if data["op"] == "activity":
@@ -188,6 +218,7 @@ def track(device, data):
         reason = "暂停监测" if monitoring else "停止任务"
         return "stopped"
     finally:
+        device.close_focus_reader()
         # Write before exiting, even if the parent has closed the output pipe.
         final = journal.finish(reason)
         if final and not cancel.is_set():
@@ -196,6 +227,10 @@ def track(device, data):
 
 def handle(data):
     command = data["op"]
+    if command == "pc_display":
+        from msa.pc import scan
+
+        return scan(emit, wait, apply=data.get("apply") is True)
     if command in ("players", "boot"):
         from msa import startup
 
@@ -212,7 +247,7 @@ def handle(data):
         image = Image.open(
             io.BytesIO(base64.b64decode(data["png"], validate=True))
         ).convert("RGB")
-        preview(image)
+        preview(image, pc=data.get("pc") is True)
         return "done"
     if command == "calibrate":
         key = data["key"]
@@ -222,11 +257,23 @@ def handle(data):
         viewport = Viewport.detect(image)
         if not viewport:
             raise ValueError("请在横屏 16:9 游戏画面中标定图标")
-        save_icon(viewport.image(image), key, viewport.rect(data["box"]))
+        pc = data.get("pc") is True
+        save_icon(viewport.image(image), key, viewport.rect(data["box"]), pc=pc)
         emit("log", message="已保存本机模板 · " + ICONS[key])
-        preview(image)
+        preview(image, pc=pc)
         return "done"
-    device = Android(data["serial"], wait)
+    pc = data["serial"].startswith("pc-cn-")
+    if pc:
+        from msa.pc import PCDevice
+
+        device = PCDevice(data["serial"], wait, emit)
+    else:
+        device = Android(data["serial"], wait)
+    if command == "pc_probe":
+        if not pc:
+            raise ValueError("启动探测仅用于 PC 国服")
+        with control(USER, data["serial"]):
+            return track(device, data)
     if command == "watch":
         return track(device, data)
     info = device.info()
@@ -236,7 +283,12 @@ def handle(data):
     if not info["version"]:
         raise DeviceError("未检测到《白银之城》安卓国服，请先安装。")
     if command == "preview":
-        preview(device.screenshot())
+        if pc:
+            with control(USER, data["serial"]):
+                device.prepare(None, False)
+                preview(device.screenshot(), pc=True)
+        else:
+            preview(device.screenshot())
         return "done"
     if command in ("run", "practice", "growth", "locate", "activity"):
         with control(USER, data["serial"]):
@@ -270,12 +322,32 @@ def watch_parent():
     cancel.set()
 
 
+def watch_pc_stop():
+    import ctypes
+
+    pressed = ctypes.WinDLL("user32").GetAsyncKeyState
+    pressed.restype = ctypes.c_short
+    while not cancel.wait(0.035):
+        if pressed(0x79) & 0x8000:  # F10 while the game has keyboard focus
+            cancel.set()
+            return
+
+
 def main():
     sys.stdin.reconfigure(encoding="utf-8")
     sys.stdout.reconfigure(encoding="utf-8")
     try:
         message = json.loads(sys.stdin.readline())
+        if os.name == "nt" and (
+            message.get("op") == "pc_display"
+            or str(message.get("serial", "")).startswith("pc-cn-")
+            and message.get("op") not in ("watch", "info")
+        ):
+            threading.Thread(target=watch_pc_stop, daemon=True).start()
         if os.environ.get("MSA_PIPE") == "1" and message.get("op") in (
+            "pc_display",
+            "pc_probe",
+            "preview",
             "boot",
             "run",
             "watch",

@@ -308,12 +308,23 @@ def countdown(vision, image, weekly=False):
 def scan(vision, image, weekly=False, *, expected_total=0, previous=-1):
     if image.size != s.BASE:
         return None
+    if getattr(vision, "pc", False) is True and not weekly:
+        from .pc_hud import battle
+
+        return battle(vision.read(image), expected_total=expected_total)
     view = local_view(vision, image, BUTTONS)
     exit_icon = mark(view, "battle_exit")
     attack = mark(view, "battle_attack")
     alternate = not (exit_icon and attack) and alternate_controls(
         image, verified_exit=bool(exit_icon)
     )
+    if not exit_icon and not alternate and not weekly and expected_total in (0,1):
+        # Against the Harpy the gold door blends into the arena sky.
+        # Verify a live boss name, controls, objective, timer and HP instead.
+        alternate = alternate_controls(image, verified_exit=True) and (
+            line(vision, image, (596, 25, 687, 49)) in {"鹰身女妖","鷹身女妖"}
+            or line(vision, image, (592, 21, 693, 53)) in {"鹰身女妖","鷹身女妖"}
+        )
     if not exit_icon and not alternate:
         return None
     if weekly:
@@ -532,11 +543,16 @@ def fight(runner, settings):
                 ):
                     runner.report(state)
                     return counts
-                if state.key == "battle_defeat" and (
-                    s.defeat(fr) or weekly and s.weekly_exit(fr)
-                ):
+                if state.key == "battle_defeat":
+                    # The title fades in before the four labels and the
+                    # no-cost exit. Never act on the title by itself.
                     runner.report(state)
-                    raise Defeated("战斗失败")
+                    if s.defeat(fr) or weekly and s.weekly_exit(fr):
+                        raise Defeated("战斗失败")
+                    if now - last_seen < 8 and not s.overlay(fr):
+                        runner.wait(.3)
+                        continue
+                    raise Manual("战斗结束，未确认免费复苏按钮")
                 if state.key == "battle_squad" and not squad_started and prev < 0:
                     from .combat_nav import stable_tap
 
@@ -732,8 +748,11 @@ def fight(runner, settings):
             party.interrupt()
             rotation.interrupt()
             continue
-        if move.hold:
-            runner.device.gesture(*point, *point, settings.burst_ms)
+        duration = settings.burst_ms if move.hold else settings.hold_ms
+        if getattr(runner.device, "is_pc", False) is True:
+            runner.device.combat_action(move, duration)
+        elif move.hold:
+            runner.device.gesture(*point, *point, duration)
         else:
             runner.device.short_press(*point, settings.hold_ms)
         rotation.sent(move, controls, elapsed, hud.seconds)
@@ -748,9 +767,12 @@ def fight(runner, settings):
                 f"{reason} · 尝试切换到第 {1 if switch == 157 else 2} 名候补 · 当前生命 {hud.hp}"
             )
         elif move.reason:
-            runner.log(f"{controls.role} · {move.reason} · 已发送{name}")
+            detail = f" {duration} 毫秒" if move.hold else ""
+            runner.log(f"{controls.role} · {move.reason} · 已发送{name}{detail}")
         counts[name] = counts.get(name, 0) + 1
-        next_frame = max(tick + settings.interval_ms / 1000, runner.clock() + 0.06)
+        # Leave time for the charged skill to resolve before a tap or swap.
+        recovery = 0.7 if name == "技能长按" else 0.06
+        next_frame = max(tick + settings.interval_ms / 1000, runner.clock() + recovery)
     raise Manual("已到本局操作上限，停止战斗输入")
 
 
@@ -896,7 +918,10 @@ def reconcile(runner, book, row, first=None):
 def once(runner, settings, root):
     from .combat_nav import locate
 
-    if not runner.serial or not all(
+    if getattr(runner.vision, "pc", False) is True:
+        if not runner.serial or "battle_prize" not in runner.vision.templates:
+            raise Manual("请先在 PC 识别调试中校准历练奖励标记")
+    elif not runner.serial or not all(
         k in runner.vision.templates for k in (*BUTTONS, "battle_prize")
     ):
         raise Manual("请先校准场内退出、普攻和奖励标记")
@@ -964,8 +989,14 @@ def once(runner, settings, root):
             raise energy.Insufficient(
                 f"精力 {have} · 预留 {settings.reserve} · 剩余预算 {remaining}，不足一局，未进入"
             )
-        settings = replace(settings, reward=selected)
         cost = rewards.COST[selected]
+        runner.same_next = bool(
+            getattr(runner, "same_next", False)
+            and energy.choose(
+                settings, energy.balance(have) - cost, remaining - cost, weekly
+            )
+        )
+        settings = replace(settings, reward=selected)
         runner.round_cost = cost
         task = s.battle_task(runner.battle_tier, runner.battle_name)
         runner.log(
@@ -1041,19 +1072,31 @@ def finish_round(runner, book, row, settings):
         follow(runner)
     pending = rewards.submit(runner, book, row, settings)
     receipt = rewards.finish(runner, book, pending)
-    after = return_to_balance(runner, book, receipt)
+    after = return_to_balance(
+        runner, book, receipt, same_stage=getattr(runner, "same_next", False)
+    )
     return (
         f"{note} · 已领{rewards.LABEL[selected]} · 精力 {pending['before']['have']} → {after}",
         after,
     )
 
 
-def return_to_balance(runner, book, receipt):
-    from .combat_nav import training, wait_for
+def return_to_balance(runner, book, receipt, *, same_stage=False):
+    from .combat_nav import open_gate, stable_tap, training, wait_for
 
-    wait_for(
+    view = wait_for(
         runner, {"home", "menu", "growth", *GUIDE_PAGES, *GROUPS, "battle_stage"}, 55
     )
+    # The results screen does not show the remaining energy. For a repeat,
+    # read it on the local difficulty page and leave that page open.
+    if same_stage and open_gate(view):
+        stable_tap(runner, view, open_gate, "原地开启历练")
+        view = wait_for(runner, {"battle_stage"}, 15)
+    if same_stage and view.scene == "battle_stage":
+        if s.stage_name(view) != runner.battle_name:
+            raise Manual("原地入口与本局副本不符，未继续挑战")
+        runner.log(f"同关连刷 · 在「{runner.battle_name}」难度页核账，无需传送")
+        return reconcile(runner, book, receipt, view)
     # Opening the guide for the post-run balance is a distinct navigation.
     original = runner.task
     try:
@@ -1189,6 +1232,10 @@ def run_battles(runner, settings, root=USER):
         runner.wait(0)
         runner.round_number = number
         runner.expected_name = route[number - 1] if route else s.DRILL
+        runner.repeat_stage = number > 1 and runner.expected_name == runner.battle_name
+        runner.same_next = number < limit and (
+            not route or route[number] == runner.expected_name
+        )
         current_settings = (
             targets[runner.expected_name].apply(settings) if targets else settings
         )

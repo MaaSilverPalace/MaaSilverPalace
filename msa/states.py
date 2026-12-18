@@ -249,6 +249,8 @@ def identify(view: View) -> State:
         label = "十四日推演" if view.event_name == "fortnight" else "开幕签到"
         if view.sign_status == "done":
             label += " · 明日可领" if view.find("tomorrow") else " · 今日已领取"
+        elif view.sign_status == "other_week":
+            label += " · 本页均待签到" if view.single("fortnight_prev") else " · 第一周已领取"
         elif view.sign_status == "available":
             label += " · 今日可领"
         elif view.sign_status in ("blocked", "ambiguous"):

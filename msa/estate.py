@@ -3,7 +3,7 @@
 from datetime import datetime
 from itertools import pairwise
 
-from . import game_day
+from . import game_day, screens
 from .flow import Manual
 from .ledger import Ledger, exclusive
 from .screens import ESTATE, income
@@ -29,6 +29,7 @@ def leave(runner, screen):
         max(36, runner.timing.page_seconds),
         "等待离开城市地产超时",
         transition="离开地产",
+        arrival="menu",
     )
 
 
@@ -111,6 +112,41 @@ def reconcile(runner, book, row, *, collect=False):
     raise Manual("未核对到冷却和余额增加，请在城市地产页核对记录，不会重复收取")
 
 
+def assist(runner, scene):
+    def ready(view):
+        return screens.estate_header(view) and screens.at(view, "协助完成[，,]可领取奖励", 1040,130,26,10,.84)
+
+    def report(view):
+        return (not screens.overlay(view) and screens.at(view,"协助报告",640,190,30,16)
+                and screens.at(view,"关闭",428,664,30,15)
+                and screens.at(view,"一键协助",854,664,30,15))
+
+    if not ready(scene):
+        return scene
+    runner.wait(.3)
+    if not ready(runner.observe()):
+        raise Manual("地产协助提示已变化")
+    runner.device.tap(1179,130)
+    runner.wait(2)
+    for _ in range(6):
+        if report(runner.observe()):
+            runner.wait(.3)
+            button = report(runner.observe())
+            if button:
+                break
+        runner.wait(.45)
+    else:
+        raise Manual("未核实协助报告和一键协助按钮")
+    runner.claim_started = True
+    runner.device.tap(*button.point)
+    runner.wait(3)
+    scene = runner.until({"estate"},15,"未确认协助开始",check=lambda v: income(v) and
+                         screens.at(v,r"([1-9])/\1",1180,162,18,12,.8) and not ready(v))
+    runner.claim_started = False
+    runner.log("地产 · 已领取协助报告并确认一键协助开始")
+    return scene
+
+
 def run(runner, root=USER):
     scene = runner.until(
         {"home", "estate"}, runner.timing.page_seconds, "请回到游戏菜单或城市地产"
@@ -127,6 +163,7 @@ def run(runner, root=USER):
                 "未识别地产入口",
                 check=lambda v: v.in_menu and v.single("estate"),
                 transition="菜单",
+                arrival="menu",
             )
         runner.press(scene, "estate", "地产")
         runner.report(State("estate_loading", "正在进入城市地产", "wait"))
@@ -136,7 +173,10 @@ def run(runner, root=USER):
             max(40, runner.timing.page_seconds),
             "未确认城市地产",
             transition="进入地产",
+            arrival="estate",
         )
+    if runner.options.claim_estate and runner.serial:
+        scene = assist(runner, scene)
     info = income(scene)
     if not info:
         raise Manual("未确认地产余额或领取状态")

@@ -58,6 +58,25 @@ def value(view, pattern, *area):
     return hit.text if hit else ""
 
 
+def update_download(view):
+    """Only a game resource download dialog may consent to an update."""
+    lines = [h for h in view.hits if not h.icon and h.score >= 0.52]
+    if view.size != BASE or view.dark or view.transition or any(
+        re.search("购买|支付|充值|晶体|协议|隐私|登录|验证|删除|退出游戏|失败|第三方|应用商店|安装包", h.text)
+        for h in lines
+    ):
+        return None
+    if not any(
+        h.score >= .87 and 360 <= h.point[0] <= 920 and 160 <= h.point[1] <= 440
+        and re.search(r"资源.*(?:下载|更新)|(?:更新|下载).*资源|是否.*更新|需要下载.*[MGK]B|版本更新|下载更新", h.text, re.I)
+        for h in lines
+    ):
+        return None
+    buttons = [h for h in lines if h.score >= .92 and 580 <= h.point[0] <= 945
+               and 420 <= h.point[1] <= 585 and re.fullmatch("确认|确定|立即更新|更新|立即下载|确认下载|下载|继续下载", h.text)]
+    return buttons[0] if len(buttons) == 1 else None
+
+
 def update_restart(view):
     """The game's one-button update notice, not a generic confirmation."""
     if (
