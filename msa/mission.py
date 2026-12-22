@@ -25,14 +25,21 @@ DESTINATIONS = {
 }
 LABELS = {
     "coffee_result": "咖啡工坊 · 营业完成",
-    "coffee_clear": "咖啡工坊 · 首通自动结算",
+    "coffee_clear": "咖啡工坊 · 营业奖励结算",
     "coffee_item": "咖啡工坊 · 核对首通物品",
     "coffee_exit": "咖啡工坊 · 退出确认",
     "coffee_heat": "咖啡工坊 · 火候控制",
+    "coffee_foam": "咖啡工坊 · 牛奶打发",
+    "coffee_score": "咖啡工坊 · 峰值营业成绩",
+    "coffee_failed": "咖啡工坊 · 营业失败",
     "coffee_beans": "咖啡工坊 · 选择咖啡豆和杯型",
     "coffee_mix": "咖啡工坊 · 选择配料",
     "coffee_menu": "咖啡工坊 · 日常营业",
-    "gift_visit": "赠礼 · 返回事务所",
+    "coffee_peak": "咖啡工坊 · 峰值营业",
+    "inner_page": "游戏内页 · 可返回主界面",
+    "gift_roles": "赠礼 · 角色列表",
+    "gift_identity": "角色身份 · 同谋",
+    "gift_visit": "赠礼 · 前往事务所",
     "gift_talk": "事务所 · 访客对话",
     "gift_bag": "赠礼 · 礼物库存",
     "gift_selected": "赠礼 · 已选礼物",
@@ -48,6 +55,18 @@ LABELS = {
 }
 
 
+def peak_portions(view):
+    """Selected and available portions in the reward chest counter."""
+    counts = [
+        (int(m[1]), int(m[2]))
+        for h in view.hits
+        if h.score >= .92 and inside(h, (640, 415), 30, 15)
+        and (m := re.fullmatch(r"([1-9]\d?)/([1-9]\d?)", h.text.replace(" ", "")))
+    ]
+    if len(counts) == 1 and counts[0][0] <= counts[0][1] <= 50:
+        return counts[0]
+
+
 def coffee_buttons(view):
     if view.size != (1280, 720) or view.dark:
         return ""
@@ -61,7 +80,7 @@ def coffee_buttons(view):
             == 1
         )
 
-    if not at("营业完成", 640, 156) or not at("经营评分", 556, 197):
+    if not at("营业完成", 640, 156):
         return ""
     normal = (
         at("跳过并退出", 357, 663)
@@ -71,11 +90,26 @@ def coffee_buttons(view):
     first = at("跳过", 427, 663) and at("领取奖励", 851, 663)
     if normal == first:
         return ""
+    if not at("经营评分", 556, 197):
+        if normal and at("获得道具", 640, 252) and peak_portions(view):
+            return "peak"
+        return ""
     return "skip" if first else "exit"
 
 
 def coffee_result(view):
     return bool(coffee_buttons(view))
+
+
+def coffee_failed(view):
+    return view.size == (1280, 720) and not view.dark and all(
+        sum(h.text == label and h.score > .9 and inside(h, (x, y), 24, 14)
+            for h in view.hits) == 1
+        for label, x, y in (
+            ("营业失败", 640, 156), ("经营评分", 556, 230),
+            ("营业失败，确认后退出", 639, 465), ("退出", 427, 664), ("重新挑战", 851, 663)
+        )
+    )
 
 
 def coffee_clear(view):
@@ -85,6 +119,16 @@ def coffee_clear(view):
         or any(re.search("领取|购买|跳过|消耗", h.text) for h in view.hits)
     ):
         return False
+    # The peak-mode score was shown on a separate page. Its receipt
+    # contains a single, centred coin card in place of the rating row.
+    if not any(
+        h.score > .92 and (
+            (h.text == "经营评分" and inside(h, (556, 196), 24, 14))
+            or (re.fullmatch(r"\d{4,6}", h.text) and 2000 <= int(h.text) <= 100000
+                and int(h.text) % 2000 == 0 and inside(h, (640, 415), 16, 12))
+        ) for h in view.hits
+    ):
+        return False
     return all(
         any(
             h.text == label and h.score > 0.89 and inside(h, (x, y), 24, 14)
@@ -92,7 +136,6 @@ def coffee_clear(view):
         )
         for label, x, y in (
             ("营业完成", 639, 156),
-            ("经营评分", 556, 196),
             ("获得道具", 639, 267),
             ("退出", 427, 664),
             ("重新挑战", 851, 663),
@@ -110,6 +153,12 @@ def scene(view):
 
     if at("已获得", 640, 194) and at("点击空白区域关闭", 640, 664):
         return "item_received"
+    # The peak score card slides up by ~14 px. Start the two-frame
+    # verification only after its bottom prompt reaches the resting position.
+    if (at("营业完成", 640, 156) and at("经营评分", 640, 324)
+            and at("完成订单数量", 442, 457) and at("完成时间", 827, 457)
+            and at("点击空白处继续", 640, 675, 18, 4)):
+        return "coffee_score"
     if (
         at("道具详情", 294, 112)
         and at("当前拥有数量", 378, 406)
@@ -130,6 +179,11 @@ def scene(view):
         and at("退出", 782, 443)
     ):
         return "coffee_exit"
+    if (at("咖啡工坊", 163, 44) and at("日常营业", 181, 92)
+            and at("历史最高营收额", 774, 302) and at("营业奖励", 746, 447)
+            and any(h.text == "峰值营业" and h.score >= .90 and inside(h, (788,193), 32,16)
+                    for h in view.hits)):
+        return "coffee_peak"
     if (
         at("咖啡工坊", 163, 44)
         and at("日常营业", 181, 92)
@@ -142,6 +196,8 @@ def scene(view):
 
         if heat_target(view):
             return "coffee_heat"
+    if at("牛奶打发", 114, 569, 20, 12):
+        return "coffee_foam"
     if at("咖啡豆", 912, 138) and at("杯型", 902, 325):
         return "coffee_beans"
     if at("基础配料选择", 942, 138) and at("糖浆", 905, 325):
@@ -156,6 +212,10 @@ def scene(view):
             for text, code in (("咖啡工坊", "coffee_map"), ("红藤秘弈", "cards_map"))
             if any(t.text == text and inside(t, (140, 225), 48, 22) for t in view.hits)
         )
+    if at("角色列表", 116, 30) and gift_profile.role_grid(view):
+        return "gift_roles"
+    if at("角色身份", 153, 31) and gift_profile.identity(view):
+        return "gift_identity"
     if at("侧写", 139, 31) and gift_profile.locked(view):
         return "gift_locked"
     if at("选择角色", 116, 30) and gift_profile.grid(view):
@@ -200,11 +260,11 @@ def craft_fields(view, read):
 
 
 def detail(view):
-    if view.scene in ("coffee_menu", "coffee_result", "coffee_clear"):
+    if view.scene in ("coffee_menu", "coffee_peak", "coffee_result", "coffee_clear"):
         balance = unique(t.text for t in view.hits if t.icon == "schedule")
         cost = unique(t.text for t in view.hits if t.icon == "coffee_cost")
         return ("空闲行程 " + balance if balance else "请核对空闲行程") + (
-            " · 领奖需 " + cost if cost else ""
+            (" · 每份 " if view.scene == "coffee_peak" else " · 领奖需 ") + cost if cost else ""
         )
     if view.scene in ("gift_bag", "gift_selected"):
         return gifting.detail(view)
@@ -352,7 +412,7 @@ def locate(runner, request):
 
 def locate_activity(runner, kind):
     """Use only a live, unambiguous weekly shortcut. Never claim a reward here."""
-    from .flow import Manual, NAMES
+    from .flow import NAMES, Manual
 
     runner.task = "locate"
     view, _ = warrant.open_warrant(runner, ["week"])

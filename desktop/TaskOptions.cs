@@ -14,35 +14,54 @@ public sealed record PracticeSettings(
     [property: JsonPropertyName("rounds")] int Rounds = 1,
     [property: JsonPropertyName("tier")] int Tier = 0,
     [property: JsonPropertyName("cap")] int Cap = 0,
-    [property: JsonPropertyName("refill")] bool Refill = false)
+    [property: JsonPropertyName("refill")] bool Refill = false,
+    [property: JsonPropertyName("refill_limit")] int RefillLimit = 1)
 {
     public static int[] Reserves { get; } = Enumerable.Range(0,25).Select(n => n*10).ToArray();
     public static string[] Caps { get; } = ["不另设上限", .. Reserves.Skip(1).Select(n => $"{n} 点")];
-    // The worker requires a finite bound. Each ordinary reward costs at least 30.
     public const int MaxRounds = 240 / 30;
-    public PracticeSettings WithEnergyLimit()
+    // A verified inventory has at most four digits. The actual stock is checked before each use.
+    private const int MaxStock = 9999;
+    [JsonIgnore] public int RefillAllowance => !Refill ? 0 : RefillLimit == -1 ? MaxStock : RefillLimit;
+    [JsonIgnore] public int EnergyLimit
     {
-        int available=Math.Min(Cap==0 ? 240 : Cap,240-Reserve);
-        int rounds=Math.Clamp(available/(Reward=="double" ? 60 : 30),1,MaxRounds);
-        return this with { Rounds=rounds };
+        get
+        {
+            int available = 240 - Reserve;
+            if (available >= Cost) available += 60 * RefillAllowance;
+            return Cap == 0 ? available : Math.Min(available, Cap);
+        }
     }
+    [JsonIgnore] public string FightIntent => "fight_" + Reward + (!Refill ? "" :
+        "_refill_" + (RefillLimit switch { -1 => "all", 1 => "once", _ => RefillLimit.ToString() }));
+    [JsonIgnore] public string RefillSummary => !Refill ? "" : RefillLimit == -1 ?
+        "稳定剂按需用完" : $"最多用 {RefillLimit} 支稳定剂";
+    public PracticeSettings WithEnergyLimit() => this with { Rounds = Math.Max(1, EnergyLimit / Cost) };
     public static string[] Tiers { get; } = ["最高已解锁","一阶","二阶","三阶","四阶","五阶","六阶"];
     public static TaskChoice[] Rewards { get; } = [new("auto","智能 · 30 / 60"), new("single","单倍 · 30 精力"),new("double","双倍 · 60 精力")];
     [JsonIgnore] public int WeeklyRounds { get; init; }
     [JsonIgnore] public bool WeeklyFirst { get; init; }
     [JsonIgnore] public int Cost => Reward=="double" || WeeklyFirst ? 60 : 30;
-    [JsonIgnore] public int Maximum => Math.Max(0, Math.Min(Math.Min(240-Reserve, Cap==0 ? 240 : Cap),
+    [JsonIgnore] public int Maximum => Math.Max(0, Math.Min(EnergyLimit,
         Reward=="single" ? (Rounds + WeeklyRounds)*30 : Rounds*60) / Unit * Unit);
     private int Unit => Reward=="double" || WeeklyRounds==Rounds ? 60 : 30;
     [JsonIgnore] public int RoundLimit => Math.Min(Rounds, Maximum / Unit);
     [JsonIgnore] public string TierLabel => Tier >= 0 && Tier < Tiers.Length ? Tiers[Tier] : "未知阶数";
     [JsonIgnore] public string Multiplier => WeeklyRounds==Rounds ? "周奖励" : Reward switch { "auto"=>"智能", "single"=>"单倍", "double"=>"双倍", _=>"未知" };
+    [JsonIgnore] public bool AutoEnergy => Reward=="auto" && WeeklyRounds<Rounds;
     [JsonIgnore] public string Summary => $"{TierLabel} · {Multiplier} · 清体力";
     [JsonIgnore] public bool Valid => Modes.Any(m => m.Id==Mode) && Rewards.Any(m => m.Id==Reward)
-        && Rounds is >=1 and <=MaxRounds && Reserves.Contains(Reserve) && Reserves.Contains(Cap) && Maximum>=Cost
+        && (Refill ? RefillLimit is -1 or >=1 and <=99 : RefillLimit==1)
+        && Rounds >= 1 && Rounds <= MaxRounds+2*RefillAllowance && Reserves.Contains(Reserve) && Reserves.Contains(Cap) && Maximum>=Cost
         && Tier >= 0 && Tier < Tiers.Length && Durations.Contains(HoldMs) && Intervals.Contains(IntervalMs)
         && Limits.Contains(Seconds) && Counts.Contains(Presses) && Holds.Contains(BurstMs);
-    [JsonIgnore] public string LimitsSummary => $"{Multiplier} · {RoundLimit} 局以内 · 最多 {Maximum} 精力 · 预留 {Reserve}";
+    [JsonIgnore] public bool StockLimited => Refill && RefillLimit == -1 && Cap == 0 && Rounds == EnergyLimit / Cost;
+    // In auto mode RoundLimit assumes every payout costs 30. It bounds the
+    // approved route, but the live balance decides how many runs are needed.
+    [JsonIgnore] public string LimitsSummary => (AutoEnergy ? "智能清体力 · " : $"{Multiplier} · ") +
+        (AutoEnergy || StockLimited ? "" : $"{RoundLimit} 局以内 · ") +
+        (StockLimited ? "" : $"最多 {Maximum} 精力 · ") +
+        $"预留 {Reserve}" + (Refill ? " · " + RefillSummary : "");
     [JsonIgnore] public string Budget => $"{TierLabel} · {LimitsSummary}";
     [JsonIgnore] public string Strategy => Modes.FirstOrDefault(m => m.Id == Mode)?.Label ?? "未知策略";
     public static int[] Holds { get; } = [400,650,900,1200];
@@ -63,9 +82,13 @@ public sealed record TaskOptions(
     [property: JsonPropertyName("claim_warrant")] bool ClaimWarrant = false,
     [property: JsonPropertyName("claim_levels")] bool ClaimLevels = false)
 {
+    // Only an explicit inspection may visit sign-in without claiming.
+    [JsonPropertyName("check_sign"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool CheckSign { get; init; }
     public TaskOptions ChecksOnly() => this with
     {
-        ClaimMail=false, ClaimSign=false, ClaimEstate=false, ClaimWarrant=false, ClaimLevels=false
+        ClaimMail=false, CheckSign=ClaimSign || CheckSign, ClaimSign=false,
+        ClaimEstate=false, ClaimWarrant=false, ClaimLevels=false
     };
     public TaskOptions RestrictWarrant(string[]? allowed, bool levels=false)
     {
@@ -110,12 +133,9 @@ public sealed partial class Workspace
     public TaskChoice[] WarrantChoices { get; } = [new("day", "当日纪事"), new("week", "本周纪事"), new("season", "本期纪事")];
     public TaskRow PracticeTask { get; } = new("practice", "侦探教学", "普攻短按 · 单独运行");
     public TaskRow BattleTask => Tasks.Single(t=>t.Id=="battle");
-    public bool InvalidBattleBudget => EffectiveBattle(Practice) is { Valid:false };
-    public string BattleExceptions => string.Join(" · ", new[] {
-        BattleReserve>0 ? $"预留 {BattleReserve} 精力" : "",
-        UseOneStabilizer ? "下次手动运行可用 1 支稳定剂" : ""
-    }.Where(s=>s.Length>0));
-    public string BattleBudget => EffectiveBattle(Practice) is not {} battle ? "本次跳过战斗" :
+    public bool InvalidBattleBudget => EffectiveBattle(NextBattle) is { Valid:false };
+    public string BattleBudget => EffectiveBattle(NextBattle) is not {} battle ? "本次跳过战斗" :
+        battle.StockLimited ? "按可用精力和稳定剂库存刷本" :
         battle.Valid ? $"自动清体力 · 上限 {battle.Maximum} 精力" :
         battle.Cap > 0 && battle.Cap < battle.Cost ? $"上限至少 {battle.Cost} 点" : $"最多预留 {240-battle.Cost} 点";
     public string BattleMode
@@ -159,7 +179,7 @@ public sealed partial class Workspace
         get=>Practice.BurstMs;
         set { if(PracticeSettings.Holds.Contains(value) && value!=BurstMs) { Practice=Practice with { BurstMs=value }; OptionChanged(); } }
     }
-    public string BattleHint => "按可用精力连续刷本。普通本" + (BattleReward=="auto" ? "优先双倍，可用精力 30–59 时领单倍。" : "按所选倍率领奖，精力不足时结束。") +
+    public string BattleHint => "按可用精力连续刷本。普通本" + (BattleReward=="auto" ? "优先双倍，剩 30–59 点领单倍，不足 30 点时结束。达到计划目标或消耗上限也会停止。" : "按所选倍率领奖，精力不足时结束。") +
         "周本每局固定消耗 60 精力和 1 次周奖励。";
     private bool claimEstate=true;
     private bool claimWarrant=true, claimLevels=true;
@@ -210,13 +230,12 @@ public sealed partial class Workspace
         set
         {
             if (value == null || value == Editing || !AllTasks.Contains(value)) return;
-            Editing.InEditor=false;
             editing = value;
-            editing.InEditor=true;
             ResetActivity();
             Changed();
         }
     }
+    public bool EditingWarrant => Editing == WarrantTask;
     public bool EditingEstate => Editing.Id == "estate";
     public bool EditingMail => Editing.Id == "mail";
     public bool EditingSign => Editing.Id == "sign";
@@ -269,7 +288,7 @@ public sealed partial class Workspace
 
     private void InitializeOptions()
     {
-        AllTasks = [.. Tasks, PracticeTask, ExitTask, RoamTask, .. SingleTasks];
+        AllTasks = [.. Tasks, PracticeTask, ExitTask];
         foreach (var item in Events.Concat(WarrantChoices)) item.Edited = OptionChanged;
         UpdateOptions();
         optionsReady = true;
@@ -291,12 +310,12 @@ public sealed partial class Workspace
         string events = Events.Count(c => c.Selected) == 2 ? "两项活动" : Events.Single(c => c.Selected).Label;
         EnterTask.Describe(AutoLaunch ? $"自动启动 · 超时 {TimeoutSeconds} 秒" : "需先手动打开游戏");
         Tasks[1].Describe(ClaimMail ? "领取免费附件" : "只检查附件");
-        Tasks[2].Describe(events + (ClaimSign ? " · 自动领" : " · 只检查"));
+        Tasks[2].Enabled = ClaimSign;
+        Tasks[2].Describe(ClaimSign ? events + " · 自动领" : "已关闭 · 跳过签到");
         WarrantTask.Describe(WarrantCoverage);
         Tasks.Single(t=>t.Id=="estate").Describe(ClaimEstate ? "收取证券和古董币" : "只检查收益");
         BattleTask.Describe(FarmCaption);
         Changed(nameof(BattleBudget));
-        Changed(nameof(TimerBattleHint));
         Changed(nameof(WarrantCoverage));
     }
 }

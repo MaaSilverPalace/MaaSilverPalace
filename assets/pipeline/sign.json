@@ -138,7 +138,7 @@
       "type": "Custom",
       "param": { "custom_action": "Daily_SignSelectEvent" }
     },
-    "next": ["Sign_Check_FortnightFlip"],
+    "next": ["Sign_Check_Finish", "Sign_Check_FortnightFlip"],
     "pre_delay": 0,
     "post_delay": 0
   },
@@ -206,7 +206,7 @@
       "type": "Custom",
       "param": { "custom_action": "Daily_SignSelectEvent" }
     },
-    "next": ["Sign_FortnightFlip"],
+    "next": ["Sign_Finish", "Sign_FortnightFlip"],
     "pre_delay": 0,
     "post_delay": 0
   },

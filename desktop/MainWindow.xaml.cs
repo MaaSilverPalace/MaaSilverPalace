@@ -28,13 +28,12 @@ public partial class MainWindow : Window
     private Point? cropStart;
     private int[]? box;
     private string lastError = "";
+    private string scheduleSummary = "";
+    private string energySummary = "";
     private readonly DispatcherTimer liveTimer = new() { Interval = TimeSpan.FromSeconds(1) };
-    private CancellationTokenSource? monitor;
-    private Task monitorTask = Task.CompletedTask;
     private DateTime? liveSince;
     private string livePrefix = "";
     private bool closing;
-    private readonly TaskCompletionSource firstObservation = new();
 
     public MainWindow()
     {
@@ -51,7 +50,7 @@ public partial class MainWindow : Window
         OverviewPage.Requested += OnOverview;
         PlansPage.Requested += OnPlanAction;
         PlansPage.ReadGrowthRequested += ReadGrowth;
-        TimerPage.BattleRequested += OpenCharge;
+        TimerPage.QueueRequested += () => HomeNav.IsChecked = true;
         SetSidebar(vm.SidebarCollapsed);
         timer.Tick += (_, _) => vm.Elapsed = watch.Elapsed.ToString(@"mm\:ss");
         vm.Logs.CollectionChanged += (_, _) =>
@@ -96,10 +95,6 @@ public partial class MainWindow : Window
     {
         switch (action)
         {
-            case "monitor":
-                await StopMonitor();
-                StartMonitor();
-                break;
             case "queue":
                 await RunQueue();
                 break;
@@ -133,8 +128,8 @@ public partial class MainWindow : Window
                 brief.Show();
                 break;
             case "last": OpenRecords(vm.RecentRun); break;
-            case "warrant": WarrantNav.IsChecked=true; break;
-            case "coffee": OpenTaskSettings(vm.SingleTasks.Single(t => t.Id=="coffee")); break;
+            case "warrant": OpenTaskSettings(vm.WarrantTask); break;
+            case "coffee": OpenTaskSettings(vm.Tasks.Single(t => t.Id=="coffee")); break;
             case "charge": OpenCharge(); break;
             case "singleStage":
                 OpenSingleStage();
@@ -163,7 +158,6 @@ public partial class MainWindow : Window
         HomePage.Visibility = nav == HomeNav ? Visibility.Visible : Visibility.Collapsed;
         PlansPage.Visibility = nav == PlanNav ? Visibility.Visible : Visibility.Collapsed;
         TimerPage.Visibility = nav == TimerNav ? Visibility.Visible : Visibility.Collapsed;
-        WarrantPage.Visibility = nav == WarrantNav ? Visibility.Visible : Visibility.Collapsed;
         HistoryPage.Visibility = nav == HistoryNav ? Visibility.Visible : Visibility.Collapsed;
         PreviewPage.Visibility = nav == PreviewNav ? Visibility.Visible : Visibility.Collapsed;
         DevicePage.Visibility = nav == DeviceNav ? Visibility.Visible : Visibility.Collapsed;
@@ -210,7 +204,6 @@ public partial class MainWindow : Window
         livePrefix = mode == "ready" || state == "combat_article" ? "已持续 " : "已等待 ";
         liveSince = DateTime.UtcNow.AddSeconds(-e.GetProperty("seconds").GetInt32());
         UpdateLiveTime();
-        firstObservation.TrySetResult();
     }
 
     private void ReceiveObservation(JsonElement e)
@@ -222,62 +215,6 @@ public partial class MainWindow : Window
             vm.Log($"{state.Label} · 持续 {state.Elapsed} · {state.Reason}");
     }
 
-    private void StartMonitor()
-    {
-        if (closing || vm.Busy || monitor != null) return;
-        if(vm.IsPc && !vm.PcReady) { SetLiveText("等待 PC 国服配置"); return; }
-        if (!vm.Monitoring || !vm.Online || vm.GameVersion == "未安装" || device == null)
-        {
-            SetLiveText(!vm.Monitoring ? "只读监测已关闭" : vm.Online ? "游戏未安装" : "等待设备连接");
-            return;
-        }
-        SetLiveText("正在识别游戏画面…");
-        var cts = new CancellationTokenSource();
-        monitor = cts;
-        monitorTask = MonitorLoop(device.Serial, cts);
-    }
-    private async Task MonitorLoop(string serial, CancellationTokenSource cts)
-    {
-        var ct = cts.Token;
-        try
-        {
-            await worker.Request(new { op = "watch", serial, fastCapture = vm.FastCapture, timing = vm.Timing }, evt =>
-            {
-                if (ct.IsCancellationRequested) return;
-                if (evt.Text("event") == "error") SetLiveText("监测中断，请刷新设备");
-                Handle(evt);
-            }, ct);
-        }
-        catch (Exception) when (ct.IsCancellationRequested) { }
-        catch (Exception ex) { SetLiveText("监测中断，请刷新设备"); vm.Log(ex.Message, "warning"); }
-        finally
-        {
-            if (ReferenceEquals(monitor, cts))
-            {
-                monitor = null;
-                cts.Dispose();
-            }
-        }
-    }
-    private async Task StopMonitor()
-    {
-        var token = monitor;
-        monitor = null;
-        if (token != null)
-        {
-            try { token.Cancel(); }
-            catch (ObjectDisposedException) { }
-        }
-        var task = monitorTask;
-        try { await task; }
-        finally { token?.Dispose(); }
-    }
-    private async void MonitorClick(object sender, RoutedEventArgs e)
-    {
-        vm.Monitoring = MonitorSwitch.IsChecked == true;
-        await StopMonitor();
-        StartMonitor();
-    }
     private void OpenHistory(object sender, RoutedEventArgs e) =>
         OpenRecords(ResultTab.IsChecked == true ? vm.RecentRun : null);
 
@@ -295,8 +232,7 @@ public partial class MainWindow : Window
 
     private void SelectRun(object sender, SelectionChangedEventArgs e) => HistoryScroll?.ScrollToTop();
 
-    private async Task<string> Perform(string stage, Func<CancellationToken, Task<string>> work, int limit = 45,
-        bool resumeMonitor=true)
+    private async Task<string> Perform(string stage, Func<CancellationToken, Task<string>> work, int limit = 45)
     {
         if (active != null) return "busy";
         using var cancel = new CancellationTokenSource();
@@ -305,12 +241,12 @@ public partial class MainWindow : Window
         active = cancel;
         vm.Busy = true;
         vm.Phase = stage;
+        SetLiveText(stage);
         lastError = DeviceHint.Text = "";
         CancelButton.Visibility = Visibility.Visible;
         vm.Changed();
         try
         {
-            await StopMonitor();
             combined.Token.ThrowIfCancellationRequested();
             var outcome = await work(combined.Token);
             if (outcome == "failed" && lastError.Length == 0) Fail("本次操作未完成，请查看运行日志。");
@@ -334,7 +270,8 @@ public partial class MainWindow : Window
             vm.Busy = false;
             CancelButton.Visibility = Visibility.Collapsed;
             vm.Changed();
-            if(resumeMonitor) StartMonitor();
+            liveSince = null;
+            vm.LiveTime = "";
         }
     }
 
@@ -383,7 +320,7 @@ public partial class MainWindow : Window
                 vm.Resolution = e.Text("size").Replace("x", " × ");
                 if(vm.IsPc) vm.PcDisplay=e.Text("mode")+"  ·  "+vm.Resolution;
                 vm.Foreground = e.GetProperty("foreground").GetBoolean() ? "前台运行" : "未在前台";
-                vm.Online = true;
+                vm.DeviceConnected();
                 vm.Changed();
                 break;
             case "task":
@@ -407,6 +344,12 @@ public partial class MainWindow : Window
                 break;
             case "frame":
                 SetImage(e);
+                break;
+            case "schedule":
+                scheduleSummary = msg;
+                break;
+            case "energy_clock":
+                energySummary = msg;
                 break;
             case "log":
                 if (vm.ReadingGrowth) vm.NoteGrowth(msg);
@@ -513,20 +456,14 @@ public partial class MainWindow : Window
         UpdateTimingFeedback(vm.Draft != vm.Timing ? "已选默认值，保存后生效" : "已使用默认值");
     }
 
-    private async void ApplyTiming(object sender, RoutedEventArgs e)
+    private void ApplyTiming(object sender, RoutedEventArgs e)
     {
-        int previous = vm.Timing.MonitorSeconds;
         if (!vm.ApplyTiming())
         {
             TimingFeedback.Text = "保存失败，请检查目录权限";
             return;
         }
         UpdateTimingFeedback("设置已保存");
-        if (previous != vm.Timing.MonitorSeconds && monitor != null)
-        {
-            await StopMonitor();
-            StartMonitor();
-        }
     }
     private async void Refresh(object sender, RoutedEventArgs e) => await Scan();
     private async void Connect(object sender, RoutedEventArgs e)
@@ -537,8 +474,8 @@ public partial class MainWindow : Window
 
     private void SelectAll(object sender, RoutedEventArgs e)
     {
-        bool select = !vm.DailyTasks.All(t => t.Selected);
-        foreach (var t in vm.DailyTasks) t.Selected = select;
+        bool select = !vm.AllSelected;
+        foreach (var t in vm.OrderedTasks) t.Selected = select;
     }
 
     private async Task RunQueue()
@@ -560,7 +497,6 @@ public partial class MainWindow : Window
     {
         if (task == vm.EnterTask) { ShowConnection(); return; }
         if (task == vm.BattleTask) { OpenCharge(); return; }
-        if (task == vm.WarrantTask) { WarrantNav.IsChecked=true; return; }
         HomeNav.IsChecked = true;
         vm.Editing = task;
         OptionsTab.IsChecked = true;
@@ -579,9 +515,7 @@ public partial class MainWindow : Window
 
     private Task RunSingle(TaskRow task)
     {
-        if (task.IsSingle)
-            return Execute(["enter",task.Id],vm.Options.ChecksOnly(),task.Label);
-        if (task == vm.WarrantTask && !vm.HasWarrantClaims)
+        if (!task.Enabled || task == vm.WarrantTask && !vm.HasWarrantClaims)
         {
             OpenTaskSettings(task);
             return Task.CompletedTask;
@@ -608,15 +542,10 @@ public partial class MainWindow : Window
         if (!vm.SaveSettings()) vm.Log("无法保存界面动效偏好", "warning");
     }
 
-    private async void SaveFastCapture(object sender, RoutedEventArgs e)
+    private void SaveFastCapture(object sender, RoutedEventArgs e)
     {
         vm.FastCapture = FastCaptureSwitch.IsChecked == true;
         if (!vm.SaveSettings()) vm.Log("无法保存截图加速偏好", "warning");
-        if (monitor != null)
-        {
-            await StopMonitor();
-            StartMonitor();
-        }
     }
 
     private void SaveDebugTools(object sender, RoutedEventArgs e)
@@ -645,14 +574,15 @@ public partial class MainWindow : Window
     private async void RunActivity(object sender, RoutedEventArgs e)
     {
         if (!vm.CanRunActivity || device==null || device.Serial!=vm.DeviceAddress || vm.ActivityTask is not {} task) return;
-        var options=vm.SingleOptions(task.Tab);
+        var options=vm.ActivityOptions(task.Tab);
         var request=new
         {
-            op="activity", mode="run", serial=device.Serial, autoLaunch=false, fastCapture=vm.FastCapture, timing=vm.Timing,
+            op="activity", mode="run", serial=device.Serial, reportSchedule=true, autoLaunch=false, fastCapture=vm.FastCapture, timing=vm.Timing,
             mission=new { tab=task.Tab, name=task.Name, progress=task.Progress }, activityOptions=options
         };
         var label=task.Name;
         var row=vm.Editing;
+        scheduleSummary = energySummary = "";
         vm.BeginRecord();
         vm.CurrentRun=label;
         vm.Log(vm.ActivityCaption);
@@ -665,7 +595,7 @@ public partial class MainWindow : Window
         {
             Handle(e);
             if(e.Text("event")=="log") vm.NoteActivity(e.Text("message"));
-        },ct),420);
+        },ct),task.Tab=="coffee" && vm.ChosenStage.Id=="peak" ? 1800 : 420);
         vm.RefreshActivities();
         var outcome=RunOutcome(result);
         vm.Phase=lastError.Length>0 ? lastError : label+" · "+outcome;
@@ -689,7 +619,7 @@ public partial class MainWindow : Window
     private async void OnPlanAction(string action)
     {
         if (action == "browse") { PlanNav.IsChecked = true; PlansPage.ShowCatalog("stages"); }
-        else if (action == "dailyTimer") { vm.FillDailyTimer(); OpenTimer(); }
+        else if (action == "timer") OpenTimer();
         else if (action == "runSingleStage" && vm.CanRunStage)
             await Execute(["enter","battle"], vm.Options.ChecksOnly(), "单次挑战", singleStage:vm.DailyStage);
         else if (action == "claims") OpenTaskSettings(vm.WarrantTask);
@@ -705,15 +635,14 @@ public partial class MainWindow : Window
         if (closing) return;
         var due = vm.TakeDue(DateTime.Now);
         if(due==null) return;
-        if(vm.Busy || (device?.Serial!=due.Serial && !vm.BoundPlayer(due.Serial)))
+        if(vm.Busy || (device?.Serial!=due.Plan.Serial && !vm.BoundPlayer(due.Plan.Serial)))
         {
             vm.FinishTimer(due,null,vm.Busy ? "有任务正在运行" : "绑定设备未连接");
             return;
         }
         var before=vm.Records.FirstOrDefault();
-        await Execute(due.Tasks, due.RunOptions(vm.Options),
-            due.UseClaims || due.Battle != null ? "定时运行" : "定时检查", due.Serial,
-            !string.IsNullOrEmpty(due.Instance), scheduledBattle: due.Battle,
+        await Execute(due.Tasks, due.Options, due.Source, due.Plan.Serial,
+            !string.IsNullOrEmpty(due.Plan.Instance), scheduledBattle: due.Battle,
             autoLaunch:due.AutoLaunch, closeAfterRun:due.CloseAfterRun);
         var latest=vm.Records.FirstOrDefault();
         vm.FinishTimer(due,ReferenceEquals(before,latest) ? null : latest,vm.Phase);
@@ -737,16 +666,15 @@ public partial class MainWindow : Window
         if (preparePlayer && vm.AutoBoot && tasks[0]=="enter" && vm.PlayerChoice is { } target)
         {
             var prepared=await Perform("正在核对模拟器…",ct=>ConnectPlayer(target,ct,true,requiredSerial),
-                vm.Startup.Timeout+45,resumeMonitor:false);
+                vm.Startup.Timeout+45);
             if(prepared!="done" || closing || vm.GameVersion=="未安装")
             {
-                StartMonitor();
                 if(!closing && vm.GameVersion=="未安装") ShowConnection();
                 return;
             }
         }
-        if(requiredSerial!=null && device?.Serial!=requiredSerial) { Fail("设备不匹配，已停止。"); StartMonitor(); return; }
-        if (!vm.Online || device == null || vm.GameVersion == "未安装") { ShowConnection(); StartMonitor(); return; }
+        if(requiredSerial!=null && device?.Serial!=requiredSerial) { Fail("设备不匹配，已停止。"); return; }
+        if (!vm.Online || device == null || vm.GameVersion == "未安装") { ShowConnection(); return; }
         var practice = intent == "lesson" ? vm.Practice with { Mode = "lesson", Rounds = 1 } : vm.Practice;
         string? skipBattle = null;
         string? farmRevision = intent=="locate" ? vm.FarmRevision : null;
@@ -767,23 +695,20 @@ public partial class MainWindow : Window
                     vm.Phase=skipBattle;
                     OpenCharge();
                     vm.Changed();
-                    StartMonitor();
                     return;
                 }
             }
             else if(!battle.Valid)
             {
                 Fail("请检查自动战斗设置，预留后须够领取一局。");
-                StartMonitor();
                 return;
             }
         }
         var allowWeekly=scheduledBattle==null && singleStage==null && vm.AllowWeekly && battle is {WeeklyRounds:>0};
         if (battle != null)
         {
-            intent = singleStage!=null ? "stage_single" :
-                "fight_" + battle.Reward + (battle.Refill ? "_refill_once" : "");
-            if (singleStage==null && scheduledBattle==null) vm.UseOneStabilizer=false;
+            intent = singleStage!=null ? "stage_single" : battle.FightIntent;
+            if (singleStage==null && scheduledBattle==null) vm.StabilizerMode=0;
         }
         LogTab.IsChecked = true;
         options ??= vm.Options;
@@ -794,6 +719,7 @@ public partial class MainWindow : Window
         var rows=vm.RowsFor(steps);
         var launch=autoLaunch ?? vm.AutoLaunch;
         foreach (var t in rows) t.Set("");
+        scheduleSummary = energySummary = "";
         vm.BeginRecord();
         vm.Elapsed = "00:00";
         string label = source.Length > 0 ? source : "运行队列";
@@ -809,7 +735,7 @@ public partial class MainWindow : Window
             vm.BattleTask.Set("quota",skipBattle);
             vm.Log("跳过自动战斗 · "+skipBattle);
         }
-        else if(singleStage==null && battle!=null && vm.FarmEnabled) vm.Log(vm.FarmMessage);
+        else if(singleStage==null && battle!=null && vm.FarmEnabled) vm.Log(vm.FarmMessage(battle));
         if (battle != null) vm.Log(singleStage!=null ?
             $"{singleStage} · {battle.TierLabel} · {battle.Strategy} · 单倍 1 局" : vm.BattleRunSummary(battle));
         watch.Restart();
@@ -817,8 +743,8 @@ public partial class MainWindow : Window
         var serial = device.Serial;
         var request = new
         {
-            op = tasks is ["practice"] ? "practice" : "run", serial,
-            activities=vm.SingleTasks.Where(t=>runTasks.Contains(t.Id)).ToDictionary(t=>t.Id,t=>vm.SingleOptions(t.Id)),
+            op = tasks is ["practice"] ? "practice" : "run", serial, reportSchedule=true,
+            activities=vm.OrderedTasks.Where(t=>t.IsActivity && runTasks.Contains(t.Id)).ToDictionary(t=>t.Id,t=>vm.ActivityOptions(t.Id)),
             tasks=runTasks, closeAfterRun=closeAfterRun && runTasks.Length>1,
             singleStage, farmRevision, farmTargets=singleStage!=null ? [singleStage] : battle!=null ? vm.BattleSequence(battle.Rounds) : null,
             allowWeekly, autoLaunch = launch,
@@ -846,16 +772,23 @@ public partial class MainWindow : Window
             if(result=="done") vm.Phase=note;
         }
         vm.CurrentRun = "";
-        FinishRecord(result, steps, options, source);
+        FinishRecord(result, steps, options, source, runTasks.Contains("battle"));
     }
 
     private static string RunOutcome(string result) =>
-        result switch { "done" => "已完成", "stopped" => "已停止", _ => "失败" };
+        result switch { "done" => "已完成", "skip" => "已跳过", "stopped" => "已停止", _ => "失败" };
 
-    private void FinishRecord(string result, string[] steps, TaskOptions options, string source)
+    private void FinishRecord(string result, string[] steps, TaskOptions options, string source, bool reportEnergy = false)
     {
         var outcome = RunOutcome(result);
         vm.Log($"运行结束 · {outcome} · {vm.Elapsed}", result == "done" ? "ok" : "warning");
+        if (reportEnergy)
+        {
+            if (energySummary.Length == 0) vm.Log("精力 · 本次未能核实回满时间");
+            foreach (var line in energySummary.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+                vm.Log(line);
+        }
+        vm.Log(scheduleSummary.Length > 0 ? scheduleSummary : "空闲行程 · 本次未能核实回满时间");
         vm.SaveRecord(outcome, steps, options, source);
         if (HistoryNav.IsChecked == true && RunHistory.SelectedIndex <= 1)
             SelectRecord(vm.Records[0]);
@@ -924,7 +857,7 @@ public partial class MainWindow : Window
         if (device == null || !vm.Online) { Fail("未连接游戏，可导入本地图片。"); return; }
         Scene.Text = "正在截取游戏画面并识别…";
         var serial = device.Serial;
-        var status = await Perform(Scene.Text, ct => worker.Request(new { op = "preview", serial }, Handle, ct));
+        var status = await Perform(Scene.Text, ct => worker.Request(new { op = "preview", serial, fastCapture=vm.FastCapture }, Handle, ct));
         if (status == "stopped") Scene.Text = "已停止";
     }
 
@@ -1019,7 +952,6 @@ public partial class MainWindow : Window
     private void OnClosing(object? sender, CancelEventArgs e)
     {
         closing = true;
-        try { monitor?.Cancel(); } catch (ObjectDisposedException) { }
         try { active?.Cancel(); } catch (ObjectDisposedException) { }
         worker.Shutdown(500);
         SaveWindowSize();
@@ -1071,14 +1003,12 @@ public partial class MainWindow : Window
         }
         try
         {
-            if (monitor != null) await Task.WhenAny(firstObservation.Task, Task.Delay(12500));
             SetSidebar(false);
             await Save("home");
             await Save("home-150", 1.5);
             TogglePane(PaneButton, new RoutedEventArgs());
             await Save("collapsed");
             TogglePane(PaneButton, new RoutedEventArgs());
-            if (monitor != null) await StopMonitor();
             // Local layout fixture for long download details. No task or journal input.
             vm.ScreenState = "资源下载并解压";
             vm.LiveTime = "已等待 00:09:32";

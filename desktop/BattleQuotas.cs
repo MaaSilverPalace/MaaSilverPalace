@@ -66,7 +66,6 @@ public sealed partial class Workspace
     private FarmLine[] farmLines=[];
     private string FarmSerial => IsPc && !PcReady ? "" : HistorySerial;
     private FarmPlan? CurrentFarm => farmPlans.GetValueOrDefault(FarmSerial);
-    public static int[] FarmCounts { get; }=Enumerable.Range(1,99).ToArray();
     public static string[] FarmPeriods { get; }=["每日","累计"];
     public StageInfo[] FarmStages => ReferenceStages;
     public bool FarmEditable => Idle && FarmSerial is not ("" or "—") && farmError=="" && ledgerError=="";
@@ -150,7 +149,8 @@ public sealed partial class Workspace
         string.Join(" → ",BattleSequence(battle.RoundLimit).GroupBy(n=>n).Select(g=>
         {
             var line=FarmLines.First(l=>l.Goal.Name==g.Key);
-            return $"{g.Key} × {g.Count()}"+(line.Custom ? $"（{line.Options}）" : "");
+            var count=battle.AutoEnergy ? "" : $" × {g.Count()}";
+            return g.Key+count+(line.Custom ? $"（{line.Options}）" : "");
         })) : BattleName;
     public string BattleRunSummary(PracticeSettings battle) =>
         SequenceSummary(battle)+" · "+(Planned(battle).Any(l=>l.Custom) ? "默认设置 · " : "")+
@@ -160,11 +160,13 @@ public sealed partial class Workspace
         FarmSerial is "" or "—" ? "连接设备后可设置刷本计划" :
         !HasFarmGoals ? "添加副本后按顺序执行" :
         !FarmEnabled ? "计划已停用，按战斗设置运行实战锻炼" :
-        $"{BattleName}剩 {NextFarm!.Left} 局 · 本次共 ≤ {EffectiveBattle(Practice)?.RoundLimit ?? 0} 局";
+        $"{BattleName}剩 {NextFarm!.Left} 局 · "+(NextBattle.AutoEnergy ? "按可用精力刷本" :
+            $"本次共 ≤ {EffectiveBattle(NextBattle)?.RoundLimit ?? 0} 局");
     public string FarmHint => "按顺序执行，结算后计数，达标后切换下一个副本。双倍奖励算一局。\n"+
         (FarmPeriod==0 ? "国服每天 04:00 刷新。" : $"累计从 {FarmFrom:MM/dd HH:mm} 起的进度。")+
         "点副本右侧的「…」可单独设置难度和策略。所有副本共用预留精力和消耗上限。";
-    public string FarmMessage => FarmBlock!="" ? FarmBlock : FarmEnabled ? $"刷本计划 · {FarmProgress} · {FarmSummary}" : "";
+    public string FarmMessage(PracticeSettings battle) => $"刷本计划 · {FarmProgress}"+
+        (battle.AutoEnergy ? "" : $" · 本次共 ≤ {battle.RoundLimit} 局");
     public string FarmCaption => !FarmInEffect ? Practice.Summary :
         FarmBlock!="" ? FarmBlock : $"{BattleName} · 剩 {NextFarm!.Left} 局";
     public PracticeSettings? EffectiveBattle(PracticeSettings original, bool scheduled=false)
@@ -172,7 +174,7 @@ public sealed partial class Workspace
         if(FarmBlock!="") return null;
         if(!FarmEnabled) return original;
         var route=BattleSequence(original.Rounds);
-        int budget=Math.Min(original.Cap==0 ? 240 : original.Cap,240-original.Reserve);
+        int budget=original.EnergyLimit;
         int runs=0,uses=0;
         foreach(var stage in route)
         {
@@ -192,7 +194,7 @@ public sealed partial class Workspace
         route=route.Take(Math.Max(1,runs)).ToArray();
         int weekly=route.Count(IsWeeklyStage);
         return original with { Rounds=route.Length, WeeklyRounds=weekly, WeeklyFirst=IsWeeklyStage(route[0]),
-            Refill=original.Refill && weekly<route.Length };
+            Refill=original.Refill && weekly<route.Length, RefillLimit=weekly<route.Length ? original.RefillLimit : 1 };
     }
 
     private static Dictionary<string,FarmPlan> ReadFarms()

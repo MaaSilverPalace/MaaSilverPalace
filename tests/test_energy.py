@@ -1,12 +1,13 @@
-"""Planner limits, real-time balance selection and the one-shot item boundary."""
+"""Planner limits, real-time balance selection and verified stabilizer use."""
 
 from dataclasses import asdict, replace
+from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
 from PIL import Image, ImageDraw
 
-from msa import combat, combat_nav, energy
+from msa import combat, combat_nav, energy, energy_clock
 from msa import screens as s
 from msa.flow import Manual
 from msa.ledger import Ledger
@@ -38,6 +39,11 @@ def test_choose(have, reserve, remaining, selection):
     [
         ("refill", 1),
         ("refill", "true"),
+        ("refill_limit", True),
+        ("refill_limit", 0),
+        ("refill_limit", -2),
+        ("refill_limit", 100),
+        ("refill_limit", 2),
         ("tier", 7),
         ("tier", True),
         ("cap", 30.0),
@@ -60,7 +66,9 @@ def test_no_escalation():
     assert not energy.can_restore(p, 40, 60, False)
     assert not energy.can_restore(p, 20, 20, False)
     assert not energy.can_restore(AUTO, 20, 60, False)
-    assert not energy.can_restore(replace(p, reward="double"), 40, 60, False)
+    # Fixed doubles need 60. Auto can still run on 40 and must not upgrade with an item.
+    assert energy.can_restore(replace(p, reward="double"), 40, 60, False)
+    assert not energy.can_restore(replace(p, reward="double"), 40, 30, False)
     assert not energy.can_restore(replace(p, reserve=200), 20, 60, False)
     assert not energy.can_restore(replace(p, reserve=200), 181, 60, False)
 
@@ -104,7 +112,8 @@ def mock_runner(*pages):
     frames = iter(pages)
     r = SimpleNamespace(
         serial="offline",
-        stabilizer_used=False,
+        stabilizer_used=0,
+        battle_budget=240,
         battle_tier="二阶",
         battle_name=s.DRILL,
         wait=lambda _: None,
@@ -117,6 +126,52 @@ def mock_runner(*pages):
         ),
     )
     return r, clicks
+
+
+def clock_popup():
+    return View((1280, 720), [
+        hit("选择精力补充方式", 376, 200), hit("13/240", 1056, 40),
+        hit("下次恢复00:05:26完全恢复Q22:41:26", 623, 488),
+        hit("取消", 496, 544), hit("确认", 781, 544),
+    ])
+
+
+def test_energy_recovery_uses_partial_tick():
+    now = datetime(2026, 12, 22, 14, 2, 40)
+    seconds = energy_clock.CLOCK.countdown(clock_popup(), 13)
+    assert seconds == 81686
+    assert energy_clock.CLOCK.countdown(clock_popup(), 14) is None
+    message = energy_clock.summary(13, now, seconds)
+    assert "12-23 12:44:06" in message and "22:41:26" in message
+    assert "30 点 12-22 15:44:06" in message and "60 点 12-22 18:44:06" in message
+    assert "30 点" not in energy_clock.summary(30, now, seconds - 17 * 360)
+    assert "预计恢复至" not in energy_clock.summary(60, now, seconds - 47 * 360)
+
+
+def test_energy_read_only_on_stable_stage():
+    page = tier_panel(2)
+    page.hits[6] = hit("13/240+", 1055, 40)
+    r, clicks = mock_runner(tier_panel(2), page, page, clock_popup(), clock_popup(), page)
+    assert "22:41:26" in energy_clock.read_clock(r)
+    assert clicks == [(1097, 41), (496, 544)]
+
+
+@pytest.mark.parametrize("value,expected", [("240/240+", "已回满"), ("20/240", "按余额估算")])
+def test_energy_skip_unnecessary_taps(value, expected):
+    page = tier_panel(2)
+    page.hits[6] = hit(value, 1055, 40)
+    r, clicks = mock_runner(page, page)
+    assert expected in energy_clock.read_clock(r)
+    assert not clicks
+
+
+def test_energy_never_confirms_unknown_popup():
+    page = tier_panel(2)
+    popup = clock_popup()
+    popup.hits[3] = hit("确认", 496, 544)
+    r, clicks = mock_runner(page, page, *([popup] * 9), page)
+    assert "按余额估算" in energy_clock.read_clock(r)
+    assert clicks == [(1097, 41)]
 
 
 def test_tier_selection():
@@ -166,7 +221,7 @@ def test_travel_waits_for_observed_loading_progress_only(monkeypatch):
     assert clock[0] == 80
 
 
-def chooser(label="消耗1稳定剂补充60精力"):
+def chooser(label="消耗1稳定剂补充60精力", stock=6):
     return View(
         s.BASE,
         [
@@ -174,7 +229,7 @@ def chooser(label="消耗1稳定剂补充60精力"):
             hit("确认", 782, 544),
             hit("取消", 495, 544),
             hit("20/240", 1050, 40),
-            hit("6", 580, 343),
+            hit(str(stock), 580, 343),
             hit("62", 700, 343),
             hit("62", 1175, 40),
             hit(label, 640, 399),
@@ -199,11 +254,11 @@ def test_item_boundary_and_reconcile(tmp_path):
     after = tier_panel(2)
     after.hits[6] = hit("80/240+", 1055, 40)
     r, clicks = mock_runner(tier_panel(2), chooser(), chooser(), after, after, after)
-    assert energy.restore(r, book, "20/240") == "80/240"
+    assert energy.restore(r, book, "20/240", replace(AUTO, refill=True)) == "80/240"
     assert book.latest("refill")["state"] == "complete"
     assert clicks == [(1097, 41), (782, 544)]
     with pytest.raises(Manual):
-        energy.restore(r, book, "20/240")
+        energy.restore(r, book, "20/240", replace(AUTO, refill=True))
     assert len(clicks) == 2
 
 
@@ -213,5 +268,74 @@ def test_item_stops_on_change(tmp_path):
         tier_panel(2), chooser(), chooser("消耗60反应釜晶体补充60精力")
     )
     with pytest.raises(Manual):
-        energy.restore(r, book, "20/240")
+        energy.restore(r, book, "20/240", replace(AUTO, refill=True))
     assert clicks == [(1097, 41)] and not book.latest("refill")
+
+
+@pytest.mark.parametrize("limit,tag", [(2, "2"), (-1, "all")])
+def test_refill_limit_must_match_run_intent(limit, tag):
+    settings = replace(AUTO, refill=True, refill_limit=limit, rounds=12)
+    combat.validate(settings, "fight_auto_refill_" + tag)
+    with pytest.raises(ValueError):
+        combat.validate(settings, "fight_auto_refill_once")
+    assert energy.budget(replace(settings, cap=90)) == 90
+    assert energy.budget(replace(settings, reserve=220)) == 20
+    if limit == 2:
+        assert energy.budget(settings) == 360
+        with pytest.raises(ValueError):
+            combat.validate(replace(settings, rounds=13), settings.fight_intent)
+
+
+def refill_frames(stock):
+    after = tier_panel(2)
+    after.hits[6] = hit("80/240+", 1055, 40)
+    return (
+        tier_panel(2),
+        chooser(stock=stock),
+        chooser(stock=stock),
+        after,
+        after,
+        after,
+    )
+
+
+@pytest.mark.parametrize("limit,stock", [(2, 6), (-1, 2), (5, 2)])
+def test_each_refill_rechecks_item_and_stops_on_limit_or_empty(tmp_path, limit, stock):
+    settings = replace(AUTO, refill=True, refill_limit=limit)
+    book = Ledger("offline", lambda *a, **kw: None, tmp_path)
+    runner, clicks = mock_runner(*refill_frames(stock), *refill_frames(stock - 1))
+    for used in (1, 2):
+        assert energy.restore(runner, book, "20/240", settings) == "80/240"
+        assert runner.stabilizer_used == used
+        assert runner.stabilizer_stock == stock - used
+        assert book.latest("refill")["state"] == "complete"
+    assert not energy.may_restore(runner, settings, 20, 90)
+    with pytest.raises(Manual):
+        energy.restore(runner, book, "20/240", settings)
+    assert clicks == [(1097, 41), (782, 544)] * 2
+
+
+def test_refill_stops_if_stock_did_not_decrease_or_confirmation_is_pending(tmp_path):
+    book = Ledger("offline", lambda *a, **kw: None, tmp_path)
+    settings = replace(AUTO, refill=True, refill_limit=-1)
+    runner, clicks = mock_runner(*refill_frames(3), *refill_frames(3))
+    energy.restore(runner, book, "20/240", settings)
+    with pytest.raises(Manual, match="库存"):
+        energy.restore(runner, book, "20/240", settings)
+    assert clicks.count((782, 544)) == 1
+    book.save(book.latest("refill"), "pending", "pending")
+    runner, clicks = mock_runner(*refill_frames(2))
+    with pytest.raises(Manual, match="已经提交"):
+        energy.restore(runner, book, "20/240", settings)
+    assert clicks == [(1097, 41)]
+
+
+def test_empty_inventory_cancels_without_confirming(tmp_path):
+    book = Ledger("offline", lambda *a, **kw: None, tmp_path)
+    settings = replace(AUTO, refill=True, refill_limit=-1)
+    runner, clicks = mock_runner(
+        tier_panel(2), chooser(stock=0), chooser(stock=0), tier_panel(2)
+    )
+    with pytest.raises(energy.Insufficient, match="已用完"):
+        energy.restore(runner, book, "20/240", settings)
+    assert clicks == [(1097, 41), (495, 544)] and not book.latest("refill")

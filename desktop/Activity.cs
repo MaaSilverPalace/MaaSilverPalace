@@ -20,7 +20,7 @@ public sealed record ActivityEntry(string Kind, string Id, string Serial, DateTi
     Dictionary<string,int>? Loot=null, bool Matched=false, bool Receipt=false, string? Claim=null, int? WeeklyAfter=null,
     string? Icon=null, string[]? Icons=null, string[]? Labels=null, int[]? Owned=null,
     [property: System.Text.Json.Serialization.JsonPropertyName("claim_at")] DateTime? ClaimAt=null,
-    string? Settlement=null)
+    string? Settlement=null, bool? RewardClaimed=null)
 {
     public bool Settled => Matched || Settlement=="result";
     public bool Completed => State=="complete" && (Kind!="battle" || Settled && Receipt && Claim is "single" or "double" or "weekly");
@@ -54,7 +54,10 @@ public sealed record ActivityEntry(string Kind, string Id, string Serial, DateTi
             source+="\n行录经验 · "+Read(Before,"level")+" 级 "+previous+" → "+Read(After,"level")+" 级 "+current;
         if (Kind=="coffee")
         {
-            source += " · 领奖需 " + Read(Before,"cost") + " 点";
+            source += RewardClaimed==false ? " · 已跳过领奖"
+                : Read(After,"rewardCost") is {Length:>0} total
+                ? (RewardClaimed==true ? " · 领奖消耗 " : " · 领奖标价 ") + total + " 行程"
+                : (item=="峰值营业" ? " · 每份 " : " · 领奖需 ") + Read(Before,"cost") + " 行程";
             if (Orders is int count) source += $" · 已提交 {count} 单";
             if (Receipts?.LastOrDefault(o=>o.Sales!=null)?.Sales is int sales) source += $" · 最近营收 {sales} PT";
             if (Drops is { Length:>0 }) source+="\n首通自动结算 · 反应釜晶体 "+string.Join(" + ",Drops);
@@ -174,29 +177,31 @@ public sealed partial class Workspace
     private const string StageFile="coffee-selection.json";
     private const string GiftFile="gift-recipient.json";
     private Dictionary<string,string> recipients=[];
-    public static TaskChoice[] GiftChoices { get; } =
-        [new("灰姑娘","灰姑娘"), new("馨西亚二世","馨西亚二世"), new("","当前角色")];
+    public static TaskChoice[] GiftChoices { get; } = LoadGiftChoices();
+    private static TaskChoice[] LoadGiftChoices()
+    {
+        using var stream=typeof(Workspace).Assembly.GetManifestResourceStream("MSA.gift_portraits.json");
+        using var portraits=JsonDocument.Parse(stream!);
+        return [.. portraits.RootElement.EnumerateObject().Select(p=>new TaskChoice(p.Name,p.Name)),new("","当前角色")];
+    }
     public static CoffeeStage[] CoffeeStages { get; } = CoffeeStage.Load();
     private Dictionary<string,string> selectedStages=[];
-    public TaskRow[] SingleTasks { get; } = [
-        new("craft","合成","使用当前配方合成 1 份"),
-        new("gift","赠礼","送出 1 件偏好礼物"),
-        new("coffee","咖啡工坊","营业 1 局，跳过行程奖励")
-    ];
-    public bool ActivityPanel => SingleTasks.Contains(Editing);
+    public bool ActivityPanel => Editing.IsActivity;
     public string ActivityKind => ActivityPanel ? Editing.Id : "";
     public bool CoffeePanel => ActivityKind=="coffee";
     public bool GiftPanel => ActivityKind=="gift";
     public bool ItemPanel => ActivityKind=="craft";
+    public bool CanEditActivity => Idle && ActivityPanel && (Online || GiftPanel);
     public ActionTask? ActivityTask => ActivityPanel ? new(Editing.Id,Editing.Label,"") : null;
-    public object SingleOptions(string kind)
+    public object ActivityOptions(string kind)
     {
-        int reserve=reserves.GetValueOrDefault(DeviceAddress+"|"+kind);
+        int reserve=ReserveFor(kind);
         return kind switch
         {
             "craft" => new { reserve },
             "gift" => new { reserve, recipient=GiftRecipient },
-            "coffee" => new { reserve, stage=ChosenStage.Id, allowFirst=AllowFirst },
+            "coffee" when ChosenStage.Id=="peak" => new { reserve, stage="peak", allowFirst=false, claimReward=true, peakLimit=100 },
+            "coffee" => new { reserve, stage=ChosenStage.Id, allowFirst=AllowFirst, claimReward=true },
             _ => throw new ArgumentOutOfRangeException(nameof(kind))
         };
     }
@@ -212,18 +217,52 @@ public sealed partial class Workspace
         NoteActivity("");
         Changed(nameof(AllowFirst));
     }
+    // An offline edit belongs to the selected instance, even before it has an ADB address.
+    private string NextGiftKey => $"pending:{Startup.Platform}";
+    private string GiftInstance => IsPlayer ? PlayerChoice?.Key ?? Startup.Instance : "";
+    private string GiftDraftKey => GiftInstance.Length>0 ? NextGiftKey+":"+GiftInstance : NextGiftKey;
+    private string GiftKey => Online ? DeviceAddress : GiftDraftKey;
+    private T GiftSetting<T>(Dictionary<string,T> settings,string suffix,T fallback)
+    {
+        if(Online) return settings.GetValueOrDefault(DeviceAddress+suffix,fallback);
+        if(settings.TryGetValue(GiftDraftKey+suffix,out var draft) ||
+           settings.TryGetValue(NextGiftKey+suffix,out draft)) return draft;
+        if(!IsPlayer) return fallback;
+        var serial=PlayerChoice?.Serial is {Length:>0} address ? address :
+            GiftInstance==Startup.Instance ? Startup.LastSerial : "";
+        return serial.Length>0 ? settings.GetValueOrDefault(serial+suffix,fallback) : fallback;
+    }
+    public void DeviceConnected()
+    {
+        Online=true;
+        void ApplyDraft<T>(Dictionary<string,T> settings,string suffix,string file)
+        {
+            bool changed=settings.Remove(NextGiftKey+suffix,out var value);
+            if(GiftDraftKey!=NextGiftKey && settings.Remove(GiftDraftKey+suffix,out var specific))
+            {
+                changed=true;
+                value=specific;
+            }
+            if(!changed) return;
+            settings[DeviceAddress+suffix]=value!;
+            try { LocalStore.Save(file,settings); }
+            catch(Exception ex) when(LocalStore.StorageError(ex)) { Log("未能保存设备的赠礼设置","warning"); }
+        }
+        ApplyDraft(recipients,"",GiftFile);
+        ApplyDraft(reserves,"|gift",ActivityFile);
+    }
     public string GiftRecipient
     {
-        get => recipients.GetValueOrDefault(DeviceAddress,"灰姑娘");
+        get => GiftSetting(recipients,"","灰姑娘");
         set
         {
-            if(value==null || !GiftPanel || !Idle || !Online || value==GiftRecipient ||
+            if(value==null || !GiftPanel || !CanEditActivity || value==GiftRecipient ||
                !GiftChoices.Any(c=>c.Id==value)) return;
-            recipients[DeviceAddress]=value;
+            recipients[GiftKey]=value;
             ActivityNote="";
             try { LocalStore.Save(GiftFile,recipients); }
             catch(Exception ex) when(LocalStore.StorageError(ex)) { Log("收礼人仅在本次运行有效","warning"); }
-            Changed();
+            Changed(); Changed(nameof(ActivityTarget)); Changed(nameof(ActivityTip));
         }
     }
     public CoffeeStage ChosenStage
@@ -243,7 +282,8 @@ public sealed partial class Workspace
             Changed();
         }
     }
-    public string CoffeeGoal => $"目标 {ChosenStage.Goal} PT    跳过 {ChosenStage.RewardCost} 点奖励";
+    public bool ShowFirstClear => CoffeePanel && ChosenStage.Id!="peak";
+    public string CoffeeGoal => ChosenStage.Id=="peak" ? "50 份 × 2 行程" : $"{ChosenStage.Goal} PT · 领奖 {ChosenStage.RewardCost} 行程";
     private bool allowFirst;
     public bool AllowFirst
     {
@@ -380,7 +420,8 @@ public sealed partial class Workspace
     {
         "craft" => "使用游戏中当前选中的单原料配方，合成 1 份。",
         "gift" => (GiftRecipient=="" ? "按当前角色读取，" : "角色未解锁时停止，") + "只送一件角色偏好的紫色礼物。",
-        _ => "自动配单并跳过消耗行程的营业奖励，首次挑战需单独允许。"
+        "coffee" when ChosenStage.Id=="peak" => "行程不足 100 加预留值时跳过本局。未满 25,000 PT 跳过领奖。",
+        _ => "自动配单并领取营业奖励，行程不足时跳过本局。"
     };
     public string ReserveLabel => ActivityKind switch
     {
@@ -389,17 +430,18 @@ public sealed partial class Workspace
     public string ReserveHint => ActivityKind switch
     {
         "craft" => "合成后至少保留的原料数量", "gift" => "送出后至少保留的同名礼物数量",
-        _ => "不足则跳过"
+        _ => "领奖后保留"
     };
     public int[] ReserveChoices => ActivityKind=="coffee" ? [0,4,20,40,80,100,200,300] : [0,1,2,3,5,10,20,50,100];
-    private string ActivityKey => DeviceAddress + "|" + ActivityKind;
+    private int ReserveFor(string kind) => kind=="gift" ? GiftSetting(reserves,"|gift",0) :
+        reserves.GetValueOrDefault(DeviceAddress+"|"+kind);
     public int ActivityReserve
     {
-        get => reserves.GetValueOrDefault(ActivityKey);
+        get => ReserveFor(ActivityKind);
         set
         {
-            if (!ActivityPanel || !Online || Busy || value==ActivityReserve || !ReserveChoices.Contains(value)) return;
-            reserves[ActivityKey]=value;
+            if (!CanEditActivity || value==ActivityReserve || !ReserveChoices.Contains(value)) return;
+            reserves[(GiftPanel ? GiftKey : DeviceAddress)+"|"+ActivityKind]=value;
             ActivityNote="";
             try { LocalStore.Save(ActivityFile,reserves); }
             catch(Exception ex) when(LocalStore.StorageError(ex)) { Log("预留数量仅在本次运行有效","warning"); }
@@ -408,11 +450,14 @@ public sealed partial class Workspace
     }
     public bool CanRunActivity => TaskIdle && Online && GameVersion!="未安装" && ActivityPanel && ledgerError=="";
     public string ActivityTip => ledgerError!="" ? ledgerError : ActivityNote!="" ? ActivityNote :
+        !Online && GiftPanel ? (GiftInstance.Length>0 ? "可离线修改，连接所选模拟器后生效。" :
+            "可离线修改，下次连接此平台的设备时生效。") :
         !Online ? "连接设备后即可执行" : ActivityKind switch
         {
             "craft" => "请在游戏里打开材料合成，选好配方。",
-            "gift" => "请先打开角色侧写或赠礼页。",
-            _ => "可从游戏主界面或咖啡工坊开始。"
+            "gift" => "可从主界面开始，自动进入「角色 → 同谋 → 赠礼」。",
+            "coffee" when ChosenStage.Id=="peak" => "满 25,000 PT 才领奖，消耗 100 行程。",
+            _ => "行程不足以领奖并保留指定数量时，跳过本局。"
         };
     private void LoadActivities()
     {

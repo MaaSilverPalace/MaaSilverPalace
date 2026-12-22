@@ -380,6 +380,107 @@ def test_battle_multi_round_loop_and_stage_switch(tmp_path, monkeypatch):
     assert dev.taps == [("tap", 1038, 663), ("tap", 1038, 663)]
 
 
+@pytest.mark.parametrize(
+    "balance,reserve,cap,expected",
+    [
+        (240, 0, 0, [60, 60, 60, 60]),
+        (155, 0, 0, [60, 60, 30]),
+        (185, 30, 0, [60, 60, 30]),
+        (240, 0, 90, [60, 30]),
+    ],
+)
+def test_auto_farm_spends_usable_energy_not_theoretical_round_count(
+    tmp_path, monkeypatch, balance, reserve, cap, expected
+):
+    runner, dev = _make_runner([_stage_view(energy_text=f"{balance}/240+")])
+    costs = []
+
+    def finish(active, book, row, settings):
+        costs.append(active.round_cost)
+        assert settings.reward == ("double" if active.round_cost == 60 else "single")
+        after = f"{balance - sum(costs)}/240"
+        dev.frames = [_stage_view(energy_text=after + "+")]
+        book.save(row, "complete", "结算", claim=settings.reward, receipt=True, matched=True)
+        return "结算", after
+
+    monkeypatch.setattr(combat, "finish_round", finish)
+    settings = Practice(
+        mode="party", tier=1, reward="auto", rounds=(cap or 240 - reserve) // 30,
+        reserve=reserve, cap=cap,
+    )
+    session = PipelineSession(
+        runner=runner,
+        request={"op": "run", "tasks": ["battle"], "battle": settings, "intent": "fight_auto"},
+        root=tmp_path,
+    )
+    session.queue = ["enter", "battle"]
+    session.battle = settings
+    session.intent = settings.fight_intent
+    ok, session = execute_graph(
+        session, "Battle_Start", {}, _battle_registry(), pipeline_dir=_isolated_pipeline_dir(tmp_path)
+    )
+    assert ok and session.error is None, session.error
+    assert session.task_results["battle"][0] == "done"
+    assert costs == expected
+    assert dev.taps == [("tap", 1038, 663)] * len(expected)
+
+
+@pytest.mark.parametrize("limit,stock,cap", [(2, 5, 0), (-1, 2, 0), (-1, 5, 120)])
+def test_battle_loop_stops_at_refill_stock_or_energy_limit(
+    tmp_path, monkeypatch, limit, stock, cap
+):
+    frames = []
+    for count in (stock, stock - 1):
+        low = _stage_view(energy_text="20/240+")
+        full = _stage_view(energy_text="80/240+")
+        dialog = _refill_dialog("消耗1稳定剂补充60精力", "20/240", str(count))
+        dialog.stabilizer_selected = True
+        # Verify the entrance and offer, reconcile the debit, then recheck the entrance.
+        frames.extend([low] * 4 + [dialog] * 2 + [full] * 4)
+    runner, dev = _make_runner(frames)
+
+    def finish(active, book, row, settings):
+        assert settings.reward == "double" and active.round_cost == 60
+        book.save(row, "complete", "结算", claim="double", receipt=True, matched=True)
+        return "双倍", "20/240"
+
+    monkeypatch.setattr(combat, "finish_round", finish)
+    settings = Practice(
+        mode="party",
+        tier=1,
+        reward="auto",
+        rounds=8,
+        cap=cap,
+        refill=True,
+        refill_limit=limit,
+    )
+    combat.validate(settings, settings.fight_intent)
+    session = PipelineSession(
+        runner=runner,
+        request={
+            "op": "run",
+            "tasks": ["battle"],
+            "battle": settings,
+            "intent": settings.fight_intent,
+        },
+        root=tmp_path,
+    )
+    session.queue = ["enter", "battle"]
+    session.battle = settings
+    session.intent = settings.fight_intent
+    ok, session = execute_graph(
+        session,
+        "Battle_Start",
+        {},
+        _battle_registry(),
+        pipeline_dir=_isolated_pipeline_dir(tmp_path),
+    )
+    assert ok and session.error is None, session.error
+    assert session.task_results["battle"][0] == "done"
+    assert runner.stabilizer_used == 2
+    assert dev.taps == [("tap", 1097, 41), ("tap", 782, 544), ("tap", 1038, 663)] * 2
+
+
 @pytest.mark.parametrize("reject_stop", [False, True])
 def test_battle_defeated_stops_subsequent_rounds(tmp_path, monkeypatch, reject_stop):
     from maa.context import Context

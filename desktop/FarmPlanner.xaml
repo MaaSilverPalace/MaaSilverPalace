@@ -77,8 +77,11 @@
          <TextBlock Text="{Binding Counter}" HorizontalAlignment="Center" FontSize="12.5" Typography.NumeralAlignment="Tabular"/>
          <ProgressBar Style="{StaticResource RoundedMeter}" Height="4" Background="#E6ECF4" Foreground="{Binding Color}" Margin="0,3,0,0" Maximum="100" local:Motion.Percent="{Binding Percent,Mode=OneWay}"/>
         </StackPanel>
-        <ComboBox Grid.Column="2" x:Name="FarmLimit" Width="64" FontSize="13" ItemsSource="{x:Static local:Workspace.FarmCounts}"
-            SelectedItem="{Binding Limit,Mode=TwoWay}" VerticalAlignment="Center" AutomationProperties.Name="副本局数上限" ToolTip="每个周期内最多完成的局数，双倍奖励算一局"/>
+        <TextBox Grid.Column="2" x:Name="FarmLimit" Width="64" FontSize="13" MaxLength="2" Padding="4,0"
+            Text="{Binding Limit,Mode=OneWay}" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" VerticalAlignment="Center"
+            InputMethod.IsInputMethodEnabled="False" Typography.NumeralAlignment="Tabular"
+            PreviewTextInput="LimitInput" PreviewKeyDown="LimitKey" GotKeyboardFocus="LimitFocus" LostFocus="LimitCommit" DataObject.Pasting="LimitPaste"
+            AutomationProperties.Name="副本局数上限" ToolTip="每个周期内最多完成的局数（1–99），双倍奖励算一局"/>
         <DockPanel Grid.Column="3">
          <Button x:Name="RowMore" DockPanel.Dock="Right" Style="{StaticResource More}" Click="RowOptions" ToolTip="设置难度和战斗策略、调整顺序、撤销记录或移除"
              AutomationProperties.Name="副本难度、战斗策略和其他操作"/>

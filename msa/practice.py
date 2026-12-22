@@ -30,6 +30,24 @@ class Practice:
     tier: int = 0
     cap: int = 0
     refill: bool = False
+    refill_limit: int = 1
+
+    @property
+    def refill_allowance(self):
+        # -1 means the stock read on the first offer. OCR accepts at most four digits.
+        if not self.refill:
+            return 0
+        return 9999 if self.refill_limit == -1 else self.refill_limit
+
+    @property
+    def fight_intent(self):
+        suffix = ""
+        if self.refill:
+            label = {-1: "all", 1: "once"}.get(
+                self.refill_limit, str(self.refill_limit)
+            )
+            suffix = "_refill_" + label
+        return "fight_" + self.reward + suffix
 
     @classmethod
     def parse(cls, data):
@@ -54,6 +72,7 @@ class Practice:
                     "tier",
                     "cap",
                     "refill",
+                    "refill_limit",
                 }
             )
             or any(
@@ -67,17 +86,25 @@ class Practice:
             or type(data.get("cap", 0)) is not int
             or data.get("cap", 0) not in range(0, 241, 10)
             or type(data.get("refill", False)) is not bool
+            or type(data.get("refill_limit", 1)) is not int
+            or not (
+                data.get("refill_limit", 1) == -1
+                or 1 <= data.get("refill_limit", 1) <= 99
+            )
+            or (not data.get("refill") and data.get("refill_limit", 1) != 1)
             or type(data.get("reserve", 0)) is not int
             or data.get("reserve", 0) not in range(0, 241, 10)
             or type(data.get("rounds", 1)) is not int
-            or not 1 <= data.get("rounds", 1) <= 8
             or type(data.get("burst_ms", 650)) is not int
             or data.get("burst_ms", 650) not in (400, 650, 900, 1200)
             or type(data.get("seconds", 120)) is not int
             or data.get("seconds", 120) not in (60, 90, 120, 150, 300, 600)
         ):
             raise ValueError("请核对战斗模式、次数、时长和间隔")
-        return cls(**data)
+        settings = cls(**data)
+        if not 1 <= settings.rounds <= 8 + 2 * settings.refill_allowance:
+            raise ValueError("战斗次数超出可用精力和稳定剂上限")
+        return settings
 
 
 def local_view(vision, image, keys=None):

@@ -7,13 +7,8 @@ public partial class Schedule : UserControl
 {
     public Schedule() => InitializeComponent();
 
-    public event Action? BattleRequested;
-    private void OpenBattle(object sender, RoutedEventArgs e) => BattleRequested?.Invoke();
-
-    private void FillDailyClick(object sender, RoutedEventArgs e)
-    {
-        if (DataContext is Workspace vm) vm.FillDailyTimer();
-    }
+    public event Action? QueueRequested;
+    private void OpenQueue(object sender, RoutedEventArgs e) => QueueRequested?.Invoke();
 
     private void ApplyTimer(object sender, RoutedEventArgs e)
     {

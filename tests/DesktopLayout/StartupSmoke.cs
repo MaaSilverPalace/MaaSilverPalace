@@ -9,7 +9,6 @@ internal static class StartupSmoke
     public static void Run(Application app,MainWindow window,Workspace vm,bool standby)
     {
         T Get<T>(string name) where T:DependencyObject => (T)window.FindName(name);
-        vm.Monitoring=false;
         if(standby)
         {
             var instance=Environment.GetEnvironmentVariable("MSA_TEST_INSTANCE");

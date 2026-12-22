@@ -255,8 +255,10 @@ def compile_request(
 
     if op == "run":
         selected = session.request.get("tasks")
-        queue = flow.plan(selected)
+        queue = flow.plan(selected, session.runner.options)
         session.queue = queue
+        if not queue:
+            return "Run_End", override
         if set(queue) & {"craft", "gift", "coffee"}:
             from .handlers_activity import validate_queue_options
 

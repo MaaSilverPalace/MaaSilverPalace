@@ -4,5 +4,7 @@
   {"Id":"milk",  "Name":"奶与咖的交织",    "Goal":450, "RewardCost":6, "ListX":162, "ListY":359, "TitleX":601, "PriceX":760},
   {"Id":"syrup", "Name":"苦中亦有甜",      "Goal":550, "RewardCost":6, "ListX":151, "ListY":447, "TitleX":585, "PriceX":727},
   {"Id":"bold",  "Name":"大胆的新尝试",    "Goal":600, "RewardCost":15,"ListX":162, "ListY":537, "TitleX":603, "PriceX":754},
-  {"Id":"challenge","Name":"一点小小的挑战","Goal":750, "RewardCost":15,"ListX":178, "ListY":626, "TitleX":620, "PriceX":787}
+  {"Id":"challenge","Name":"一点小小的挑战","Goal":750, "RewardCost":15,"ListX":178, "ListY":626, "TitleX":620, "PriceX":787},
+  {"Id":"theory","Name":"理论与实践","Goal":1000,"RewardCost":20,"ListX":151,"ListY":602,"TitleX":586,"PriceX":714},
+  {"Id":"peak","Name":"峰值营业","Goal":0,"RewardCost":2,"ListX":383,"ListY":92,"TitleX":788,"PriceX":1135}
 ]

@@ -263,6 +263,21 @@ def objective(vision, image, previous, expected_total):
             or m.end() != len(wider)
             or (missing and m[1] + m[2] != missing[1])
         ):
+            # Bright arena architecture behind single-digit totals (e.g. 0/1)
+            # can append a stray non-digit glyph on the right edge of wide ROIs.
+            # Accept only when wide, tight, and compact ROIs agree on the exact
+            # fraction and no trailing digits exist.
+            trailing = re.fullmatch(r"击败所有敌人[：:]?(\d{1,2})/([1-9]\d?)[^\d\s]+", text)
+            if (
+                trailing
+                and m
+                and m.start() <= 1
+                and m.groups() == trailing.groups()
+                and not re.search(r"\d", wider[m.end() :])
+            ):
+                trimmed = s.GOAL.fullmatch(line(vision, image, (96, 213, 250, 243)))
+                if trimmed and trimmed.groups() == trailing.groups():
+                    return int(trimmed[1]), int(trimmed[2])
             # A narrow read can recover a missing slash but could truncate
             # double digits. Require exactly the same two digits in the wide ROI.
             if fading_finish(vision, image, text, expected_total):
@@ -461,6 +476,7 @@ def fight(runner, settings):
             else f"按角色蓄力 {settings.burst_ms} 毫秒"
         )
         runner.log("角色识别 · 侦探、灰姑娘、馨西亚二世 · " + guidance)
+        runner.log("战斗优先级 · 技能 → 绝技 → 技能 → 普攻，资源不足时跳过")
     input_limit = max(300, settings.seconds * 2)
     while (
         runner.clock() - start < settings.seconds and sum(counts.values()) < input_limit
@@ -988,7 +1004,7 @@ def once(runner, settings, root):
                 raise Manual("本次未确认使用周奖励次数，未进入重案回顾")
             if runner.battle_budget < 60:
                 raise energy.Insufficient("重案回顾需要 60 精力，剩余预算不足")
-            settings = replace(settings, refill=False)
+            settings = replace(settings, refill=False, refill_limit=1)
         locate(runner, settings.tier, settings=settings)
         pt, have = stage(runner)
         runner.wait(0.26)
@@ -1001,17 +1017,15 @@ def once(runner, settings, root):
         if balance != have or max(abs(x - y) for x, y in zip(pt, fresh)) > 5:
             raise Manual("难度页或精力发生变化，未进本")
         remaining = getattr(runner, "battle_budget", energy.budget(settings))
-        if energy.can_restore(
-            settings, energy.balance(have), remaining, runner.stabilizer_used
-        ):
-            have = energy.restore(runner, book, have)
+        if energy.may_restore(runner, settings, energy.balance(have), remaining):
+            have = energy.restore(runner, book, have, settings)
             fresh, balance = stage(runner)
             if balance != have or max(abs(x - y) for x, y in zip(pt, fresh)) > 5:
                 raise Manual("补充后入场位置或精力未核实，未进本")
         selected = energy.choose(settings, energy.balance(have), remaining, weekly)
         if selected is None:
             raise energy.Insufficient(
-                f"精力 {have} · 预留 {settings.reserve} · 剩余预算 {remaining}，不足一局，未进入"
+                f"精力 {have} · 预留 {settings.reserve} · {energy.budget_label(settings, remaining)}，不足一局，未进入"
             )
         cost = rewards.COST[selected]
         runner.same_next = bool(
@@ -1204,9 +1218,7 @@ def validate(settings, intent):
     Practice.parse(asdict(settings))
     if energy.budget(settings) < energy.minimum(settings):
         raise ValueError("请核对预留和消耗上限，无法领取一局奖励")
-    if intent != "fight_" + settings.reward + (
-        "_refill_once" if settings.refill else ""
-    ):
+    if intent != settings.fight_intent:
         raise ValueError("本次战斗的奖励档位尚未确认")
 
 
@@ -1256,7 +1268,10 @@ def run_battles(runner, settings, root=USER):
             "task",
             task="battle",
             status="running",
-            message=f"{runner.expected_name} · {s.TIERS[current_settings.tier]} · 剩余预算 {runner.battle_budget} 精力",
+            message=(
+                f"{runner.expected_name} · {s.TIERS[current_settings.tier]}"
+                f" · {energy.budget_label(current_settings, runner.battle_budget)}"
+            ),
         )
         try:
             last, after = once(runner, current_settings, root)
@@ -1294,9 +1309,7 @@ def run_battles(runner, settings, root=USER):
             )
         if not energy.choose(
             settings, current, runner.battle_budget
-        ) and not energy.can_restore(
-            settings, current, runner.battle_budget, runner.stabilizer_used
-        ):
+        ) and not energy.may_restore(runner, settings, current, runner.battle_budget):
             return "done", f"已完成 {number} 局 · 预计剩余精力 {after}，已达到预留限制"
     return (
         "done",

@@ -339,6 +339,9 @@ class Android:
         self.args = [adb_path(), "-s", serial]
         self._capture = None
         self._try_mumu = False
+        self.capture_log = None
+        self._capture_source = ""
+        self._capture_issue = ""
         self._display_size = None
         self._adb_host = "127.0.0.1"
         self._adb_port: int | None = None
@@ -348,6 +351,7 @@ class Android:
 
     def prefer_mumu(self, *, reuse_focus=False):
         self._try_mumu = True
+        self._capture_issue = ""
         self._reuse_focus = (
             reuse_focus and self._use_socket and self.serial.startswith("127.0.0.1:")
         )
@@ -355,6 +359,14 @@ class Android:
     @property
     def enhanced_capture(self):
         return self._capture is not None
+
+    def _report_capture(self, source):
+        if source == self._capture_source:
+            return
+        self._capture_source = source
+        if self.capture_log:
+            reason = f" · {self._capture_issue}" if self._capture_issue else ""
+            self.capture_log(f"实际截图方式 · {source}{reason}")
 
     def close_focus_reader(self):
         self._reuse_focus = False
@@ -490,6 +502,8 @@ class Android:
                     self._capture = connect_mumu(
                         MUMU, self.args[0], self.args[-1], execute
                     )
+                    if self._capture is None:
+                        self._capture_issue = "未匹配到可用的本机 MuMu 实例或增强截图组件"
                 if self._capture is not None:
                     image = self._capture()
                     if image.width <= image.height:
@@ -500,14 +514,19 @@ class Android:
                     ):
                         raise ValueError("增强截图与安卓输入分辨率不一致")
                     self._capture_focus()
+                    self._report_capture("MuMu 增强截图")
                     return image
             except FocusLost:
                 raise
-            except (RuntimeError, ValueError, OSError, ImportError, AttributeError):
+            except (RuntimeError, ValueError, OSError, ImportError, AttributeError) as exc:
+                stage = "取帧" if self._capture is not None else "连接"
+                self._capture_issue = f"MuMu {stage}失败，已回退（{type(exc).__name__}）"
                 self._capture = None
                 self.close_focus_reader()
                 self.require_focus()
-        return self._adb_screenshot()
+        frame = self._adb_screenshot()
+        self._report_capture("ADB")
+        return frame
 
     def _adb_screenshot(self):
         raw = execute(

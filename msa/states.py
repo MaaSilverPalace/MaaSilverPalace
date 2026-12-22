@@ -228,6 +228,16 @@ def identify(view: View) -> State:
         return State(key, SCENES[key], "wait")
     if key == "unknown" and view.loading_progress is not None:
         return State("world_loading", "加载游戏场景", "wait", view.loading_progress)
+    if key == "monthly_card":
+        days = screens.monthly_card_days(view)
+        return State(key, SCENES[key], amount=f"剩余 {days} 天" if days else "")
+    if key == "monthly_card_reward":
+        days = screens.monthly_card_days(view)
+        qty = screens.monthly_card_amount(view)
+        detail = " · ".join(
+            filter(None, (f"剩余 {days} 天" if days else "", f"数量 {qty}" if qty else ""))
+        )
+        return State(key, SCENES[key], amount=detail)
     if key == "home":
         return (
             State("menu", "游戏菜单") if view.in_menu else State("home", "游戏主界面")
@@ -250,7 +260,18 @@ def identify(view: View) -> State:
         if view.sign_status == "done":
             label += " · 明日可领" if view.find("tomorrow") else " · 今日已领取"
         elif view.sign_status == "other_week":
-            label += " · 本页均待签到" if view.single("fortnight_prev") else " · 第一周已领取"
+            if view.event_name == "opening":
+                label += (
+                    " · 需向右滑动查看"
+                    if view.single("opening_next")
+                    else " · 需向左滑动查看"
+                )
+            else:
+                label += (
+                    " · 本页均待签到"
+                    if view.single("fortnight_prev")
+                    else " · 第一周已领取"
+                )
         elif view.sign_status == "available":
             label += " · 今日可领"
         elif view.sign_status in ("blocked", "ambiguous"):

@@ -8,10 +8,20 @@ public sealed record TimerPlan(Guid Revision, string Serial, bool Enabled, int H
     PracticeSettings? Battle = null, int Version = 0, string[]? WarrantClaims = null, string? DailyStage=null,
     bool ClaimLevels=false, bool? AutoLaunch=null, bool CloseAfterRun=false)
 {
+    public const int QueueVersion = 7;
+    [JsonIgnore] public bool FollowsQueue => Version == QueueVersion;
+
     [JsonIgnore]
     public bool Valid => !string.IsNullOrWhiteSpace(Serial) && Revision != Guid.Empty &&
         Hour is >= 0 and < 24 && Minute is >= 0 and < 60 &&
         Days is { Length: > 0 and <= 7 } && Days.All(d => Enum.IsDefined(d)) && Days.Distinct().Count() == Days.Length &&
+        (FollowsQueue
+            ? Tasks is { Length: 0 } && !UseClaims && Battle == null && WarrantClaims == null &&
+              DailyStage == null && !ClaimLevels && AutoLaunch == null && !CloseAfterRun
+            : Version is >= 0 and < QueueVersion && ValidLegacyTasks);
+
+    // Older timers keep their saved permissions until explicitly saved again.
+    private bool ValidLegacyTasks =>
         Tasks is { Length: > 0 and <= 6 } && Tasks[0] == "enter" &&
         Tasks.All(t => t is "enter" or "mail" or "sign" or "warrant" or "estate" or "battle") &&
         (Tasks.Contains("battle") ? Battle is { Valid: true, Refill: false } : Battle == null) &&
@@ -30,7 +40,7 @@ public sealed record TimerPlan(Guid Revision, string Serial, bool Enabled, int H
         Battle = null, DailyStage = null
     };
 
-    public bool Matches(TimerPlan other) => Valid && Enabled && Revision == other.Revision &&
+    public bool Matches(TimerPlan other) => Valid && other.Valid && Enabled && other.Enabled && Version == other.Version && Revision == other.Revision &&
         Serial == other.Serial && Instance==other.Instance && Hour == other.Hour && Minute == other.Minute &&
         Battle == other.Battle && UseClaims == other.UseClaims && Days.SequenceEqual(other.Days) && Tasks.SequenceEqual(other.Tasks) &&
         AutoLaunch==other.AutoLaunch && CloseAfterRun==other.CloseAfterRun &&
@@ -38,6 +48,13 @@ public sealed record TimerPlan(Guid Revision, string Serial, bool Enabled, int H
 
     public TaskOptions RunOptions(TaskOptions options) => Valid && UseClaims ?
         options.RestrictWarrant(WarrantClaims,ClaimLevels) : options.ChecksOnly();
+
+    public string[] LegacyTasks(bool signEnabled)
+    {
+        if (signEnabled || !Tasks.Contains("sign")) return Tasks;
+        var remaining = Tasks.Where(t=>t!="sign").ToArray();
+        return remaining is ["enter"] ? [] : remaining;
+    }
 
     public DateTime? After(DateTime now)
     {
@@ -51,6 +68,13 @@ public sealed record TimerPlan(Guid Revision, string Serial, bool Enabled, int H
     }
 }
 
+// Capture the actual queue once per occurrence. It can change before the run finishes.
+public sealed record TimerRun(TimerPlan Plan, string[] Tasks, TaskOptions Options, PracticeSettings? Battle,
+    bool AutoLaunch, bool CloseAfterRun)
+{
+    public string Source => Plan.FollowsQueue || Plan.UseClaims || Battle != null ? "定时运行" : "定时检查";
+}
+
 public sealed partial class Workspace
 {
     private const string TimerFile = "schedule.json";
@@ -60,25 +84,25 @@ public sealed partial class Workspace
     public string[] Minutes { get; } = Enumerable.Range(0, 60).Select(i => i.ToString("00")).ToArray();
     public TaskChoice[] Days { get; } = new[] { "周一", "周二", "周三", "周四", "周五", "周六", "周日" }
         .Select((name, i) => new TaskChoice(((i + 1) % 7).ToString(), name)).ToArray();
-    public TaskChoice[] TimedTasks { get; private set; } = [new("mail","邮件奖励"), new("sign","活动签到"), new("estate","地产收益"), new("battle","自动战斗"), new("warrant","侦探行令")];
     public int Hour { get; set { if (field != value) { field = value; TimerEdited(); } } } = 9;
     public int Minute { get; set { if (field != value) { field = value; TimerEdited(); } } }
     public bool TimerEnabled { get; set { if (field != value) { field = value; TimerEdited(); } } }
-    public bool TimerClaims { get; set { if (field != value) { field = value; TimerEdited(); } } }
-    public bool TimerAutoLaunch { get; set { if (field!=value) { field=value; TimerEdited(); } } } = true;
-    public bool TimerCloseAfterRun { get; set { if (field!=value) { field=value; TimerEdited(); } } }
     public string TimerInfo { get; private set; } = "";
-    public bool TimerBattleSelected => TimedTasks.Any(t => t.Id == "battle" && t.Selected);
-    public string TimerBattleHint => Practice.Valid ?
-        $"保存后 · {Practice.Budget} · 不使用道具" + (FarmEnabled ? " · 按计划限次" : "") :
-        "请调整自动战斗的消耗上限或预留精力";
+    public string[] TimerQueueSteps => HasQueue
+        ? QueueRows.Where(t => t.Selected).Select((t,i) => (i==0 ? "" : " → ") + t.QueueLabel).ToArray()
+        : ["请先在任务中心勾选要运行的任务"];
+    public string TimerQueuePreview => string.Concat(TimerQueueSteps);
+    public string TimerQueueHint => schedule is { Enabled:true, FollowsQueue:false }
+        ? "当前仍按旧定时执行。重新保存后，将跟随任务中心的勾选、顺序和设置。"
+        : "到点按任务中心最新的勾选、顺序和设置执行，修改队列后无需重新保存定时。";
+    public string TimerBattleHint => Practice.Valid
+        ? $"自动战斗 · {Practice.Budget} · 不用稳定剂和周奖励"
+        : "请先检查自动战斗的消耗上限和预留精力";
     private void TimerEdited()
     {
         TimerInfo = schedule is { Enabled: true } ? "修改未保存，仍按原定时运行" : "修改未保存，保存后生效";
         Changed(nameof(TimerInfo));
         Changed(nameof(TimerButton));
-        Changed(nameof(TimerBattleSelected));
-        Changed(nameof(TimerBattleHint));
     }
     public string ScheduleSummary => nextSlot is DateTime due ?
         (due.Date == DateTime.Today ? "今天 " : due.Date == DateTime.Today.AddDays(1) ? "明天 " : due.ToString("MM/dd ")) +
@@ -90,17 +114,21 @@ public sealed partial class Workspace
         "改绑当前设备" : "保存定时";
     public string TimerResult => string.IsNullOrWhiteSpace(schedule?.LastNote) ? "暂时没有触发记录" : StepResult.DisplayStatus(schedule.LastNote);
     public string TimerScope => schedule is not { Enabled: true } plan ? "保存并启用后按本机时间运行" :
-        string.Join("、", RowsFor(plan.Tasks).Select(t => t.Label)) +
+        plan.FollowsQueue ? (HasQueue ? $"跟随任务中心 · {QueueCount} 项" : "队列为空，到点跳过") :
+        plan.LegacyTasks(ClaimSign) is not {Length:>0} tasks ? "签到已关闭，到点跳过" :
+        "旧定时 · " + string.Join("、", RowsFor(tasks).Select(t => t.Label)) +
         (plan.CloseAfterRun ? "、关闭游戏" : "") +
         (plan.Battle is {} battle ? $" · {battle.Budget}" : plan.UseClaims ? " · 按任务设置" : " · 不领奖");
-    public string TimerDetails => TimerScope;
+    public string TimerDetails => schedule is { Enabled:true, FollowsQueue:true }
+        ? TimerQueuePreview + (BattleTask.Selected ? "\n" + TimerBattleHint : "") : TimerScope;
 
     private static TimerPlan? LoadSchedule() => LoadSchedule(out _);
 
     private static TimerPlan? LoadSchedule(out bool migratedDaily)
     {
         var saved = LocalStore.Load<TimerPlan>(TimerFile);
-        migratedDaily = saved?.DailyStage != null;
+        migratedDaily = saved is {FollowsQueue:false, DailyStage:not null};
+        if (saved is { FollowsQueue:true }) return saved;
         saved = saved?.MigrateLegacyDaily();
         if (saved is { Version:0, Battle: { } legacy })
             saved = saved with { Version=1, Battle=legacy with { Tier=1 } };
@@ -112,9 +140,6 @@ public sealed partial class Workspace
 
     private void LoadTimer(DateTime now)
     {
-        TimerAutoLaunch=AutoLaunch;
-        TimerInfo="";
-        foreach (var t in TimedTasks) t.Selected = t.Id is "mail" or "sign";
         try
         {
             var saved = LoadSchedule(out var migratedDaily);
@@ -125,12 +150,8 @@ public sealed partial class Workspace
             TimerEnabled = saved.Enabled;
             Hour = saved.Hour;
             Minute = saved.Minute;
-            TimerClaims = saved.UseClaims;
-            TimerAutoLaunch=saved.AutoLaunch ?? AutoLaunch;
-            TimerCloseAfterRun=saved.CloseAfterRun;
-            foreach (var t in TimedTasks) t.Selected = saved.Tasks.Contains(t.Id);
             foreach (var day in Days) day.Selected = saved.Days.Contains((DayOfWeek)int.Parse(day.Id));
-            TimerInfo = migratedDaily ? "旧版单局定时已移除战斗。要按计划刷本，请勾选自动战斗并保存。" : "";
+            TimerInfo = migratedDaily ? "旧版单局定时已移除战斗。重新保存后跟随任务中心。" : "";
         }
         catch (Exception ex) when (LocalStore.StorageError(ex))
         {
@@ -138,7 +159,7 @@ public sealed partial class Workspace
         }
         finally
         {
-            foreach (var item in Days.Concat(TimedTasks)) item.Edited = TimerEdited;
+            foreach (var item in Days) item.Edited = TimerEdited;
         }
     }
 
@@ -152,20 +173,18 @@ public sealed partial class Workspace
     public bool SaveTimer(DateTime now)
     {
         var days = Days.Where(d => d.Selected).Select(d => (DayOfWeek)int.Parse(d.Id)).ToArray();
-        var ids = new[] { "enter" }.Concat(SelectedKeys(TimedTasks)).ToArray();
         var target = Online ? DeviceAddress : schedule?.Serial ?? "";
         var next = new TimerPlan(Guid.NewGuid(), target, TimerEnabled, Hour, Minute,
-            days, ids, TimerClaims, schedule?.LastSlot, schedule?.LastNote ?? "",
+            days, [], false, schedule?.LastSlot, schedule?.LastNote ?? "",
             IsPlayer && PlayerChoice!=null && Startup.LastSerial==target ? PlayerChoice.Key : "",
-            ids.Contains("battle") ? Practice : null, 6,
-            ids.Contains("warrant") && TimerClaims && ClaimWarrant ? Options.WarrantTabs : null,
-            null, ids.Contains("warrant") && TimerClaims && ClaimLevels,
-            TimerAutoLaunch, TimerCloseAfterRun && ids.Length>1);
+            Version:TimerPlan.QueueVersion);
         if (!TimerEnabled && schedule != null && !next.Valid)
             next = schedule with { Revision = Guid.NewGuid(), Enabled = false };
         if (TimerEnabled && (!Online || GameVersion == "未安装"))
             TimerInfo = "请先连接已安装游戏的设备";
-        else if (next.Battle is { Valid: false })
+        else if (TimerEnabled && !HasQueue)
+            TimerInfo = TimerQueuePreview;
+        else if (TimerEnabled && BattleTask.Selected && !Practice.Valid)
             TimerInfo = "请先检查自动战斗设置和预留精力";
         else if (!next.Valid)
             TimerInfo = days.Length == 0 ? "请选择至少一天" : "请检查设备和时间";
@@ -196,7 +215,7 @@ public sealed partial class Workspace
 
     // Reserve the occurrence on disk before submitting any input. Another MSA
     // process, a clock rollback or a restart cannot trigger the same slot twice.
-    public TimerPlan? TakeDue(DateTime now)
+    public TimerRun? TakeDue(DateTime now)
     {
         if (schedule == null || nextSlot is not DateTime due || now < due) return null;
         try
@@ -223,10 +242,13 @@ public sealed partial class Workspace
                 ? PcReady && string.IsNullOrEmpty(schedule.Instance) && schedule.Serial==DeviceAddress
                 : string.IsNullOrEmpty(schedule.Instance) || IsPlayer && PlayerChoice?.Key==schedule.Instance);
             bool reconnect=match && !string.IsNullOrEmpty(schedule.Instance) && BoundPlayer(schedule.Serial);
+            var tasks = schedule.FollowsQueue ? QueueTasks : schedule.LegacyTasks(ClaimSign);
             var reason = now >= due.AddMinutes(1) ? "已错过运行时间" :
                 Busy ? "有任务正在运行" :
                 !match || (!Online || DeviceAddress != schedule.Serial) && !reconnect ? "绑定设备未连接" :
-                GameVersion == "未安装" ? "游戏未安装" : "";
+                GameVersion == "未安装" ? "游戏未安装" :
+                tasks.Length==0 ? (schedule.FollowsQueue ? "任务队列为空" : "签到已关闭") :
+                schedule.FollowsQueue && BattleTask.Selected && !Practice.Valid ? "自动战斗设置无效" : "";
             var note = due.ToString("MM/dd HH:mm") + "  " + (reason == "" ? "已触发 · 等待结果" : "跳过 · " + reason);
             var marked = schedule with { LastSlot = due, LastNote = note };
             LocalStore.Save(TimerFile, marked);
@@ -234,7 +256,11 @@ public sealed partial class Workspace
             nextSlot = schedule.After(now);
             Log("定时任务 · " + note, reason == "" ? "info" : "warning");
             Changed();
-            return reason == "" ? marked : null;
+            if (reason != "") return null;
+            return marked.FollowsQueue
+                ? new(marked, tasks, Options, BattleTask.Selected ? Practice : null, AutoLaunch, CloseAfterRun)
+                : new(marked, tasks, marked.RunOptions(Options), marked.Battle,
+                    marked.AutoLaunch ?? AutoLaunch, marked.CloseAfterRun);
         }
         catch (Exception ex) when (LocalStore.StorageError(ex))
         {
@@ -249,12 +275,13 @@ public sealed partial class Workspace
 
     // A reserved occurrence may end during device startup, before a run
     // record exists. Never replace another window's plan or a newer result.
-    public void FinishTimer(TimerPlan due, Record? record, string reason)
+    public void FinishTimer(TimerRun run, Record? record, string reason)
     {
+        var due = run.Plan;
         if(due.LastSlot is not DateTime slot || schedule==null || !due.Matches(schedule)) return;
         var outcome="未开始 · "+(string.IsNullOrWhiteSpace(reason) ? "请检查设备和任务设置" : reason);
-        if(record!=null && record.Serial==due.Serial && record.Source is "定时运行" or "定时检查" &&
-           record.Steps.Select(s=>s.Key).SequenceEqual(due.CloseAfterRun ? [..due.Tasks,"exit"] : due.Tasks))
+        if(record!=null && record.Serial==due.Serial && record.Source==run.Source &&
+           record.Steps.Select(s=>s.Key).SequenceEqual(run.CloseAfterRun ? [..run.Tasks,"exit"] : run.Tasks))
         {
             var unresolved=record.Steps.FirstOrDefault(s=>s.Pending && s.Status!="skip");
             var waiting=record.Steps.Count(s=>s.Available);

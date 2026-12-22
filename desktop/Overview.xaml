@@ -117,18 +117,13 @@
      </StackPanel>
      <Border Grid.Column="2" Background="#16FFFFFF" BorderBrush="#28D6E8FF" BorderThickness="1" CornerRadius="8" Padding="13,7" VerticalAlignment="Center">
       <StackPanel>
-       <DockPanel>
-        <CheckBox DockPanel.Dock="Right" Style="{StaticResource Toggle}" Height="24" IsChecked="{Binding Monitoring, Mode=TwoWay}" IsEnabled="{Binding Idle}"
-                  AutomationProperties.Name="只读监测" ToolTip="只读监测" Tag="monitor" Click="Route"/>
-        <TextBlock DockPanel.Dock="Right" Text="只读监测" FontSize="12.5" Margin="0,0,8,0" Style="{StaticResource SkyLabel}"/>
-        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-         <Ellipse Width="6.5" Height="6.5" Fill="{Binding LiveColor}" Margin="0,0,6,0"/>
-         <TextBlock Text="当前画面" FontSize="12.5" Style="{StaticResource SkyLabel}"/>
-        </StackPanel>
-       </DockPanel>
-       <TextBlock Foreground="White" local:Motion.Caption="{Binding ScreenState}" FontSize="16.5" Margin="0,2,0,0" TextTrimming="CharacterEllipsis" ToolTip="{Binding ScreenState}"/>
+       <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+         <Ellipse Width="6.5" Height="6.5" Fill="{Binding OverviewIndicator}" Margin="0,0,6,0"/>
+         <TextBlock Text="{Binding OverviewCaption}" FontSize="12.5" Style="{StaticResource SkyLabel}"/>
+       </StackPanel>
+       <TextBlock Foreground="White" local:Motion.Caption="{Binding OverviewDetail}" FontSize="16.5" Margin="0,2,0,0" TextTrimming="CharacterEllipsis" ToolTip="{Binding OverviewDetail}"/>
        <DockPanel Margin="0,4,0,0">
-        <TextBlock DockPanel.Dock="Right" Text="{Binding LiveTime}" FontSize="12" Style="{StaticResource SkyLabel}" Typography.NumeralAlignment="Tabular" Margin="8,0,0,0"/>
+        <TextBlock DockPanel.Dock="Right" Text="{Binding LiveTime}" Visibility="{Binding Busy,Converter={StaticResource VisibleWhenTrue}}" FontSize="12" Style="{StaticResource SkyLabel}" Typography.NumeralAlignment="Tabular" Margin="8,0,0,0"/>
         <TextBlock Text="{Binding LiveHint}" FontSize="12.5" Foreground="#FBB989" TextTrimming="CharacterEllipsis" ToolTip="{Binding LiveHint}"/>
        </DockPanel>
       </StackPanel>
@@ -214,7 +209,7 @@
       </StackPanel>
      </DockPanel>
      <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
-      <ItemsControl ItemsSource="{Binding DailyTasks}" x:Name="PlanRows" VerticalAlignment="Top">
+      <ItemsControl ItemsSource="{Binding OrderedTasks}" x:Name="PlanRows" VerticalAlignment="Top" Margin="0,0,8,0">
        <ItemsControl.ItemContainerStyle>
         <Style TargetType="ContentPresenter"><Setter Property="Height" Value="34"/></Style>
        </ItemsControl.ItemContainerStyle>
@@ -228,9 +223,9 @@
            <Button DockPanel.Dock="Right" Style="{StaticResource PanelIcon}" Width="28" Height="28" FontSize="12.5" Content="&#xE768;"
                    Tag="single" Click="Route" ToolTip="{Binding RunHint}"
                    IsEnabled="{Binding DataContext.TaskIdle, RelativeSource={RelativeSource AncestorType=UserControl}}"/>
-           <Button x:Name="EditRow" Style="{StaticResource PlanLine}" Tag="configure" Click="Route" ToolTip="{Binding RowHint}" AutomationProperties.Name="{Binding SettingsHint}">
+           <Button x:Name="EditRow" Style="{StaticResource PlanLine}" Tag="configure" IsEnabled="{Binding HasSettings}" Click="Route" ToolTip="{Binding RowHint}" AutomationProperties.Name="{Binding SettingsHint}">
             <DockPanel>
-             <TextBlock DockPanel.Dock="Right" Style="{StaticResource Symbol}" Text="&#xE76C;" FontSize="10.5" Foreground="{StaticResource Hint}" Margin="7,0,0,0"/>
+             <TextBlock DockPanel.Dock="Right" Style="{StaticResource Symbol}" Text="&#xE76C;" Visibility="{Binding HasSettings,Converter={StaticResource VisibleWhenTrue}}" FontSize="10.5" Foreground="{StaticResource Hint}" Margin="7,0,0,0"/>
              <Border DockPanel.Dock="Right" CornerRadius="10" Background="{Binding PlanFill}" VerticalAlignment="Center" Padding="8,2" Margin="6,0,0,0">
               <TextBlock Text="{Binding PlanState}" FontSize="11.5" Foreground="{Binding PlanColor}"/>
              </Border>

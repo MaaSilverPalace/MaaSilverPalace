@@ -29,6 +29,7 @@
       "Enter_DownloadConfirm",
       "Enter_RestartUpdate",
       "Enter_Title",
+      "Enter_MonthlyCard",
       "Enter_Landed",
       "Enter_DeadlineTimeout",
       "Enter_WaitStep"
@@ -105,6 +106,22 @@
     "action": {
       "type": "Custom",
       "param": { "custom_action": "MSA_EnterTapTitle" }
+    },
+    "next": ["Enter_Wait"],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "Enter_MonthlyCard": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "MSA_EnterState",
+        "custom_recognition_param": { "branch": "monthly_card" }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": { "custom_action": "MSA_EnterMonthlyCard" }
     },
     "next": ["Enter_Wait"],
     "pre_delay": 0,

@@ -8,7 +8,7 @@ from maa.context import Context
 from maa.custom_action import CustomAction
 
 from .. import coffee, gifting, jobs, mission, warrant, warrant_rewards
-from ..flow import Manual, TASK_PAGES
+from ..flow import Manual
 from ..ledger import Ledger, exclusive, needs_review
 from ..screens import ESTATE, REFILL, is_battle
 from .actions import CallbackRegistry, begin_task, finish_task
@@ -218,7 +218,7 @@ def _activity_validate(
 def validate_queue_options(queue, options):
     expected = set(queue).intersection(_STANDALONE)
     if not isinstance(options, dict) or set(options) != expected:
-        raise ValueError("队列与单次任务设置不匹配")
+        raise ValueError("任务设置与队列不匹配")
     for kind, values in options.items():
         if not isinstance(values, dict) or "reserve" not in values:
             raise ValueError("缺少任务预留设置")
@@ -234,13 +234,16 @@ def validate_queue_options(queue, options):
 
 def _leave_activity(runner, kind):
     if kind == "coffee":
-        if runner.observe().scene == "coffee_menu":
+        if runner.observe().scene in ("coffee_menu", "coffee_peak"):
             coffee.exit_menu(runner)
+        return
+    if kind == "gift":
+        runner.return_home()
         return
 
     def close(view):
         icon = view.single("close")
-        scene = "materials_craft" if kind == "craft" else "gift_bag"
+        scene = "materials_craft"
         if view.scene != scene or not icon or not warrant.inside(icon, (1185, 42), 12, 10):
             raise Manual("未识别到任务页关闭按钮，已停止后续任务")
         jobs.ensure(view)
@@ -262,19 +265,12 @@ def _queue_activity(session, _context, _argv, params):
         runner.return_home()
         session.cache.invalidate()
     runner.task = "activity"
-    if kind != "coffee":
-        scene = runner.observe().scene
-        if scene in {"home", *warrant.PAGES}:
-            mission.locate_activity(runner, kind)
-            runner.task = "activity"
-        elif scene not in TASK_PAGES[kind]:
-            raise Manual("未找到对应的单次任务页面")
     message = _execute_once(session, kind, _STANDALONE[kind], session.request["activities"][kind])
     if session.current_index + 1 < len(session.queue):
         _leave_activity(runner, kind)
         session.cache.invalidate()
     runner.task = kind
-    finish_task(session, kind, "done", message)
+    finish_task(session, kind, "skip" if session.scratch.pop("coffee.skipped", False) else "done", message)
     return True
 
 
@@ -284,12 +280,20 @@ def _activity_run(
     _argv: CustomAction.RunArg,
     _params: dict[str, Any],
 ) -> bool:
-    runner = session.runner
     kind = session.scratch["activity.kind"]
     task = session.scratch["activity.task"]
     options = session.request.get("activityOptions", {})
     if not isinstance(options, dict) or "token" in session.request:
-        raise ValueError("单次任务参数无效")
+        raise ValueError("任务参数无效")
+    if task == _STANDALONE[kind]:
+        {"gift": gifting.config, "craft": jobs.parse_reserve, "coffee": coffee.config}[kind](options)
+        runner = session.runner
+        runner.task = "enter"
+        try:
+            runner.enter(kind)
+        finally:
+            runner.task = "activity"
+            session.cache.invalidate()
     _execute_once(session, kind, task, options)
     return True
 
@@ -309,7 +313,12 @@ def _execute_once(session, kind, task, options):
         book = Ledger(runner.serial, runner.emit, session.root)
         book.end_interrupted({kind})
         try:
-            if task != _STANDALONE[kind] and runner.observe().scene in {"home", *warrant.PAGES}:
+            if kind == "craft" and task == _STANDALONE[kind] and (
+                not runner.last_state or runner.last_state.key != "materials_craft"
+            ) and runner.observe().scene in {"home", *warrant.PAGES}:
+                mission.locate_activity(runner, kind)
+                runner.task = "activity"
+            elif kind != "gift" and task != _STANDALONE[kind] and runner.observe().scene in {"home", *warrant.PAGES}:
                 mission.locate(runner, task)
                 runner.task = "activity"
             execute(runner, book, task, "run", options, None)
@@ -318,6 +327,10 @@ def _execute_once(session, kind, task, options):
                 raise Manual("未识别到操作结果，已停止")
             book.save(row, "complete", row["message"])
             return row["message"]
+        except coffee.ScheduleTooLow as exc:
+            session.scratch["coffee.skipped"] = str(exc)
+            runner.log(str(exc))
+            return str(exc)
         finally:
             book.end_interrupted({kind})
             session.cache.invalidate()
@@ -408,9 +421,6 @@ def _activity_gift_preview(
         if previous and previous["state"] in ("pending", "verified"):
             raise Manual("上次操作须先核对，不会重复执行")
         gifting.config(options)
-        if runner.observe().scene in {"home", *warrant.PAGES}:
-            mission.locate(runner, task)
-            runner.task = "activity"
         gifting.run(runner, book, task, "preview", options, None)
     session.cache.invalidate()
     return True
@@ -564,8 +574,11 @@ def _activity_done(
 ) -> bool:
     scope = params.get("scope", "activity")
     mode = session.scratch.get("activity.mode") or session.request.get("mode")
+    if skipped := session.scratch.pop("coffee.skipped", None):
+        session.record_task("activity", "skip", skipped)
+        return True
     if mode == "run":
-        message = "单次任务完成"
+        message = "任务完成"
     elif scope == "review":
         message = "已归档未核实记录" if mode == "archive" else "资源记录已核对"
     elif mode == "preview":

@@ -65,7 +65,6 @@
      <RadioButton x:Name="HomeNav" Tag="&#xE9D5;" Style="{StaticResource Nav}" Content="任务中心" Checked="Navigate"/>
      <RadioButton x:Name="PlanNav" Tag="&#xE945;" Style="{StaticResource Nav}" Content="体力计划" Checked="Navigate" ToolTip="刷本队列、培养与材料目录"/>
      <RadioButton x:Name="TimerNav" Tag="&#xE823;" Style="{StaticResource Nav}" Content="定时任务" Checked="Navigate"/>
-     <RadioButton x:Name="WarrantNav" Tag="{x:Static local:TaskRow.WarrantSymbol}" Style="{StaticResource Nav}" Content="侦探行令" Checked="Navigate" ToolTip="领取纪事和等级奖励"/>
      <RadioButton x:Name="HistoryNav" Tag="&#xE81C;" Style="{StaticResource Nav}" Content="运行记录" Checked="Navigate"/>
     </StackPanel>
     <StackPanel Grid.Row="2" Margin="0,0,0,10">
@@ -110,8 +109,8 @@
        <Grid.RowDefinitions><RowDefinition Height="44"/><RowDefinition/><RowDefinition Height="52"/></Grid.RowDefinitions>
        <Border BorderBrush="{StaticResource Separator}" BorderThickness="0,0,0,1" Margin="14,0">
         <DockPanel>
-         <Button DockPanel.Dock="Right" Style="{StaticResource InlineLink}" Margin="0,0,-8,0" Content="{Binding SelectText}" Click="SelectAll" IsEnabled="{Binding Idle}"/>
-         <TextBlock Text="任务队列" Style="{StaticResource Title}" ToolTip="拖动日常任务调整顺序，右键可恢复默认顺序">
+         <Button x:Name="SelectQueue" DockPanel.Dock="Right" Style="{StaticResource InlineLink}" Margin="0,0,-8,0" Content="{Binding SelectText}" Click="SelectAll" IsEnabled="{Binding Idle}"/>
+         <TextBlock Text="任务队列" Style="{StaticResource Title}" ToolTip="拖动任务调整顺序，右键可恢复默认顺序">
           <TextBlock.ContextMenu>
            <ContextMenu><MenuItem Header="恢复默认顺序" Click="ResetQueueOrder" IsEnabled="{Binding Idle}"/></ContextMenu>
           </TextBlock.ContextMenu>
@@ -122,8 +121,6 @@
         </DockPanel>
        </Border>
        <ScrollViewer x:Name="QueueScroll" SizeChanged="FitTaskRows" Grid.Row="1" Margin="7,2" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
-        <StackPanel>
-         <Grid>
         <ItemsControl x:Name="TaskList" ItemsSource="{Binding QueueRows}" VerticalAlignment="Top"
                       PreviewMouseMove="DragTask" PreviewMouseLeftButtonUp="EndTaskDrag" LostMouseCapture="ClearTaskDrag"
                       PreviewKeyDown="MoveTaskByKey">
@@ -147,18 +144,16 @@
             </Border.Style>
             <DockPanel>
              <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Visibility="{Binding HasControls,Converter={StaticResource VisibleWhenTrue}}">
-              <Button Style="{StaticResource PanelIcon}" Content="&#xE738;" FontSize="12" Width="25" Height="28"
-                      Visibility="{Binding IsSingle,Converter={StaticResource VisibleWhenTrue}}"
-                      IsEnabled="{Binding DataContext.Idle,RelativeSource={RelativeSource AncestorType=Window}}"
-                      Click="RemoveFromQueue" ToolTip="移回单次任务" AutomationProperties.Name="移回单次任务"/>
               <Button Style="{StaticResource PanelIcon}" Content="&#xE713;" FontSize="13.5" Width="28" Height="28"
                       Visibility="{Binding HasSettings,Converter={StaticResource VisibleWhenTrue}}"
                       x:Name="TaskGear" ToolTip="{Binding SettingsHint}" Click="ConfigureTask" AutomationProperties.Name="{Binding SettingsHint}"/>
-              <Button Style="{StaticResource PanelIcon}" Content="&#xE768;" FontSize="13" Width="28" Height="28"
-                      IsEnabled="{Binding DataContext.TaskIdle, RelativeSource={RelativeSource AncestorType=Window}}"
-                      ToolTip="{Binding RunHint}" Click="SingleTask" AutomationProperties.Name="{Binding RunHint}"/>
+              <Grid IsEnabled="{Binding Enabled}">
+               <Button x:Name="RunQueueItem" Style="{StaticResource PanelIcon}" Content="&#xE768;" FontSize="13" Width="28" Height="28"
+                       IsEnabled="{Binding DataContext.TaskIdle, RelativeSource={RelativeSource AncestorType=Window}}"
+                       ToolTip="{Binding RunHint}" Click="SingleTask" AutomationProperties.Name="{Binding RunHint}"/>
+              </Grid>
              </StackPanel>
-             <Grid>
+             <Grid IsEnabled="{Binding Enabled}">
               <Grid.ColumnDefinitions><ColumnDefinition Width="29"/><ColumnDefinition/></Grid.ColumnDefinitions>
               <CheckBox x:Name="QueueCheck" Grid.ColumnSpan="2" Style="{StaticResource Check}" VerticalAlignment="Stretch"
                         AutomationProperties.Name="{Binding QueueLabel}" PreviewMouseLeftButtonDown="StartTaskDrag"
@@ -186,54 +181,6 @@
           </DataTemplate>
          </ItemsControl.ItemTemplate>
         </ItemsControl>
-          <Canvas IsHitTestVisible="False" Panel.ZIndex="4">
-           <Border x:Name="DropLine" Visibility="Collapsed" Height="3" CornerRadius="1.5" Width="{Binding ActualWidth,ElementName=TaskList}" Background="{StaticResource Link}"/>
-          </Canvas>
-         </Grid>
-       <StackPanel Visibility="{Binding HasAvailableSingles,Converter={StaticResource VisibleWhenTrue}}">
-        <Border BorderBrush="{StaticResource Separator}" BorderThickness="0,1,0,0" Margin="7,0" Height="26">
-         <DockPanel>
-          <TextBlock Text="单次任务" Style="{StaticResource Sub}" FontSize="12.5"/>
-          <TextBlock Text="拖入上方队列 ↑" HorizontalAlignment="Right" Style="{StaticResource Sub}" FontSize="12" Foreground="{StaticResource Hint}"/>
-         </DockPanel>
-        </Border>
-        <ItemsControl x:Name="SingleList" ItemsSource="{Binding AvailableSingles}" IsEnabled="{Binding Idle}"
-                      PreviewMouseLeftButtonDown="StartSingleDrag" PreviewMouseMove="DragSingle"
-                      PreviewMouseLeftButtonUp="EndSingleDrag" LostMouseCapture="ClearSingleDrag" PreviewKeyDown="SingleKey">
-         <ItemsControl.ItemTemplate>
-          <DataTemplate>
-           <Button x:Name="OpenSingle" Height="30" Cursor="Hand" Click="ConfigureTask" ToolTip="点击设置，向上拖动或按 Ctrl + ↑ 加入队列"
-                   AutomationProperties.Name="{Binding Label}" HorizontalAlignment="Stretch">
-            <Button.Template>
-             <ControlTemplate TargetType="Button">
-              <Border x:Name="Tile" CornerRadius="6" Background="Transparent" Padding="12,0,14,0">
-               <DockPanel>
-                <TextBlock DockPanel.Dock="Right" Style="{StaticResource Symbol}" Text="&#xE700;" FontSize="13" Foreground="{StaticResource Hint}"/>
-                <TextBlock Style="{StaticResource Symbol}" FontSize="15" Width="17" Text="{Binding Symbol}" Foreground="{StaticResource Link}" Margin="0,0,10,0"/>
-                <TextBlock Text="{Binding Label}" FontSize="14" Foreground="{StaticResource InkStrong}" VerticalAlignment="Center"/>
-               </DockPanel>
-              </Border>
-              <ControlTemplate.Triggers>
-               <MultiDataTrigger>
-                <MultiDataTrigger.Conditions>
-                 <Condition Binding="{Binding InEditor}" Value="True"/>
-                 <Condition Binding="{Binding ElementName=OptionsTab,Path=IsChecked}" Value="True"/>
-                </MultiDataTrigger.Conditions>
-                <Setter TargetName="Tile" Property="Background" Value="#E5ECFA"/>
-               </MultiDataTrigger>
-               <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Tile" Property="Background" Value="{StaticResource Tint}"/></Trigger>
-               <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Tile" Property="Background" Value="{StaticResource Tint}"/></Trigger>
-               <Trigger Property="IsPressed" Value="True"><Setter TargetName="Tile" Property="Background" Value="#DBE6FA"/></Trigger>
-               <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Tile" Property="Opacity" Value="0.5"/></Trigger>
-              </ControlTemplate.Triggers>
-             </ControlTemplate>
-            </Button.Template>
-           </Button>
-          </DataTemplate>
-         </ItemsControl.ItemTemplate>
-        </ItemsControl>
-       </StackPanel>
-        </StackPanel>
        </ScrollViewer>
        <Border Grid.Row="2" BorderBrush="{StaticResource Separator}" BorderThickness="0,1,0,0" Padding="14,6,14,7">
         <Button Click="StartStop" Height="38" IsEnabled="{Binding CanStart}" ToolTip="{Binding RunHint}" AutomationProperties.Name="{Binding QueueButton}">
@@ -279,8 +226,8 @@
       </Grid>
      </Border>
      <Grid Grid.Column="2">
-      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="12"/><RowDefinition/></Grid.RowDefinitions>
-      <Border x:Name="LivePanel" Style="{StaticResource Panel}" BorderBrush="#D4DDF0" MinHeight="108">
+      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
+      <Border x:Name="LivePanel" Margin="0,0,0,12" Visibility="{Binding Busy,Converter={StaticResource VisibleWhenTrue}}" Style="{StaticResource Panel}" BorderBrush="#D4DDF0" MinHeight="108">
        <Border.Background>
         <LinearGradientBrush StartPoint="0,0" EndPoint="1,0.5">
          <GradientStop Color="#FFFFFF" Offset="0"/>
@@ -291,9 +238,6 @@
         <Border Width="4" HorizontalAlignment="Left" CornerRadius="2" Margin="7,12,0,12" Background="{Binding LiveColor}"/>
         <StackPanel Margin="20,10,16,15" VerticalAlignment="Center">
          <DockPanel>
-          <CheckBox DockPanel.Dock="Right" x:Name="MonitorSwitch" Style="{StaticResource Toggle}" IsChecked="{Binding Monitoring, Mode=TwoWay}"
-                    AutomationProperties.Name="只读监测" ToolTip="空闲时识别游戏画面，记录状态变化和等待时长" IsEnabled="{Binding Idle}" Click="MonitorClick"/>
-          <TextBlock DockPanel.Dock="Right" Style="{StaticResource Sub}" Text="只读监测" Margin="8,0,10,0"/>
           <Ellipse Width="7" Height="7" Fill="{Binding LiveColor}" VerticalAlignment="Center" Margin="0,0,7,0"/>
           <TextBlock Text="当前画面" Style="{StaticResource Sub}"/>
          </DockPanel>
@@ -322,7 +266,7 @@
        </Grid>
       </Border>
 
-      <Border Grid.Row="2" Style="{StaticResource Panel}" Padding="16,0">
+      <Border Grid.Row="1" Style="{StaticResource Panel}" Padding="16,0">
        <Grid>
         <Grid.RowDefinitions><RowDefinition Height="46"/><RowDefinition/><RowDefinition Height="44"/></Grid.RowDefinitions>
         <DockPanel Margin="0,0,-8,0">
@@ -361,6 +305,7 @@
            <Border DockPanel.Dock="Top" Height="1" Background="{StaticResource Separator}" Margin="0,0,0,4"/>
            <ScrollViewer x:Name="TaskOptionsPanel" VerticalScrollBarVisibility="Auto" Margin="0,0,-10,0">
             <StackPanel Margin="0,0,10,0">
+             <local:Warrant x:Name="WarrantPage" Visibility="{Binding EditingWarrant,Converter={StaticResource VisibleWhenTrue}}"/>
              <StackPanel Visibility="{Binding EditingMail,Converter={StaticResource VisibleWhenTrue}}">
               <DockPanel Height="38">
                <CheckBox x:Name="ToggleClaimMail" DockPanel.Dock="Right" Style="{StaticResource Toggle}" IsChecked="{Binding ClaimMail,Mode=TwoWay}" AutomationProperties.Name="自动领取免费附件"/>
@@ -381,7 +326,7 @@
                <CheckBox x:Name="ToggleClaimSign" DockPanel.Dock="Right" Style="{StaticResource Toggle}" IsChecked="{Binding ClaimSign,Mode=TwoWay}" AutomationProperties.Name="自动领取今日奖励"/>
                <TextBlock Text="自动领取今日奖励" VerticalAlignment="Center"/>
               </DockPanel>
-              <ItemsControl ItemsSource="{Binding Events}" Margin="0,5,0,0">
+              <ItemsControl x:Name="SignEvents" ItemsSource="{Binding Events}" IsEnabled="{Binding ClaimSign}" Margin="0,5,0,0">
                <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="2"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
                <ItemsControl.ItemTemplate>
                 <DataTemplate>
@@ -390,10 +335,10 @@
                 </DataTemplate>
                </ItemsControl.ItemTemplate>
               </ItemsControl>
-              <TextBlock Style="{StaticResource Sub}" TextWrapping="Wrap" LineHeight="19" Margin="0,5,0,0" Text="至少选一项，关闭领取后只检查，不补签。"/>
+              <TextBlock Style="{StaticResource Sub}" TextWrapping="Wrap" LineHeight="19" Margin="0,5,0,0" Text="开启时至少选一项，不补签。关闭后跳过签到，不检查、不领取。"/>
              </StackPanel>
              <StackPanel Visibility="{Binding ActivityPanel,Converter={StaticResource VisibleWhenTrue}}">
-              <Grid IsEnabled="{Binding Online}">
+              <Grid IsEnabled="{Binding CanEditActivity}">
                <Grid.ColumnDefinitions><ColumnDefinition Width="72"/><ColumnDefinition/></Grid.ColumnDefinitions>
                <Grid.RowDefinitions><RowDefinition Height="40"/><RowDefinition Height="40"/></Grid.RowDefinitions>
                <TextBlock Style="{StaticResource Sub}" Text="执行内容" Visibility="{Binding ItemPanel,Converter={StaticResource VisibleWhenTrue}}"/>
@@ -417,8 +362,8 @@
                <DockPanel Grid.Column="1" Grid.Row="1" VerticalAlignment="Center">
                 <ComboBox x:Name="Keep" ItemsSource="{Binding ReserveChoices}" SelectedItem="{Binding ActivityReserve,Mode=TwoWay}"
                           Width="90" Margin="0,0,10,0" VerticalAlignment="Center"/>
-                <CheckBox DockPanel.Dock="Right" Style="{StaticResource Check}" HorizontalAlignment="Right" Content="允许首通" ToolTip="只对本次操作有效。首通道具由游戏自动发放，始终跳过消耗行程的奖励。"
-                          VerticalAlignment="Center" Visibility="{Binding CoffeePanel,Converter={StaticResource VisibleWhenTrue}}"
+                <CheckBox DockPanel.Dock="Right" Style="{StaticResource Check}" HorizontalAlignment="Right" Content="允许首通" ToolTip="只对本次操作有效。首通道具由游戏自动发放，营业奖励另按标价消耗行程。"
+                          VerticalAlignment="Center" Visibility="{Binding ShowFirstClear,Converter={StaticResource VisibleWhenTrue}}"
                           IsChecked="{Binding AllowFirst,Mode=TwoWay}"/>
                 <TextBlock Style="{StaticResource Sub}" TextWrapping="Wrap" Text="{Binding ReserveHint}"/>
                </DockPanel>
@@ -513,7 +458,6 @@
     </Grid>
     <local:Plans x:Name="PlansPage" local:Motion.Reveal="True" Visibility="Collapsed"/>
     <local:Schedule x:Name="TimerPage" local:Motion.Reveal="True" Visibility="Collapsed"/>
-    <local:Warrant x:Name="WarrantPage" local:Motion.Reveal="True" Visibility="Collapsed"/>
     <Grid x:Name="HistoryPage" local:Motion.Reveal="True" Visibility="Collapsed">
      <Grid.ColumnDefinitions><ColumnDefinition Width="226"/><ColumnDefinition Width="12"/><ColumnDefinition/></Grid.ColumnDefinitions>
      <Border Style="{StaticResource Panel}" Padding="7">
@@ -825,12 +769,6 @@
                       AutomationProperties.Name="点击后等待" ItemsSource="{x:Static local:AutomationTiming.TapChoices}"
                       ItemStringFormat="{}{0} 毫秒" SelectedItem="{Binding Draft.PostTapMs,Mode=TwoWay,NotifyOnSourceUpdated=True}" SourceUpdated="TimingEdited"/>
             <TextBlock Text="点击后等待" VerticalAlignment="Center"/>
-           </DockPanel>
-           <DockPanel Height="38" Margin="0,0,20,0" ToolTip="没有任务运行时，定期检查游戏的当前状态">
-            <ComboBox x:Name="MonitorDelay" DockPanel.Dock="Right" Width="118" VerticalAlignment="Center"
-                      AutomationProperties.Name="空闲监测间隔" ItemsSource="{x:Static local:AutomationTiming.MonitorChoices}"
-                      ItemStringFormat="{}{0} 秒" SelectedItem="{Binding Draft.MonitorSeconds,Mode=TwoWay,NotifyOnSourceUpdated=True}" SourceUpdated="TimingEdited"/>
-            <TextBlock Text="空闲监测间隔" VerticalAlignment="Center"/>
            </DockPanel>
           </UniformGrid>
           <DockPanel Margin="0,8,0,2">

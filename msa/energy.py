@@ -31,13 +31,22 @@ def gained_one(before, after):
 
 
 def budget(settings, weekly_count=0):
+    available = 240 - settings.reserve
+    if available >= minimum(settings):
+        available += settings.refill_allowance * 60
     return min(
-        settings.cap or 240,
-        240 - settings.reserve,
+        settings.cap or available,
+        available,
         (settings.rounds + weekly_count) * 30
         if settings.reward == "single"
         else settings.rounds * 60,
     )
+
+
+def budget_label(settings, remaining):
+    if settings.refill and settings.refill_limit == -1 and not settings.cap:
+        return "按稳定剂库存补充"
+    return f"剩余预算 {remaining} 精力"
 
 
 def choose(settings, current, remaining, weekly=False):
@@ -54,12 +63,17 @@ def choose(settings, current, remaining, weekly=False):
 def can_restore(settings, current, remaining, used):
     # Never spend a stabilizer just to convert a valid 30-point run into a double.
     return (
-        settings.refill
-        and not used
+        0 <= used < settings.refill_allowance
         and 0 <= current <= 180
-        and current - settings.reserve < 30
+        and current - settings.reserve < minimum(settings)
         and not choose(settings, current, remaining)
         and choose(settings, current + 60, remaining) is not None
+    )
+
+
+def may_restore(runner, settings, current, remaining):
+    return getattr(runner, "stabilizer_stock", None) != 0 and can_restore(
+        settings, current, remaining, runner.stabilizer_used
     )
 
 
@@ -126,11 +140,11 @@ def reconcile(runner, book, row):
     return have
 
 
-def restore(runner, book, have):
+def restore(runner, book, have, settings):
     from .combat import read
     from .combat_nav import wait_for
 
-    if runner.stabilizer_used or balance(have) > 180:
+    if not may_restore(runner, settings, balance(have), runner.battle_budget):
         raise Manual("本次不再允许补充精力")
     # The caller holds the ledger lock and checked the entrance on two frames.
     page = read(runner)
@@ -144,11 +158,28 @@ def restore(runner, book, have):
     runner.wait(0)
     runner.device.tap(1097, 41)
     runner.wait(1)
-    first = offer(read(runner))
+    first_view = read(runner)
     runner.wait(0.25)
-    second = offer(read(runner))
+    second_view = read(runner)
+    if all(
+        identify(view).key == "energy_refill"
+        and not view.guard
+        and s.energy(view) == have
+        and s.amount(view, 580, 343, 14) == 0
+        and s.at(view, "取消", 495, 544, 16, 9, 0.95)
+        for view in (first_view, second_view)
+    ):
+        runner.wait(0)
+        runner.device.tap(*s.at(second_view, "取消", 495, 544, 16, 9, 0.95).point)
+        wait_for(runner, {"battle_stage"}, 10)
+        raise Insufficient("稳定剂已用完，未使用晶体")
+    first = offer(first_view)
+    second = offer(second_view)
     if first != second or second.energy != have:
         raise Manual("补充数量或余额发生变化，未提交")
+    expected = getattr(runner, "stabilizer_stock", None)
+    if expected is not None and second.held != expected:
+        raise Manual("稳定剂库存与上次补充记录不符，未继续使用")
     row = book.preview(
         "refill",
         s.REFILL,
@@ -159,15 +190,18 @@ def restore(runner, book, have):
             "have": have,
             "cost": 1,
         },
-        "仅使用 1 支稳定剂，补充 60 精力",
+        f"本次第 {runner.stabilizer_used + 1} 支稳定剂，补充 60 精力",
         {},
         replay=True,
     )
     runner.wait(0)
-    runner.stabilizer_used = True
-    pending = book.boundary(
-        row, runner, second.button, "正在使用 1 支稳定剂"
-    )
+    runner.stabilizer_used += 1
+    pending = book.boundary(row, runner, second.button, "正在使用 1 支稳定剂")
     runner.wait(1.25)
     wait_for(runner, {"battle_stage"}, 10)
-    return reconcile(runner, book, pending)
+    after = reconcile(runner, book, pending)
+    runner.stabilizer_stock = second.held - 1
+    runner.log(
+        f"已用稳定剂 {runner.stabilizer_used} 支 · 预计剩余 {runner.stabilizer_stock} 支"
+    )
+    return after

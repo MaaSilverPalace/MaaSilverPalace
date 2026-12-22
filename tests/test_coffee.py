@@ -50,7 +50,29 @@ def menu(stage, record="暂无记录", lit=True, have=300):
     return view
 
 
-@pytest.mark.parametrize("stage", coffee.STAGES.values(), ids=lambda s: s.id)
+def test_peak_has_no_target_and_requires_unlocked_start():
+    view = View(BASE, [
+        h("咖啡工坊", 163, 44), h("日常营业", 181, 92), h("峰值营业", 383, 91),
+        h("峰值营业", 788, 193), h("历史最高营收额", 774, 302), h("营业奖励", 746, 447),
+        h("开始营业", 1015, 623),
+    ])
+    coffee.add_fields(view, lambda rect: {
+        1002: "12/300", 1135: "2", 1072: "暂无记录", 965: "开始营业"
+    }[rect[0]])
+    assert coffee.info(view, "peak") == (
+        {"item": "峰值营业", "have": 12, "cost": 2, "score": None, "goal": 0}, (1015, 623)
+    )
+    view.hits = [hit for hit in view.hits if not hit.icon]
+    coffee.add_fields(view, lambda rect: {
+        1002: "10/300", 1135: "2", 1072: "960 pt", 965: "开始营业"
+    }[rect[0]])
+    assert coffee.info(view, "peak")[0]["score"] == 960
+    view.hits.append(h("需要通关经典模式", 1014, 623))
+    with pytest.raises(Manual, match="尚未解锁"):
+        coffee.info(view, "peak")
+
+
+@pytest.mark.parametrize("stage", [s for s in coffee.STAGES.values() if s.id != "peak"], ids=lambda s: s.id)
 def test_stage_identity_unlock_and_explicit_first(stage):
     assert coffee.config({"stage": stage.id, "reserve": 300}) == (stage, 300)
     new = menu(stage)
@@ -144,6 +166,7 @@ def details():
 def test_only_accept_matching_skip_and_exact_drop_fields():
     f = outcome()
     assert coffee.settlement(f, 15) == ({"have": 300, "rewardCost": 15}, (427, 663))
+    assert coffee.settlement(f, 15, claim=True) == ({"have": 300, "rewardCost": 15}, (851, 663))
     with pytest.raises(Manual):
         coffee.settlement(f, 4)
     f.hits.append(h("跳过", 427, 663))
@@ -161,7 +184,7 @@ def test_only_accept_matching_skip_and_exact_drop_fields():
         coffee.crystal_info(f)
 
 
-def fake_run(tmp_path):
+def fake_run(tmp_path, **options):
     stage = coffee.STAGES["challenge"]
     book = Ledger("test", lambda *a, **k: None, tmp_path)
     before, _ = coffee.info(menu(stage), stage.id, True)
@@ -170,7 +193,7 @@ def fake_run(tmp_path):
         coffee.REPLAY,
         before,
         "preview",
-        {"stage": stage.id, "allowFirst": True},
+        {"stage": stage.id, "allowFirst": True, **options},
         replay=True,
     )
     row = book.save(plan, "pending", "in progress")
@@ -184,6 +207,29 @@ def fake_run(tmp_path):
         last_state=SimpleNamespace(mode="ready"),
     )
     return stage, book, row, runner
+
+
+def test_first_clear_claim_closes_both_receipts_without_resubmitting(tmp_path):
+    stage, book, row, runner = fake_run(tmp_path, claimReward=True, reserve=285)
+    frames = [
+        outcome(),
+        View(BASE, [h("已获得", 640, 194), h("点击空白区域关闭", 640, 664)]),
+        drops(), menu(stage, "800PT", have=285),
+    ]
+    taps = []
+    runner.observe = lambda: frames[len(taps)]
+    runner.until = lambda scenes, *_: runner.observe()
+
+    def tap(*point):
+        assert book.latest("coffee")["claimSent"]
+        taps.append(point)
+
+    runner.device.tap = tap
+    coffee.claim_reward(runner, book, row)
+    assert book.latest("coffee")["rewardClaimed"]
+    with pytest.raises(Manual, match="不会重复领取"):
+        coffee.claim_reward(runner, book, row)
+    assert taps == [(851, 663), (640, 664), (427, 664)]
 
 
 def test_first_clear_inspection_never_retries_or_claims(tmp_path):
@@ -254,6 +300,247 @@ def test_timed_heat_requires_both_markers_and_correct_scene_geometry():
     assert orders.heat_target(f) is None
 
 
+def test_clock_is_scoped_to_header_and_rejects_ambiguous_or_unbounded_time():
+    first = View(BASE, [h("4:59", 638, 32), h("0:20", 166, 294)])
+    assert coffee.round_seconds(first) == 299
+    first.hits.append(h("4:39", 638, 32))
+    assert coffee.round_seconds(first) is None
+    assert coffee.round_seconds(View(BASE, [h("5:58", 636, 32)])) is None
+    assert coffee.round_seconds(View(BASE, [h("0:14", 639, 32)]), minimum=1) == 14
+    assert coffee.round_seconds(View(BASE, [h("0:36+4s", 689, 32)])) == 36
+    assert coffee.round_seconds(View(BASE, [h("0:36+9s", 689, 32)])) is None
+
+
+def test_peak_waits_for_scrolling_score_before_stable_check():
+    from msa.flow import Runner
+
+    def card(offset):
+        return View(BASE, [
+            h("营业完成", 640, 156 + offset), h("经营评分", 640, 324 + offset),
+            h("25080", 639, 360 + offset), h("完成订单数量", 443, 457 + offset),
+            h("完成时间", 827, 457 + offset), h("点击空白处继续", 640, 675 + offset),
+        ])
+
+    frames = iter(card(offset) for offset in (13, 7, 0, 0, 0))
+    runner = Runner(SimpleNamespace(screenshot=lambda: next(frames)),
+                    SimpleNamespace(read=lambda f: f), lambda *a, **kw: None, wait=lambda _: None)
+    runner.task = "activity"
+    result = runner.until({"coffee_score"}, 5, "等待成绩")
+    assert coffee.peak_score(result) == (25080, (640, 675))
+    assert jobs.stable(runner, coffee.peak_score) == (25080, (640, 675))
+
+
+def test_peak_score_and_claim_have_distinct_layouts():
+    summary = View(BASE, [h("经营评分", 640, 324), h("960", 639, 360),
+                          h("完成订单数量", 443, 457), h("完成时间", 827, 457),
+                          h("营业完成", 639, 156), h("点击空白处继续", 640, 675)])
+    assert coffee.peak_score(summary) == (960, (640, 675))
+    with pytest.raises(Manual):
+        coffee.settlement(summary, 2, claim=True)
+    result = View(BASE, [
+        h("营业完成", 639, 156), h("获得道具", 639, 252), h("1/1", 640, 415),
+        h("跳过并退出", 357, 663), h("重新挑战", 640, 663), h("领取奖励", 922, 663),
+        h("有营业奖励需要耗费空闲行程领取，可能获得", 640, 451),
+    ])
+    coffee.add_fields(result, lambda rect: "2" if rect[0] == 948 else "265/300")
+    assert coffee.settlement(result, 2, claim=True) == ({"have": 265, "rewardCost": 2}, (922, 663))
+    with pytest.raises(Manual):
+        coffee.settlement(result, 4, claim=True)
+    paid = View(BASE, [h("营业完成", 639, 156), h("获得道具", 640, 267),
+                       h("2000", 639, 414), h("退出", 427, 664), h("重新挑战", 851, 663)])
+    assert paid.scene == "coffee_clear"
+    with pytest.raises(Manual):
+        coffee.settlement(paid, 2, claim=True)
+
+
+def peak_result(counter, cost, have=247):
+    result = View(BASE, [
+        h("营业完成", 639, 156), h("获得道具", 639, 252), h(counter, 640, 415),
+        h("跳过并退出", 357, 663), h("重新挑战", 640, 663), h("领取奖励", 922, 663),
+        h("有营业奖励需要耗费空闲行程领取，可能获得", 640, 451),
+    ])
+    coffee.add_fields(result, lambda rect: {
+        1002: f"{have}/300", 1097: f"{have}/300", 954: str(cost)[-1:], 948: str(cost)
+    }[rect[0]])
+    return result
+
+
+@pytest.mark.parametrize("score,counter,cost", [
+    (25000, "50/50", 100), (25999, "50/50", 100), (24999, "49/49", 98),
+    (1000, "2/2", 4), (500, "1/1", 2),
+])
+def test_peak_tiers_verify_total_and_confirm_debit_once(tmp_path, score, counter, cost):
+    book = Ledger("test", lambda *a, **kw: None, tmp_path)
+    plan = book.preview("coffee", coffee.REPLAY,
+                        {"item": "峰值营业", "have": 247, "cost": 2}, "preview",
+                        {"stage": "peak", "claimReward": True, "peakLimit": cost, "reserve": 147},
+                        replay=True)
+    row = book.save(plan, "pending", "score", score=score)
+    receipt = View(BASE, [h("营业完成", 639, 156), h("获得道具", 640, 267),
+                          h(str(cost * 1000), 639, 414), h("退出", 427, 664),
+                          h("重新挑战", 851, 663)])
+    frames = [peak_result(counter, cost), receipt, menu(coffee.STAGES["intro"], have=247-cost)]
+    taps = []
+
+    def tap(*point):
+        assert book.latest("coffee")["claimCost"] == cost
+        taps.append(point)
+
+    runner = SimpleNamespace(
+        wait=lambda _: None, last_state=SimpleNamespace(mode="ready"),
+        device=SimpleNamespace(tap=tap), observe=lambda: frames[len(taps)],
+        until=lambda *_: frames[len(taps)],
+    )
+    coffee.claim_reward(runner, book, row)
+    assert book.latest("coffee")["after"] == {"have": 247-cost, "rewardCost": cost}
+    with pytest.raises(Manual):
+        coffee.claim_reward(runner, book, row)
+    assert taps == [(922, 663), (427, 664)]
+
+
+@pytest.mark.parametrize("score,counter,cost", [
+    (25000, "50/50", 10), (24999, "50/50", 100), (25000, "51/51", 102),
+    (25000, "1/50", 2), (25000, "50/50", 0), (None, "50/50", 100),
+])
+def test_peak_rejects_mismatched_amounts(score, counter, cost):
+    with pytest.raises(Manual):
+        coffee.settlement(peak_result(counter, cost), 2, claim=True, score=score)
+
+
+def test_peak_full_only_skips_49_portions_without_paid_tap(tmp_path):
+    book = Ledger("test", lambda *a, **kw: None, tmp_path)
+    plan = book.preview("coffee", coffee.REPLAY,
+                        {"item": "峰值营业", "have": 247, "cost": 2}, "preview",
+                        {"stage": "peak", "claimReward": True, "peakLimit": 100},
+                        replay=True)
+    row = book.save(plan, "pending", "score", score=24999)
+    taps = []
+    runner = SimpleNamespace(
+        wait=lambda _: None, last_state=SimpleNamespace(mode="ready"),
+        device=SimpleNamespace(tap=lambda *point: taps.append(point)),
+        observe=lambda: peak_result("49/49", 98),
+        until=lambda *_: menu(coffee.STAGES["intro"], have=247),
+    )
+    with pytest.raises(Manual, match="目标档位"):
+        coffee.claim_reward(runner, book, row)
+    coffee.leave(runner, book, row)
+    assert taps == [(357, 663)]
+    saved = book.latest("coffee")
+    assert saved["rewardClaimed"] is False and not saved.get("claimSent")
+    assert "已跳过领奖" in saved["message"]
+
+
+def test_peak_timer_rejects_frozen_and_impossible_clocks():
+    assert orders.peak_deadline(3, 45, 45, 45, progressed=True) == (48, 45)
+    assert orders.peak_deadline(3, 45, 45, 46, progressed=True) == (49, 46)
+    assert orders.peak_deadline(3, 45, 45, 45, progressed=False) == (45, 45)
+    assert orders.peak_deadline(3, 45, 45, 99, progressed=True) == (45, 45)
+
+
+def test_peak_keeps_serving_beyond_40_orders_and_235_seconds(monkeypatch):
+    now = [0.]
+    submissions = []
+    im = Image.new("RGB", BASE)
+    monkeypatch.setattr(orders, "panel", lambda _: "coffee_beans")
+    monkeypatch.setattr(orders, "ticket", lambda _: (221, 0))
+    monkeypatch.setattr(orders, "ingredients", lambda *_: [])
+    monkeypatch.setattr(orders, "match_row", lambda *_: 221)
+    monkeypatch.setattr(orders, "find_icons", lambda *_: np.zeros((1, 3)))
+    chosen = set()
+    monkeypatch.setattr(orders, "checked", lambda _, i: i in chosen)
+    monkeypatch.setattr(orders, "ready", lambda _: bool(chosen))
+
+    def choose(_, point, scene, selected=None):
+        if selected is not None:
+            chosen.add(selected)
+        return im
+
+    def step(_):
+        now[0] += 3
+        chosen.clear()
+        return SimpleNamespace(scene="coffee_beans", hits=[h("0:45", 640, 32)]), im
+
+    monkeypatch.setattr(orders, "select_and_wait", choose)
+    monkeypatch.setattr(orders, "after_step", step)
+    monkeypatch.setattr(orders, "revenue", lambda *a, **kw: 300 * (len(submissions) + 1))
+    runner = SimpleNamespace(
+        wait=lambda _: None, clock=lambda: now[0], log=lambda _: None, report=lambda _: None,
+        device=SimpleNamespace(screenshot=lambda: im, tap=lambda *_: None), vision=None,
+    )
+    assert orders.serve(runner, lambda *a: submissions.append(a), 0, seconds=45) == 84
+    assert submissions[-1][2] == 25200 and now[0] == 252
+
+
+@pytest.mark.parametrize("lag", [0, 2, 8])
+def test_timed_selection_waits_for_checkmark_and_never_repeats_input(monkeypatch, lag):
+    taps, waits = [], []
+    pending, confirmed = object(), object()
+    frames = iter([pending] * lag + [confirmed])
+    monkeypatch.setattr(orders, "panel", lambda frame: "coffee_beans")
+    monkeypatch.setattr(orders, "checked", lambda frame, index: frame is confirmed and index == 3)
+    monkeypatch.setattr(orders, "ready", lambda frame: True)
+    runner = SimpleNamespace(
+        device=SimpleNamespace(tap=lambda *p: taps.append(p), screenshot=lambda: next(frames)),
+        wait=waits.append,
+    )
+    if lag < 8:
+        assert orders.select_and_wait(runner, (937, 411), "coffee_beans", 3) is confirmed
+        assert sum(waits) == pytest.approx(.025 + .025 * lag)
+    else:
+        with pytest.raises(Manual, match="未重复点击"):
+            orders.select_and_wait(runner, (937, 411), "coffee_beans", 3)
+    assert taps == [(937, 411)]
+
+
+def test_heat_transition_does_not_reuse_old_controls(monkeypatch):
+    waits = []
+    frames = iter(["coffee_heat", "coffee_heat", "coffee_beans"])
+    monkeypatch.setattr(orders, "panel", lambda image: image)
+    monkeypatch.setattr(orders, "ready", lambda image: False)
+    runner = SimpleNamespace(
+        wait=waits.append, device=SimpleNamespace(screenshot=lambda: next(frames)),
+        observe=lambda image: SimpleNamespace(scene=image),
+    )
+    assert orders.after_step(runner)[0].scene == "coffee_heat"
+    view, image = orders.after_step(runner, heated=True)
+    assert view.scene == image == "coffee_beans"
+    assert sum(waits) < 1
+
+
+def test_milk_requires_pitcher_gauge_and_arrow_before_each_tap():
+    a = np.zeros((720, 1280, 3), dtype=np.uint8)
+    a[230:317, 910] = (170, 130, 80)
+    a[270:277, 889:899] = (255, 252, 230)
+    assert orders.foam_offset(Image.fromarray(a)) is None
+    for x, y, red in [(1026,575,227), (1093,608,61), (1123,581,193),
+                      (1070,555,139), (1072,537,223)]:
+        a[y:y+10, x:x+10, 0] = red
+    aligned = Image.fromarray(a.copy())
+    assert orders.foam_offset(aligned) == 0
+    a[270:277, 889:899] = 0
+    assert orders.foam_offset(Image.fromarray(a)) is None
+    a[335:342, 889:899] = (255, 252, 230)
+    off = Image.fromarray(a)
+    assert orders.foam_offset(off) == 65
+    frames = iter([off, aligned, aligned, *[Image.new("RGB", BASE)] * 7])
+    taps = []
+    runner = SimpleNamespace(
+        wait=lambda _: None, clock=lambda: 0, log=lambda _: None, observe=lambda: "end",
+        device=SimpleNamespace(screenshot=lambda: next(frames), tap=lambda *pt: taps.append(pt)),
+    )
+    assert orders.froth(runner) == ("end", None)
+    assert taps == [(1083, 585)]
+
+
+def test_failure_is_not_a_claim_or_generic_reward():
+    view = View(BASE, [h("营业失败", 640, 156), h("经营评分", 556, 230),
+                       h("营业失败，确认后退出", 639, 465), h("退出", 427, 664),
+                       h("重新挑战", 851, 663), h("获得道具", 639, 267)])
+    assert view.scene == "coffee_failed"
+    with pytest.raises(Manual):
+        coffee.settlement(view, 15, claim=True)
+
+
 def test_clipped_topping_and_syrup_are_distinct_choices():
     frame = Image.new("RGB", BASE)
     rng = np.random.default_rng(77)
@@ -294,6 +581,21 @@ def test_revenue_requires_consistent_local_readings(reads, expected):
         recognize=lambda *args: [SimpleNamespace(text=next(answers))]
     )
     assert orders.revenue(Image.new("RGB", BASE), vision, 60) == expected
+
+
+@pytest.mark.parametrize("reads,previous,expected", [
+    (["10110", "10110"], 9850, 10110),
+    (["25002", "25002"], 24752, 25002),
+    (["25002", "25003"], 24752, None),
+    (["1158", "1158"], 822, 1158),
+    (["1428", "1429"], 1158, None),
+    (["666", "666", "666"], 550, 666),
+    (["1788"], 1158, None),
+])
+def test_revenue_handles_four_digit_shift(reads, previous, expected):
+    answers = iter(reads)
+    vision = SimpleNamespace(recognize=lambda *args: [SimpleNamespace(text=next(answers))])
+    assert orders.revenue(Image.new("RGB", BASE), vision, previous) == expected
 
 
 def test_lost_foreground_keeps_matching_run_pending(tmp_path):
@@ -407,6 +709,22 @@ def test_city_route_reads_independent_shop_with_no_start():
         (226, 569, 226, 469, 430),
         (751, 378),
     ]
+
+
+def test_autoselected_next_stage_has_title_but_list_reset_to_top():
+    stage = coffee.STAGES["theory"]
+    first = menu(stage, lit=False, have=285)
+    first.hits = [h for h in first.hits if h.point != stage.menu]
+    first.hits.append(h("奶与咖的交织", 162, 358))
+    gestures = []
+    r = SimpleNamespace(
+        observe=lambda: first, last_state=SimpleNamespace(mode="ready"),
+        wait=lambda s: None, device=SimpleNamespace(gesture=lambda *pt: gestures.append(pt)),
+    )
+    coffee.prepare(r, stage)
+    assert gestures == [(248, 539, 248, 231, 620)]
+    with pytest.raises(Manual, match="未确认关卡已解锁"):
+        coffee.info(first, stage.id, True)
 
 
 def test_independent_shop_rejects_a_moving_or_changed_label():

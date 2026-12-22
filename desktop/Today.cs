@@ -19,7 +19,7 @@ public sealed partial class Workspace
         UpdateTodayRows();
         Changed();
     }
-    public string[] DailyQueue => ["enter",.. TaskOrder.Where(id=>id!="battle")];
+    public string[] DailyQueue => DailyBattleQueue.Where(id=>id!="battle").ToArray();
     private IEnumerable<StepResult> TodaySteps
     {
         get
@@ -57,13 +57,13 @@ public sealed partial class Workspace
         foreach(var row in Tasks)
             row.SetToday(Badge(row.Id), RecentStep(row.Id)?.DisplayDetail ?? "");
     }
-    private TaskRow[] Tracked => Tasks.Where(t=>t.Id!="enter" && t.Selected).ToArray();
+    private TaskRow[] Tracked => OrderedTasks.Where(t=>t.Selected).ToArray();
     private int Completed => Tracked.Count(t=>RecentStep(t.Id) is { Pending:false, Status:not ("limited" or "quota") });
     public string TodayCount => HistorySerial=="" || Tracked.Length==0 ? "—" : $"{Completed} / {Tracked.Length}";
     public string TodayAvailable => Tracked.Count(t=>RecentStep(t.Id)?.Available==true) is >0 and var count
         ? $"{count} 项待领" : "";
     public double TodayPercent => HistorySerial=="" || Tracked.Length==0 ? 0 : 100d*Completed/Tracked.Length;
-    public string TodayHint => HistorySerial=="" ? "连接设备后读取今天的记录" : "点击查看今日简报。仅统计日常任务，包含检查，不计游戏启停。\n"+
+    public string TodayHint => HistorySerial=="" ? "连接设备后读取今天的记录" : "点击查看今日简报。统计已勾选的任务，包含检查，不计游戏启停。\n"+
         string.Join("\n",Tracked.Select(t=>t.Label+" · "+(RecentStep(t.Id)?.DisplayDetail ?? "尚未运行")));
     private WarrantSnapshot? TodayPass => Warrant is { } w && DateTime.TryParse(w.At,out var time) && GameDayStart(time)==day ? w : null;
     private WarrantMission[] PassRows(string tab) => TodayPass?.Items.Where(x=>x.Tab==tab).ToArray() ?? [];
@@ -91,7 +91,7 @@ public sealed partial class Workspace
     public string BriefNote => TodayBattles.Any(e=>e.Loot is not { Count:>0 })
         ? "部分战斗未识别出掉落明细，仅统计已识别的数量。"
         : "任务显示最近一次结果，收益按今天的记录合计。";
-    public TaskRow[] BriefTasks => DailyTasks;
+    public TaskRow[] BriefTasks => OrderedTasks;
     public string ResultHint
     {
         get
@@ -113,10 +113,11 @@ public sealed partial class Workspace
     public string RunPreview => Busy && CurrentRun.Length>0 ?
         CurrentRun + (AllTasks.FirstOrDefault(t=>t.Status=="running") is {} running ? " · "+running.Label : "") :
         IsPc && !PcReady ? "PC 国服 · 请先检测游戏" :
-        !HasQueue ? (CloseAfterRun ? "关闭游戏需搭配日常任务" : "尚未勾选任务") :
+        !HasQueue ? (CloseAfterRun ? "关闭游戏需搭配其他任务" : "尚未勾选任务") :
         QueueCount==1 && AutoLaunch ? "仅启动游戏" :
         $"队列 {QueueCount} 项 · " + (BattleTask.Selected ?
-            EffectiveBattle(Practice) is not {} battle ? "跳过战斗 · "+FarmSummary :
-            battle.Valid ? $"{BattleName} · {NextTier} · 最多消耗 {battle.Maximum} 精力" : "请检查体力计划" : "不消耗精力");
-    public string FreeHint => "进入游戏，按设置收取邮件、签到、地产、行令纪事及等级奖励。不进本，不赠礼，不用道具。";
+            EffectiveBattle(NextBattle) is not {} battle ? "跳过战斗 · "+FarmSummary :
+            !battle.Valid ? "请检查体力计划" : battle.Refill ? $"{BattleName} · {battle.RefillSummary}" :
+            $"{BattleName} · {NextTier} · 最多消耗 {battle.Maximum} 精力" : "不消耗精力");
+    public string FreeHint => "进入游戏，按设置收取邮件、"+(ClaimSign ? "签到、" : "")+"地产、行令纪事及等级奖励。不进本，不赠礼，不用道具。";
 }

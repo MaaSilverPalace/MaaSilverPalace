@@ -1,16 +1,16 @@
 <UserControl x:Class="MSA.Warrant"
  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
- xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="clr-namespace:MSA"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
  FontFamily="{StaticResource UI}" FontSize="14" FontWeight="Normal" Foreground="{StaticResource Ink}">
- <Border Style="{StaticResource Panel}" Padding="24,18" VerticalAlignment="Top">
   <StackPanel>
-   <TextBlock Text="领取设置" Style="{StaticResource Title}" Margin="0,0,0,12"/>
    <StackPanel IsEnabled="{Binding Idle}">
-    <Border BorderBrush="{StaticResource Separator}" BorderThickness="0,1,0,1" Padding="0,14">
+    <Border BorderBrush="{StaticResource Separator}" BorderThickness="0,0,0,1" Padding="0,3,0,10">
      <StackPanel>
       <DockPanel Height="32">
        <CheckBox x:Name="ToggleClaimWarrant" DockPanel.Dock="Right" Style="{StaticResource Toggle}"
                  IsEnabled="{Binding HasWarrantTabs}" IsChecked="{Binding ClaimWarrant,Mode=TwoWay}" AutomationProperties.Name="领取达标纪事"/>
+       <Button DockPanel.Dock="Right" Style="{StaticResource InlineLink}" Content="全选纪事"
+               Click="SelectAllChronicles" Margin="0,0,12,0" ToolTip="选中当日、本周、本期，安卓端优先使用一键收取"/>
        <TextBlock VerticalAlignment="Center" Text="领取达标纪事"/>
       </DockPanel>
       <ItemsControl ItemsSource="{Binding WarrantChoices}" Margin="0,8,0,6" HorizontalAlignment="Left">
@@ -21,17 +21,16 @@
       </ItemsControl>
      </StackPanel>
     </Border>
-    <DockPanel Height="64">
+    <DockPanel Height="48">
      <CheckBox x:Name="ToggleClaimLevels" DockPanel.Dock="Right" Style="{StaticResource Toggle}"
                IsChecked="{Binding ClaimLevels,Mode=TwoWay}" AutomationProperties.Name="领取等级奖励"/>
      <TextBlock VerticalAlignment="Center" Text="领取已解锁的等级奖励"/>
     </DockPanel>
    </StackPanel>
-   <DockPanel Margin="0,16,0,0">
+   <DockPanel Margin="0,8,0,0">
     <Button x:Name="ClaimPass" DockPanel.Dock="Right" Style="{StaticResource Action}" IsEnabled="{Binding CanClaimWarrant}"
             Content="{Binding WarrantAction}" Click="Claim" MinWidth="128"/>
     <TextBlock Text="{Binding WarrantCoverage}" Style="{StaticResource Sub}"/>
    </DockPanel>
   </StackPanel>
- </Border>
 </UserControl>

@@ -18,6 +18,7 @@ class Move:
 
 BASIC = Move("普攻")
 WAIT = Move("等待")
+SKILL_RECOVERY = {CINDER: 1.1, CYNTHIA: 2.3, DETECTIVE: .4}
 
 
 @dataclass
@@ -45,8 +46,21 @@ class Rotation:
         self.chain = 0
         self.ammo_before = None
         self.bounces = 0
-        self.strikes = 0
-        self.last_basic = -100
+        self.follow_up = ""
+
+    @staticmethod
+    def short_skill(c, h, now):
+        """Check resources again at each end of the ultimate animation."""
+        if not c.skill:
+            return None
+        gap = now - h.last_skill
+        if c.role == DETECTIVE and c.rounds and gap >= 1.2:
+            return Move("技能", f"剩余 {c.rounds} 颗子弹", SKILL)
+        if c.role == CINDER and c.fuel_ready and gap >= 2.1:
+            return Move("技能", "复仇之火足够，短按扫射", SKILL)
+        if c.role == CYNTHIA and gap >= 5:
+            return Move("技能", "短按提球，保留跳跃时间", SKILL)
+        return None
 
     @staticmethod
     def charge(c):
@@ -77,6 +91,10 @@ class Rotation:
             self.previous = c
             if switch and swap.slot and not c.role and not prev.role:
                 return swap
+            if c.role in self.history:
+                h = self.history[c.role]
+                if (c.ultimate is True and not h.locked) or self.short_skill(c, h, now):
+                    return WAIT
             return BASIC
         self.previous = c
         h = self.history[c.role]
@@ -92,6 +110,36 @@ class Rotation:
         # The second press of Cinderella's ultimate would end the 12s state.
         # Use the in-game clock, which stops during some cinematics.
         quenching = c.role == CINDER and 0 <= h.ultimate_timer - seconds <= 12
+        skill = self.short_skill(c, h, now)
+        # One opener only. A persistent skill icon must never starve the ultimate.
+        if (
+            c.ultimate is True
+            and not h.locked
+            and not quenching
+            and now - h.last_ultimate >= 4
+        ):
+            if prev.ultimate is not True or now - h.last_hold < 0.55:
+                return WAIT
+            if skill and prev.skill and not self.chain and not self.bounces and now - h.last_skill >= 3:
+                return skill
+            if now - h.last_skill < SKILL_RECOVERY[c.role]:
+                return WAIT
+            return Move("绝技", "绝技连续两帧就绪", ULTIMATE)
+
+        if self.follow_up:
+            if now - h.last_ultimate < .9:
+                return WAIT
+            if self.follow_up == "skill":
+                if skill and not quenching:
+                    return skill
+                # During quench the normal flame bar cannot verify the enhanced skill.
+                if not (quenching and c.pc and self.charge(c)):
+                    return BASIC
+            elif not self.bounces:
+                if now - h.last_skill < SKILL_RECOVERY[c.role]:
+                    return WAIT
+                return BASIC
+
         if c.pc and c.role == CYNTHIA and self.bounces:
             # The first jump is longer. Do not queue the second bounce
             # until the first one actually raised the meter.
@@ -179,36 +227,10 @@ class Rotation:
                 return BASIC
             return Move("技能", f"弹位减少，继续第 {self.chain + 1} 次短按", SKILL)
 
-        if (
-            c.ultimate is True
-            and prev.ultimate is True
-            and not h.locked
-            and not quenching
-            and now - h.last_ultimate >= 4
-        ):
-            return Move("绝技", "绝技连续两帧就绪", ULTIMATE)
-
+        if skill and not quenching:
+            return skill
         if switch and not quenching:
             return swap
-
-        if not c.skill:
-            return BASIC
-        if c.role == DETECTIVE:
-            if c.rounds and now - h.last_skill >= 1.2:
-                return Move("技能", f"剩余 {c.rounds} 颗子弹", SKILL)
-        elif c.role == CINDER:
-            if not quenching and c.fuel_ready and now - h.last_skill >= 2.1:
-                if c.pc:
-                    if self.strikes < 4:
-                        return BASIC
-                    if now - self.last_basic < 1.03:
-                        return WAIT
-                    return Move("技能", "四段普攻后接再熔炼", SKILL)
-                return Move("技能", "复仇之火足够，短按扫射", SKILL)
-            # The skill resource changes in this state. Do not treat the normal
-            # flame gauge as proof of a full enhanced skill.
-        elif c.role == CYNTHIA and now - h.last_skill >= 5.0:
-            return Move("技能", "短按提球，保留跳跃时间", SKILL)
         return BASIC
 
     def sent(self, move, c, now, seconds):
@@ -218,11 +240,12 @@ class Rotation:
         if c.role not in self.history:
             return
         h = self.history[c.role]
-        if c.pc and c.role == CINDER and move.name == "普攻":
-            self.strikes = self.strikes + 1 if now - self.last_basic < 1.45 else 1
-            self.last_basic = now
+        if move.name == "绝技":
+            self.follow_up = "skill"
+        elif self.follow_up == "skill" and move.name == "技能":
+            self.follow_up = "basic"
         else:
-            self.strikes = 0
+            self.follow_up = ""
         if c.pc and c.role == CYNTHIA and move.name == "技能":
             self.bounces = 0 if c.fluff == 2 else self.bounces + 1
         else:

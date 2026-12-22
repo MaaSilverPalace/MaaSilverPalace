@@ -688,13 +688,14 @@ def test_missing_selected_event_never_counts_as_all_checked(claim):
     one = activity("十四日推演", "已领取", "明日可领")
     one.hits = [h for h in one.hits if h.text != "开幕签到"]
     replay = Replay(one)
-    assert configured(replay, {"claim_sign": claim}).run(["sign"]) == "manual"
+    mode = {"claim_sign": claim, "check_sign": not claim}
+    assert configured(replay, mode).run(["sign"]) == "manual"
     assert not replay.inputs
     detail = replay.events[-1][1]["message"]
     assert "已核对十四日推演" in detail and "未确认开幕签到" in detail
     selected = Replay(one)
     assert (
-        configured(selected, {"events": ["fortnight"], "claim_sign": claim}).run(
+        configured(selected, {"events": ["fortnight"], **mode}).run(
             ["sign"]
         )
         == "done"
@@ -1518,7 +1519,7 @@ def test_check_only_and_filtered_activities():
     second = activity("开幕签到", "今日可领")
     replay = Replay(first, first, first, second)
     assert (
-        configured(replay, {"events": ["opening"], "claim_sign": False}).run(["sign"])
+        configured(replay, {"events": ["opening"], "check_sign": True}).run(["sign"])
         == "done"
     )
     assert replay.inputs == [(134, 256)]
@@ -1528,6 +1529,20 @@ def test_check_only_and_filtered_activities():
     replay = Replay(page("每日签到", "今日签到", "累计登录"))
     assert configured(replay, {"events": ["opening"]}).run(["sign"]) == "manual"
     assert not replay.inputs
+
+
+@pytest.mark.parametrize("tasks", [["sign"], ["enter", "sign"]])
+@pytest.mark.parametrize("options", [{"claim_sign": False}, {"claim_sign": False, "events": []}])
+def test_disabled_sign_never_starts_game_or_reads_a_frame(tasks, options):
+    from msa.__main__ import handle
+
+    replay = Replay()
+    runner = configured(replay, options)
+    assert runner.run(tasks) == "done"
+    assert runner.sign()[0] == "skip"
+    assert not replay.events and not replay.inputs and replay.now == 0
+    # No serial or device needed, even for an older sign-only request.
+    assert handle({"op": "run", "tasks": tasks, "options": options, "closeAfterRun": True}) == "done"
 
 
 def test_scheduled_check_returns_home_and_hands_off_to_battle(monkeypatch):
@@ -1545,6 +1560,7 @@ def test_scheduled_check_returns_home_and_hands_off_to_battle(monkeypatch):
         {
             "claim_mail": False,
             "claim_sign": False,
+            "check_sign": True,
             "events": ["fortnight", "opening"],
         },
     )
@@ -1681,6 +1697,9 @@ def test_single_category_can_still_be_identified():
         {"events": []},
         {"groups": ["tutorial"]},
         {"claim_sign": 1},
+        {"check_sign": 1},
+        {"check_sign": True, "claim_sign": True},
+        {"check_sign": True, "events": []},
         {"groups": ["daily", "daily"]},
         {"practice": True},
     ],
@@ -1702,8 +1721,12 @@ def test_capture_fallback_and_focus(monkeypatch):
     monkeypatch.setattr(
         "msa.adb.connect_mumu", lambda *args: lambda: Image.new("RGB", (1280, 720))
     )
+    sources = []
+    device.capture_log = sources.append
     device.prefer_mumu()
     assert device.screenshot().size == (1280, 720)
+    assert device.screenshot().size == (1280, 720)
+    assert sources == ["实际截图方式 · MuMu 增强截图"]
 
     def broken():
         raise RuntimeError("disconnect")
@@ -1712,6 +1735,7 @@ def test_capture_fallback_and_focus(monkeypatch):
     monkeypatch.setattr(device, "_adb_screenshot", lambda: "fallback")
     assert device.screenshot() == "fallback"
     assert device.screenshot() == "fallback"
+    assert len(sources) == 2 and "ADB" in sources[-1] and "回退" in sources[-1]
     foreground = iter([True, False])
     device.prefer_mumu()
     monkeypatch.setattr(device, "foreground", lambda: next(foreground))

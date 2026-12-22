@@ -39,7 +39,7 @@
     <Border DockPanel.Dock="Bottom" BorderBrush="{StaticResource Separator}" BorderThickness="0,1,0,0" Padding="0,9,0,11">
      <DockPanel>
       <Button DockPanel.Dock="Right" Content="仅运行战斗" Style="{StaticResource Action}" Width="116" Click="ActionClick" Tag="run" IsEnabled="{Binding CanStartBattle}"/>
-      <Button DockPanel.Dock="Right" Content="填入定时" Style="{StaticResource InlineLink}" Margin="0,0,8,0" Click="ActionClick" Tag="dailyTimer" ToolTip="将日常领取和按计划刷本填入定时草稿，保存后生效"/>
+      <Button DockPanel.Dock="Right" Content="定时任务" Style="{StaticResource InlineLink}" Margin="0,0,8,0" Click="ActionClick" Tag="timer" ToolTip="按任务中心的队列设置运行时间"/>
       <Button x:Name="DailyClaimsLink" DockPanel.Dock="Right" Content="行令设置" Style="{StaticResource InlineLink}" Margin="0,0,6,0" Click="ActionClick" Tag="claims" ToolTip="{Binding WarrantCoverage}"/>
       <TextBlock Text="{Binding BattleNotice}" ToolTip="{Binding BattleNotice}" TextTrimming="CharacterEllipsis" Style="{StaticResource Sub}"/>
      </DockPanel>
@@ -118,8 +118,19 @@
                 Visibility="{Binding HasWeeklyGoals, Converter={StaticResource VisibleWhenTrue}}" IsEnabled="{Binding FarmEditable}"
                 IsChecked="{Binding AllowWeekly,Mode=TwoWay}" FontSize="13" Margin="0,0,0,6"
                 ToolTip="仅在当前设备记住选择。定时任务遇到周本就停止刷本。"/>
-      <CheckBox Content="仅下次手动运行可用 1 支稳定剂（+60）" Style="{StaticResource Check}" IsChecked="{Binding UseOneStabilizer, Mode=TwoWay}" FontSize="13" Margin="0,0,0,6"
-                ToolTip="普通本可用精力不足 30 时才补充 60。定时和周本不用道具。"/>
+      <DockPanel Margin="0,0,0,8" ToolTip="普通本可用精力不够下一局时逐支补充，每支恢复 60 点。定时、周本和单次挑战不用药，始终不消耗晶体。">
+       <TextBlock Text="稳定剂" Style="{StaticResource BattleLabel}"/>
+       <ComboBox x:Name="StabilizerModePicker" Width="132" VerticalAlignment="Center" SelectedIndex="{Binding StabilizerMode,Mode=TwoWay}" AutomationProperties.Name="稳定剂用量">
+        <ComboBoxItem Content="不使用"/>
+        <ComboBoxItem Content="指定上限"/>
+        <ComboBoxItem Content="按需用完库存"/>
+       </ComboBox>
+       <ComboBox x:Name="StabilizerCountPicker" Width="92" VerticalAlignment="Center" Margin="8,0,0,0"
+                 Visibility="{Binding SpecifyStabilizers,Converter={StaticResource VisibleWhenTrue}}"
+                 ItemsSource="{x:Static local:Workspace.StabilizerCounts}" ItemStringFormat="{}{0} 支"
+                 SelectedItem="{Binding StabilizerCount,Mode=TwoWay}" AutomationProperties.Name="最多使用稳定剂支数"/>
+       <TextBlock Style="{StaticResource Sub}" FontSize="12.5" Margin="12,0,0,0" TextWrapping="Wrap" Text="{Binding StabilizerHint}"/>
+      </DockPanel>
       <Border Style="{StaticResource SoftBox}" Padding="12,6" Margin="0,0,0,8">
        <local:FarmPlanner x:Name="FarmEditor" MaxHeight="208"/>
       </Border>

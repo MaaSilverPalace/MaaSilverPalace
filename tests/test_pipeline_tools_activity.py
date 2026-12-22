@@ -968,7 +968,7 @@ def test_activity_coffee_replay_preview_execute_and_check(
     assert plan["replay"] is True
 
     # 2) Execute REPLAY: runs orders.serve, skips reward claim (357, 663), finishes replay.
-    def fake_serve(_runner, submitted, goal, heat=False):
+    def fake_serve(_runner, submitted, goal, heat=False, *, seconds=None):
         assert goal == 250 and heat is False
         submitted(1, "果香型、小杯", 260)
         return 1
@@ -1092,7 +1092,8 @@ def test_activity_gift_preview_and_options_mismatch_guard(pipeline_dir, tmp_path
 
 
 def _single_activity(pipeline_dir, root, frames, task, options):
-    runner, device, _ = _make_runner(frames)
+    # Standalone commands now inspect the starting page before task-specific reads.
+    runner, device, _ = _make_runner([frames[0], *frames])
     outcome = run_pipeline(
         runner,
         {"op": "activity", "mode": "run", "mission": task, "activityOptions": options},
@@ -1144,7 +1145,7 @@ def test_direct_gift_uses_selected_recipient_once(pipeline_dir, tmp_path):
 
 
 def test_direct_coffee_skips_paid_reward(pipeline_dir, tmp_path, monkeypatch):
-    def serve(_runner, submitted, goal, heat=False):
+    def serve(_runner, submitted, goal, heat=False, *, seconds=None):
         assert goal == 250 and not heat
         submitted(1, "果香型、小杯", 260)
         return 1
@@ -1157,6 +1158,43 @@ def test_direct_coffee_skips_paid_reward(pipeline_dir, tmp_path, monkeypatch):
     )
     assert outcome == "done" and taps == [(1036, 616), (357, 663)]
     assert book.latest("coffee")["state"] == "complete"
+
+
+@pytest.mark.parametrize("after", [20, 21])
+def test_direct_coffee_claim_once_at_reserve(pipeline_dir, tmp_path, monkeypatch, after):
+    monkeypatch.setattr(orders, "serve", lambda *args, **kwargs: 1)
+    frames = ([_coffee_menu_view(24)] * 3 + [_coffee_beans_view()]
+              + [_coffee_result_view(24)] * 3 + [_coffee_menu_view(after)] * 3)
+    outcome, taps, book = _single_activity(
+        pipeline_dir, tmp_path, frames, coffee.REPLAY,
+        {"stage": "intro", "reserve": 20, "claimReward": True}
+    )
+    assert taps == [(1036, 616), (922, 663)]
+    row = book.latest("coffee")
+    assert row["claimSent"]
+    if after == 20:
+        assert outcome == "done" and row["state"] == "complete" and row["rewardClaimed"]
+    else:
+        assert outcome != "done" and not row.get("rewardClaimed")
+
+
+def test_direct_coffee_too_low_skips_before_start(pipeline_dir, tmp_path):
+    outcome, taps, book = _single_activity(
+        pipeline_dir, tmp_path, [_coffee_menu_view(23)] * 3, coffee.REPLAY,
+        {"stage": "intro", "reserve": 20, "claimReward": True}
+    )
+    assert outcome == "skip" and not taps and not book.latest("coffee")
+
+
+def test_queued_coffee_under_reserve_is_skipped_without_opening_round(tmp_path):
+    runner, device, events = _make_runner([_coffee_menu_view(23)])
+    outcome = run_pipeline(
+        runner, {"op": "run", "tasks": ["enter", "coffee"],
+                 "activities": {"coffee": {"stage": "intro", "reserve": 20, "claimReward": True}}},
+        root=tmp_path,
+    )
+    assert outcome == "done" and device.taps == []
+    assert any(k == "task" and e["task"] == "coffee" and e["status"] == "skip" for k, e in events)
 
 
 def test_queued_craft_once(tmp_path):

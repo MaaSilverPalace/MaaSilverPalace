@@ -17,6 +17,21 @@ from msa.players import Machine, Player
 ADDRESS = "127.0.0.1:16416"
 
 
+@pytest.mark.parametrize("enabled", [True, False])
+def test_debug_preview_uses_capture_preference(monkeypatch, enabled):
+    events = []
+    phone = SimpleNamespace(
+        info=lambda: {"version": "test"},
+        prefer_mumu=lambda: events.append("mumu"),
+        screenshot=lambda: "frame",
+    )
+    monkeypatch.setattr(worker_cli, "Android", lambda *_: phone)
+    monkeypatch.setattr(worker_cli, "emit", lambda *args, **kwargs: None)
+    monkeypatch.setattr(worker_cli, "preview", events.append)
+    worker_cli.handle({"op": "preview", "serial": ADDRESS, "fastCapture": enabled})
+    assert events == (["mumu", "frame"] if enabled else ["frame"])
+
+
 @pytest.mark.parametrize("legacy", [{"intent": "daily_single"}, {"dailyStage": "燃烧实验"}])
 def test_retired_daily_request_is_rejected_before_connecting(legacy):
     with pytest.raises(ValueError, match="旧版单局日常已停用"):

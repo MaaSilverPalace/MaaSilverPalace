@@ -1,4 +1,4 @@
-"""One daily café stage. First clears are opt-in. Never press a reward button."""
+"""One café session with verified stage, spending limit and settlement."""
 
 import itertools
 import json
@@ -11,6 +11,10 @@ from .vision import ASSETS, Hit
 from .warrant import inside, unique
 
 REPLAY = {"tab": "coffee", "name": "咖啡工坊", "progress": ""}
+
+
+class ScheduleTooLow(Manual):
+    """No order was started. A queue may proceed to its next task."""
 
 
 @dataclass(frozen=True)
@@ -39,13 +43,15 @@ STAGES = {
 
 
 def selected(view):
+    if view.scene == "coffee_peak":
+        return STAGES["peak"]
     if view.scene != "coffee_menu":
         return None
     matches = [
         stage
         for stage in STAGES.values()
         for h in view.hits
-        if h.score >= 0.90
+        if stage.id != "peak" and h.score >= 0.90
         and h.text.replace("?", "？") == stage.name
         and inside(h, (stage.title_x, 202), 20, 12)
     ]
@@ -54,16 +60,26 @@ def selected(view):
 
 def add_fields(view, read, screen=None):
     stage = selected(view)
-    if view.scene == "coffee_clear":
+    if view.scene == "coffee_peak":
+        fields = [
+            ("schedule", (1002, 28, 81, 26), r"\d{1,3}/300"),
+            ("coffee_cost", (1135, 238, 23, 27), "2"),
+            ("coffee_best", (1072, 289, 95, 31), r"\d{1,6}PT|暂无记录"),
+            ("coffee_start", (965, 601, 104, 42), "开始制作|开始营业"),
+        ]
+    elif view.scene == "coffee_clear":
         fields = [("schedule", (1097, 27, 80, 27), r"\d{1,3}/300")]
     elif view.scene == "coffee_result":
         from .mission import coffee_buttons
 
-        first = coffee_buttons(view) == "skip"
+        layout = coffee_buttons(view)
+        first = layout == "skip"
         cost_rect = (877, 608, 30, 27) if first else (954, 608, 20, 26)
+        if layout == "peak":
+            cost_rect = (948, 612, 31, 20)
         fields = [
             ("schedule", (1097, 27, 80, 27), r"\d{1,3}/300"),
-            ("coffee_cost", cost_rect, r"\d{1,2}"),
+            ("coffee_cost", cost_rect, r"\d{1,3}"),
         ]
     else:
         fields = [("schedule", (1002, 28, 81, 26), r"\d{1,3}/300")]
@@ -87,9 +103,14 @@ def add_fields(view, read, screen=None):
                     h.point[1]
                     for h in view.hits
                     if h.score >= 0.89
-                    and h.text.replace("?", "？") == stage.name
+                    and (h.text.replace("?", "？") == stage.name or (
+                        # The left list sometimes drops the leading horizontal
+                        # stroke. The full, separate large title matched above.
+                        stage.id == "challenge" and h.text == "点小小的挑战"
+                        and inside(h, stage.menu, 14, 10) and h.score >= .97
+                    ))
                     and h.point[0] < 243
-                    and 160 <= h.point[1] <= 635
+                    and 150 <= h.point[1] <= 635
                 ]
                 if len(rows) == 1:
                     y = rows[0]
@@ -108,11 +129,27 @@ def add_fields(view, read, screen=None):
         value = re.sub(r"\s+", "", read(rect))
         if kind == "coffee_cost" and view.scene == "coffee_result" and not first:
             # A two-digit price can extend left of the single-digit crop.
-            wide = read((948, 607, 34, 28)).strip()
-            if wide == "15" and value not in {"4", "6"}:
-                value = wide
+            if layout == "peak":
+                # Tight vertical crop avoids reading the 9 in 96 as a percent sign.
+                # The single-digit crop can clip the left side of 100.
+                labels = {
+                    m[1] for h in view.hits
+                    if h.score >= .94 and inside(h, (922, 621), 32, 14)
+                    and (m := re.fullmatch(r"消耗[：:](\d{1,3})", h.text))
+                }
+                if screen is not None and (not value or value == "100"):
+                    other = read((945, 612, 37, 20)).strip()
+                    if other:
+                        labels.add(other)
+                if value:
+                    labels.add(value)
+                value = next(iter(labels)) if len(labels) == 1 else ""
+            else:
+                wide = read((948, 607, 34, 28)).strip()
+                if wide in {"15", "20"} and value in {"", wide, wide[-1]}:
+                    value = wide
         if kind == "coffee_best":
-            value = value.replace(".PT", "PT")
+            value = value.upper().replace(".PT", "PT")
         if re.fullmatch(pattern, value):
             view.hits.append(Hit(value, rect, 1, kind))
 
@@ -123,8 +160,14 @@ def info(view, stage_id="intro", allow_first=False):
     stage = selected(view)
     if stage is None or stage.id != stage_id:
         raise Manual("当前关卡与所选关卡不符，请打开咖啡工坊的日常营业")
+    if any("需要通关" in h.text and h.score >= .85 and inside(h, (1015,620), 90,30)
+           for h in view.hits):
+        raise Manual(f"「{stage.name}」尚未解锁，请先通关前置关卡")
+    if stage.id == "peak":
+        return peak_info(view, stage)
     ensure(view)
-    button(view, f"达到{stage.goal}营收", 575, 377)
+    button(view, f"达到{stage.goal:,}营收" if any(h.text == f"达到{stage.goal:,}营收" for h in view.hits)
+           else f"达到{stage.goal}营收", 575, 377)
     button(view, "历史最高营收额", 571, 254)
 
     def get(k):
@@ -133,11 +176,11 @@ def info(view, stage_id="intro", allow_first=False):
     balance, cost = get("schedule"), get("coffee_cost")
     # Two readings of the same PT field must agree if both are available.
     scores = {
-        h.text.replace(".PT", "PT")
+        h.text.upper().replace(".PT", "PT")
         for h in view.hits
         if inside(h, (883, 255), 25, 13)
         and h.score >= 0.87
-        and re.fullmatch(r"\d{1,5}\.?PT", h.text)
+        and re.fullmatch(r"\d{1,5}\.?PT", h.text.upper())
     }
     labels = [
         h
@@ -184,6 +227,30 @@ def info(view, stage_id="intro", allow_first=False):
     }, labels[0].point
 
 
+def peak_info(view, stage):
+    from .screens import overlay
+
+    def field(icon):
+        return unique(h.text for h in view.hits if h.icon == icon)
+
+    balance, best, start = field("schedule"), field("coffee_best"), field("coffee_start")
+    if (overlay(view) or field("coffee_cost") != str(stage.reward)
+            or not balance or not re.fullmatch(r"\d{1,3}/300", balance)
+            or int(balance.split("/")[0]) > 300 or not best
+            or start not in ("开始制作", "开始营业")
+            or any(re.search("购买|支付|消耗|解锁条件|不足", h.text) and h.point[1] > 480 for h in view.hits)):
+        raise Manual("未确认峰值营业已解锁、开始按钮或行程标价")
+    if best != "暂无记录" and not re.fullmatch(r"\d{1,6}PT", best):
+        raise Manual("无法核对峰值营业历史营收")
+    labels = [h for h in view.hits if not h.icon and h.text == start and h.score >= .92
+              and inside(h, (1015, 623), 48, 16)]
+    if len(labels) != 1:
+        raise Manual("未唯一确认峰值营业开始按钮")
+    point = labels[0].point
+    return {"item": stage.name, "have": int(balance.split("/")[0]), "cost": stage.reward,
+            "score": None if best == "暂无记录" else int(best[:-2]), "goal": 0}, point
+
+
 def shop_anchor(view):
     # The sign projects higher for a shorter character. It also appears
     # several seconds after the city HUD on a cold load.
@@ -199,7 +266,7 @@ def shop_anchor(view):
     )
 
 
-def route_to_shop(runner, first):
+def route_to_shop(runner, first, *, city_only=False):
     """An independent visit need not have a still-open season mission."""
     from . import screens as s
     from . import warrant
@@ -209,20 +276,26 @@ def route_to_shop(runner, first):
         runner.return_home(first)
         first = runner.observe()
     if first.scene == "home" and not first.in_menu:
-        if shop_anchor(first):
+        if not city_only and shop_anchor(first):
             return first
-        runner.press(first, "menu", "菜单")
+        runner.press(first, "menu", "菜单", scope="空闲行程" if city_only else "")
         first = runner.until(
             {"home"},
             runner.timing.page_seconds,
             "未打开游戏菜单",
-            check=lambda f: f.in_menu,
+            # On cold login the menu header appears before the lower row.
+            check=lambda f: f.in_menu and any(
+                h.text == "城中动向" and h.score >= .92 and inside(h, (215, 413), 24, 14)
+                for h in f.hits
+            ),
         )
     for scene, label, x, y, dest in (
         ("home", "城中动向", 215, 413, "city_events"),
         ("city_events", "万能事务", 640, 326, "city_tasks"),
         ("city_tasks", "咖啡工坊", 183, 566, "coffee_map"),
     ):
+        if city_only and first.scene == "city_events":
+            return first
         if first.scene != scene:
             continue
 
@@ -260,10 +333,10 @@ def prepare(runner, stage):
         runner.log("正在前往临河区 · 等待咖啡工坊招牌")
         runner.wait(2)
         first = runner.until(
-            {"home", "coffee_menu"},
+            {"home", "coffee_menu", "coffee_peak"},
             80,
             "请走到咖啡工坊前",
-            check=lambda view: view.scene == "coffee_menu" or shop_anchor(view),
+            check=lambda view: view.scene in ("coffee_menu", "coffee_peak") or shop_anchor(view),
         )
     if first.scene == "home":
 
@@ -282,7 +355,24 @@ def prepare(runner, stage):
 
             origin = None
             for step in range(2):
-                _, sign = stable(runner, landmark)
+                # The camera can still be settling after fast travel. Re-read
+                # only while the same landmark remains in view, without moving.
+                sign = None
+                for attempt in range(4):
+                    try:
+                        _, sign = stable(runner, landmark)
+                        break
+                    except Manual:
+                        if attempt == 3:
+                            raise
+                        runner.wait(.35)
+                        fresh = runner.observe()
+                        if fresh.scene != "home" or fresh.in_menu or not shop_anchor(fresh):
+                            raise
+                        if near(fresh):
+                            break
+                if sign is None:
+                    break
                 if origin is not None and not (
                     520 <= sign[0] <= 575
                     and 156 <= sign[1] <= 177
@@ -313,24 +403,57 @@ def prepare(runner, stage):
         _, pt = stable(runner, enter)
         runner.device.tap(*pt)
         runner.log("已到柜台，正在读取日常营业")
-        first = runner.until({"coffee_menu"}, 40, "请打开咖啡工坊的日常营业")
+        first = runner.until({"coffee_menu", "coffee_peak"}, 40, "未识别咖啡工坊营业页")
 
-    if first.scene != "coffee_menu":
-        raise Manual("请从工坊门口、活动地图或日常营业页开始")
-    if selected(first) != stage:
-
-        def target(f):
-            if f.scene != "coffee_menu":
+    if first.scene not in ("coffee_menu", "coffee_peak"):
+        raise Manual("未定位到咖啡工坊营业页")
+    destination = "coffee_peak" if stage.id == "peak" else "coffee_menu"
+    if first.scene != destination:
+        label, x = ("峰值营业", 383) if stage.id == "peak" else ("日常营业", 181)
+        def tab(f):
+            from .screens import overlay
+            if f.scene != first.scene or overlay(f):
+                raise Manual("工坊标签已变化")
+            return label, button(f, label, x, 92, 22, 12)
+        _, pt = stable(runner, tab)
+        runner.device.tap(*pt)
+        first = runner.until({destination}, 12, "未确认切换到" + label)
+    # After a first clear the game selects the next title but resets the
+    # scrolling list. Bring the row back into view to verify its unlock state.
+    already_selected = selected(first) == stage
+    if not already_selected or (stage.id != "peak" and not first.single("coffee_unlocked")
+                                and any(h.icon == "coffee_best" and h.text == "暂无记录"
+                                        for h in first.hits)):
+        def visible(f):
+            from .screens import overlay
+            if f.scene != "coffee_menu" or overlay(f):
                 raise Manual("请打开日常营业")
-            hits = [
+            return [
                 h.point
                 for h in f.hits
                 if h.score >= 0.90
                 and h.text.replace("?", "？") == stage.name
-                and inside(h, stage.menu, 24, 14)
+                and abs(h.point[0] - stage.menu[0]) <= 24 and 150 <= h.point[1] <= 636
             ]
+
+        if not visible(first):
+            def list_anchor(f):
+                if visible(f):
+                    raise Manual("关卡列表正在变化")
+                return f.scene, button(f, "奶与咖的交织", 162, 302, 26, 70)
+
+            stable(runner, list_anchor)
+            up = stage.id in ("theory", "challenge")
+            runner.device.gesture(248, 539 if up else 231, 248, 231 if up else 539, 620)
+            runner.wait(1.3)
+
+        if already_selected:
+            return
+
+        def target(f):
+            hits = visible(f)
             if len(hits) != 1:
-                raise Manual(f"请将「{stage.name}」滚动到列表初始位置，或手动选中它")
+                raise Manual(f"未唯一定位「{stage.name}」，未开始营业")
             return stage.id, hits[0]
 
         _, pt = stable(runner, target)
@@ -344,9 +467,12 @@ def exit_menu(runner):
 
     def close(f):
         icon = f.single("close")
-        if f.scene != "coffee_menu" or not icon or not inside(icon, (1185, 42), 12, 10):
+        if f.scene not in ("coffee_menu", "coffee_peak") or not icon or not inside(icon, (1185, 42), 12, 10):
             raise Manual("未确认工坊关卡页关闭按钮")
-        ensure(f)
+        if f.scene == "coffee_menu":
+            ensure(f)
+        elif any(re.search("确认|是否|取消|支付", h.text) for h in f.hits):
+            raise Manual("峰值营业存在弹窗，未退出")
         return f.scene, icon.point
 
     def leave(f):
@@ -372,6 +498,8 @@ def config(options):
         "reserve",
         "stage",
         "allowFirst",
+        "claimReward",
+        "peakLimit",
     }:
         raise ValueError("工坊选项无效")
     key = options.get("stage", "intro")
@@ -380,6 +508,11 @@ def config(options):
         not isinstance(key, str)
         or key not in STAGES
         or type(options.get("allowFirst", False)) is not bool
+        or type(options.get("claimReward", False)) is not bool
+        or ("peakLimit" in options and (
+            key != "peak" or type(options["peakLimit"]) is not int
+            or options["peakLimit"] not in range(2, 101, 2)
+        ))
         or type(reserve) != int
         or not 0 <= reserve <= 300
     ):
@@ -396,24 +529,30 @@ def run(runner, book, task, mode, options, row):
     before, point = stable(
         runner, lambda view: info(view, stage.id, options.get("allowFirst", False))
     )
-    if before["have"] < reserve:
-        raise Manual("空闲行程低于设置的下限，已停止")
+    claim = options.get("claimReward", False)
+    budget = options.get("peakLimit", stage.reward)
+    required = reserve + (budget if claim else 0)
+    if before["have"] < required:
+        raise ScheduleTooLow(f"当前行程 {before['have']}，需 {required}（含预留 {reserve}），已跳过本局")
     if mode in ("run", "preview"):
         record = "首次挑战" if before["score"] is None else f"历史 {before['score']} PT"
         row = book.preview(
             "coffee",
             task,
             before,
-            f"{stage.name} · {record} · 行程 {before['have']}/300 · 跳过 {stage.reward} 点奖励",
+            f"{stage.name} · {record} · 行程 {before['have']}/300 · "
+            + (f"仅达到 {budget} 行程档时领取" if claim and stage.id == "peak" and "peakLimit" in options
+               else f"领奖消耗 {stage.reward} 行程" if claim else "跳过营业奖励"),
             options,
             replay=task == REPLAY,
         )
         if mode == "preview":
             return
-    if row["before"] != before:
+    if row["before"] != before or row["options"] != options:
         raise Manual("关卡、余额或历史营收有变化，请重新预览")
     pending = book.boundary(
-        row, runner, point, f"已记录行程与标价 · {stage.name} · 目标 {stage.goal} PT"
+        row, runner, point, f"已记录行程与标价 · {stage.name}"
+        + (f" · 目标 {stage.goal} PT" if stage.goal else " · 持续接单至结算")
     )
     try:
         play(runner, book, pending, inspect_items=mode != "run")
@@ -434,11 +573,40 @@ def interrupted(book, token):
     )
 
 
+def round_seconds(view, *, minimum=30):
+    """Limit the service window to the clock displayed above the orders."""
+    values = {
+        60 * int(m[1]) + int(m[2])
+        for h in view.hits
+        if not h.icon and h.score >= .90 and inside(h, (640, 33), 60, 14)
+        # OCR often joins the already-applied bonus to the clock (0:36+4s).
+        and (m := re.fullmatch(r"([0-5])[:：]([0-5]\d)(?:[+＋][1-4][sS秒])?", h.text.replace(" ", "")))
+    }
+    if len(values) == 1 and minimum <= (seconds := values.pop()) <= 300:
+        return seconds
+    return None
+
+
+def peak_score(view):
+    from .jobs import button
+    from .screens import overlay
+
+    if view.scene != "coffee_score" or overlay(view):
+        raise Manual("未确认峰值营业成绩页")
+    score = unique(h.text for h in view.hits if h.score >= .92 and h.text.isdecimal()
+                   and inside(h, (640, 360), 26, 13))
+    if not score or int(score) > 99999:
+        raise Manual("无法确认峰值营业评分")
+    return int(score), button(view, "点击空白处继续", 640, 675, 18, 12)
+
+
 def play(runner, book, pending, *, inspect_items=True):
+    from .jobs import stable
     from .orders import serve
 
-    runner.until({"coffee_beans"}, 60, "请核对营业状态")
-    deadline = runner.clock() + 260
+    first = runner.until({"coffee_beans"}, 60, "请核对营业状态")
+    seconds = round_seconds(first)
+    deadline = runner.clock() + max(260, (seconds or 300) + 20)
 
     def submitted(count, description, sales):
         nonlocal pending
@@ -456,54 +624,174 @@ def play(runner, book, pending, *, inspect_items=True):
         runner,
         submitted,
         pending["before"]["goal"],
-        heat=pending.get("options", {}).get("stage") in {"bold", "challenge"},
+        heat=pending.get("options", {}).get("stage") in {"bold", "challenge", "theory", "peak"},
+        seconds=seconds,
     )
     pending = book.save(
         pending, "pending", f"已提交 {served} 份订单 · 等待自动结算", orders=served
     )
-    runner.until(
-        {"coffee_result"},
-        max(12, round(deadline - runner.clock())),
+    result = runner.until(
+        {"coffee_result", "coffee_failed", "coffee_score"},
+        330 if not pending["before"]["goal"] else max(12, round(deadline - runner.clock())),
         "未识别到营业结果，不会再次挑战",
     )
-    leave(runner, book, pending, inspect_items=inspect_items)
+    if result.scene == "coffee_score":
+        if pending["options"].get("stage") != "peak":
+            raise Manual("当前成绩页与所选营业模式不一致")
+        score, point = stable(runner, peak_score)
+        pending = book.save(pending, "pending", f"峰值营业 · 经营评分 {score}", score=score)
+        runner.wait(0)
+        runner.device.tap(*point)
+        result = runner.until({"coffee_result", "coffee_failed"}, 15, "未确认峰值营业领奖页面")
+    if result.scene == "coffee_failed":
+        book.save(pending, "failed", "营业未达标，未消耗行程")
+        raise Manual("营业未达标，未领取奖励，不自动重开")
+    if pending["options"].get("peakLimit") and pending.get("score", 0) < pending["options"]["peakLimit"] * 250:
+        if "score" not in pending:
+            raise Manual("未确认峰值营业评分，未领取奖励")
+        leave(runner, book, pending, inspect_items=False)
+    elif pending["options"].get("claimReward") is True:
+        claim_reward(runner, book, pending)
+    else:
+        leave(runner, book, pending, inspect_items=inspect_items)
 
 
-def settlement(view, price=4):
+def settlement(view, price=4, *, claim=False, score=None):
     from .jobs import button
-    from .mission import coffee_buttons
+    from .mission import coffee_buttons, peak_portions
 
     if view.scene != "coffee_result" or not any(
         "需要耗费空闲行程领取" in h.text and h.score >= 0.9 for h in view.hits
     ):
         raise Manual("未核对到营业结算与行程提示")
+    layout = coffee_buttons(view)
+    if (layout == "peak") != (price == STAGES["peak"].reward):
+        raise Manual("营业模式与结算布局不符，未领取奖励")
+    if layout == "peak":
+        selected_count, available = peak_portions(view)
+        if score is not None and available != min(50, score // 500):
+            raise Manual("峰值营业份数与成绩不符，未领奖")
+        if selected_count != available or (available > 1 and score is None):
+            raise Manual("未确认峰值营业全部奖励份数，未领奖")
+        price *= selected_count
     cost = unique(h.text for h in view.hits if h.icon == "coffee_cost")
     balance = unique(h.text for h in view.hits if h.icon == "schedule")
-    if cost != str(price) or not balance or int(balance.split("/")[0]) > 300:
+    if (cost != str(price) or not balance or not re.fullmatch(r"\d{1,3}/300", balance)
+            or int(balance.split("/")[0]) > 300 or view.guard
+            or any(re.search("购买|支付|兑换|充值|不足|确认|取消|是否", h.text) for h in view.hits)):
         raise Manual("结算标价或行程不明，请核对")
     point = (
         button(view, "跳过", 427, 663)
-        if coffee_buttons(view) == "skip"
+        if layout == "skip"
         else button(view, "跳过并退出", 357, 663)
     )
+    if claim:
+        point = button(view, "领取奖励", 851 if layout == "skip" else 922, 663, 23, 12)
     return {"have": int(balance.split("/")[0]), "rewardCost": int(cost)}, point
+
+
+def claim_reward(runner, book, row):
+    """Only the running round may issue the paid input. Review never replays it."""
+    from .jobs import stable
+
+    stage, reserve = config(row["options"])
+    if (row["options"].get("claimReward") is not True or row["state"] != "pending"
+            or row.get("claimSent") or row["before"]["item"] != stage.name
+            or row["before"]["cost"] != stage.reward or book.latest("coffee") != row):
+        raise Manual("本局领奖记录不匹配，不会重复领取")
+    end, point = stable(runner, lambda f: settlement(f, stage.reward, claim=True, score=row.get("score")))
+    total = end["rewardCost"]
+    if total != row["options"].get("peakLimit", stage.reward):
+        raise Manual("领奖总价与目标档位不符，未提交领取")
+    if end["have"] < row["before"]["have"] or end["have"] - total < reserve:
+        raise Manual("行程减少或领奖后低于预留，未提交领取")
+    runner.wait(0)
+    row = book.save(row, "pending", f"领取营业奖励 · {total} 行程",
+                    claimSent=True, claimBalance=end["have"], claimCost=total)
+    runner.device.tap(*point)
+    runner.wait(1)
+    finish_claim(runner, book, row)
+
+
+def finish_claim(runner, book, row):
+    """A submitted claim can only close its receipt and check the debit."""
+    from .free_rewards import close_button
+    from .jobs import button, stable
+
+    stage, reserve = config(row["options"])
+    total = row.get("claimCost", stage.reward)
+    expected = stage.reward
+    if stage.id == "peak" and row.get("score") is not None:
+        expected *= min(50, row["score"] // 500)
+    if (row != book.latest("coffee") or row["state"] != "pending"
+            or row.get("claimSent") is not True or row["options"].get("claimReward") is not True
+            or row["before"]["item"] != stage.name or row["before"]["cost"] != stage.reward
+            or type(total) is not int or total != expected or total <= 0
+            or total != row["options"].get("peakLimit", stage.reward)
+            or type(row.get("claimBalance")) is not int or row["claimBalance"] < reserve + total):
+        raise Manual("未确认本次营业领奖记录，未操作")
+    end = {"have": row["claimBalance"], "rewardCost": total}
+    menus = {"coffee_menu", "coffee_peak"}
+    receipts = {"coffee_clear", "item_received"}
+    while True:
+        result = runner.until(menus | receipts, 25, "未确认营业领奖结果，不重复领取")
+        if result.scene in menus:
+            break
+        receipts.remove(result.scene)
+
+        def exit_receipt(f, expected=result.scene):
+            if f.scene == expected == "coffee_clear":
+                if stage.id == "peak" and not any(
+                    h.text == str(total * 1000) and h.score >= .92
+                    and inside(h, (640, 415), 16, 12) for h in f.hits
+                ):
+                    raise Manual("峰值营业奖励与扣减不符，未重复提交")
+                return f.scene, button(f, "退出", 427, 664, 24, 14)
+            if f.scene == expected == "item_received" and (close := close_button(f)):
+                return f.scene, close.point
+            raise Manual("营业回执变化，未继续操作")
+        _, pt = stable(runner, exit_receipt)
+        runner.wait(0)
+        runner.device.tap(*pt)
+        runner.wait(0.6)
+
+    def balance(f):
+        value = unique(h.text for h in f.hits if h.icon == "schedule")
+        if f.scene not in menus or not value or not re.fullmatch(r"\d{1,3}/300", value):
+            raise Manual("未读到领奖后的行程，未重复领奖")
+        return int(value.split("/")[0]), (0, 0)
+
+    have, _ = stable(runner, balance)
+    if have != end["have"] - total:
+        raise Manual("行程变化与营业标价不一致，已提交一次，未重复领取")
+    book.save(row, "verified", f"{stage.name} · 已领取营业奖励 · 行程 {end['have']} → {have}",
+              after={**end, "have": have}, rewardClaimed=True)
 
 
 def leave(runner, book, row, *, inspect_items=True):
     from .jobs import stable
 
-    end, pt = stable(runner, lambda f: settlement(f, row["before"]["cost"]))
+    below = ("peakLimit" in row.get("options", {}) and "score" in row
+             and row["score"] < row["options"]["peakLimit"] * 250)
+    if row.get("claimSent") or (row.get("options", {}).get("claimReward") and not below):
+        raise Manual("领奖模式只核对结果，不会重复领取或跳过奖励")
+    end, pt = stable(runner, lambda f: settlement(f, row["before"]["cost"], score=row.get("score")))
     if row.get("after") and row["after"] != end:
         raise Manual("已核对过的行程余额有变化，请手动退出")
+    message = f"营业完成 · 空闲行程 {row['before']['have']} → {end['have']} · 仅跳过奖励"
+    if below:
+        message = (f"峰值营业 {row['score']:,} PT · 未到 {row['options']['peakLimit'] * 250:,} PT"
+                   f" · 已跳过领奖 · 空闲行程 {end['have']}/300")
     row = book.save(
         row,
         "verified",
-        f"营业完成 · 空闲行程 {row['before']['have']} → {end['have']} · 仅跳过奖励",
+        message,
+        rewardClaimed=False,
         after=end,
     )
     runner.device.tap(*pt)
     screen = runner.until(
-        {"coffee_menu", "home", "coffee_clear"}, 35, "请手动返回关卡列表"
+        {"coffee_menu", "coffee_peak", "home", "coffee_clear"}, 35, "请手动返回关卡列表"
     )
     if screen.scene == "coffee_clear":
         if inspect_items:
@@ -521,7 +809,7 @@ def finish_replay(runner, book, row):
             f"请在结算页或「{row['before']['item']}」的日常营业页核对，不会重开"
         )
     current = runner.observe()
-    if current.scene == "coffee_menu":
+    if current.scene in ("coffee_menu", "coffee_peak"):
         balance = unique(h.text for h in current.hits if h.icon == "schedule")
         if not balance:
             raise Manual("请等待关卡列表显示空闲行程后再次核对")

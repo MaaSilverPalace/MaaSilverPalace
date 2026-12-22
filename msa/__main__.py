@@ -13,7 +13,7 @@ from functools import cache
 from PIL import Image
 
 from msa.adb import Android, DeviceError, FocusLost, discover
-from msa.flow import Runner, TaskOptions, Timing
+from msa.flow import Runner, TaskOptions, Timing, paced_delay, plan
 from msa.ledger import Ledger, control, exclusive
 from msa.pipeline import Stopped, is_stopped, request_stop, run_pipeline
 from msa.pipeline.runtime import clear_engine_cache
@@ -98,7 +98,6 @@ def track(device, data):
         "growth": "培养目标",
         "practice": "战斗工具",
         "locate": "纪事定位",
-        "activity": "单次任务",
     }
     journal = Journal(data["serial"], source.get(data["op"], "日常任务"))
     reason = "异常中断"
@@ -186,7 +185,7 @@ def track(device, data):
             device,
             vision,
             notify,
-            wait=wait,
+            wait=lambda seconds=0: wait(paced_delay(seconds, runner.task, runner.last_state)),
             on_state=report,
             serial=data["serial"],
             auto_launch=data.get("autoLaunch", True),
@@ -211,8 +210,6 @@ def track(device, data):
         ]
         if data["op"] == "locate" and outcome == "done":
             reason = "已定位入口，未执行纪事"
-        if data["op"] == "activity" and outcome == "done":
-            reason = "单次任务完成"
         return outcome
     except Stopped:
         reason = "暂停监测" if monitoring else "停止任务"
@@ -228,12 +225,18 @@ def track(device, data):
 def handle(data):
     command = data["op"]
     if command == "activity" and data.get("mode") != "run":
-        raise ValueError("请从任务中心运行单次任务")
+        raise ValueError("请从任务中心运行此任务")
     # Never reinterpret the retired 30-point request as a full farming plan.
     if command == "run" and (
         data.get("intent") == "daily_single" or data.get("dailyStage") is not None
     ):
         raise ValueError("旧版单局日常已停用，请在体力计划中确认刷本设置。")
+    if (
+        command == "run"
+        and "sign" in (data.get("tasks") or ())
+        and not plan(data["tasks"], TaskOptions.parse(data.get("options")))
+    ):
+        return "done"
     if command == "pc_display":
         from msa.pc import scan
 
@@ -276,6 +279,7 @@ def handle(data):
         device = PCDevice(data["serial"], wait, emit)
     else:
         device = Android(data["serial"], wait)
+        device.capture_log = lambda message: emit("log", message=message)
     if command == "pc_probe":
         if not pc:
             raise ValueError("启动探测仅用于 PC 国服")
@@ -295,6 +299,8 @@ def handle(data):
                 device.prepare(None, False)
                 preview(device.screenshot(), pc=True)
         else:
+            if data.get("fastCapture", True) is True:
+                device.prefer_mumu()
             preview(device.screenshot())
         return "done"
     if command in ("run", "practice", "growth", "locate", "activity"):

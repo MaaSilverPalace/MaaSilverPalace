@@ -25,6 +25,22 @@ internal static class FarmChecks
         Check(imported.FarmLines is [{Limit:4},{Limit:2}] && !imported.CanImportFarm,
             "Import overwrote a goal or lost the requested number of runs.");
         var timer=new PracticeSettings(Rounds:8,Tier:2);
+        var smart=new Workspace { DeviceAddress="auto-energy",Online=true,
+            BattleReward="auto",BattleCapIndex=0,BattleReserve=0 };
+        smart.AddFarm(smart.FarmStages.Single(s=>s.Name=="英雄的道路"),10);
+        smart.ChangeFarm(smart.FarmLines[0].Goal,"mark");
+        var auto=smart.EffectiveBattle(smart.NextBattle)!;
+        var run=smart.BattleRunSummary(auto);
+        Check(smart.FarmMessage(auto)=="刷本计划 · 已刷 1 局 · 还差 9 局" &&
+            smart.ForecastCount=="按精力" && !smart.FarmSummary.Contains("≤") &&
+            run.Contains("智能清体力") && !run.Contains("局以内") && !run.Contains("×") &&
+            !smart.TimerBattleHint.Contains("局以内"), "Auto mode advertised a fixed run count. "+run);
+        Check(Workspace.Forecast(auto,240) is { Runs:4, Doubles:4, Left:0 } &&
+            Workspace.Forecast(auto,155) is { Runs:3, Doubles:2, Singles:1, Left:5 } &&
+            Workspace.Forecast(auto,29) is { Runs:0, Left:29 }, "Auto mode did not clear usable energy.");
+        var fixedRate=smart.EffectiveBattle(auto with { Reward="single" })!;
+        Check(smart.BattleRunSummary(fixedRate).Contains("英雄的道路 × 8") &&
+            fixedRate.LimitsSummary.Contains("8 局以内"), "Single-rate preview lost its limit.");
         Check(!state.FarmInEffect && state.EffectiveBattle(timer)==timer,"Old settings should not create a plan.");
         state.AddFarm(drill,4);
         state.AddFarm(manual,3);
@@ -52,8 +68,8 @@ internal static class FarmChecks
         state=Fresh();
         var summary=state.BattleRunSummary(state.EffectiveBattle(timer)!);
         Check(state.FarmRevision!=rev && state.NextTier=="最高已解锁" &&
-            summary.Contains("实战锻炼 × 4（最高已解锁 · 多角色轮换）") &&
-            summary.Contains("资金筹集 × 1（一阶）") && summary.Contains("最多 240 精力"),
+            summary.Contains("实战锻炼（最高已解锁 · 多角色轮换）") &&
+            summary.Contains("资金筹集（一阶）") && summary.Contains("最多 240 精力"),
             "Incorrect per-stage run summary or limit. "+summary);
         state.ConfigureFarm(state.FarmLines[0].Goal,null,null);
         Check(!Fresh().FarmLines[0].Custom && state.FarmLines[1].Goal.Tier==1,"Reset leaked to another dungeon.");

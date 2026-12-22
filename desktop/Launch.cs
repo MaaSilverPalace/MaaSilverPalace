@@ -188,7 +188,7 @@ public partial class MainWindow
                 vm.Log(warning,"warning");
             }
             vm.Phase=e.Text("message");
-            vm.Online=true;
+            vm.DeviceConnected();
             vm.RefreshActivities();
             vm.Log(vm.Phase);
             vm.Changed();

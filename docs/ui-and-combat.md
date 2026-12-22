@@ -8,11 +8,11 @@
 
 [总览](preview/overview-today.png) · [任务中心](preview/home.png) · [体力计划](preview/charge.png) · [单项设置](preview/task-sign.png) · [自动战斗](preview/task-battle.png) · [PC 战斗设置](preview/charge-pc.png) · [最近结果](preview/recent.png) · [战斗教程](preview/lesson.png)
 
-总览展示执行范围、精力、今日执行数、行令进度、当前画面、上次结果与快捷入口。「免费日常」固定排除战斗。「运行单项」可选仅检查免费日常。进入任务页后，左栏用勾选框和单项运行按钮区分“选择”和“立即执行”，右栏在切换日志、设置与结果时始终显示当前游戏状态。
+总览展示执行范围、精力、今日执行数、行令进度、当前设备、上次结果与快捷入口。「更多运行」可选免费日常或仅检查免费日常。任务中心左栏用勾选框和运行按钮区分选择与立即执行，右侧可以切换日志、设置与结果。运行期间显示游戏进度。
 
 | 参考 | 观察 | MaaSilverPalace 的选择 |
 | --- | --- | --- |
-| [MAA 的 WPF 任务队列](https://github.com/MaaAssistantArknights/MaaAssistantArknights/blob/dev-v2/src/MaaWpfGui/Views/UI/TaskQueueView.xaml) | 任务可排序、单独运行，执行状态会改变行样式 | 左栏保留任务队列及合成、赠礼、咖啡工坊三个单次任务。单次任务在右侧单独设置和运行 |
+| [MAA 的 WPF 任务队列](https://github.com/MaaAssistantArknights/MaaAssistantArknights/blob/dev-v2/src/MaaWpfGui/Views/UI/TaskQueueView.xaml) | 任务可排序、单独运行，执行状态会改变行样式 | 左栏统一列出九项任务，支持全选、单项运行和拖动排序。定时跟随勾选和排序 |
 | [MaaEnd](https://github.com/MaaEnd/MaaEnd) 使用的 [MXU](https://github.com/MaaXYZ/MXU) | 任务列表、任务配置和运行日志各有职责 | 每项任务通过齿轮打开右侧设置，识别调试和设备连接放在侧栏底部 |
 | [三月七小助手的总览与运行记录](https://github.com/moesnow/March7thAssistant/blob/main/assets/docs/Reference.md) | 开始前可看计划，完成后可看结果、步骤和失败原因 | 运行记录左侧按次列出任务和时间，右侧显示该次日志 |
 | [绝区零一条龙的任务页](https://one-dragon.com/zzz/zh/feat/feat_one_dragon/onedragon.html)和[战斗状态显示](https://github.com/OneDragon-Anything/ZenlessZoneZero-OneDragon/blob/e637675144b19398d38911453e51c533e3114a76/src/zzz_od/gui/view/battle_assistant/battle_state_display.py#L55-L89) | 日常运行、体力计划、按触发时间查看战斗状态分开 | 首页保留简短反馈，时长与进度变化进入时间线。以后调试战斗时再展示逐帧状态、决策和时间差 |
@@ -21,7 +21,7 @@
 
 MaaEnd 的[协议空间流程](https://github.com/MaaEnd/MaaEnd/blob/713b7cf8520f1f2825917d3ab94d7d3f115949b8/assets/resource/pipeline/ProtocolSpace/InSpace.json#L341-L381)负责进出关卡和后续[处理奖励](https://github.com/MaaEnd/MaaEnd/blob/713b7cf8520f1f2825917d3ab94d7d3f115949b8/assets/resource/pipeline/ProtocolSpace/InSpace.json#L500-L644)。[AutoFight](https://github.com/MaaEnd/MaaEnd/blob/713b7cf8520f1f2825917d3ab94d7d3f115949b8/docs/zh_cn/developers/components/auto-fight.md)单独判断是否处于战斗，以及何时暂停或把控制权交还外层。绝区零一条龙的[体力计划](https://github.com/OneDragon-Anything/ZenlessZoneZero-OneDragon/blob/e637675144b19398d38911453e51c533e3114a76/src/zzz_od/application/charge_plan/charge_plan_app.py#L235-L385)先选目标、检查资源，再分派具体关卡。MaaSilverPalace 可以按以下顺序组织后续工作。
 
-1. 「体力计划 → 刷本与体力」按副本设置上限、顺序和计数周期。21 个副本按名称执行。「试跑」表示全程仍待验证。见[副本路线](dungeon-routes.md)。作战范式是教学关卡，教程百科是阅读页面。
+1. 「体力计划 → 刷本与体力」按副本设置上限、顺序和计数周期。22 个副本按名称执行。「试跑」表示全程仍待验证。见[副本路线](dungeon-routes.md)。作战范式是教学关卡，教程百科是阅读页面。
 2. 进本前重新读目标、难度、当前精力和次数。目录快照可能过期。仅在手动启用一次性稳定剂时检查道具。付费、费用不明、档位不明的弹窗会中断操作。
 3. 加载、过场、战斗和结算各自识别。只有已进入预期关卡，且战斗界面证据稳定时才允许战斗模块接管。实战界面可使用本机模板，或联合核对退出、防御、闪避、攻击、生命值和倒计时。
 4. 暂时看不到可操作界面时暂停，丢弃过期操作。胜利、失败、撤退、奖励待确认分开记录。只有明确结算证据才能计完成次数，画面消失或超时均不算胜利。

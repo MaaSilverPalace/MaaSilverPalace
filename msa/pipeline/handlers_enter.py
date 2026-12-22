@@ -11,6 +11,7 @@ from maa.custom_recognition import CustomRecognition
 
 from .. import pc_hud, pc_ui, screens, warrant
 from ..adb import FocusLost
+from ..entry import RETURN_PAGES, entrances, unwind
 from ..flow import GUIDE_PAGES, TASK_PAGES, Manual, stable
 from ..probes import home_visible, menu_visible, wait_for_arrival
 from ..states import State, identify, inactive
@@ -18,11 +19,7 @@ from ..vision import USER, View
 from .actions import CallbackRegistry, begin_task, finish_task, run_subgraph, set_next
 from .context import PipelineSession
 
-RETURN_SCENES = (
-    {"home", "mailbox", "event_list", "signin", "estate"}
-    | GUIDE_PAGES
-    | set(warrant.PAGES)
-)
+RETURN_SCENES = RETURN_PAGES
 
 
 # ---------------------------------------------------------------------------
@@ -96,26 +93,7 @@ def return_home(
 def _enter_valid_scenes(
     session: PipelineSession, next_task: str | None, before_warrant: bool
 ) -> set[str]:
-    valid = (
-        {"home", "mailbox", "event_list", "signin", "estate", "coffee_menu"}
-        | GUIDE_PAGES
-        | set(warrant.PAGES)
-    )
-    if next_task in ("craft", "gift", "coffee", "roam"):
-        valid |= TASK_PAGES[next_task] | {"battle_stage"}
-    elif next_task == "battle":
-        valid |= TASK_PAGES["battle"]
-    elif next_task in ("mail", "sign", "estate", "warrant"):
-        # A daily may start where the last run left the difficulty selector.
-        # Do not accept combat, a claim dialog, or a world map as a daily.
-        valid.add("battle_stage")
-        if next_task in ("mail", "sign"):
-            valid.add("item_received")
-    if session.runner.options.claim_levels and (
-        next_task == "warrant" or before_warrant
-    ):
-        valid.update(("reward", "item_detail", "item_received"))
-    return valid
+    return entrances(next_task, session.runner.options.claim_levels, before_warrant)
 
 
 def _enter_observe(session: PipelineSession) -> tuple[View, State, set[str], set[str]]:
@@ -162,6 +140,8 @@ def _enter_start(
     session.scratch["enter.progress"] = None
     session.scratch["enter.login_since"] = None
     session.scratch["enter.landed_view"] = None
+    session.scratch["enter.monthly_card_taps"] = 0
+    session.scratch["enter.monthly_card_claimed"] = False
     return True
 
 
@@ -198,6 +178,8 @@ def _enter_prepare(
     session.scratch["enter.accept_title"] = True
     session.scratch["enter.wait_hint"] = "等待进入游戏超时"
     session.scratch["enter.wait_transition"] = ""
+    session.scratch["enter.monthly_card_taps"] = 0
+    session.scratch["enter.monthly_card_claimed"] = False
     session.cache.invalidate()
     return True
 
@@ -232,6 +214,14 @@ def _enter_state(
     if branch == "title":
         accept_title = bool(session.scratch.get("enter.accept_title", True))
         if accept_title and state.mode == "ready" and view.scene == "title":
+            return True
+        return None
+
+    if branch == "monthly_card":
+        if state.mode == "ready" and view.scene in (
+            "monthly_card",
+            "monthly_card_reward",
+        ):
             return True
         return None
 
@@ -417,6 +407,72 @@ def _enter_tap_title(
     return True
 
 
+def _enter_monthly_card(
+    session: PipelineSession,
+    _context: Context,
+    _argv: CustomAction.RunArg,
+    _params: dict[str, Any],
+) -> bool:
+    runner = session.runner
+    taps = int(session.scratch.get("enter.monthly_card_taps", 0))
+    if taps >= 4:
+        raise Manual("月卡奖励界面未能关闭，请在游戏中手动处理")
+    view, _state, _valid, _scenes = _enter_observe(session)
+    if view.scene == "monthly_card":
+        button = screens.monthly_card_claim(view)
+        if not button:
+            raise Manual("无法核实月卡领取按钮")
+        runner.wait(0.35)
+        session.cache.invalidate()
+        fresh = runner.observe()
+        if fresh.scene != "monthly_card":
+            session.cache.invalidate()
+            return True
+        confirm = screens.monthly_card_claim(fresh)
+        if not stable(view, button, fresh, confirm):
+            raise Manual("月卡画面已变化，未点击领取")
+        days = screens.monthly_card_days(fresh)
+        runner.device.tap(*confirm.point)
+        runner.sent["monthly_card_claim"] += 1
+        session.scratch["enter.monthly_card_taps"] = taps + 1
+        session.scratch["enter.monthly_card_claimed"] = True
+        runner.log(f"检测到月卡每日奖励（剩余 {days} 天），已点击领取")
+    elif view.scene == "monthly_card_reward":
+        button = screens.monthly_card_close(view)
+        if not button:
+            raise Manual("无法核实月卡关闭区域")
+        runner.wait(0.35)
+        session.cache.invalidate()
+        fresh = runner.observe()
+        if fresh.scene != "monthly_card_reward":
+            session.cache.invalidate()
+            return True
+        confirm = screens.monthly_card_close(fresh)
+        if not stable(view, button, fresh, confirm):
+            raise Manual("月卡奖励画面已变化，未点击关闭")
+        days = screens.monthly_card_days(fresh)
+        qty = screens.monthly_card_amount(fresh)
+        runner.device.tap(*confirm.point)
+        runner.sent["monthly_card_close"] += 1
+        session.scratch["enter.monthly_card_taps"] = taps + 1
+        session.scratch["enter.monthly_card_claimed"] = True
+        extra = f" · 数量 {qty}" if qty else ""
+        runner.log(f"已关闭月卡奖励弹窗（剩余 {days} 天{extra}）")
+    else:
+        session.cache.invalidate()
+        return True
+
+    session.scratch["enter.accept_title"] = False
+    session.scratch["enter.wait_hint"] = "领取月卡后未确认主界面"
+    session.scratch["enter.wait_transition"] = ""
+    session.scratch["enter.deadline"] = runner.clock() + runner.timeout
+    session.scratch["enter.progress"] = None
+    session.scratch["enter.login_since"] = None
+    session.cache.invalidate()
+    runner.wait(runner.timing.post_tap_ms / 1000)
+    return True
+
+
 def _enter_landed(
     session: PipelineSession,
     _context: Context,
@@ -552,6 +608,9 @@ def _enter_cleanup(
         )
         session.cache.invalidate()
 
+    if next_task:
+        screen = unwind(runner, screen, TASK_PAGES[next_task])
+        session.cache.invalidate()
     if screen.scene == "battle_stage" and next_task != "battle":
         from ..combat_nav import close_difficulty
 
@@ -570,6 +629,8 @@ def _enter_cleanup(
         return_home(session, context, screen)
 
     message = "已完成更新重启并确认游戏画面" if attempt else "已确认游戏画面"
+    if session.scratch.get("enter.monthly_card_claimed"):
+        message += "（已领取月卡奖励）"
     session.scratch["enter.result"] = ("done", message)
     return True
 
@@ -1004,12 +1065,12 @@ def _pc_return_home_act(
 ) -> bool:
     _pc_guard(session)
     runner = session.runner
-    screen: View = session.scratch["pc_nav.return_view"]
+    screen = unwind(runner, session.scratch["pc_nav.return_view"])
 
     if screen.scene == "home":
         set_next(context, argv.node_name, ["PC_ReturnHome_Done"])
         return True
-    if screen.scene == "coffee_menu":
+    if screen.scene in ("coffee_menu", "coffee_peak"):
         from ..coffee import exit_menu
 
         exit_menu(runner)
@@ -1266,12 +1327,12 @@ def _android_return_home_act(
 ) -> bool:
     _android_guard(session)
     runner = session.runner
-    screen: View = session.scratch["android_nav.return_view"]
+    screen = unwind(runner, session.scratch["android_nav.return_view"])
 
     if screen.scene == "home":
         set_next(context, argv.node_name, ["Android_ReturnHome_Done"])
         return True
-    if screen.scene == "coffee_menu":
+    if screen.scene in ("coffee_menu", "coffee_peak"):
         from ..coffee import exit_menu
 
         exit_menu(runner)
@@ -1412,6 +1473,7 @@ def register(registry: CallbackRegistry) -> None:
     registry.register_action("MSA_EnterRestartConfirm", _enter_restart_confirm)
     registry.register_action("MSA_EnterRestartWait", _enter_restart_wait)
     registry.register_action("MSA_EnterTapTitle", _enter_tap_title)
+    registry.register_action("MSA_EnterMonthlyCard", _enter_monthly_card)
     registry.register_action("MSA_EnterLanded", _enter_landed)
     registry.register_action("MSA_EnterTimeout", _enter_timeout)
     registry.register_action("MSA_EnterWaitStep", _enter_wait_step)

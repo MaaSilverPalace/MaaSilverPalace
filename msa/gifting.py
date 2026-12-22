@@ -52,18 +52,20 @@ def visitor_prompt(view):
         )
     ):
         return ""
-    return unique(
-        m[1]
-        for t in view.hits
-        if not t.icon
-        and t.score >= 0.94
-        and inside(t, (635, 350), 65, 16)
-        and (
-            m := re.fullmatch(
-                r"是否返回事务所[，,]向([\u4e00-\u9fff·]{1,10})赠送礼物[?？]", t.text
-            )
+    # The doorstep prompt repeats the name. Both occurrences must be identical.
+    matches = []
+    for t in view.hits:
+        if t.icon or t.score < 0.94 or not inside(t, (635, 350), 65, 16):
+            continue
+        match = re.fullmatch(
+            r"是否返回事务所[，,]向([\u4e00-\u9fff·]{1,10})赠送礼物[?？]", t.text
+        ) or re.fullmatch(
+            r"([\u4e00-\u9fff·]{1,10})暂未被邀请来访[，,]是否前往事务所门口向\1赠送礼物[?？]",
+            t.text,
         )
-    )
+        if match:
+            matches.append(match[1])
+    return matches[0] if len(matches) == 1 else ""
 
 
 def add_fields(view, screen, read):
@@ -219,7 +221,19 @@ def prepare(runner, target=""):
     from .flow import Manual
     from .jobs import button, stable
 
-    first = gift_profile.choose(runner, runner.observe(), target)
+    first = runner.observe()
+    if first.scene in {"unknown", "world_loading", "black"}:
+        from .flow import TASK_PAGES
+
+        first = runner.until(
+            {"home", *TASK_PAGES["gift"], "gift_locked"}, 15, "请打开角色或赠礼页"
+        )
+    first = gift_profile.open_profile(runner, first, target)
+    first = gift_profile.choose(runner, first, target)
+    if first.scene == "profile_gift" and not target:
+        target = gift_profile.name(first)
+        if not target:
+            raise Manual("未识别当前角色姓名")
     name = target or None
     if first.scene == "profile_gift":
 
@@ -248,10 +262,12 @@ def prepare(runner, target=""):
                 or sum(h.text == "确认" and h.score >= 0.6 for h in f.hits) != 1
             ):
                 raise Manual("返回事务所的角色与预览不符")
-            return target, button(f, "确认", 782, 442)
+            doorstep = any("事务所门口" in h.text for h in f.hits)
+            return (target, doorstep), button(f, "确认", 782, 442)
 
-        visitor, pt = stable(runner, visit)
-        name = visitor
+        (name, doorstep), pt = stable(runner, visit)
+        place = "事务所门口" if doorstep else "事务所"
+        runner.log(f"赠礼 · 前往{place}，收礼人 {name}")
         runner.device.tap(*pt)
 
         def office_ready(f):

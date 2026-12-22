@@ -67,22 +67,19 @@ public record AutomationTiming
     public static int[] PageChoices { get; } = [8, 12, 15, 20, 30];
     public static int[] PollChoices { get; } = [350, 500, 650, 1000, 1500];
     public static int[] TapChoices { get; } = [500, 700, 1000, 1500];
-    public static int[] MonitorChoices { get; } = [2, 3, 5, 10];
 
     [JsonPropertyName("page_seconds")] public int PageSeconds { get; set; } = 12;
     [JsonPropertyName("poll_ms")] public int PollMs { get; set; } = 650;
     [JsonPropertyName("post_tap_ms")] public int PostTapMs { get; set; } = 700;
-    [JsonPropertyName("monitor_seconds")] public int MonitorSeconds { get; set; } = 3;
 
     public AutomationTiming Validated() => new()
     {
         PageSeconds = PageChoices.Contains(PageSeconds) ? PageSeconds : 12,
         PollMs = PollChoices.Contains(PollMs) ? PollMs : 650,
-        PostTapMs = TapChoices.Contains(PostTapMs) ? PostTapMs : 700,
-        MonitorSeconds = MonitorChoices.Contains(MonitorSeconds) ? MonitorSeconds : 3
+        PostTapMs = TapChoices.Contains(PostTapMs) ? PostTapMs : 700
     };
 }
-public record Settings(bool AutoLaunch, bool Monitor, int TimeoutIndex, string[] Selected,
+public record Settings(bool AutoLaunch, int TimeoutIndex, string[] Selected,
                        bool SidebarCollapsed = false, AutomationTiming? Timing = null, TaskOptions? Options = null,
     PracticeSettings? Practice = null, bool? FastCapture = null, bool Animations = true, int Version = 0,
     bool RestartAfterUpdate = true, DailyProfile? Daily = null, bool ShowDebugTools = false,
@@ -121,11 +118,10 @@ public sealed class TaskRow(string id, string label, string description) : Binda
     public string Id { get; } = id;
     public string Label { get; } = label;
     public string Description { get; private set; } = description;
-    public bool IsSingle => Id is "craft" or "gift" or "coffee";
-    public bool CanReorder => IsSingle || Id is "mail" or "sign" or "estate" or "warrant" or "battle" or "roam";
+    public bool IsActivity => Id is "craft" or "gift" or "coffee";
+    public bool CanReorder => Id is not ("enter" or "exit" or "practice");
     public bool HasSettings => Id!="roam";
     public bool HasControls => Id!="exit";
-    public bool InEditor { get; internal set => SetValue(ref field,value); }
     public string QueueLabel => Id=="enter" ? "启动游戏" : Label;
     public string QueueHint => CanReorder ? Caption+"\n按住拖动排序，或聚焦勾选框后按 Alt + ↑ / ↓" :
         Id=="exit" ? "仅在队列成功结束后关闭游戏。失败或停止时保留现场。" :
@@ -154,10 +150,10 @@ public sealed class TaskRow(string id, string label, string description) : Binda
         todayDetail=detail;
         Changed();
     }
-    public string TodayDescription => Status=="running" ? Caption :
+    public string TodayDescription => !Enabled ? Description : Status=="running" ? Caption :
         todayDetail.Length>0 ? todayDetail : Description;
     public string RowHint => SettingsHint+" · "+Description+(todayDetail.Length>0 ? "\n今日 · "+todayDetail : "");
-    public string PlanState => Status=="running" ? "进行中" : today.Length>0 ? today : Selected ? "待执行" : "未启用";
+    public string PlanState => !Enabled ? "未启用" : Status=="running" ? "进行中" : today.Length>0 ? today : Selected ? "待执行" : "未启用";
     public string PlanColor => PlanState switch
     {
         "失败"=>"#B34B3D","精力不足" or "待领取"=>"#9D5823","已停止" or "未启用"=>"#718093","待执行" or "进行中"=>"#275780",_=>"#177460"
@@ -166,15 +162,22 @@ public sealed class TaskRow(string id, string label, string description) : Binda
     {
         "失败"=>"#FFF1EF","精力不足" or "待领取"=>"#FFF2DD","已停止" or "未启用"=>"#F2F4F6","待执行" or "进行中"=>"#E9F1F9",_=>"#E6F5F0"
     };
-    public string RunHint => $"单独运行「{QueueLabel}」";
+    public string RunHint => Enabled ? $"单独运行「{QueueLabel}」" : SettingsHint;
     public Action<TaskRow>? SelectionChanged;
     private bool selected = id is "enter" or "mail" or "sign";
+    // Keep the queue preference when a task is temporarily switched off.
+    internal bool SavedSelection => selected;
+    public bool Enabled
+    {
+        get;
+        internal set { if (field != value) { field = value; Changed(); } }
+    } = true;
     public bool Selected
     {
-        get => selected;
+        get => Enabled && selected;
         set
         {
-            if (selected == value) return;
+            if (!Enabled || selected == value) return;
             selected = value;
             SelectionChanged?.Invoke(this);
             Changed();
@@ -183,7 +186,7 @@ public sealed class TaskRow(string id, string label, string description) : Binda
     public string Status { get; private set; } = "";
     public DateTime? FinishedAt { get; private set; }
     public string Detail { get; private set; } = "";
-    public string Caption => string.IsNullOrWhiteSpace(Detail) ? Description : StepResult.FormatDetail(Id, Detail);
+    public string Caption => !Enabled || string.IsNullOrWhiteSpace(Detail) ? Description : StepResult.FormatDetail(Id, Detail);
     public string State => Status switch
     {
         "available"=>"待领取", "claimed"=>"已领取", "reconciled"=>"已核实", "satisfied"=>"已达标", "done" when Id=="warrant"=>"已检查",
@@ -290,16 +293,10 @@ public sealed partial class Workspace : Bindable
     public bool Animations { get; set; } = true;
     public bool ShowDebugTools { get; set; }
     public bool FastCapture { get; set; } = true;
-    public bool Monitoring
-    {
-        get;
-        set { SetValue(ref field, value); }
-    } = true;
-    // A single monitor frame may update several fields. Notify only their dependents.
     public string ScreenState
     {
         get;
-        set { SetValue(ref field, value); }
+        set { if (SetValue(ref field, value)) Changed(nameof(OverviewDetail)); }
     } = "正在检测设备";
     public string LiveDetail
     {
@@ -312,17 +309,20 @@ public sealed partial class Workspace : Bindable
     } = "";
     public double? LiveProgress { get; set => SetValue(ref field, value); }
     public string LiveTime { get; set => SetValue(ref field, value); } = "";
-    public string LiveColor { get; set => SetValue(ref field, value); } = "#728297";
+    public string LiveColor { get; set { if (SetValue(ref field, value)) Changed(nameof(OverviewIndicator)); } } = "#728297";
     public TaskRow[] Tasks { get; } =
     [
         new("enter", "进入游戏", "等待加载并确认游戏画面"),
         new("mail", "邮件奖励", "检查并领取免费邮件附件"),
-        new("sign", "活动签到", "检查今日可领取的签到奖励"),
+        new("sign", "活动签到", "领取今日签到奖励"),
         new("estate", "地产收益", "收取证券和古董币"),
         new("battle", "自动战斗", "实战锻炼"),
-        new("warrant", "侦探行令", "领取纪事和等级奖励")
+        new("roam", "城中漫游", "领取任务奖励和活跃度宝箱"),
+        new("warrant", "侦探行令", "领取纪事和等级奖励"),
+        new("craft", "合成", "使用当前配方合成 1 份"),
+        new("gift", "赠礼", "送出 1 件偏好礼物"),
+        new("coffee", "咖啡工坊", "营业 1 局并领取行程奖励")
     ];
-    public TaskRow[] DailyTasks { get; private set; } = [];
     public TaskRow EnterTask => Tasks[0];
     public string DeviceName { get; set; } = "未连接设备";
     public string DeviceAddress { get; set; } = "—";
@@ -336,9 +336,10 @@ public sealed partial class Workspace : Bindable
     } = "—";
     public bool Online { get; set; }
     public string Indicator => Online ? "#279270" : "#A1A9B6";
-    public string SelectedText => $"{DailyTasks.Count(t => t.Selected)} / {DailyTasks.Length}";
+    public string SelectedText => $"{OrderedTasks.Count(t => t.Selected)} / {OrderedTasks.Length}";
     public int TimeoutSeconds => (TimeoutIndex + 1) * 30;
-    public string SelectText => DailyTasks.All(t => t.Selected) ? "取消全选" : "全选日常";
+    public bool AllSelected => OrderedTasks.All(t => !t.Enabled || t.Selected);
+    public string SelectText => AllSelected ? "取消全选" : "全选";
     public bool Busy { get; set; }
     public bool Idle => !Busy;
     public string Elapsed { get; set => SetValue(ref field, value); } = "00:00";
@@ -349,7 +350,7 @@ public sealed partial class Workspace : Bindable
         (Online ? "运行队列" : "启动并运行队列") + $" · {QueueCount} 项";
     public string PlaySymbol => Busy ? "\uE71A" : Online || CanPrepare || HasLauncher ? "\uE768" : "\uE839";
     public string RunHint => Busy ? StopLabel : !HasQueue && (Online || AutoBoot) ?
-        (CloseAfterRun ? "关闭游戏需要搭配至少一项日常任务" : "请先勾选任务") : IsPc ? (PcReady ? "运行 PC 队列，F10 停止输入" : "打开连接设置") :
+        (CloseAfterRun ? "关闭游戏需要搭配至少一项任务" : "请先勾选任务") : IsPc ? (PcReady ? "运行 PC 队列，F10 停止输入" : "打开连接设置") :
         Online ? "运行已勾选的任务" : CanPrepare ? $"启动 {PlayerChoice!.Name} 并运行已勾选的任务" : "打开连接设置";
     public bool CanStart => Busy || (!Online && !AutoBoot) ||
         ((!Online || GameVersion != "未安装") && HasQueue);
@@ -362,7 +363,7 @@ public sealed partial class Workspace : Bindable
     public Workspace()
     {
         ApplyTaskOrder([]);
-        foreach (var task in QueueRows.Concat(SingleTasks)) task.SelectionChanged = UpdateSelection;
+        foreach (var task in QueueRows) task.SelectionChanged = UpdateSelection;
         try
         {
             string file = Path.Combine(Worker.UserFolder, "dungeons.json");
@@ -407,7 +408,6 @@ public sealed partial class Workspace : Bindable
                 SidebarCollapsed = s.SidebarCollapsed;
                 Animations = s.Animations;
                 ShowDebugTools = s.ShowDebugTools;
-                Monitoring = s.Monitor;
                 AutoLaunch = s.AutoLaunch;
                 CloseAfterRun = s.CloseAfterRun;
                 if (s.TaskOrder!=null) ApplyTaskOrder(s.TaskOrder);
@@ -452,9 +452,9 @@ public sealed partial class Workspace : Bindable
         try
         {
             Directory.CreateDirectory(Worker.UserFolder);
-            var preferences = new Settings(AutoLaunch, Monitoring, TimeoutIndex,
-                SelectedQueue, SidebarCollapsed, timing ?? Timing, Options, Practice,
-                FastCapture, Animations, 1, RestartAfterUpdate, daily, ShowDebugTools, SavedOrder, CloseAfterRun);
+            var preferences = new Settings(AutoLaunch, TimeoutIndex,
+                QueueRows.Where(t=>t.SavedSelection).Select(t=>t.Id).ToArray(), SidebarCollapsed, timing ?? Timing, Options, Practice,
+                FastCapture, Animations, 1, RestartAfterUpdate, daily, ShowDebugTools, TaskOrder, CloseAfterRun);
             var temporary = SettingsFile + "." + Environment.ProcessId + ".tmp";
             File.WriteAllText(temporary, JsonSerializer.Serialize(preferences));
             File.Move(temporary, SettingsFile, true);

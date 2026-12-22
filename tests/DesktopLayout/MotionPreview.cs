@@ -87,10 +87,9 @@ internal static class MotionPreview
         Change(growth.ResetFilter);
         Change(() => panel.ShowCharge());
         Change(() => Find<RadioButton>("TimerNav").IsChecked = true);
-        var toggle = Find<CheckBox>("MonitorSwitch");
         Change(() => home.IsChecked = true);
-        Change(() => toggle.IsChecked = false,.45);
-        Change(() => toggle.IsChecked = true,.45);
+        Change(() => Find<RadioButton>("OptionsTab").IsChecked = true,.45);
+        Change(() => Find<RadioButton>("LogTab").IsChecked = true,.45);
         Change(() => overview.IsChecked = true);
         vm.Animations = false;
         plans.IsChecked = true;

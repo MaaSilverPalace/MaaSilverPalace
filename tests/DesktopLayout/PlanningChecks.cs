@@ -29,6 +29,11 @@ internal static class PlanningChecks
         Check(all.ChecksOnly() is {ClaimMail:false,ClaimSign:false,ClaimWarrant:false,ClaimLevels:false,ClaimEstate:false},
             "Check-only options must exclude all claims");
         var oldTimer=new TimerPlan(Guid.NewGuid(),"device",true,9,0,[DayOfWeek.Wednesday],["enter","warrant"],true);
+        var oldSign=oldTimer with { Tasks=["enter","sign","mail"] };
+        Check(oldSign.LegacyTasks(false) is ["enter","mail"] && oldSign.LegacyTasks(true) is ["enter","sign","mail"] &&
+            (oldSign with { Tasks=["enter","sign"] }).LegacyTasks(false).Length==0 &&
+            !(oldSign with {UseClaims=false}).RunOptions(all with {ClaimSign=false}).CheckSign &&
+            (oldSign with {UseClaims=false}).RunOptions(all).CheckSign, "Legacy timer re-enabled disabled sign-in.");
         var limitedTimer=oldTimer with {Version=2,WarrantClaims=["day"]};
         var bothTimer=limitedTimer with {Version=4,ClaimLevels=true};
         Check(!oldTimer.RunOptions(all).ClaimLevels &&
@@ -52,11 +57,12 @@ internal static class PlanningChecks
         var second = new Workspace { Online = true, DeviceAddress = vm.DeviceAddress };
         Check(vm.TakeDue(tomorrow.AddSeconds(-1)) == null, "Early timer");
         var fire = vm.TakeDue(tomorrow);
-        Check(fire is { UseClaims: false, Tasks: ["enter", "mail", "sign"] }, "Wrong scheduled tasks");
-        Check(fire!.RunOptions(claims) is { ClaimMail: false, ClaimSign: false } &&
-            (fire with { UseClaims = true }).RunOptions(claims) == (claims with {ClaimLevels=false,ClaimWarrant=false}),
-            "An old mail/sign timer must not inherit new Warrant permissions");
-        Check(!fire!.Matches(fire with { UseClaims = true }) && !fire.Matches(fire with { Serial = "another" }),
+        Check(fire is { Plan.FollowsQueue:true, Tasks: ["enter", "mail", "sign"] } &&
+              fire.Options.ClaimSign==vm.ClaimSign && fire.Options.ClaimMail==vm.ClaimMail,
+            "Wrong scheduled tasks or options");
+        var saved = fire!.Plan;
+        Check(saved.Tasks.Length==0 && !saved.Matches(saved with { UseClaims = true }) &&
+            !saved.Matches(saved with { Serial = "another" }) && !(saved with {Tasks=["enter","gift"]}).Valid,
             "Unexpected changes to the stored timer must invalidate a run");
         Check(vm.TakeDue(tomorrow.AddSeconds(2)) == null && second.TakeDue(tomorrow.AddSeconds(3)) == null, "Duplicate timer");
         vm.FinishTimer(fire,null,"模拟器启动超时");
@@ -64,7 +70,7 @@ internal static class PlanningChecks
             new Workspace().TimerResult==vm.TimerResult, "Lost startup failure after reserving the slot");
         second.FinishTimer(fire,null,"stale worker");
         Check(new Workspace().TimerResult==vm.TimerResult,"Late callback replaced a finished timer");
-        Check(fire!.After(tomorrow) == tomorrow.AddDays(7), "Weekly rollover");
+        Check(saved.After(tomorrow) == tomorrow.AddDays(7), "Weekly rollover");
         second.DeviceAddress = "not-the-target";
         Check(second.TakeDue(tomorrow.AddDays(7)) == null && second.TimerResult.Contains("未连接"), "Wrong serial");
         vm.FinishTimer(fire,null,"old result");
@@ -85,7 +91,7 @@ internal static class PlanningChecks
         Check(vm.SaveTimer(tomorrow.AddMinutes(-5)), "Missing instance binding");
         vm.Online=false;
         var planned=vm.TakeDue(tomorrow);
-        Check(planned?.Instance==target.Key && vm.BoundPlayer(planned.Serial),"Stopped instance cannot auto-start");
+        Check(planned?.Plan.Instance==target.Key && vm.BoundPlayer(planned.Plan.Serial),"Stopped instance cannot auto-start");
         vm.SaveStartup(vm.Startup with { Trigger=2 });
         Check(vm.TakeDue(tomorrow.AddDays(7))==null, "Manual-only player started automatically");
         vm.SaveStartup(vm.Startup with { Trigger=0,Platform=1 });
@@ -97,62 +103,55 @@ internal static class PlanningChecks
         vm.PlayerConnected(another,target.Serial);
         vm.Online=true;
         Check(vm.TakeDue(tomorrow.AddDays(21))==null,"Same ADB port was reused by another instance");
-        var timed = vm.TimedTasks.Single(t=>t.Id=="battle");
-        Check(!timed.Selected && vm.TimedTasks.All(t=>t.Id!="dungeon"), "Unrequested combat");
-        timed.Selected = true;
+        Check(!vm.BattleTask.Selected, "Unrequested combat");
+        var next = tomorrow.AddDays(28);
+        Check(vm.SaveTimer(next.AddMinutes(-5)), "Timer save failed");
+        vm.BattleTask.Selected = true;
         vm.BattleCapIndex = 12;
         vm.BattleReward = "double";
         vm.MoveTask(vm.BattleTask,0);
-        vm.TimerAutoLaunch=false;
-        vm.TimerCloseAfterRun=true;
-        var next = tomorrow.AddDays(28);
-        Check(vm.SaveTimer(next.AddMinutes(-5)), "Combat timer save failed");
-        vm.BattleReward = "single";
-        vm.BattleCapIndex = 3;
-        vm.RestoreTaskOrder();
-        vm.TimerAutoLaunch=true;
-        vm.TimerCloseAfterRun=false;
+        vm.AutoLaunch=false;
+        vm.CloseAfterRun=true;
+        vm.ClaimMail=true;
+        vm.ClaimSign=false;
+        vm.StabilizerMode=2;
         var run = vm.TakeDue(next);
-        Check(run is { Battle: { Rounds: 2, Reward: "double", Maximum: 120 }, Tasks: ["enter","battle","mail","sign"],AutoLaunch:false,CloseAfterRun:true },
-            "Combat schedule did not snapshot the confirmed settings");
-        Check(!(run! with { Battle=null }).Valid && !run!.Matches(run with { Battle=vm.Practice }), "Modified timer accepted");
+        Check(run is { Battle: { Rounds:2, Reward:"double", Maximum:120, Refill:false },
+            Tasks:["enter","battle","mail"], AutoLaunch:false, CloseAfterRun:true, Options:{ClaimMail:true,ClaimSign:false,CheckSign:false} },
+            "Timer did not follow post-save reordering, launch and battle settings");
+        vm.ClaimSign=true;
+        Check(vm.NextBattle.Refill, "Timer consumed manual stabilizer permission");
+        vm.RestoreTaskOrder();
+        vm.AutoLaunch=true;
+        vm.CloseAfterRun=false;
         var later=next.AddDays(7);
-        vm.DailyStage="燃烧实验";
-        vm.DailyTier=2;
-        vm.DailyMode="party";
         vm.ClaimWarrant=true;
         vm.ClaimLevels=true;
-        vm.UseOneStabilizer=true;
-        vm.FillDailyTimer();
-        Check(vm.TakeDue(next.AddSeconds(5))==null && vm.TimerClaims && vm.TimerBattleSelected,"Daily draft fired or did not fill");
-        Check(vm.QueueButton.Contains(vm.QueueCount+" 项") && vm.TimedTasks.All(t=>t.Selected),
-            "Incorrect daily draft or primary queue scope");
+        foreach (var task in vm.OrderedTasks) task.Selected=true;
+        vm.MoveTask(vm.Tasks.Single(t=>t.Id=="gift"),0);
         vm.BattleCapIndex=18;
-        vm.BattleReward="double";
         var plannedSettings=vm.Practice;
-        Check(vm.SaveTimer(later.AddMinutes(-2)),"Failed to save daily preset");
-        vm.DailyStage="实战锻炼";
-        vm.DailyTier=1;
-        vm.BattleCapIndex=0;
         var loaded=vm.TakeDue(later);
-        Check(loaded is {DailyStage:null,Battle:{Rounds:3,Refill:false,Reward:"double"}} &&
-            loaded.Battle==plannedSettings && loaded.RunOptions(all) is { ClaimWarrant:true,ClaimLevels:true } &&
-            loaded.Tasks.SequenceEqual(vm.DailyBattleQueue) && !(loaded with {Battle=loaded.Battle with {Refill=true}}).Valid,
-            "Daily timer did not snapshot the plan or enabled an item.");
-        var legacy=loaded! with {Version=4, DailyStage="燃烧实验", Battle=vm.SingleBattle};
+        Check(loaded is {Battle:{Rounds:3,Refill:false,Reward:"double"},Options:{ClaimWarrant:true,ClaimLevels:true}} &&
+            loaded.Battle==plannedSettings && loaded.Tasks.SequenceEqual(vm.QueueTasks) &&
+            loaded.Tasks is ["enter","gift","mail","sign","estate","battle","roam","warrant","craft","coffee"],
+            "Timer did not run the complete queue in its current order.");
+        var legacy=oldTimer with { Version=4, DailyStage="燃烧实验", Battle=vm.SingleBattle, Tasks=vm.DailyBattleQueue };
         var upgraded=legacy.MigrateLegacyDaily();
         Check(!legacy.Valid && upgraded.Valid && upgraded.Battle==null && upgraded.DailyStage==null &&
             upgraded.Tasks.SequenceEqual(legacy.Tasks.Where(t=>t!="battle")) && upgraded.LastSlot==legacy.LastSlot &&
-            upgraded.Enabled==legacy.Enabled && upgraded.Serial==legacy.Serial && upgraded.UseClaims==legacy.UseClaims &&
-            loaded.MigrateLegacyDaily()==loaded, "Legacy timer was converted into a full spending plan.");
+            upgraded.Enabled==legacy.Enabled && upgraded.Serial==legacy.Serial && upgraded.UseClaims==legacy.UseClaims,
+            "Legacy timer was converted into a full spending plan.");
+        vm.RoamTask.Selected=false;
         var scheduledRun = new Record("test","device","已完成","03:15",
             loaded!.Tasks.Select(k=>new StepResult(k,k,"已完成","","done")).ToArray(),[],
-            loaded.Serial,all,"定时运行");
+            loaded.Plan.Serial,all,"定时运行");
         vm.FinishTimer(loaded,scheduledRun,"");
-        Check(vm.TimerResult.Contains("已完成 · 03:15") && vm.TimerScope.Contains(plannedSettings.Budget) &&
+        Check(vm.TimerResult.Contains("已完成 · 03:15") && vm.TimerDetails.Contains(plannedSettings.Budget) &&
             vm.TimerDetails.Contains("活动签到") && new Workspace().TimerResult==vm.TimerResult &&
             vm.TakeDue(later.AddSeconds(30))==null, "No durable daily result or changed the scheduled target");
-        vm.UseOneStabilizer=false;
+        vm.StabilizerMode=0;
+        vm.BattleCapIndex=0;
         vm.ClaimWarrant=false;
         var original=vm.Startup;
         var previousAddress=vm.DeviceAddress;
@@ -162,16 +161,21 @@ internal static class PlanningChecks
               vm.FarmEditable && vm.TakeDue(later.AddDays(7))==null,
               "PC could not prepare a daily or consumed the Android schedule");
         var pcDue=later.AddDays(14);
-        vm.TimerClaims=false;
         Check(vm.SaveTimer(pcDue.AddMinutes(-2)), "PC daily schedule was not saved");
         var pcRun=vm.TakeDue(pcDue);
-        Check(pcRun is { Instance:"", DailyStage:null, Battle:{Rounds:4, Reward:"double", Maximum:240, Refill:false} } && pcRun.Battle==vm.Practice &&
-              pcRun.Serial==vm.DeviceAddress && !pcRun.RunOptions(all).ClaimWarrant &&
+        Check(pcRun is { Plan.Instance:"", Battle:{Rounds:4, Reward:"double", Maximum:240, Refill:false} } && pcRun.Battle==vm.Practice &&
+              pcRun.Plan.Serial==vm.DeviceAddress && !pcRun.Options.ClaimWarrant &&
               vm.TakeDue(pcDue.AddSeconds(1))==null, "PC timer expanded the budget, claimed or repeated");
+        foreach(var task in vm.QueueRows) task.Selected=false;
+        Check(vm.TakeDue(pcDue.AddDays(7))==null && vm.TimerResult.Contains("队列为空"),
+            "Deselected queue launched the game or consumed resources");
+        vm.AutoLaunch=true;
+        Check(vm.TakeDue(pcDue.AddDays(14)) is {Tasks:["enter"], Battle:null, AutoLaunch:true, CloseAfterRun:false},
+            "A launch-only queue did not work");
         vm.DeviceAddress="pc-cn-abcdef1234567890";
-        Check(vm.TakeDue(pcDue.AddDays(7))==null, "PC timer followed a different installation");
+        Check(vm.TakeDue(pcDue.AddDays(21))==null, "PC timer followed a different installation");
         vm.SaveStartup(original);
         vm.DeviceAddress=previousAddress;
-        Check(vm.TakeDue(pcDue.AddDays(14))==null,"Android executed a PC schedule");
+        Check(vm.TakeDue(pcDue.AddDays(28))==null,"Android executed a PC schedule");
     }
 }

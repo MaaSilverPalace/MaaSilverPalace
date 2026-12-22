@@ -33,7 +33,7 @@ def act(r, c, t, seconds=None, **kwargs):
 def test_detective_ammo_short_combo_and_basic_followup():
     r = Rotation("burst")
     d = Controls(DETECTIVE, skill=True, rounds=6)
-    assert act(r, d, 0) == BASIC
+    assert act(r, d, 0) == WAIT
     assert [
         act(r, replace(d, rounds=n), t / 2).name for t, n in enumerate([6, 5, 4, 3], 1)
     ] == ["技能", "技能", "技能", "普攻"]
@@ -140,7 +140,7 @@ def test_cynthia_mascot_outlasts_the_arrow_and_allows_only_verified_moves(attack
     c = read_controls(Image.fromarray(frame))
     assert c.role == CYNTHIA and c.attack_prompt and c.skill
     r = Rotation("party")
-    assert act(r, c, 0) == BASIC
+    assert act(r, c, 0) == WAIT
     assert act(r, c, 0.5).hold
     frame[470:489, 1013:1026] = 0
     dim = read_controls(Image.fromarray(frame))
@@ -169,8 +169,8 @@ def test_cynthia_needs_a_fresh_prompt_and_sugar_recovery_across_switches():
 def test_cynthia_checks_new_arrow_before_switch_or_jump(mode, switch):
     r = Rotation(mode)
     dim = Controls(CYNTHIA, skill=True, ultimate=False)
-    lit = replace(dim, attack_prompt=True, ultimate=True)
-    assert act(r, dim, 0) == BASIC
+    lit = replace(dim, attack_prompt=True)
+    assert act(r, dim, 0) == WAIT
     assert act(r, lit, 0.5, switch=switch) == WAIT
     move = act(r, lit, 0.65, switch=switch)
     assert move.name == "普攻长按" and move.hold
@@ -180,7 +180,7 @@ def test_cynthia_fleeting_arrow_does_not_charge_or_delay_emergency_switch():
     r = Rotation("party")
     dim = Controls(CYNTHIA, skill=True)
     lit = replace(dim, attack_prompt=True)
-    assert act(r, dim, 0) == BASIC
+    assert act(r, dim, 0) == WAIT
     assert act(r, lit, 1) == WAIT
     assert act(r, dim, 1.15).point == SKILL
     assert act(r, lit, 5, switch=237, urgent=True).point == (1143, 237)
@@ -205,7 +205,7 @@ def test_ultimate_requires_ready_spent_ready_per_role(role):
     r = Rotation("skills")
     ready = Controls(role, ultimate=True)
     off = replace(ready, ultimate=False)
-    assert act(r, ready, 0) == BASIC
+    assert act(r, ready, 0) == WAIT
     assert act(r, ready, 0.5).point == ULTIMATE
     r.interrupt()
     assert act(r, ready, 4) == BASIC
@@ -215,7 +215,7 @@ def test_ultimate_requires_ready_spent_ready_per_role(role):
     assert act(r, ready, 23) == BASIC
     act(r, off, 24)
     act(r, off, 25)
-    assert act(r, ready, 26) == BASIC
+    assert act(r, ready, 26) == WAIT
     assert act(r, ready, 27).point == ULTIMATE
 
 
@@ -238,8 +238,44 @@ def test_modes_never_increase_authority():
     r = Rotation("skills")
     assert all(not act(r, c, t, switch=157, urgent=True).hold for t in range(7))
     r = Rotation("burst")
-    assert act(r, c, 0) == BASIC
-    assert act(r, c, 1, switch=157, urgent=True).name == "技能长按"
+    assert act(r, c, 0) == WAIT
+    assert act(r, c, 1, switch=157, urgent=True).point == SKILL
+    assert act(r, c, 1.5).point == ULTIMATE
+
+
+@pytest.mark.parametrize("pc", [True, False])
+@pytest.mark.parametrize("role", [DETECTIVE, CINDER, CYNTHIA])
+@pytest.mark.parametrize("mode", ["skills", "burst", "party"])
+def test_ready_skill_then_ultimate_preempt_routine_switch(pc, role, mode):
+    r = Rotation(mode)
+    dim = Controls(role, ultimate=False, pc=pc)
+    ready = replace(
+        dim, skill=True, ultimate=True, rounds=3, gravity_full=True,
+        fuel_ready=True, heat_full=True, attack_prompt=True, fluff=2,
+    )
+    assert act(r, dim, 0) == BASIC
+    assert act(r, ready, 1, switch=2 if pc else 157) == WAIT
+    assert act(r, ready, 1.15, switch=2 if pc else 157).point == SKILL
+    assert act(r, ready, 1.4) == WAIT
+    assert act(r, ready, 3.6, switch=2 if pc else 157).point == ULTIMATE
+    assert act(r, ready, 3.9) == WAIT
+    if role != CINDER:
+        assert act(r, ready, 6.3).point == SKILL
+        assert act(r, ready, 8.7) == BASIC
+
+
+def test_ultimate_interrupts_combo_but_not_an_emergency():
+    r = Rotation("party")
+    c = Controls(DETECTIVE, skill=True, rounds=6)
+    act(r, c, 0)
+    assert act(r, c, 0.4).point == SKILL
+    ready = replace(c, rounds=5, ultimate=True)
+    assert act(r, ready, 0.8) == WAIT
+    assert act(r, ready, 0.95).point == ULTIMATE
+    assert not r.chain
+    r = Rotation("party")
+    assert act(r, ready, 0) == WAIT
+    assert act(r, ready, 0.2, switch=157, urgent=True).name == "切换角色"
 
 
 def test_reactor_needs_two_frames_and_living_portrait(monkeypatch):

@@ -425,7 +425,8 @@ def test_worker_entry_and_callback_share_stop_exception():
 @pytest.mark.parametrize("mode", [
     "timeout", "missing_result", "missing_end", "success", "no_close", "manual", "failed", "close_error",
 ])
-def test_each_task_and_queue_end_must_complete(tmp_path, mode):
+def test_each_task_and_queue_end_must_complete(tmp_path, mode, monkeypatch):
+    from msa import leisure
     from msa.pipeline.actions import begin_task, finish_task
 
     registry = build_base_registry()
@@ -462,6 +463,8 @@ def test_each_task_and_queue_end_must_complete(tmp_path, mode):
     _write_graph(tmp_path, "queue", graph)
     runner, _, events = _make_runner([View((1280, 720), [])])
     closed = []
+    summaries = []
+    monkeypatch.setattr(leisure, "report", lambda _: summaries.append(len(closed)))
 
     def close():
         closed.append(True)
@@ -470,11 +473,13 @@ def test_each_task_and_queue_end_must_complete(tmp_path, mode):
 
     runner.device.close_game = close
     outcome = run_pipeline(
-        runner, {"op": "run", "tasks": ["enter", "mail"], "closeAfterRun": mode != "no_close"},
+        runner, {"op": "run", "tasks": ["enter", "mail"], "reportSchedule": True,
+                 "closeAfterRun": mode != "no_close"},
         registry=registry, root=tmp_path, pipeline_dir=tmp_path,
     )
     expected = {"success": "done", "no_close": "done", "manual": "manual", "close_error": "manual"}
     assert outcome == expected.get(mode, "failed")
+    assert summaries == ([0] if mode in ("success", "no_close", "close_error") else [])
     if mode in ("success", "close_error"):
         assert closed == [True]
         assert events[-1][1]["task"] == "exit"
@@ -527,8 +532,8 @@ def test_static_validator_and_platform_isolation():
 
 
 @pytest.mark.parametrize("is_pc", [False, True])
-@pytest.mark.parametrize("claim", [False, True])
-def test_all_selected_queues_keep_order_and_claim_scope(is_pc, claim):
+@pytest.mark.parametrize("claim,check_sign", [(False, False), (False, True), (True, False)])
+def test_all_selected_queues_keep_order_and_claim_scope(is_pc, claim, check_sign):
     from itertools import permutations
 
     from msa.pipeline.routes import TASK_DONE_NODES, TASK_ENTRY_NODES
@@ -540,7 +545,7 @@ def test_all_selected_queues_keep_order_and_claim_scope(is_pc, claim):
         is_pc=is_pc,
         serial="pc-cn-0123456789ab" if is_pc else "127.0.0.1:5555",
         options=TaskOptions(
-            claim_mail=claim, claim_sign=claim, claim_estate=claim,
+            claim_mail=claim, claim_sign=claim, check_sign=check_sign, claim_estate=claim,
             claim_warrant=claim, claim_levels=claim,
         ),
     )
@@ -557,6 +562,12 @@ def test_all_selected_queues_keep_order_and_claim_scope(is_pc, claim):
             request.update(battle=Practice(mode="party", reward="auto"), intent="fight_auto")
         session = PipelineSession(runner=runner, request=request)
         entry, override = compile_request(session, graph)
+        if not claim and not check_sign and "sign" in tasks:
+            assert not any(n.startswith("Sign_") for n in reachable_nodes(graph, entry, override))
+            tasks = [t for t in tasks if t != "sign"]
+            if tasks == ["enter"]:
+                assert session.queue == [] and entry == "Run_End"
+                continue
         assert entry == "Enter_Start" and session.queue == tasks
         reached = reachable_nodes(graph, entry, override)
         assert {key for key, node in TASK_ENTRY_NODES.items() if node in reached} == set(tasks)
@@ -565,6 +576,43 @@ def test_all_selected_queues_keep_order_and_claim_scope(is_pc, claim):
             assert override[TASK_DONE_NODES[name]]["next"] == [target]
         if not claim:
             assert not commits.intersection(reached)
+
+
+@pytest.mark.parametrize("is_pc", [False, True])
+def test_full_task_center_queue_honors_custom_order(is_pc):
+    from msa.pipeline.routes import TASK_DONE_NODES, TASK_ENTRY_NODES
+    from msa.practice import Practice
+
+    runner, _, _ = _make_runner(
+        [View((1280, 720), [])],
+        is_pc=is_pc,
+        serial="pc-cn-0123456789ab" if is_pc else "127.0.0.1:5555",
+        options=TaskOptions(claim_warrant=True, claim_levels=True, claim_estate=True),
+    )
+    tasks = [
+        "enter", "gift", "mail", "sign", "estate", "battle",
+        "roam", "warrant", "craft", "coffee",
+    ]
+    request = {
+        "op": "run",
+        "tasks": tasks,
+        "battle": Practice(mode="party", reward="auto", rounds=8),
+        "intent": "fight_auto",
+        "activities": {
+            "craft": {"reserve": 2},
+            "gift": {"reserve": 1, "recipient": ""},
+            "coffee": {"reserve": 0, "stage": "intro", "allowFirst": False},
+        },
+    }
+    session = PipelineSession(runner=runner, request=request)
+    graph = load_pipeline_graph()
+    entry, override = compile_request(session, graph)
+    assert session.queue == tasks
+    reached = reachable_nodes(graph, entry, override)
+    assert all(TASK_ENTRY_NODES[task] in reached for task in tasks)
+    expected = [TASK_ENTRY_NODES[task] for task in tasks[1:]] + ["Run_End"]
+    for task, target in zip(tasks, expected, strict=True):
+        assert override[TASK_DONE_NODES[task]]["next"] == [target]
 
 
 def test_platform_mismatch_rejected_and_check_mode_prunes_commits():

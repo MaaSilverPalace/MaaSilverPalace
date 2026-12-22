@@ -16,96 +16,9 @@ public partial class MainWindow
     private void FitTaskRows()
     {
         double remaining=QueueScroll.ActualHeight-1;
-        if(vm.HasAvailableSingles) remaining-=26+30*vm.AvailableSingles.Length;
         double height=Math.Clamp(Math.Floor(remaining/vm.QueueRows.Length),26,48);
         TaskList.Tag=height;
         QueueScroll.Tag=height>=42 ? Visibility.Visible : Visibility.Collapsed;
-    }
-
-    private TaskRow? addingTask;
-    private double singlePressY;
-
-    private void StartSingleDrag(object sender,MouseButtonEventArgs e)
-    {
-        singlePressY=e.GetPosition(SingleList).Y;
-    }
-
-    private int InsertionIndex(Point position)
-    {
-        if(position.X<0 || position.X>TaskList.ActualWidth || position.Y<0 ||
-           position.Y>TaskList.ActualHeight || TaskList.ActualHeight<=0) return -1;
-        var height=TaskList.ActualHeight/vm.QueueRows.Length;
-        return Math.Clamp((int)Math.Floor(position.Y/height+0.5)-1,0,vm.OrderedTasks.Length);
-    }
-
-    private void DragSingle(object sender,MouseEventArgs e)
-    {
-        if(!vm.Idle || e.LeftButton!=MouseButtonState.Pressed)
-        {
-            if(SingleList.IsMouseCaptured) SingleList.ReleaseMouseCapture();
-            return;
-        }
-        if(addingTask==null)
-        {
-            if(Math.Abs(e.GetPosition(SingleList).Y-singlePressY)<SystemParameters.MinimumVerticalDragDistance ||
-               Mouse.Captured is not Button { DataContext:TaskRow task } ||
-               !vm.AvailableSingles.Contains(task) || !SingleList.CaptureMouse()) return;
-            addingTask=task;
-            SingleList.ForceCursor=true;
-        }
-        int target=InsertionIndex(e.GetPosition(TaskList));
-        SingleList.Cursor=target<0 ? Cursors.No : Cursors.SizeNS;
-        DropLine.Visibility=target<0 ? Visibility.Collapsed : Visibility.Visible;
-        Canvas.SetTop(DropLine,(target+1)*TaskList.ActualHeight/vm.QueueRows.Length-1.5);
-        e.Handled=true;
-    }
-
-    private void EndSingleDrag(object sender,MouseButtonEventArgs e)
-    {
-        if(addingTask is not {} task || !SingleList.IsMouseCaptured) return;
-        int index=InsertionIndex(e.GetPosition(TaskList));
-        SingleList.ReleaseMouseCapture();
-        if(index>=0) AddToQueue(task,index);
-        e.Handled=true;
-    }
-
-    private void ClearSingleDrag(object sender,MouseEventArgs e)
-    {
-        if(e.OriginalSource!=SingleList) return;
-        addingTask=null;
-        DropLine.Visibility=Visibility.Collapsed;
-        SingleList.ClearValue(CursorProperty);
-        SingleList.ClearValue(ForceCursorProperty);
-    }
-
-    private void SingleKey(object sender,KeyEventArgs e)
-    {
-        if(e.Key==Key.Escape && SingleList.IsMouseCaptured)
-        {
-            SingleList.ReleaseMouseCapture();
-            e.Handled=true;
-        }
-        else if(e.Key==Key.Up && Keyboard.Modifiers==ModifierKeys.Control &&
-                e.OriginalSource is Button {DataContext:TaskRow task})
-        {
-            AddToQueue(task,vm.OrderedTasks.Length);
-            e.Handled=true;
-        }
-    }
-
-    private void AddToQueue(TaskRow task,int index)
-    {
-        if(!vm.Idle) return;
-        vm.AddSingle(task,index);
-        FitTaskRows();
-        if(vm.OrderedTasks.Contains(task)) OpenTaskSettings(task);
-    }
-
-    private void RemoveFromQueue(object sender,RoutedEventArgs e)
-    {
-        if(sender is not Button {DataContext:TaskRow task}) return;
-        vm.RemoveSingle(task);
-        FitTaskRows();
     }
 
     private void ResetQueueOrder(object sender,RoutedEventArgs e) => vm.RestoreTaskOrder();
@@ -190,7 +103,6 @@ public partial class MainWindow
     private void CancelTaskDrag()
     {
         if (TaskList.IsMouseCaptured) TaskList.ReleaseMouseCapture();
-        if (SingleList.IsMouseCaptured) SingleList.ReleaseMouseCapture();
     }
 
     private void ClearTaskDrag(object sender,MouseEventArgs e)

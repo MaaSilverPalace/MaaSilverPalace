@@ -53,31 +53,20 @@
      <Border BorderThickness="0,1,0,0" BorderBrush="{StaticResource Separator}" Margin="0,9,0,0" Padding="0,10,0,0">
       <StackPanel>
        <DockPanel Margin="0,0,0,4">
-        <Button DockPanel.Dock="Right" x:Name="FillDaily" Click="FillDailyClick" Style="{StaticResource InlineLink}" Content="填入全部日常" Height="26" Margin="0,0,-6,0" ToolTip="选中五项日常并沿用任务中心的启停设置，保存后生效"/>
-        <TextBlock DockPanel.Dock="Left" Text="进入游戏后执行" VerticalAlignment="Center"/>
-        <TextBlock Style="{StaticResource Sub}" FontSize="12.5" Text="按任务中心顺序保存，不勾选时仅进入游戏" VerticalAlignment="Center" Margin="10,0,0,0"/>
+        <Button DockPanel.Dock="Right" x:Name="EditQueue" Click="OpenQueue" Style="{StaticResource InlineLink}"
+                Content="前往任务中心" Height="28" Margin="0,0,-6,0"/>
+        <TextBlock Text="执行队列" Style="{StaticResource Title}" VerticalAlignment="Center"/>
        </DockPanel>
-       <ItemsControl ItemsSource="{Binding TimedTasks}">
-        <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="5"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+       <ItemsControl x:Name="QueuePreview" ItemsSource="{Binding TimerQueueSteps}" Margin="0,1,0,6">
+        <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
         <ItemsControl.ItemTemplate>
-         <DataTemplate>
-          <CheckBox Style="{StaticResource Check}" Content="{Binding Label}" FontSize="13.5"
-                    MinHeight="30" IsChecked="{Binding Selected, Mode=TwoWay}"/>
-         </DataTemplate>
+         <DataTemplate><TextBlock Text="{Binding}" MinHeight="23" VerticalAlignment="Center"/></DataTemplate>
         </ItemsControl.ItemTemplate>
        </ItemsControl>
-       <DockPanel Visibility="{Binding TimerBattleSelected,Converter={StaticResource VisibleWhenTrue}}">
-        <Button DockPanel.Dock="Right" Click="OpenBattle" Style="{StaticResource InlineLink}" Height="28" Content="战斗设置"/>
-        <TextBlock Style="{StaticResource Sub}" FontSize="12.5" Text="{Binding TimerBattleHint}" TextWrapping="Wrap" VerticalAlignment="Center"/>
-       </DockPanel>
-       <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
-        <CheckBox Style="{StaticResource Check}" FontSize="13.5" IsChecked="{Binding TimerAutoLaunch,Mode=TwoWay}" Content="自动启动游戏"/>
-        <CheckBox Style="{StaticResource Check}" FontSize="13.5" Margin="24,0,0,0" IsChecked="{Binding TimerCloseAfterRun,Mode=TwoWay}"
-                  Content="完成后关闭游戏" ToolTip="仅进入游戏时不关闭，失败或中断时保留现场。"/>
-        <CheckBox Style="{StaticResource Check}" FontSize="13.5" Margin="24,0,0,0" IsChecked="{Binding TimerClaims,Mode=TwoWay}" Content="按任务设置领取免费奖励"
-                  ToolTip="领取邮件、签到、地产及保存和运行时都允许的纪事与行录等级奖励。改动范围后请重新保存定时。"/>
-       </StackPanel>
-       <TextBlock Style="{StaticResource Sub}" FontSize="12.5" Margin="0,2,0,0" TextWrapping="Wrap" LineHeight="17"
+       <TextBlock Text="{Binding TimerQueueHint}" Style="{StaticResource Sub}" FontSize="12.5" TextWrapping="Wrap" LineHeight="19"/>
+       <TextBlock Text="{Binding TimerBattleHint}" Style="{StaticResource Sub}" FontSize="12.5" TextWrapping="Wrap" Margin="0,3,0,0"
+                  Visibility="{Binding BattleTask.Selected,Converter={StaticResource VisibleWhenTrue}}"/>
+       <TextBlock Style="{StaticResource Sub}" FontSize="12.5" Margin="0,10,0,0" TextWrapping="Wrap" LineHeight="18"
                   Text="请保持助手运行。PC 任务需要前台窗口。设备不符、忙碌或错过时间时跳过。"/>
       </StackPanel>
      </Border>

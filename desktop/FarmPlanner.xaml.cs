@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 
 namespace MSA;
 
@@ -49,6 +50,61 @@ public partial class FarmPlanner : UserControl
     private void Mark(object sender,RoutedEventArgs e)
     {
         if(sender is Button {DataContext:FarmLine row}) Model.ChangeFarm(row.Goal,"mark");
+    }
+
+    private void LimitInput(object sender,TextCompositionEventArgs e) =>
+        e.Handled=e.Text.Any(c=>c is <'0' or >'9');
+
+    private void LimitPaste(object sender,DataObjectPastingEventArgs e)
+    {
+        if(!e.DataObject.GetDataPresent(DataFormats.UnicodeText) ||
+           e.DataObject.GetData(DataFormats.UnicodeText) is not string raw ||
+           raw.Trim() is not {Length:>0} text || text.Any(c=>c is <'0' or >'9'))
+            e.CancelCommand();
+    }
+
+    private void LimitFocus(object sender,KeyboardFocusChangedEventArgs e)
+    {
+        if(sender is TextBox box) box.SelectAll();
+    }
+
+    private void LimitKey(object sender,KeyEventArgs e)
+    {
+        if(sender is not TextBox {DataContext:FarmLine row} box) return;
+        switch(e.Key)
+        {
+            case Key.Space:
+                e.Handled=true;
+                break;
+            case Key.Enter:
+                CommitLimit(box,row);
+                Keyboard.ClearFocus();
+                e.Handled=true;
+                break;
+            case Key.Escape:
+                box.Text=row.Limit.ToString();
+                box.SelectAll();
+                e.Handled=true;
+                break;
+            case Key.Up or Key.Down:
+                int current=int.TryParse(box.Text.Trim(),out int n) ? n : row.Limit;
+                box.Text=Math.Clamp(current+(e.Key==Key.Up ? 1 : -1),1,99).ToString();
+                box.SelectAll();
+                e.Handled=true;
+                break;
+        }
+    }
+
+    private void LimitCommit(object sender,RoutedEventArgs e)
+    {
+        if(sender is TextBox {DataContext:FarmLine row} box) CommitLimit(box,row);
+    }
+
+    private static void CommitLimit(TextBox box,FarmLine row)
+    {
+        int limit=int.TryParse(box.Text.Trim(),out int value) ? Math.Clamp(value,1,99) : row.Limit;
+        if(limit!=row.Limit) row.Limit=limit;
+        else box.Text=row.Limit.ToString();
     }
 
     private void RowOptions(object sender,RoutedEventArgs e)

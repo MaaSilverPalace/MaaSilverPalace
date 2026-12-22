@@ -196,8 +196,9 @@ def receipt_button(view):
 
 
 def read_drops(view, image, read):
-    """Read only the upper row. The second row is a locked paid-track preview."""
-    if not receipt_button(view) or image.size != screens.BASE:
+    """Read the granted row only. Never include the locked paid-track preview."""
+    plain = view.scene == "item_received"
+    if not level_popup(view) or image.size != screens.BASE:
         return
     import numpy as np
     from PIL import Image
@@ -205,7 +206,8 @@ def read_drops(view, image, read):
     from .free_rewards import PREVIEW_SIZE
 
     view.rail_drops = ()
-    strip = np.asarray(image.crop((120, 353, 1160, 373)).convert("RGB"))
+    top = 455 if plain else 353
+    strip = np.asarray(image.crop((120, top, 1160, top + 20)).convert("RGB"))
     y, x = np.where(strip.min(axis=2) > 155)
     columns = np.unique(x)
     groups = np.split(columns, np.where(np.diff(columns) > 16)[0] + 1)
@@ -215,7 +217,7 @@ def read_drops(view, image, read):
     labels = [
         h
         for h in view.hits
-        if not h.icon and h.score >= 0.6 and abs(h.point[1] - 362) <= 10
+        if not h.icon and h.score >= 0.6 and abs(h.point[1] - top - 9) <= 10
     ]
     for i, group in enumerate(groups):
         center = 640 + (2 * i + 1 - len(groups)) * 60
@@ -228,11 +230,11 @@ def read_drops(view, image, read):
         ):
             return
         half = max(12, (width + 13) // 2)
-        value = read((center - half, 353, half * 2, 20))
+        value = read((center - half, top, half * 2, 20))
         if (
             not re.fullmatch("[1-9][0-9]{0,5}", value)
             or not 6 * len(value) <= width <= 15 * len(value)
-            or read((center - half - 4, 353, half * 2 + 8, 19)) != value
+            or read((center - half - 4, top, half * 2 + 8, 19)) != value
         ):
             return
         matches = [h for h in labels if abs(h.point[0] - center) <= 16]
@@ -240,7 +242,8 @@ def read_drops(view, image, read):
             return
         if matches:
             labels.remove(matches[0])
-        icon = image.crop((center - 50, 251, center + 50, 351)).convert("RGB")
+        bottom = 452 if plain else 351
+        icon = image.crop((center - 50, bottom - 100, center + 50, bottom)).convert("RGB")
         thumb = icon.resize((PREVIEW_SIZE, PREVIEW_SIZE), Image.Resampling.LANCZOS)
         drops.append((int(value), thumb.tobytes()))
     if not labels:
@@ -257,7 +260,8 @@ def level_popup(view):
 def receipt(first, second):
     from .free_rewards import stable_icon
 
-    if first.scene == "item_received":
+    plain = first.scene == "item_received"
+    if plain and not (first.rail_drops or second.rail_drops):
         icon = free_rewards.confirmed_icon(first, second)
         if icon:
             return {
@@ -266,7 +270,7 @@ def receipt(first, second):
                 "icons": [icon],
             }
         return None
-    if not receipt_button(first) or not receipt_button(second):
+    if first.scene != second.scene or not level_popup(first) or not level_popup(second):
         return None
     counts = [n for n, _ in first.rail_drops]
     if not counts or counts != [n for n, _ in second.rail_drops]:
@@ -274,7 +278,9 @@ def receipt(first, second):
     icons = [
         stable_icon(a[1], b[1]) for a, b in zip(first.rail_drops, second.rail_drops)
     ]
-    return {"drops": counts, "icons": icons} if all(icons) else {"drops": []}
+    if not all(icons):
+        return {"drops": []}
+    return {"drops": counts, "icons": icons, **({"plain": True} if plain else {})}
 
 
 def record_receipt(book, row, first, second):
@@ -296,11 +302,21 @@ def record_receipt(book, row, first, second):
     )
 
 
+def _unitemized(view):
+    return bool(
+        free_rewards.close_button(view)
+        and not view.rail_drops and not view.reward_rgb
+        and not any(h.text.isdecimal() and 420 <= h.point[1] <= 490 for h in view.hits)
+    )
+
+
 def matches_receipt(row, view):
     """The quantity alone is insufficient if a saved icon is available."""
     from .free_rewards import stable_icon
 
-    if row.get("plain"):
+    if row.get("unitemized"):
+        return not row.get("drops") and not row.get("icons") and _unitemized(view)
+    if row.get("plain") and not view.rail_drops:
         icons = row.get("icons")
         if not isinstance(icons, list) or len(icons) != 1:
             return False
@@ -314,7 +330,7 @@ def matches_receipt(row, view):
             )
         except (ValueError, TypeError):
             return False
-    if view.scene == "item_received":
+    if (view.scene == "item_received") != bool(row.get("plain")):
         return False
     if row.get("drops") == []:
         return not view.rail_drops and not row.get("icons")
@@ -377,19 +393,26 @@ def verify_popup(runner, book, row, *, inspect_items=False):
     # A quantity becoming visible is not the same as two contradictory
     # receipts. Require a consecutive matching pair before saving or closing.
     seen_drops = bool(first.rail_drops)
-    for _ in range(4):
+    unitemized = _unitemized(first)
+    for _ in range(7 if first.scene == "item_received" else 4):
         runner.wait(0.4)
         second = runner.observe()
         if not level_popup(second) or runner.last_state.mode != "ready":
             raise Manual("行录物品弹窗已变化，未确认")
         proof = receipt(first, second)
+        unitemized = unitemized and _unitemized(second)
         seen_drops = seen_drops or bool(second.rail_drops)
         if proof and (proof["drops"] or not seen_drops):
             row = record_receipt(book, row, first, second)
             break
         first = second
     else:
-        raise Manual("行录物品数量或图标不一致，已停止")
+        if not unitemized or row["state"] != "pending" or row != book.latest("level"):
+            raise Manual("已提交等级奖励领取，物品数量或图标不一致，未重复领取")
+        # Only acknowledge the stable receipt. finish still requires the same
+        # level and XP, with the claim button and notification dot both gone.
+        row = book.save(row, "verified", "行录 · 已获得，未识别物品明细",
+                        receipt=True, plain=True, drops=[], unitemized=True)
     popup = row.get("plain") or not inspect_items or inspect_pair(runner, book, row)
     return finish(runner, book, book.latest("level"), popup=popup)
 

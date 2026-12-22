@@ -271,6 +271,11 @@ class FakeDailyDevice:
         if self._on_input:
             self._on_input(("key", name), self)
 
+    def gesture(self, x, y, xx, yy, ms):
+        self.inputs.append(("gesture", x, y, xx, yy, ms))
+        if self._on_input:
+            self._on_input(("gesture", x, y, xx, yy, ms), self)
+
 
 class PassThroughVision:
     @staticmethod
@@ -343,7 +348,7 @@ def test_check_only_pruning_makes_all_daily_commit_nodes_unreachable(tmp_path):
     assert "Mail_WaitSettled" not in reached
 
     # Sign check-only
-    runner, _, _, _ = _make_runner([activity_view("十四日推演")], options=TaskOptions(claim_sign=False))
+    runner, _, _, _ = _make_runner([activity_view("十四日推演")], options=TaskOptions(claim_sign=False, check_sign=True))
     session = PipelineSession(runner=runner, request={"op": "run", "tasks": ["sign"]})
     entry, override = compile_request(session, graph)
     reached = reachable_nodes(graph, entry, override)
@@ -568,6 +573,21 @@ def test_mail_read_on_error_timeout_and_pc_esc_open(tmp_path):
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("claim", [True, False])
+def test_sign_completed_event_disappears_from_loaded_sidebar(tmp_path, claim):
+    page = activity_view("十四日推演", "已领取", "明日可领")
+    page.hits = [h for h in page.hits if h.text != "开幕签到"]
+    page.hits.append(hit("关闭", 1185, 42, icon="close"))
+    runner, dev, events, _ = _make_runner([page], options=TaskOptions(claim_sign=claim, check_sign=not claim))
+    assert run_pipeline(
+        runner, {"op": "run", "tasks": ["sign"]}, root=tmp_path,
+        registry=_daily_registry(), pipeline_dir=_prepare_daily_pipeline_dir(tmp_path),
+    ) == "done"
+    assert not dev.inputs and not runner.confirmed_signs
+    assert events[-1][1]["status"] == "empty"
+    assert events[-1][1]["message"] == "十四日推演今日已领取 · 开幕签到入口未显示，已跳过"
+
+
 def test_sign_check_only_multi_event_reports_available_without_claiming(tmp_path):
     pdir = _prepare_daily_pipeline_dir(tmp_path)
     first_done = activity_view("十四日推演", "已领取", "明日可领")
@@ -580,7 +600,7 @@ def test_sign_check_only_multi_event_reports_available_without_claiming(tmp_path
 
     runner, dev, events, _ = _make_runner(
         [first_done],
-        options=TaskOptions(claim_sign=False),
+        options=TaskOptions(claim_sign=False, check_sign=True),
         on_input=on_input,
     )
     status = run_pipeline(
@@ -1048,7 +1068,8 @@ def test_mail_stalled_popup_and_blocked_never_duplicate_or_click(tmp_path):
     assert dev_b.inputs == []
 
 
-def test_sign_respects_confirmed_signs_and_full_daily_queue_returns_home(tmp_path):
+@pytest.mark.parametrize("check_sign", [False, True])
+def test_sign_respects_confirmed_signs_and_full_daily_queue_returns_home(tmp_path, check_sign):
     pdir = _prepare_daily_pipeline_dir(tmp_path)
 
     # 1. runner.confirmed_signs skips already-confirmed event
@@ -1105,6 +1126,7 @@ def test_sign_respects_confirmed_signs_and_full_daily_queue_returns_home(tmp_pat
         options=TaskOptions(
             claim_mail=False,
             claim_sign=False,
+            check_sign=check_sign,
             events=("opening",),
             claim_estate=False,
         ),
@@ -1122,7 +1144,10 @@ def test_sign_respects_confirmed_signs_and_full_daily_queue_returns_home(tmp_pat
     )
     # mail (empty) -> return_home (back) -> open sign (125, 295) -> sign (empty)
     # -> return_home (close 1185, 42) -> open estate (970, 414) -> estate (empty)
-    assert dev_q.inputs == ["back", (125, 295), (1185, 42), (970, 414)]
+    sign_actions = [(125, 295), (1185, 42)] if check_sign else []
+    assert dev_q.inputs == ["back", *sign_actions, (970, 414)]
+    if not check_sign:
+        assert not any(k == "task" and d["task"] == "sign" for k, d in events_q)
     done_tasks = [
         (d["task"], d["status"])
         for k, d in events_q
@@ -1131,6 +1156,143 @@ def test_sign_respects_confirmed_signs_and_full_daily_queue_returns_home(tmp_pat
     assert done_tasks == [
         ("enter", "done"),
         ("mail", "empty"),
-        ("sign", "empty"),
+        *([("sign", "empty")] if check_sign else []),
         ("estate", "empty"),
     ]
+
+
+def _opening_strip(statuses, *, arrow: str, tomorrow: bool = False):
+    cols = (
+        (426, 563, 701, 838, 975, 1113)
+        if arrow == "opening_next"
+        else (458, 595, 733, 870, 1007, 1145)
+    )
+    hits = [
+        hit("城中大事", 138, 44),
+        hit("开幕签到", 1154, 149),
+        hit("干幕签到", 138, 253, 0.88),
+        Hit(
+            "向右查看" if arrow == "opening_next" else "向左查看",
+            (1204, 488, 30, 30) if arrow == "opening_next" else (326, 485, 30, 30),
+            1.0,
+            arrow,
+        ),
+    ]
+    for x, label in zip(cols, statuses):
+        hits.append(hit(label, x, 629, 0.99))
+    if tomorrow:
+        hits.append(hit("明日可领", 1130, 378, 0.99))
+    return View(screens.BASE, hits)
+
+
+def test_sign_opening_scrolls_right_for_day7_and_accepts_ocr_tab_variant(tmp_path):
+    pdir = _prepare_daily_pipeline_dir(tmp_path)
+
+    # 1. Sidebar tab misread as 干幕签到 still switches to 开幕签到,
+    #    then Day 1-6 all claimed triggers horizontal swipe to claim Day 7.
+    on_fortnight = View(
+        screens.BASE,
+        [
+            hit("城中大事", 159, 44),
+            hit("十四日推演", 1166, 152),
+            hit("干幕签到", 138, 253, 0.88),
+            hit("今日已领取", 720, 573),
+        ],
+    )
+    day1_to_6_claimed = _opening_strip(["已领取"] * 6, arrow="opening_next")
+    day7_available = _opening_strip(
+        ["已领取"] * 5 + ["待领取"], arrow="opening_prev"
+    )
+    day7_claimed = _opening_strip(["已领取"] * 6, arrow="opening_prev")
+
+    def on_day7(action, dev):
+        if action == ("tap", 138, 253):
+            dev.frames = [day1_to_6_claimed]
+        elif action == ("gesture", 1050, 500, 450, 500, 450):
+            dev.frames = [day7_available]
+        elif action == ("tap", 1145, 629):
+            dev.frames = [day7_claimed]
+
+    runner, dev, events, _ = _make_runner(
+        [on_fortnight],
+        serial="emu-opening-d7",
+        options=TaskOptions(claim_sign=True, events=("opening",)),
+        on_input=on_day7,
+    )
+    assert (
+        run_pipeline(
+            runner,
+            {"op": "run", "tasks": ["sign"]},
+            root=tmp_path,
+            registry=_daily_registry(),
+            pipeline_dir=pdir,
+        )
+        == "done"
+    )
+    assert dev.inputs == [
+        (138, 253),
+        ("gesture", 1050, 500, 450, 500, 450),
+        (1145, 629),
+    ]
+    assert events[-1] == (
+        "task",
+        {"task": "sign", "status": "done", "message": "已检查开幕签到，领取 1 项"},
+    )
+
+    # 2. Day 6 claimed settles cleanly on Day 1-6 view (all 6 taken + opening_next),
+    #    and a subsequent check swipes right to verify Day 7 明日可领 without tapping.
+    day6_available = _opening_strip(
+        ["已领取"] * 5 + ["待领取"], arrow="opening_next"
+    )
+    day7_tomorrow = _opening_strip(
+        ["已领取"] * 5 + ["待签到"], arrow="opening_prev", tomorrow=True
+    )
+
+    def on_day6(action, dev):
+        if action == ("tap", 1113, 629):
+            dev.frames = [day1_to_6_claimed]
+
+    r6, d6, ev6, _ = _make_runner(
+        [day6_available],
+        serial="emu-opening-d6",
+        options=TaskOptions(claim_sign=True, events=("opening",)),
+        on_input=on_day6,
+    )
+    assert (
+        run_pipeline(
+            r6,
+            {"op": "run", "tasks": ["sign"]},
+            root=tmp_path,
+            registry=_daily_registry(),
+            pipeline_dir=pdir,
+        )
+        == "done"
+    )
+    assert d6.inputs == [(1113, 629)]
+    assert ev6[-1][1]["status"] == "done"
+
+    def on_recheck(action, dev):
+        if action == ("gesture", 1050, 500, 450, 500, 450):
+            dev.frames = [day7_tomorrow]
+
+    r_done, d_done, ev_done, _ = _make_runner(
+        [day1_to_6_claimed],
+        serial="emu-opening-done",
+        options=TaskOptions(claim_sign=True, events=("opening",)),
+        on_input=on_recheck,
+    )
+    assert (
+        run_pipeline(
+            r_done,
+            {"op": "run", "tasks": ["sign"]},
+            root=tmp_path,
+            registry=_daily_registry(),
+            pipeline_dir=pdir,
+        )
+        == "done"
+    )
+    assert d_done.inputs == [("gesture", 1050, 500, 450, 500, 450)]
+    assert ev_done[-1] == (
+        "task",
+        {"task": "sign", "status": "empty", "message": "开幕签到今日已领取"},
+    )

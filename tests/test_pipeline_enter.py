@@ -9,7 +9,7 @@ import pytest
 
 from msa import pc_hud
 from msa.adb import FocusLost
-from msa.flow import Manual, Runner, TaskOptions, Timing
+from msa.flow import Manual, Runner, TaskOptions, Timing, paced_delay
 from msa.pipeline import (
     PIPELINE_DIR,
     PipelineSession,
@@ -21,7 +21,19 @@ from msa.pipeline import (
 )
 from msa.pipeline.handlers_enter import open_page, register, return_home
 from msa.pipeline.runtime import build_base_registry
+from msa.states import State
 from msa.vision import Hit, View
+
+
+def test_wait_jitter_is_bounded_and_preserves_precise_actions(monkeypatch):
+    monkeypatch.setattr("msa.flow.uniform", lambda a, b: b)
+    ready = State("home", "主界面")
+    assert paced_delay(0.4, "gift", ready) == pytest.approx(0.44)
+    assert paced_delay(1, "coffee", ready) == pytest.approx(1.08)
+    assert paced_delay(1, "coffee", State("coffee_heat", "火候")) == 1
+    assert paced_delay(1, "battle", ready) == 1
+    assert paced_delay(0, "mail", ready) == 0
+    assert paced_delay(0.5, "mail", State("loading", "加载", "wait")) == 0.5
 
 # ---------------------------------------------------------------------------
 # Test helpers & fixtures
@@ -500,6 +512,31 @@ def test_enter_already_at_target_page_skips_return_home(tmp_path):
     assert ok and session.error is None
     assert dev.taps == []
     assert session.task_results["enter"] == ("done", "已确认游戏画面")
+
+
+@pytest.mark.parametrize("task", ["mail", "sign", "estate", "warrant", "battle", "roam", "coffee", "craft", "gift"])
+def test_enter_from_nested_role_list(tmp_path, task):
+    roles = View((1280,720), [_hit("角色列表",116,30), _hit("等级",152,662),
+                               _icon("profile_selected",124,142)])
+    identity = View((1280,720), [_hit("角色身份",153,31), _hit("同谋",1007,662),
+                                  _icon("inner_home",1123,41)])
+    runner, dev, _ = _make_runner([roles, roles, identity, identity, _android_home()])
+    session = PipelineSession(runner=runner, request={"op":"run","tasks":[task]})
+    session.queue = ["enter",task]
+    ok, session = execute_graph(session, "Enter_Start", {}, _registry(), pipeline_dir=_pipeline_dir(tmp_path))
+    assert ok and not session.error
+    assert dev.taps == ([] if task == "gift" else [(666,160),(1123,41)])
+
+
+def test_enter_does_not_click_if_exit_is_covered_or_changed(tmp_path):
+    roles = View((1280,720), [_hit("角色列表",116,30), _hit("等级",152,662),
+                               _icon("profile_selected",124,142)])
+    other = View((1280,720), [*roles.hits, _hit("确认",782,442)])
+    runner, dev, _ = _make_runner([roles,other])
+    session = PipelineSession(runner=runner, request={"op":"run","tasks":["mail"]})
+    session.queue = ["enter","mail"]
+    ok, session = execute_graph(session, "Enter_Start", {}, _registry(), pipeline_dir=_pipeline_dir(tmp_path))
+    assert not ok and dev.taps == []
 
 
 def test_enter_on_wrong_page_triggers_platform_return_home(tmp_path):
@@ -1004,3 +1041,80 @@ def test_enter_cleanup_item_received_and_warrant_return_home(tmp_path):
     ok, s2 = execute_graph(s2, "Android_ReturnHome", {}, reg, pipeline_dir=pdir)
     assert ok and s2.error is None
     assert d2.taps == [(1185, 42)]
+
+
+def _monthly_card_claim(days="28", *, pc=False):
+    return View(
+        (1280, 720),
+        [_hit(f"剩余天数:{days}", 663, 168, 0.95), _hit("点击领取", 638, 620, 1.0)],
+        pc=pc,
+    )
+
+
+def _monthly_card_reward(days="28", qty="90", *, pc=False):
+    hits = [
+        _hit(f"剩余天数:{days}", 663, 168, 0.98),
+        _hit("点击空白区域关闭", 639, 619, 0.998),
+    ]
+    if qty:
+        hits.append(_hit(qty, 640, 402, 0.96))
+    return View((1280, 720), hits, pc=pc)
+
+
+def test_enter_monthly_card_two_step_claim_and_close(tmp_path):
+    pdir = _pipeline_dir(tmp_path)
+    reg = _registry()
+
+    title = _android_title()
+    claim = _monthly_card_claim("28")
+    reward = _monthly_card_reward("28", "90")
+    home = _android_home()
+
+    # title (x2 for press stability) -> claim (x2 for stability) -> reward (x2) -> home
+    runner, dev, events = _make_runner(
+        [title, title, claim, claim, reward, reward, home], is_pc=False
+    )
+    session = PipelineSession(runner=runner, request={"op": "run", "tasks": ["enter"]})
+    session.queue = ["enter"]
+    ok, session = execute_graph(session, "Enter_Start", {}, reg, pipeline_dir=pdir)
+    assert ok and session.error is None
+    assert dev.taps == [(500, 531), (638, 620), (639, 619)]
+    assert session.scratch["enter.result"] == ("done", "已确认游戏画面（已领取月卡奖励）")
+    logs = [d.get("message", "") for k, d in events if k == "log"]
+    assert any("月卡每日奖励（剩余 28 天）" in msg for msg in logs)
+    assert any("已关闭月卡奖励弹窗（剩余 28 天 · 数量 90）" in msg for msg in logs)
+
+    # Without monthly card popup, title lands directly on home with no extra taps.
+    r_plain, d_plain, _ = _make_runner([title, title, home], is_pc=False)
+    s_plain = PipelineSession(runner=r_plain, request={"op": "run", "tasks": ["enter"]})
+    s_plain.queue = ["enter"]
+    ok, s_plain = execute_graph(s_plain, "Enter_Start", {}, reg, pipeline_dir=pdir)
+    assert ok and s_plain.error is None
+    assert d_plain.taps == [(500, 531)]
+    assert s_plain.scratch["enter.result"] == ("done", "已确认游戏画面")
+
+
+def test_enter_monthly_card_guards_purchase_and_limits_retries(tmp_path):
+    pdir = _pipeline_dir(tmp_path)
+    reg = _registry()
+
+    # Any purchase/renewal wording must prevent classifying as monthly_card.
+    renewal = View(
+        (1280, 720),
+        [
+            _hit("剩余天数:0", 663, 168, 0.96),
+            _hit("点击领取", 638, 620, 1.0),
+            _hit("立即续费", 640, 480, 0.95),
+        ],
+    )
+    assert renewal.scene == "unknown"
+
+    # Stuck monthly card screen must abort after bounded attempts rather than looping.
+    stuck = _monthly_card_claim("15")
+    runner, dev, _ = _make_runner([stuck] * 12, is_pc=False)
+    session = PipelineSession(runner=runner, request={"op": "run", "tasks": ["enter"]})
+    session.queue = ["enter"]
+    _ok, session = execute_graph(session, "Enter_Start", {}, reg, pipeline_dir=pdir)
+    assert isinstance(session.error, Manual)
+    assert "月卡" in str(session.error)
+    assert len(dev.taps) == 4

@@ -219,6 +219,39 @@ def test_upper_band_only_and_no_uncertain_quantities():
     assert not view.rail_drops
 
 
+def test_plain_receipt_accepts_multiple_stable_cards_and_rejects_an_icon_change():
+    view = View(BASE, [hit("已获得", 640, 194), hit("点击空白区域关闭", 640, 664)])
+    image = Image.new("RGB", BASE)
+    draw = ImageDraw.Draw(image)
+    for x in (580, 700):
+        draw.rectangle((x-40, 364, x, 434), fill="blue")
+        draw.rectangle((x-4, 458, x+4, 470), fill="white")
+    rail.read_drops(view, image, lambda box: "2" if box[0] < 640 else "5")
+    proof = rail.receipt(view, view)
+    assert proof["plain"] and proof["drops"] == [2, 5] and rail.matches_receipt(proof, view)
+    changed = replace(view, rail_drops=(view.rail_drops[0], (5, RGB)))
+    assert not rail.matches_receipt(proof, changed)
+    assert rail.receipt(view, changed) == {"drops": []}
+
+
+def test_unitemized_plain_popup_checks_rail_without_crediting_items(tmp_path):
+    d = RailDevice(tmp_path)
+    r = runner(d)
+    pending = rail.submit(r, d.book, rail.stable(r))
+    d.frames = [View(BASE, [hit("已获得", 640, 194), hit("点击空白区域关闭", 640, 664)])]
+
+    def close(x, y):
+        assert (x, y) == (640, 664)
+        d.inputs.append((x, y))
+        d.frames = [book_view(False)]
+
+    d.tap = close
+    assert rail.verify_popup(r, d.book, pending)
+    row = d.book.latest("level")
+    assert row["state"] == "complete" and row["drops"] == [] and row["unitemized"]
+    assert d.inputs == [rail.CLAIM, (640, 664)]
+
+
 def test_uncertain_submission_stays_pending_and_review_never_collects(tmp_path):
     d = RailDevice(tmp_path)
     r = runner(d)

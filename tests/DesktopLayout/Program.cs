@@ -97,6 +97,8 @@ internal static class Program
         Save("home");
         if(Environment.GetEnvironmentVariable("MSA_UI_PERF")=="1")
         {
+            vm.Busy=true;
+            vm.Changed();
             var receive=typeof(MainWindow).GetMethod("ReceiveState",System.Reflection.BindingFlags.Instance |
                 System.Reflection.BindingFlags.NonPublic)!.CreateDelegate<Action<JsonElement>>(window);
             var frames=Enumerable.Range(0,100).Select(i => JsonSerializer.SerializeToElement(new {
@@ -116,8 +118,10 @@ internal static class Program
             clock.Stop();
             var bytes=GC.GetAllocatedBytesForCurrentThread()-allocated;
             Console.WriteLine($"100 status updates: {clock.Elapsed.TotalMilliseconds:F1} ms, {bytes:N0} bytes on UI thread, {fullRefreshes} full refreshes");
-            if(vm.LiveProgress!=99 || !vm.LiveDetail.Contains("99%") || vm.ForecastCount!="4 局" || fullRefreshes!=0)
-                throw new InvalidOperationException("Live progress or forecast failed to update.");
+            // At 204 energy, smart rewards allow three doubles and leave 24.
+            if(vm.LiveProgress!=99 || !vm.LiveDetail.Contains("99%") || vm.ForecastCount!="3 局" ||
+               vm.Projected is not { Doubles:3, Left:24, Restored:0 } || fullRefreshes!=0)
+                throw new InvalidOperationException($"Unexpected live state {vm.LiveProgress}, {vm.LiveDetail}, {vm.Projected}.");
             Named<RadioButton>("PlanNav").IsChecked=true;
             frame.UpdateLayout();
             receive(JsonSerializer.SerializeToElement(new { mode="ready",key="growth",label="培养目标 · 侦探",
@@ -144,7 +148,8 @@ internal static class Program
         CheckBox QueueCheck(TaskRow task) => (CheckBox)taskList.ItemTemplate.FindName("QueueCheck",QueueItem(task));
         void CheckQueueLayout()
         {
-            if (taskList.Items.Cast<TaskRow>().ToArray() is not [{ Id:"enter" },_,_,_,{Id:"roam"},_,_,{ Id:"exit" }] ||
+            if (taskList.Items.Cast<TaskRow>().Select(t=>t.Id).ToArray() is not
+                ["enter","mail","sign","estate","battle","roam","warrant","craft","gift","coffee","exit"] ||
                 vm.QueueRows.Any(t=>QueueItem(t).ActualHeight is <26 or >48 || QueueItem(t).ActualHeight!=QueueItem(vm.EnterTask).ActualHeight) || Named<ScrollViewer>("QueueScroll").ScrollableHeight>0)
                 throw new InvalidOperationException("The fixed-height queue was clipped or stretched.");
         }
@@ -155,7 +160,7 @@ internal static class Program
         CheckQueueLayout();
         vm.MoveTask(vm.EnterTask,2);
         vm.MoveTask(vm.ExitTask,3);
-        if (vm.QueueCount!=3 || vm.QueueRows.Length!=8 || vm.EnterTask.CanReorder || vm.ExitTask.CanReorder ||
+        if (vm.QueueCount!=3 || vm.QueueRows.Length!=11 || vm.EnterTask.CanReorder || vm.ExitTask.CanReorder ||
             !vm.TaskOrder.SequenceEqual(initialOrder) || QueueCheck(vm.EnterTask).IsChecked!=true ||
             QueueCheck(vm.ExitTask).IsChecked!=false || vm.ExitTask.HasControls)
             throw new InvalidOperationException("Invalid startup or shutdown row.");
@@ -175,7 +180,7 @@ internal static class Program
             !new Workspace().TaskOrder.SequenceEqual(initialOrder))
             throw new InvalidOperationException("Preview changed the saved queue before drop.");
         previewMove(mail,1000);
-        if (Offset(mail)!=5*rowHeight || Offset(vm.ExitTask)!=0) throw new InvalidOperationException("Dragged past shutdown.");
+        if (Offset(mail)!=8*rowHeight || Offset(vm.ExitTask)!=0) throw new InvalidOperationException("Dragged past shutdown.");
         clearMove();
         previewMove(vm.WarrantTask,-1000);
         if (Offset(mail)!=rowHeight || Offset(vm.WarrantTask)!=-5*rowHeight || Offset(vm.EnterTask)!=0)
@@ -184,13 +189,13 @@ internal static class Program
         if (vm.QueueRows.Any(t=>Offset(t)!=0) || !vm.SelectedQueue.SequenceEqual(initialSelected))
             throw new InvalidOperationException("Drag cancellation failed.");
         vm.MoveTask(mail,1);
-        if (vm.TaskOrder is not ["sign","mail","estate","battle","warrant"] ||
+        if (vm.TaskOrder is not ["sign","mail","estate","battle","roam","warrant","craft","gift","coffee"] ||
             vm.SelectedQueue is not ["enter","sign","mail"] || !vm.SelectedQueue.SequenceEqual(new Workspace().SelectedQueue))
             throw new InvalidOperationException("Moved row or selection was not persisted.");
         vm.MoveTask(vm.WarrantTask,0);
         if (vm.DailyQueue is not ["enter","warrant","sign","mail","estate"] ||
             vm.DailyBattleQueue is not ["enter","warrant","sign","mail","estate","battle"] ||
-            !vm.TimedTasks.Select(t=>t.Id).SequenceEqual(vm.TaskOrder) || new Workspace().TaskOrder[0]!="warrant")
+            new Workspace().TaskOrder[0]!="warrant")
             throw new InvalidOperationException("Disabled task order missing from a queue.");
         vm.Busy=true;
         vm.MoveTask(vm.WarrantTask,3);
@@ -203,7 +208,7 @@ internal static class Program
         QueueCheck(vm.EnterTask).IsChecked=false;
         QueueCheck(vm.ExitTask).IsChecked=true;
         if(new Workspace() is not {AutoLaunch:false,CloseAfterRun:true,SelectedQueue:["mail","sign","exit"]} ||
-           vm.QueueTasks is not ["enter","mail","sign"] || vm.QueueCountText!="3 / 8" ||
+           vm.QueueTasks is not ["enter","mail","sign"] || vm.QueueCountText!="3 / 11" ||
            Named<CheckBox>("ToggleAutoLaunch").IsChecked!=false)
             throw new InvalidOperationException("Launch and close choices did not persist independently of daily tasks.");
         mail.Selected=signTask.Selected=false;
@@ -238,13 +243,9 @@ internal static class Program
                 Named<RadioButton>("HomeNav").IsChecked = true;
                 continue;
             }
-            if (task==vm.WarrantTask)
-            {
-                if(Named<RadioButton>("WarrantNav").IsChecked!=true)
-                    throw new InvalidOperationException("Warrant gear should open claims.");
-                Named<RadioButton>("HomeNav").IsChecked=true;
-                continue;
-            }
+            if (task==vm.WarrantTask && (Named<RadioButton>("WarrantNav")!=null ||
+                Named<Warrant>("WarrantPage").Visibility!=Visibility.Visible || Named<RadioButton>("OptionsTab").IsChecked!=true))
+                throw new InvalidOperationException("Warrant gear did not open the embedded claim settings.");
             if (vm.Editing != task || Named<TextBlock>("EditingTitle").Text!=task.Label ||
                 Named<ScrollViewer>("TaskOptionsPanel").ScrollableHeight > 0)
                 throw new InvalidOperationException($"Cannot display {task.Id} settings.");
@@ -268,7 +269,9 @@ internal static class Program
         var farmItems = (ItemsControl)farmEditor.FindName("FarmRows");
         T FirstFarm<T>(string name) where T : DependencyObject =>
             (T)farmItems.ItemTemplate.FindName(name, (ContentPresenter)farmItems.ItemContainerGenerator.ContainerFromIndex(0));
-        FirstFarm<ComboBox>("FarmLimit").SelectedItem = 3;
+        var limitBox = FirstFarm<TextBox>("FarmLimit");
+        limitBox.Text = "3";
+        limitBox.RaiseEvent(new RoutedEventArgs(UIElement.LostFocusEvent));
         Save("farm-edited");
         FirstFarm<Button>("Mark").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Save("task-farm");
@@ -339,7 +342,7 @@ internal static class Program
            vm.SingleBattle is not {Reward:"single",Cap:30, Rounds:1, Refill:false} ||
            vm.DailyBattleQueue is not ["enter","mail","sign","estate","battle","warrant"])
             throw new InvalidOperationException("Daily drill defaults or scope incorrect.");
-        if(vm.RoamTask.Selected || vm.DailyQueue.Contains("roam") || vm.TimedTasks.Any(t=>t.Id=="roam") ||
+        if(vm.RoamTask.Selected || vm.DailyQueue.Contains("roam") || vm.QueueTasks.Contains("roam") ||
            Named<Warrant>("WarrantPage").FindName("ToggleClaimRoam")!=null)
             throw new InvalidOperationException("Roam must be an independent, opt-in queue item.");
         if(vm.Options.ChecksOnly() is not {ClaimMail:false, ClaimEstate:false, ClaimWarrant:false, ClaimSign:false,ClaimLevels:false}
@@ -359,8 +362,8 @@ internal static class Program
         vm.DailyStage="燃烧实验"; vm.DailyTier=2;
         ((Expander)planner.FindName("SingleChallenge")).IsExpanded=false;
         ((Button)planner.FindName("DailyClaimsLink")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        if(Named<RadioButton>("WarrantNav").IsChecked!=true || !Equals(Named<RadioButton>("WarrantNav").Tag,vm.WarrantTask.Symbol))
-            throw new InvalidOperationException("Daily claims link or warrant icon mismatch.");
+        if(Named<RadioButton>("HomeNav").IsChecked!=true || !vm.EditingWarrant || Named<RadioButton>("OptionsTab").IsChecked!=true)
+            throw new InvalidOperationException("Daily claims link did not open task settings.");
         Save("claim-warrant",874,523);
         var warrantPage=Named<Warrant>("WarrantPage");
         if(warrantPage.FindName("ReadPass")!=null || warrantPage.FindName("TodoPicker")!=null ||
@@ -407,7 +410,9 @@ internal static class Program
         Named<RadioButton>("LogTab").IsChecked = true;
         Named<RadioButton>("HomeNav").IsChecked=true;
         Save("compact", 874, 523);
-        var statusHeight = Named<Border>("LivePanel").ActualHeight;
+        if(Named<Border>("LivePanel").Visibility!=Visibility.Collapsed || Named<CheckBox>("MonitorSwitch")!=null ||
+           Named<ComboBox>("MonitorDelay")!=null)
+            throw new InvalidOperationException("Idle monitoring controls still occupy space.");
         Named<Button>("PaneButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Save("collapsed", 874, 523);
         if (!vm.SidebarCollapsed || Named<ColumnDefinition>("SidebarWidth").ActualWidth != 56)
@@ -439,6 +444,8 @@ internal static class Program
         vm.Phase = "正在等待资源下载";
         vm.Elapsed = "09:32";
         Save("waiting", 874, 523);
+        if(Named<Border>("LivePanel").Visibility!=Visibility.Visible)
+            throw new InvalidOperationException("Active task progress is hidden.");
         vm.Busy = false;
         vm.LiveProgress = null;
         vm.LiveDetail = "";
@@ -450,8 +457,8 @@ internal static class Program
         vm.Tasks[2].Set("manual", steps[2].Detail);
         vm.Logs.Add(new("09:20:43", steps[2].Detail, "#AD701D"));
         Save("manual");
-        if (Named<Border>("LivePanel").ActualHeight != statusHeight)
-            throw new InvalidOperationException("Missing progress displaced the log.");
+        if (Named<Border>("LivePanel").Visibility!=Visibility.Collapsed)
+            throw new InvalidOperationException("Idle state should give the log all the space.");
         vm.ScreenState = "战斗教程 · 反应釜与奇袭技";
         vm.LiveDetail = "当前角色蓄满反应釜后，切人可触发入场奇袭技";
         vm.LiveTime = "已持续 00:00:36";
@@ -528,9 +535,9 @@ internal static class Program
         var plans = (ItemsControl)dashboard.FindName("PlanRows");
         void CheckTodayRows()
         {
-            if (plans.Items.Count!=5 || plans.ActualHeight!=170 || plans.Items.Cast<TaskRow>().Any(row=>
+            if (!plans.Items.Cast<TaskRow>().SequenceEqual(vm.OrderedTasks) || plans.ActualHeight!=306 || plans.Items.Cast<TaskRow>().Any(row=>
                 ((ContentPresenter)plans.ItemContainerGenerator.ContainerFromItem(row)).ActualHeight!=34))
-                throw new InvalidOperationException("Today should only show fixed-height daily tasks.");
+                throw new InvalidOperationException("Overview should show the ordered queue with fixed row heights.");
         }
         Save("overview");
         CheckTodayRows();
@@ -542,7 +549,7 @@ internal static class Program
         if (Named<ListBox>("Found").Items.Count != 1)
             throw new InvalidOperationException("Search does not find capture settings.");
         Named<Grid>("Finder").Visibility = Visibility.Collapsed;
-        var item = (ContentPresenter)plans.ItemContainerGenerator.ContainerFromIndex(Array.FindIndex(vm.DailyTasks,t=>t.Id=="battle"));
+        var item = (ContentPresenter)plans.ItemContainerGenerator.ContainerFromIndex(Array.FindIndex(vm.OrderedTasks,t=>t.Id=="battle"));
         var entry = (Button)plans.ItemTemplate.FindName("EditRow", item);
         entry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         if (Named<RadioButton>("PlanNav").IsChecked != true || Charge<RadioButton>("ChargeTab").IsChecked != true)
@@ -577,10 +584,27 @@ internal static class Program
         if (vm.BattleTier!=2)
             throw new InvalidOperationException("The plan tier editor did not bind.");
         vm.BattleTier=0;
-        vm.UseOneStabilizer=true;
-        if(!vm.NextBattle.Refill || vm.Practice.Refill || !vm.SaveSettings() || new Workspace().NextBattle.Refill)
-            throw new InvalidOperationException("One-shot consent incorrectly persisted.");
-        vm.UseOneStabilizer=false;
+        var refillMode=Charge<ComboBox>("StabilizerModePicker");
+        var refillCount=Charge<ComboBox>("StabilizerCountPicker");
+        if (refillMode.SelectedIndex!=0 || refillCount.Visibility!=Visibility.Collapsed)
+            throw new InvalidOperationException("Stabilizers must default to off.");
+        refillMode.SelectedIndex=1;
+        refillCount.SelectedItem=3;
+        Save("charge-refill",874,523);
+        if(refillCount.Visibility!=Visibility.Visible || vm.NextBattle is not {Refill:true,RefillLimit:3,FightIntent:"fight_auto_refill_3"} ||
+            vm.Projected is not {Runs:5,Spent:270,Restored:180,Left:10} || !vm.ForecastHint.Contains("3 支") ||
+            vm.Practice.Refill || vm.SingleBattle.Refill || !vm.SaveSettings() || new Workspace().NextBattle.Refill)
+            throw new InvalidOperationException("Manual refill allowance did not match the forecast or was persisted.");
+        refillMode.SelectedIndex=2;
+        Save("charge-refill-all",874,523);
+        if(vm.NextBattle is not {Refill:true,RefillLimit:-1,FightIntent:"fight_auto_refill_all"} ||
+           vm.ForecastCount!="按库存" || vm.Projected!=null || refillCount.Visibility!=Visibility.Collapsed)
+            throw new InvalidOperationException("All-stock mode assumed an unknown inventory.");
+        cap.SelectedIndex=15;
+        if(vm.Projected is not {Runs:3,Spent:150,Restored:60,Left:10} || vm.NextBattle.Maximum!=150)
+            throw new InvalidOperationException("The spend cap did not stop the refill forecast.");
+        cap.SelectedIndex=0;
+        refillMode.SelectedIndex=0;
         vm.BattleReserve=0;
         vm.ObserveEnergy("精力 196/240");
         planner.ShowCatalog("budget");
@@ -635,23 +659,30 @@ internal static class Program
         Save("timer-compact", 874, 523);
         if (((ScrollViewer)timerPage.FindName("TimerFields")).ScrollableHeight > 0)
             throw new InvalidOperationException("Timer controls exceeded compact window.");
-        var combatOption = vm.TimedTasks.Single(t=>t.Id=="battle");
-        combatOption.Selected = true;
+        if(timerPage.FindName("FillDaily")!=null || string.Concat(((ItemsControl)timerPage.FindName("QueuePreview")).Items.Cast<string>())!=vm.TimerQueuePreview)
+            throw new InvalidOperationException("Timer should preview the current queue.");
+        ((Button)timerPage.FindName("EditQueue")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        if(Named<RadioButton>("HomeNav").IsChecked!=true) throw new InvalidOperationException("Missing edit queue shortcut.");
+        vm.BattleTask.Selected=true;
+        Named<RadioButton>("TimerNav").IsChecked=true;
         Save("timer-battle");
         var previousClaim=vm.ClaimWarrant;
         vm.ClaimWarrant=true;
-        ((Button)timerPage.FindName("FillDaily")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        ((Button)timerPage.FindName("CommitTimer")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        if (!vm.TimerInfo.Contains("已保存") || !vm.TimerScope.Contains(vm.Practice.Budget) || !new Workspace().TimerBattleSelected)
-            throw new InvalidOperationException("The saved daily timer must show its own limit.");
+        var selectQueue=Named<Button>("SelectQueue");
+        selectQueue.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        vm.CloseAfterRun=true;
+        if (!vm.TimerInfo.Contains("已保存") || !vm.TimerDetails.Contains(vm.Practice.Budget) || !new Workspace().BattleTask.Selected ||
+            !vm.OrderedTasks.All(t=>t.Selected) || vm.QueueCount!=11 || !vm.TimerQueuePreview.Contains("合成 → 赠礼 → 咖啡工坊 → 关闭游戏"))
+            throw new InvalidOperationException("Timer did not follow all queue choices.");
         Save("timer-daily",874,523);
         if (((ScrollViewer)timerPage.FindName("TimerFields")).ScrollableHeight > 0)
             throw new InvalidOperationException("Daily timer controls exceeded compact window.");
         vm.ClaimWarrant=previousClaim;
-        vm.TimedTasks.Single(t=>t.Id=="warrant").Selected=false;
-        vm.TimedTasks.Single(t=>t.Id=="estate").Selected=false;
-        vm.TimerClaims=false;
-        combatOption.Selected = false;
+        selectQueue.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        if (vm.SelectedQueue is not ["enter","exit"] || vm.SaveTimer(DateTime.Now))
+            throw new InvalidOperationException("Deselecting tasks changed game launch or accepted an empty timer.");
+        vm.CloseAfterRun=false;
+        mail.Selected=signTask.Selected=true;
         if (!vm.SaveTimer(DateTime.Now)) throw new InvalidOperationException("Timer fixture reset failed.");
         if (Named<RadioButton>("PreviewNav").Visibility != Visibility.Collapsed)
             throw new InvalidOperationException("Debug tools should be hidden by default.");
@@ -748,26 +779,36 @@ internal static class Program
         if(!Equals(delay.SelectedItem,12) || apply.IsEnabled || undo.IsEnabled)
             throw new InvalidOperationException("Discard did not restore the previous timing.");
         delay.SelectedItem = 20;
-        Named<ComboBox>("MonitorDelay").SelectedItem = 5;
+        Named<ComboBox>("PollDelay").SelectedItem = 1000;
         if (vm.Draft.PageSeconds != 20 || vm.Timing.PageSeconds != 12 || !vm.ApplyTiming())
             throw new InvalidOperationException("Timing edit was not staged and persisted.");
         vm.ResetDraft();
         if (vm.Draft.PageSeconds != 12 || vm.Timing.PageSeconds != 20 || !vm.SaveSettings())
             throw new InvalidOperationException("Unapplied reset changed active settings.");
         var reloaded = new Workspace();
-        if (reloaded.Timing.PageSeconds != 20 || reloaded.Draft.MonitorSeconds != 5 || reloaded.FastCapture)
+        if (reloaded.Timing.PageSeconds != 20 || reloaded.Draft.PollMs != 1000 || reloaded.FastCapture)
             throw new InvalidOperationException("Saved timing was lost on reload.");
         reloaded.ResetDraft();
         if (!reloaded.ApplyTiming() || new Workspace().FastCapture)
             throw new InvalidOperationException("Restoring timing changed MuMu capture preference.");
         Named<CheckBox>("ToggleClaimMail").IsChecked = false;
-        Named<CheckBox>("ToggleClaimSign").IsChecked = false;
+        EditTask(signTask);
+        var signSwitch=Named<CheckBox>("ToggleClaimSign");
+        vm.Events[1].Selected = false;
+        vm.Events[0].Selected = false;
+        signSwitch.IsChecked=false;
+        Save("sign-disabled",874,523);
+        if (Named<ItemsControl>("SignEvents").IsEnabled || QueueCheck(signTask).IsEnabled ||
+            ((Button)taskList.ItemTemplate.FindName("RunQueueItem", QueueItem(signTask))).IsEnabled ||
+            QueueCheck(signTask).IsChecked!=false || signTask.Selected || !signTask.Caption.Contains("已关闭") ||
+            vm.QueueTasks.Contains("sign") || vm.DailyQueue.Contains("sign") || vm.DailyBattleQueue.Contains("sign") ||
+            vm.TimerQueuePreview.Contains("签到") || vm.DailyRunHint.Contains("签到") || vm.FreeHint.Contains("签到") ||
+            vm.Options.ChecksOnly().CheckSign)
+            throw new InvalidOperationException("Disabled sign-in remained in a queue, inspection or preview.");
         var restart=Named<CheckBox>("ToggleUpdateRestart");
         if (restart.IsChecked!=true || !vm.RestartAfterUpdate)
             throw new InvalidOperationException("Update restart must default to enabled.");
         restart.IsChecked=false;
-        vm.Events[1].Selected = false;
-        vm.Events[0].Selected = false;
         vm.HoldMs = 80;
         vm.IntervalMs = 600;
         vm.Presses = 3;
@@ -775,10 +816,16 @@ internal static class Program
         vm.TimeoutIndex = 1;
         var saved = new Workspace();
         if (saved.Options.ClaimMail || saved.Options.ClaimSign || saved.Options.Events is not ["fortnight"] ||
-            saved.TimeoutSeconds != 60 ||
+            saved.TimeoutSeconds != 60 || saved.QueueTasks.Contains("sign") || saved.DailyQueue.Contains("sign") ||
             saved.AutoLaunch || saved.RestartAfterUpdate || restart.IsEnabled ||
             saved.Practice != new PracticeSettings(3, 80, 600, Rounds:8) || saved.Timing.PageSeconds != 20)
             throw new InvalidOperationException("Automatic task preferences save/restore failed.");
+        saved.ClaimSign=true;
+        signSwitch.IsChecked=true;
+        if (!saved.QueueTasks.Contains("sign") || !saved.DailyQueue.Contains("sign") ||
+            !signTask.Selected || !Named<ItemsControl>("SignEvents").IsEnabled ||
+            vm.Options.Events is not ["fortnight"] || vm.Options.ChecksOnly() is not {ClaimSign:false, CheckSign:true})
+            throw new InvalidOperationException("Re-enabling sign-in lost the selected queue or activity.");
         Named<RadioButton>("PlanNav").IsChecked = true;
         planner.ShowCatalog("growth");
         var growth = (Growth)planner.FindName("GrowthPage");
@@ -824,12 +871,12 @@ internal static class Program
         Save("overview-growth");
         if (Environment.GetCommandLineArgs().Contains("--motion"))
             MotionPreview.Run(window, frame, vm, output);
-        Named<RadioButton>("WarrantNav").IsChecked = true;
+        EditTask(vm.WarrantTask);
         vm.ClaimWarrant=true;
         vm.ClaimLevels=true;
         if(vm.WarrantAction!="领取行令" || vm.Options.ChecksOnly() is not {ClaimLevels:false,ClaimWarrant:false})
             throw new InvalidOperationException("Inspections cannot collect either track.");
-        if (vm.TimedTasks.Single(t=>t.Id=="warrant").Selected || vm.Options.WarrantTabs is not ["day","week","season"])
+        if (vm.WarrantTask.Selected || vm.Options.WarrantTabs is not ["day","week","season"])
             throw new InvalidOperationException("Unexpected pass defaults.");
         Save("warrant-empty", 874, 523);
         var report = new WarrantSnapshot(vm.DeviceAddress, DateTime.Now.ToString("s"),
@@ -940,54 +987,42 @@ internal static class Program
             throw new InvalidOperationException("Unbound instance exposed the cache.");
         vm.Online=true;
         vm.SetPlayers([mainPlayer,otherPlayer]);
-        Named<RadioButton>("WarrantNav").IsChecked=true;
+        EditTask(vm.WarrantTask);
         Save("warrant");
         Save("warrant-compact",874,523);
         Named<RadioButton>("HomeNav").IsChecked=true;
-        var singleList=Named<ItemsControl>("SingleList");
-        if(singleList.Items.Cast<TaskRow>().Select(t=>t.Id).ToArray() is not ["craft","gift","coffee"] ||
-           vm.SingleTasks.Any(t=>!t.CanReorder || vm.QueueRows.Contains(t) || vm.DailyBattleQueue.Contains(t.Id) ||
-               vm.TimedTasks.Any(tt=>tt.Id==t.Id)))
-            throw new InvalidOperationException("Single tasks must be independent of scheduled and daily tasks.");
+        if(Named<ItemsControl>("SingleList")!=null || vm.OrderedTasks.Any(t=>!t.CanReorder) ||
+           vm.OrderedTasks.Where(t=>t.IsActivity).Select(t=>t.Id).ToArray() is not ["craft","gift","coffee"])
+            throw new InvalidOperationException("Tasks must be available directly in the queue.");
         void OpenActivity(string id)
         {
-            frame.UpdateLayout();
-            var task=vm.SingleTasks.Single(t=>t.Id==id);
-            var item=(ContentPresenter)singleList.ItemContainerGenerator.ContainerFromItem(task);
-            ((Button)singleList.ItemTemplate.FindName("OpenSingle",item)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var task=vm.OrderedTasks.Single(t=>t.Id==id);
+            EditTask(task);
             frame.UpdateLayout();
             if(vm.ActivityKind!=id || !vm.CanRunActivity || Named<RadioButton>("OptionsTab").IsChecked!=true ||
                Named<TextBlock>("EditingTitle").Text!=task.Label || !Named<Button>("StartActivity").IsEnabled ||
                vm.ActivityTask!=new ActionTask(id,task.Label,""))
                 throw new InvalidOperationException("Missing one-click task settings for "+id);
         }
-        var beforeSingles=vm.SelectedQueue;
-        var addSingle=typeof(MainWindow).GetMethod("AddToQueue",flags)!.CreateDelegate<Action<TaskRow,int>>(window);
-        var insertAt=typeof(MainWindow).GetMethod("InsertionIndex",flags)!.CreateDelegate<Func<Point,int>>(window);
-        var craft=vm.SingleTasks.Single(t=>t.Id=="craft");
-        var gift=vm.SingleTasks.Single(t=>t.Id=="gift");
-        var coffee=vm.SingleTasks.Single(t=>t.Id=="coffee");
-        frame.UpdateLayout();
-        if(insertAt(new Point(20,0))!=0 || insertAt(new Point(20,taskList.ActualHeight))!=vm.OrderedTasks.Length ||
-           insertAt(new Point(-5,20))!=-1) throw new InvalidOperationException("Invalid insertion limits.");
-        addSingle(craft,1);
-        addSingle(gift,2);
-        addSingle(coffee,3);
-        addSingle(coffee,0);
+        var beforeActivities=vm.SelectedQueue;
+        var activities=vm.OrderedTasks.Where(t=>t.IsActivity).ToArray();
+        foreach (var task in activities) task.Selected=true;
         vm.RoamTask.Selected=true;
-        vm.MoveTask(gift,0);
+        vm.MoveTask(activities[1],0);
         Save("queue-activities",874,523);
         var loadedQueue=new Workspace();
-        if(vm.AvailableSingles.Length!=0 || vm.QueueRows.Length!=11 || !loadedQueue.QueueTasks.SequenceEqual(vm.QueueTasks) ||
-           vm.QueueTasks.Where(id=>id is "gift" or "craft" or "coffee" or "roam").ToArray() is not ["gift","craft","coffee","roam"] ||
+        if(vm.QueueRows.Length!=11 || !loadedQueue.QueueTasks.SequenceEqual(vm.QueueTasks) ||
+           vm.QueueTasks.Where(id=>id is "gift" or "craft" or "coffee" or "roam").ToArray() is not ["gift","roam","craft","coffee"] ||
            vm.DailyBattleQueue.Intersect(new[]{"craft","gift","coffee","roam"}).Any() ||
            Named<ScrollViewer>("QueueScroll").ScrollableHeight>0)
             throw new InvalidOperationException("Custom order, persisted selection or compact layout is wrong.");
         vm.RoamTask.Selected=false;
-        foreach(var task in vm.SingleTasks) vm.RemoveSingle(task);
-        typeof(MainWindow).GetMethod("FitTaskRows",flags,null,Type.EmptyTypes,null)!.Invoke(window,null);
-        if(vm.SingleTasks.Any(t=>t.Selected) || !beforeSingles.SequenceEqual(new Workspace().SelectedQueue))
-            throw new InvalidOperationException("Removing single tasks affected daily selections.");
+        foreach(var task in activities) task.Selected=false;
+        vm.RestoreTaskOrder();
+        frame.UpdateLayout();
+        CheckQueueLayout();
+        if(!beforeActivities.SequenceEqual(new Workspace().SelectedQueue))
+            throw new InvalidOperationException("Deselection affected other queue entries.");
         OpenActivity("coffee");
         Save("activity-coffee");
         OpenActivity("gift");
@@ -1004,17 +1039,85 @@ internal static class Program
             vm.ApplyActivity(e);
         }
         var gifts=Named<ComboBox>("GiftPicker");
-        if(gifts.Items.Count!=3) throw new InvalidOperationException("Gift visitor options missing.");
+        if(gifts.Items.Count < 20 || !new[]{"法索","尔阁","梭闪","库拉蒂","雷可司","汀思黎","摩戈",""}.All(id=>Workspace.GiftChoices.Count(c=>c.Id==id)==1)) throw new InvalidOperationException("Gift visitor options missing.");
         gifts.SelectedIndex=1;
         if(!vm.CanRunActivity || vm.GiftRecipient!="馨西亚二世" ||
            new Workspace {Online=true,DeviceAddress=vm.DeviceAddress}.GiftRecipient!="馨西亚二世")
             throw new InvalidOperationException("Changing recipients retained consent or lost the chosen visitor.");
+        var keep=Named<ComboBox>("Keep");
+        vm.DeviceAddress="—";
+        vm.Online=false;
+        vm.SetPlayers([stopped,otherPlayer]);
+        EditTask(activities.Single(t=>t.Id=="gift"));
+        Save("activity-gift-offline",874,523);
+        if(!gifts.IsEnabled || !keep.IsEnabled || gifts.SelectedIndex!=1 ||
+           Named<Button>("StartActivity").IsEnabled || vm.CanRunActivity)
+            throw new InvalidOperationException("Offline gift settings should be editable without enabling delivery.");
         gifts.SelectedIndex=0;
+        keep.SelectedItem=5;
+        vm.Busy=true;
+        vm.Changed();
+        vm.GiftRecipient="";
+        vm.ActivityReserve=10;
+        if(gifts.IsEnabled || keep.IsEnabled || vm.GiftRecipient!="灰姑娘" || vm.ActivityReserve!=5)
+            throw new InvalidOperationException("Busy gift settings changed.");
+        vm.Busy=false;
+        vm.Editing=activities.Single(t=>t.Id=="coffee");
+        if(keep.IsEnabled || Named<ComboBox>("StagePicker").IsEnabled)
+            throw new InvalidOperationException("Offline gift editing unlocked the café.");
+        var offlineGift=new Workspace();
+        offlineGift.SetPlayers([stopped,otherPlayer]);
+        offlineGift.Editing=offlineGift.Tasks.Single(t=>t.Id=="gift");
+        if(offlineGift.GiftRecipient!="灰姑娘" || offlineGift.ActivityReserve!=5)
+            throw new InvalidOperationException("Offline gift settings did not survive restart.");
+        offlineGift.PickPlayer(otherPlayer);
+        offlineGift.DeviceAddress="other";
+        offlineGift.DeviceConnected();
+        if(offlineGift.ActivityReserve!=0) throw new InvalidOperationException("Another instance took the gift reserve.");
+        offlineGift.SaveStartup(initialBoot);
+        vm.DeviceAddress=mainPlayer.Serial;
+        vm.SetPlayers([mainPlayer,otherPlayer]);
+        vm.DeviceConnected();
+        vm.Changed();
+        var giftOptions=JsonSerializer.SerializeToElement(vm.ActivityOptions("gift"));
+        var connectedGift=new Workspace {DeviceAddress=mainPlayer.Serial,Online=true};
+        connectedGift.Editing=connectedGift.Tasks.Single(t=>t.Id=="gift");
+        if(giftOptions.GetProperty("recipient").GetString()!="灰姑娘" || giftOptions.GetProperty("reserve").GetInt32()!=5 ||
+           connectedGift.ActivityReserve!=5 || connectedGift.GiftRecipient!="灰姑娘")
+            throw new InvalidOperationException("Reconnected queue lost the offline gift settings.");
+        var firstGift=new Workspace();
+        firstGift.SaveStartup(new StartupSettings(Platform:2));
+        firstGift.Editing=firstGift.Tasks.Single(t=>t.Id=="gift");
+        firstGift.GiftRecipient="";
+        firstGift.ActivityReserve=3;
+        var firstConnection=new Workspace {DeviceAddress="pc-cn-test"};
+        firstConnection.SaveStartup(new StartupSettings(Platform:1));
+        firstConnection.Editing=firstConnection.Tasks.Single(t=>t.Id=="gift");
+        firstConnection.DeviceConnected();
+        if(firstConnection.GiftRecipient=="" || firstConnection.ActivityReserve!=0)
+            throw new InvalidOperationException("A PC connection consumed a manual ADB gift draft.");
+        firstConnection.Online=false;
+        firstConnection.SaveStartup(new StartupSettings(Platform:2));
+        firstConnection.DeviceAddress="adb-first";
+        firstConnection.DeviceConnected();
+        if(firstConnection.GiftRecipient!="" || firstConnection.ActivityReserve!=3)
+            throw new InvalidOperationException("First connection lost the current-character choice or reserve.");
+        firstConnection.DeviceAddress="adb-second";
+        firstConnection.DeviceConnected();
+        if(firstConnection.GiftRecipient=="" || firstConnection.ActivityReserve!=0)
+            throw new InvalidOperationException("Gift settings leaked to a second ADB device.");
+        firstConnection.SaveStartup(initialBoot);
         OpenActivity("coffee");
         var stagePicker=Named<ComboBox>("StagePicker");
         Save("coffee-independent",874,523);
-        if(!vm.CanRunActivity || !vm.CoffeePanel || vm.AllowFirst || stagePicker.Items.Count!=6)
+        if(!vm.CanRunActivity || !vm.CoffeePanel || vm.AllowFirst || stagePicker.Items.Count!=8)
             throw new InvalidOperationException("Cannot open independent café practice.");
+        stagePicker.SelectedIndex=7;
+        Save("coffee-peak",874,523);
+        if(vm.ChosenStage.Id!="peak" || vm.ShowFirstClear || !vm.CoffeeGoal.Contains("2 行程") ||
+           JsonSerializer.SerializeToElement(vm.ActivityOptions("coffee")).GetProperty("peakLimit").GetInt32()!=100 ||
+           !JsonSerializer.SerializeToElement(vm.ActivityOptions("coffee")).GetProperty("claimReward").GetBoolean())
+            throw new InvalidOperationException("Peak coffee should collect the priced reward.");
         stagePicker.SelectedIndex=4;
         vm.AllowFirst=true;
         Save("coffee-first",874,523);
@@ -1025,7 +1128,7 @@ internal static class Program
         if(!vm.CanRunActivity || vm.AllowFirst || vm.ChosenStage.Id!="challenge")
             throw new InvalidOperationException("Changing stages retained first clear approval.");
         var stageReader=new Workspace {DeviceAddress=vm.DeviceAddress,Online=true};
-        stageReader.Editing=stageReader.SingleTasks.Single(t=>t.Id=="coffee");
+        stageReader.Editing=stageReader.Tasks.Single(t=>t.Id=="coffee");
         if(stageReader.ChosenStage.Id!="challenge" || stageReader.AllowFirst || !stageReader.CanRunActivity)
             throw new InvalidOperationException("Replay stage or consent incorrectly restored.");
         OpenActivity("craft");
@@ -1238,8 +1341,10 @@ internal static class Program
             Battle:vm.SingleBattle, Version:4, DailyStage:"燃烧实验");
         File.WriteAllText(Path.Combine(store,"schedule.json"),JsonSerializer.Serialize(oldDaily));
         var freeTimer = new Workspace();
-        if (!freeTimer.TimerEnabled || !freeTimer.TimerClaims || freeTimer.TimerBattleSelected ||
-            freeTimer.TimedTasks.Where(t=>t.Selected).Select(t=>t.Id).ToArray() is not ["mail","sign","estate","warrant"] ||
+        freeTimer.Online=true;
+        freeTimer.DeviceAddress="device";
+        var oldRun=freeTimer.TakeDue(oldDaily.MigrateLegacyDaily().After(DateTime.Now)!.Value);
+        if (!freeTimer.TimerEnabled || oldRun is not {Battle:null, Plan.UseClaims:true, Tasks:["enter","mail","sign","estate","warrant"]} ||
             !freeTimer.TimerInfo.Contains("移除战斗"))
             throw new InvalidOperationException("Retired one-round timer was not migrated to free tasks only.");
         var legacy = new TimerPlan(Guid.NewGuid(), "device", true, 9, 0,
@@ -1249,9 +1354,21 @@ internal static class Program
             """{"AutoLaunch":true,"Monitor":false,"TimeoutIndex":2,"Selected":["enter","mail","dungeon"],"Options":{"claim_mail":true,"events":["opening"],"groups":["daily"]},"Practice":{"mode":"basic","reward":"double"}}""");
         var migrated = new Workspace();
         if (migrated.ClaimLevels || migrated.ClaimWarrant || !migrated.RestartAfterUpdate || migrated.Tasks.Where(t=>t.Selected).Select(t=>t.Id).ToArray() is not ["enter","mail"] ||
-            !migrated.TimerEnabled || migrated.TimedTasks.Where(t=>t.Selected).Select(t=>t.Id).ToArray() is not ["sign"] ||
+            migrated.ClaimSign || !migrated.TimerEnabled || !migrated.TimerScope.Contains("签到已关闭") || migrated.TimerScope.Contains("邮件奖励") ||
             migrated.Practice is not { Mode:"basic", Reward:"auto", Rounds:8 } || migrated.Options.Events is not ["opening"])
             throw new InvalidOperationException("Legacy settings enabled combat or lost unrelated preferences.");
+        migrated.Online=true;
+        migrated.DeviceAddress="device";
+        var signDue=(legacy with {Tasks=["enter","sign"]}).After(DateTime.Now)!.Value;
+        if (migrated.TakeDue(signDue) != null ||
+            !migrated.TimerResult.Contains("签到已关闭"))
+            throw new InvalidOperationException("A disabled legacy sign-only timer still attempted to run.");
+        var oldOrder = new Settings(true,2,["enter","gift","mail"],TaskOrder:["gift","mail","mail","unused","sign","estate","battle","warrant"]);
+        File.WriteAllText(Path.Combine(store,"settings.json"),JsonSerializer.Serialize(oldOrder));
+        var upgradedQueue=new Workspace();
+        if (upgradedQueue.TaskOrder is not ["gift","mail","sign","estate","battle","warrant","roam","craft","coffee"] ||
+            upgradedQueue.SelectedQueue is not ["enter","gift","mail"])
+            throw new InvalidOperationException("Upgrading an existing order lost selections or duplicated tasks.");
         migrated.BattleTask.Selected=true;
         migrated.BattleCapIndex=9;
         if (!migrated.SaveSettings() || new Workspace() is not { BattleTask.Selected: true, Practice.Rounds: 3, BattleReward: "auto" })

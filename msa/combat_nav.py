@@ -237,6 +237,8 @@ def local_stage(runner, view, target):
     """Stay at the last cleared gate. Never dispatch a repeat to the map."""
     from .route import seek_gate
 
+    if view.scene in ("unknown", "black", "world_loading"):
+        view = wait_for(runner, {"home", "menu", "battle_stage", *GUIDE_PAGES}, 25)
     if view.scene in GUIDE_PAGES:
         runner.return_home(view)
         view = wait_for(runner, {"home", "menu"}, 8)
@@ -315,9 +317,7 @@ def locate(runner, tier=0, *, settings=None):
             current = energy.balance(have)
             if not energy.choose(
                 settings, current, remaining, energy_cost(target) == 60
-            ) and not energy.can_restore(
-                settings, current, remaining, runner.stabilizer_used
-            ):
+            ) and not energy.may_restore(runner, settings, current, remaining):
                 # Avoid travelling when we already know there's no playable round.
                 runner.wait(0.25)
                 fresh = read(runner)
@@ -456,8 +456,18 @@ def prize_edges(vision, image, x, y, w, h):
         gray = icon.convert("L")
         a = np.asarray(gray, dtype=np.float32)
         low = np.asarray(gray.filter(ImageFilter.GaussianBlur(2)), dtype=np.float32)
-        detail = (a - low)[3:-3, 3:-3].flatten()
-        return detail - detail.mean()
+        return a - low
+
+    def core(detail):
+        inner = detail[3:-3, 3:-3].ravel()
+        return inner - inner.mean()
+
+    def phases(detail, axis):
+        # A 1080p pin resampled to 720p can land halfway between pixels.
+        # Only interpolate the template. The cropped border excludes wraparound.
+        yield detail
+        for direction in (-1, 1):
+            yield (detail + np.roll(detail, direction, axis=axis)) * 0.5
 
     if min(w, h) < 14:
         return False
@@ -466,15 +476,24 @@ def prize_edges(vision, image, x, y, w, h):
             folder = "templates-pc" if getattr(vision, "pc", False) else "templates"
             path = USER / folder / "battle_prize.png"
             with Image.open(path) as source:
-                vision.prize_reference = edge(source) if source.size == (w, h) else None
+                if source.size != (w, h):
+                    return False
+                refs = np.stack([
+                    core(shifted)
+                    for row in phases(edge(source), 0)
+                    for shifted in phases(row, 1)
+                ])
+                vision.prize_reference = refs / np.maximum(
+                    1, np.linalg.norm(refs, axis=1, keepdims=True)
+                )
         except OSError:
             return False
     a = vision.prize_reference
-    b = edge(image.crop((x, y, x + w, y + h)))
+    b = core(edge(image.crop((x, y, x + w, y + h))))
     return (
-        a is not None
-        and a.size == b.size
-        and np.dot(a, b) > 0.84 * np.linalg.norm(a) * np.linalg.norm(b)
+        a.shape[1] == b.size
+        and b.std() >= 10
+        and (a @ b).max() > 0.84 * np.linalg.norm(b)
     )
 
 
@@ -506,23 +525,29 @@ def _pc_prize_core(vision, image, x, y, w, h):
 
 def marker(vision, image):
     from maa.pipeline import JRecognitionType, JTemplateMatch
+    from PIL import ImageChops, ImageFilter
 
     if image.size != s.BASE or "battle_prize" not in vision.templates:
         return None
-    matches = vision.recognize(
-        JRecognitionType.TemplateMatch,
-        JTemplateMatch(
-            template=["battle_prize.png"],
-            threshold=[0.46],
-            roi=(95, 65, 1090, 525),
-            order_by="Score",
-        ),
-        as_bgr(image),
+    params = JTemplateMatch(
+        template=["battle_prize.png"],
+        threshold=[0.46],
+        roi=(95, 65, 1090, 525),
+        order_by="Score",
     )
+    matches = vision.recognize(JRecognitionType.TemplateMatch, params, as_bgr(image))
     viable = [
         m for m in matches[:12] if m.score >= 0.80 or prize_edges(vision, image, *m.box)
         or (m.score >= 0.70 and _pc_prize_core(vision, image, *m.box))
     ]
+    if not viable:
+        # The reward's glow can hide the pin before it even reaches the
+        # candidate list. Remove diffuse light only for locating candidates.
+        # Always verify the outline against the original, unfiltered frame.
+        gray = image.convert("L")
+        detail = ImageChops.subtract(gray, gray.filter(ImageFilter.GaussianBlur(2)), offset=128)
+        matches = vision.recognize(JRecognitionType.TemplateMatch, params, as_bgr(detail))
+        viable = [m for m in matches[:12] if prize_edges(vision, image, *m.box)]
     if len(viable) == 1:
         x, y, w, h = viable[0].box
         return x + w // 2, y + h // 2
@@ -558,6 +583,28 @@ def waypoint(vision, img, view):
     return None
 
 
+def _turn_background(image):
+    """Sample scenery outside the character, corner controls and side pins."""
+    if getattr(image, "size", None) != s.BASE or not hasattr(image, "crop"):
+        return None
+    import numpy as np
+    from PIL import Image
+
+    patch = image.crop((528, 108, 1008, 396)).convert("L")
+    return np.asarray(patch.resize((60, 36), Image.Resampling.BOX), dtype=np.int16)
+
+
+def _background_changed(before, after):
+    if before is None or after is None:
+        return False
+    import numpy as np
+
+    # Ignore overall brightness changes and small moving objects.
+    delta = (after - before).reshape(3, 12, 3, 20)
+    delta = delta - np.median(delta, axis=(1, 3), keepdims=True)
+    return (np.mean(np.abs(delta) > 14, axis=(1, 3)) > 0.30).sum() >= 5
+
+
 class RewardTurn:
     """Estimate camera response from successive confirmed positions, per approach."""
 
@@ -566,15 +613,30 @@ class RewardTurn:
         self.gain = 0.23
         self.reversals = 0
         self.turns = 0
+        self.background = None
+        self.rechecking = False
+        self.recovered = False
 
-    def adjust(self, x, y, *, tolerance=9):
+    def adjust(self, x, y, *, tolerance=9, image=None):
+        """None requests another stable pair without moving. Zero stops steering."""
         error = x - s.BASE[0] // 2
+        background = _turn_background(image)
+        recovery = False
         if self.previous:
             old, old_y, shift = self.previous
             if abs(old - error) <= tolerance and abs(old_y - y) <= tolerance:
-                # A frozen frame is not evidence that the camera moved.
-                return 0
-            if error * old < 0:
+                if not self.rechecking:
+                    self.rechecking = True
+                    return None
+                # The HUD clamps off-screen pins to an ellipse. Near its sides
+                # a large turn can move the pin by only a couple of pixels.
+                side = abs(error) >= 330 and error * old > 0
+                drift = abs(old) - abs(error) >= 2 and old_y - y >= 2
+                moved = _background_changed(self.background, background)
+                if self.recovered or not side or not (moved or (self.turns >= 2 and drift)):
+                    return 0
+                recovery = self.recovered = True
+            elif error * old < 0:
                 self.reversals += 1
                 self.gain = min(self.gain * 0.55, abs(shift / (old - error)) * 0.7)
             elif abs(error) < abs(old) - 9:
@@ -590,7 +652,11 @@ class RewardTurn:
         if self.turns >= 8 or self.reversals >= 3:
             return 0
         amount = max(18, min(124, round(abs(error) * self.gain)))
+        if recovery:
+            amount = min(90, max(36, round(abs(shift) * 1.3)))
         shift = amount if error > 0 else -amount
+        self.background = background
+        self.rechecking = False
         self.previous = error, y, shift
         self.turns += 1
         return shift
@@ -608,6 +674,54 @@ def _stop_follow(reason):
     raise Manual(f"{reason}，已停止移动，不会重开")
 
 
+def _open_reward(runner, goal):
+    """Only the world interaction may be retried, never the energy confirmation."""
+    pc = getattr(runner.device, "is_pc", False) is True
+    origin = goal
+    for attempt in range(2):
+        runner.wait(0)
+        if pc:
+            runner.device.interact()
+        else:
+            runner.device.tap(*goal[1:])
+        start = runner.clock()
+        runner.wait(1.45)
+        previous = None
+        retry = not attempt
+        while runner.clock() - start < 8:
+            runner.wait(0.35)
+            page = read(runner)
+            state = runner.last_state
+            if state.key == "battle_claim":
+                return
+            if state.key != "battle_arrived":
+                if state.mode == "manual" or page.guard:
+                    raise Manual(state.summary + "，未提交领奖")
+                # A partial offer can precede the full prompt. Once it starts
+                # appearing, only wait for the complete offer.
+                if s.overlay(page) or s.energy(page):
+                    retry = False
+                previous = None
+                continue
+            # The free prompt can flicker back during the approach animation.
+            # Require two fresh, matching field prompts after the first input.
+            button = s.reward_button(page)
+            if not button or page.pc != pc:
+                previous = None
+                continue
+            goal = ("arrived", *button.point)
+            if (
+                retry and 3 <= runner.clock() - start < 8
+                and _same_waypoint(origin, goal)
+                and _same_waypoint(previous, goal)
+            ):
+                runner.log("仍在奖励点，已复核两帧，仅重试一次打开领奖页")
+                break
+            previous = goal
+        else:
+            raise Manual("等待历练领奖确认页超时，未提交领取，不会重开")
+
+
 def follow(runner):
     pc = getattr(runner.device, "is_pc", False) is True
     deadline = runner.clock() + 100
@@ -618,7 +732,7 @@ def follow(runner):
     stalls = backwards = 0
     tilted = False
     steps = 0
-    while runner.clock() < deadline and steps < 18:
+    while runner.clock() < deadline:
         runner.wait(0.22)
         img = runner.device.screenshot()
         # During the victory animation no overworld controls are available.
@@ -651,29 +765,31 @@ def follow(runner):
         last = None
         kind, x, y = goal
         runner.wait(0)
+        if runner.clock() >= deadline:
+            break
         if kind == "arrived":
             runner.report(identify(view))
-            if pc:
-                runner.device.interact()
-            else:
-                runner.device.tap(x, y)
-            runner.wait(1.45)
-            wait_for(runner, {"battle_claim"}, 8)
-            return
+            return _open_reward(runner, goal)
+        # The last allowed step can itself bring up the interaction.
+        if steps >= 18:
+            _stop_follow("奖励寻路达到步数上限")
         # PC exploration uses a shoulder camera. Android steers the virtual
         # joystick relative to the centre of the screen.
         aim = 535 if pc else 640
         if kind == "pin" and abs(x - aim) > (88 if pc else 180):
             previous_step = None
             stalls = 0
-            shift = turn.adjust(x + 640 - aim, y, tolerance=3 if pc else 9)
+            shift = turn.adjust(x + 640 - aim, y, tolerance=3 if pc else 9, image=img)
+            if shift is None:
+                runner.log(f"奖励标记 ({x}, {y}) · 位置变化较小，停步复核两帧")
+                continue
             if not shift:
                 _stop_follow(f"无法对准奖励标记 ({x}, {y})")
             runner.report(State("battle_turn", "转向奖励标记", "wait"))
             if pc:
                 # Relative mouse units differ from a finger drag. The side pin
                 # stays clamped until the target enters the field of view.
-                amount = 4200 if abs(x - 640) > 330 else min(3200, abs(shift) * 36)
+                amount = 4200 if abs(x - 640) > 330 and not turn.recovered else min(3200, abs(shift) * 36)
                 runner.log(f"奖励标记 ({x}, {y}) · 鼠标转向")
                 runner.device.turn(amount if shift > 0 else -amount, 0, 560)
             else:

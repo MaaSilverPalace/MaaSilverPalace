@@ -105,6 +105,8 @@ class View:
             return hits[0] if len(hits) == 1 else None
         if key in EVENT_NAMES:
             hits = [h for h in hits if h.point[0] < 0.25 * self.size[0]]
+            if key == "opening" and len(hits) == 1:
+                return replace(hits[0], text="开幕签到")
         if key == "training":
             if self.pc:
                 return screens.at(self, "历练", 458, 160, 20, 12)
@@ -264,6 +266,21 @@ class View:
                      for y, cols in rows for x in cols)
 
     @property
+    def opening_grid(self):
+        if self.event_name != "opening" or self.size != screens.BASE:
+            return ()
+        if self.single("opening_next"):
+            cols = (426, 563, 701, 838, 975, 1113)
+        elif self.single("opening_prev"):
+            cols = (458, 595, 733, 870, 1007, 1145)
+        else:
+            return ()
+        return tuple(
+            screens.value(self, "待签到|已领取|待领取", x, 629, 26, 16, 0.82)
+            for x in cols
+        )
+
+    @property
     def sign_status(self):
         if self.find("sign_cost", partial=True):
             return "blocked"
@@ -285,6 +302,12 @@ class View:
             if self.single("fortnight_prev") and grid.count("已领取") == 7:
                 return "done"
             if grid.count("待签到") == 7 or grid.count("已领取") == 7:
+                return "other_week"
+        ogrid = self.opening_grid
+        if ogrid and all(ogrid):
+            if self.single("opening_prev") and ogrid.count("已领取") == 6:
+                return "done"
+            if ogrid.count("已领取") == 6 or ogrid.count("待签到") == 6:
                 return "other_week"
         return "unknown"
 
@@ -373,6 +396,8 @@ class View:
             return "coffee_result"
         if mission.coffee_clear(self):
             return "coffee_clear"
+        if mission.coffee_failed(self):
+            return "coffee_failed"
         if self.find("reward"):
             return "reward"
         if subpage := warrant.page(self):
@@ -452,7 +477,7 @@ class View:
             or (self.find("menu") and self.find("home"))
         ):
             return "home"
-        return "unknown"
+        return "inner_page" if self.single("inner_home") else "unknown"
 
     @property
     def guide_header(self):
@@ -513,6 +538,8 @@ SCENES = {
     "signin": "活动签到",
     "event_list": "活动列表",
     "home": "主界面或菜单",
+    "monthly_card": "月卡每日奖励",
+    "monthly_card_reward": "月卡奖励结果",
     "title": "游戏标题页",
     "unknown": "未识别页面",
 }
@@ -557,6 +584,8 @@ SCENE_TEMPLATES: dict[str, frozenset[str]] = {
     "combat_article": frozenset(),
     "sign_showcase": frozenset(),
     "reward": frozenset(),
+    "monthly_card": frozenset(),
+    "monthly_card_reward": frozenset(),
     "item_received": frozenset(),
     "item_detail": frozenset(),
     "coffee_result": frozenset(),
@@ -564,10 +593,13 @@ SCENE_TEMPLATES: dict[str, frozenset[str]] = {
     "coffee_item": frozenset(),
     "coffee_exit": frozenset(),
     "coffee_heat": frozenset(),
+    "coffee_foam": frozenset(),
+    "coffee_score": frozenset(),
+    "coffee_failed": frozenset(),
     "coffee_beans": frozenset(),
     "coffee_mix": frozenset(),
-    "coffee_map": frozenset(),
-    "cards_map": frozenset(),
+    "coffee_map": frozenset({"close"}),
+    "cards_map": frozenset({"close"}),
     "battle_defeat": frozenset(),
     "battle_assist": frozenset(),
     "battle_pin": frozenset(),
@@ -582,7 +614,9 @@ SCENE_TEMPLATES: dict[str, frozenset[str]] = {
     "warrant_preview": frozenset(
         {"close", "warrant_close", "warrant_log", "warrant_book"}
     ),
-    "profile_gift": frozenset(),
+    "gift_roles": frozenset(),
+    "gift_identity": frozenset({"close"}),
+    "profile_gift": frozenset({"close"}),
     "gift_grid": frozenset(),
     "gift_visit": frozenset(),
     "gift_talk": frozenset(),
@@ -591,6 +625,7 @@ SCENE_TEMPLATES: dict[str, frozenset[str]] = {
     "gift_selected": frozenset({"close"}),
     "estate": frozenset({"close"}),
     "coffee_menu": frozenset({"close"}),
+    "coffee_peak": frozenset({"close"}),
     "materials_craft": frozenset({"close"}),
     "city_events": frozenset({"close"}),
     "city_tasks": frozenset({"close"}),
@@ -811,6 +846,27 @@ def fortnight_arrows(view, image):
     if left and (screens.at(view, "08", 744, 253, 24, 14, .8)
                  or screens.at(view, "09", 881, 253, 24, 14, .8)):
         view.hits.append(Hit("上一页", (616,394,30,30), 1, "fortnight_prev"))
+
+
+def opening_arrows(view, image):
+    """Detect the horizontal scroll indicator on the 7-day opening sign-in strip."""
+    if view.size != screens.BASE or image.size != screens.BASE or screens.overlay(view):
+        return
+    import numpy as np
+
+    def visible(x, y):
+        tile = np.asarray(image.crop((x - 24, y - 28, x + 24, y + 28)).convert("RGB"))
+        bright = int((tile.min(axis=2) > 215).sum())
+        return 65 <= bright <= 260
+
+    left = visible(341, 500)
+    right = visible(1219, 503)
+    if left == right:
+        return
+    if right:
+        view.hits.append(Hit("向右查看", (1204, 488, 30, 30), 1, "opening_next"))
+    else:
+        view.hits.append(Hit("向左查看", (326, 485, 30, 30), 1, "opening_prev"))
 
 
 def estate_fields(view, read):
@@ -1303,12 +1359,14 @@ class Vision:
                             break
             if result.event_name == "fortnight" and not result.guard:
                 fortnight_arrows(result, screen)
+            elif result.event_name == "opening" and not result.guard:
+                opening_arrows(result, screen)
             if result.scene == "guide":
                 from .roam import mark_chests
                 mark_chests(result, screen)
             if not result.pc:
                 estate_fields(result, read_field)
-            if any(h.text in ("侧写", "选择角色") for h in result.hits):
+            if any(h.text in ("侧写", "选择角色", "角色身份", "角色列表") for h in result.hits):
                 from . import gift_profile
 
                 gift_profile.enrich(result, screen, read_field)
@@ -1316,6 +1374,10 @@ class Vision:
                 from .free_rewards import read_center_count
 
                 read_center_count(result, screen, read_field)
+                if not result.reward_rgb:
+                    from .warrant_rewards import read_drops
+
+                    read_drops(result, screen, read_field)
             elif result.scene == "reward":
                 from .warrant_rewards import read_drops
 
@@ -1329,6 +1391,7 @@ class Vision:
             "gift_bag",
             "gift_selected",
             "coffee_menu",
+            "coffee_peak",
             "coffee_result",
             "coffee_clear",
         ):
@@ -1343,7 +1406,7 @@ class Vision:
 
             if result.scene == "materials_craft":
                 mission.craft_fields(result, digits)
-            elif result.scene in ("coffee_menu", "coffee_result", "coffee_clear"):
+            elif result.scene in ("coffee_menu", "coffee_peak", "coffee_result", "coffee_clear"):
                 from .coffee import add_fields
 
                 add_fields(result, digits, screen)
@@ -1458,6 +1521,8 @@ class Vision:
                         hits.append(Hit(match.text, raw(roi), match.score))
         if result.scene == "mailbox":
             self.check_empty_mail(result, image)
+        from .entry import mark_home_button
+        mark_home_button(result, screen)
         return result
 
     @staticmethod

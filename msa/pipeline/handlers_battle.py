@@ -251,7 +251,7 @@ def _battle_round(
             status="running",
             message=(
                 f"{runner.expected_name} · {s.TIERS[current_settings.tier]}"
-                f" · 剩余预算 {runner.battle_budget} 精力"
+                f" · {energy.budget_label(current_settings, runner.battle_budget)}"
             ),
         )
 
@@ -360,9 +360,7 @@ def _battle_check(
 
     if not energy.choose(
         settings, current, runner.battle_budget
-    ) and not energy.can_restore(
-        settings, current, runner.battle_budget, runner.stabilizer_used
-    ):
+    ) and not energy.may_restore(runner, settings, current, runner.battle_budget):
         session.scratch["battle.result"] = (
             "done",
             f"已完成 {number} 局 · 预计剩余精力 {after}，已达到预留限制",
@@ -635,9 +633,7 @@ def _battle_nav_training(
             current = energy.balance(have)
             if not energy.choose(
                 settings, current, remaining, energy_cost(target) == 60
-            ) and not energy.can_restore(
-                settings, current, remaining, runner.stabilizer_used
-            ):
+            ) and not energy.may_restore(runner, settings, current, remaining):
                 runner.wait(0.25)
                 fresh = combat.read(runner)
                 if (

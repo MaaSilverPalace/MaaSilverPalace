@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from msa import coffee, farming, game_day, jobs, ledger, warrant, warrant_items
+from msa import coffee, farming, game_day, jobs, ledger, warrant_items
 from msa import warrant_rewards as rail
 from msa.flow import Manual
 from msa.ledger import Ledger
@@ -245,6 +245,21 @@ def test_invalid_icon_data_is_a_failed_match(icons):
     assert not warrant_items.matching_slot(
         detail(0), {"icons": icons, "drops": [1, 6]}, 0
     )
+
+
+def test_plain_reward_with_conflicting_cards_cannot_fall_back_to_empty(tmp_path):
+    d = RailDevice(tmp_path)
+    r = runner(d)
+    row = rail.submit(r, d.book, rail.stable(r))
+    labels = [hit("已获得", 640, 194), hit("点击空白区域关闭", 640, 664)]
+    d.frames = [
+        replace(reward(), hits=labels),
+        replace(reward(True), hits=labels),
+        replace(reward(), hits=labels, rail_drops=()),
+    ]
+    with pytest.raises(Manual, match="不一致"):
+        rail.verify_popup(r, d.book, row)
+    assert d.inputs == [rail.CLAIM] and d.book.latest("level") == row
 
 
 @pytest.mark.parametrize("disappears", [False, True])

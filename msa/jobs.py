@@ -377,7 +377,7 @@ def run(runner, data, root=USER):
                 config(data.get("activityOptions", {}))
             if kind == "gift":
                 gifting.config(data.get("activityOptions", {}))
-            if task != REPLAY and runner.observe().scene in {"home", *warrant.PAGES}:
+            if kind != "gift" and task != REPLAY and runner.observe().scene in {"home", *warrant.PAGES}:
                 mission.locate(runner, task)
                 runner.task = "activity"
         options = row["options"] if row else data.get("activityOptions", {})

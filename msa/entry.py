@@ -1,0 +1,103 @@
+"""Route from a verified game page. Never use blind back presses to discover a route."""
+
+from . import screens, warrant
+
+LAYERS = {
+    "gift_roles", "gift_identity", "gift_grid", "profile_gift", "gift_locked",
+    "gift_bag", "gift_talk", "gift_visit", "gift_selected", "materials_craft",
+    "city_events", "city_tasks", "coffee_map", "cards_map", "inventory", "inner_page",
+}
+RETURN_PAGES = LAYERS | {
+    "home", "estate", "mailbox", "signin", "event_list", "training", "guide",
+    "tutorial", "coffee_menu", "coffee_peak", *warrant.PAGES,
+}
+
+
+def entrances(task, levels, before_warrant):
+    from .flow import TASK_PAGES
+
+    pages = RETURN_PAGES | TASK_PAGES.get(task, set())
+    if task:
+        pages.add("battle_stage")
+    if task in ("mail", "sign"):
+        pages.add("item_received")
+    if levels and (task == "warrant" or before_warrant):
+        pages.update(("reward", "item_detail", "item_received"))
+    return pages
+
+
+def mark_home_button(view, image):
+    """Gold house silhouette on Android subpages, distinct from the close star."""
+    from .vision import Hit
+
+    if view.pc or view.size != screens.BASE or view.scene not in LAYERS | {"unknown"}:
+        return
+    if screens.overlay(view) or view.dark or view.transition:
+        return
+    close = view.single("close")
+    headings = [h.text for h in view.hits if not h.icon and h.score >= .9
+                and 75 <= h.point[0] <= 265 and 20 <= h.point[1] <= 60]
+    if not headings or not close or not warrant.inside(close, (1185, 42), 10, 8):
+        return
+    import numpy as np
+
+    r, g, b = np.asarray(image.crop((1103, 21, 1143, 61)).convert("RGB")).transpose(2, 0, 1)
+    mask = (r > 155) & (g > 132) & (b > 80)
+    grid = mask.reshape(8, 5, 8, 5).mean((1, 3))
+    shape = np.array([int(i) for i in (
+        "00000000" "00022000" "00188100" "00422400"
+        "03500430" "06522560" "06522550" "00000000"
+    )]).reshape(8, 8) / 9
+    if np.abs(grid - shape).mean() < .055 and np.abs(grid - shape).max() < .34:
+        view.hits.append(Hit(headings[0], (1103, 21, 40, 40), 1, "inner_home"))
+
+
+def exit_point(view):
+    if view.guard or view.transition or view.scene not in LAYERS:
+        return None
+    if view.scene == "gift_visit":
+        cancel = screens.at(view, "取消", 496, 443, 25, 13)
+        return cancel.point if cancel else None
+    if screens.overlay(view):
+        return None
+    if view.scene == "gift_roles":
+        return (666, 160) if view.single("profile_selected") else None
+    if view.scene == "gift_grid":
+        back = view.single("profile_back")
+        return back.point if back and warrant.inside(back, (1186, 41), 5, 5) else None
+    if view.scene == "gift_talk":
+        leave = screens.at(view, "离开", 865, 507, 36, 15)
+        return leave.point if leave else None
+    if button := view.single("inner_home"):
+        return button.point
+    close = view.single("close")
+    if view.scene != "inner_page" and close and warrant.inside(close, (1185, 42), 12, 10):
+        return close.point
+
+
+def unwind(runner, view, destination=()):
+    from .flow import Manual
+
+    seen = set()
+    while view.scene in LAYERS and view.scene not in destination:
+        scene = view.scene
+        if scene in seen or len(seen) >= 6:
+            raise Manual("页面返回路径重复，已停止，不会重复点击")
+        seen.add(scene)
+        point = exit_point(view)
+        if not point:
+            raise Manual("未找到可核实的返回入口，请关闭当前页面")
+        runner.wait(.3)
+        fresh = runner.observe()
+        if (fresh.scene != scene or fresh.pc != view.pc or exit_point(fresh) != point
+                or fresh.single("inner_home") != view.single("inner_home")):
+            raise Manual("页面或返回按钮已变化，未点击")
+        runner.wait(0)
+        runner.device.tap(*point)
+        runner.log("已退出 · " + runner.last_state.label)
+        runner.wait(.6)
+        view = runner.until(
+            (RETURN_PAGES | set(destination)) - {scene}, runner.timing.page_seconds,
+            "未确认返回后的页面，不重复点击",
+        )
+    return view

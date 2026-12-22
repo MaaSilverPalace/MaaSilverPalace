@@ -89,6 +89,63 @@ def update_restart(view):
     return at(view, "确认", 643, 504, 16, 10, 0.95)
 
 
+_MONTHLY_CARD_BLOCK = (
+    r"购买|支付|充值|续费|解锁|确认|取消|补充|消耗|删除|退出|登录|协议|隐私|补签|商店"
+)
+_MONTHLY_CARD_DISMISS = (
+    r"点击空白区域关闭|点击空白处关闭|点击任意位置关闭|点击空白处继续"
+)
+
+
+def monthly_card_days(view):
+    """Return remaining monthly card days on the daily login card overlay, else None."""
+    if view.size != BASE or view.dark or view.transition or view.guard:
+        return None
+    lines = [h for h in view.hits if not h.icon and h.score >= 0.52]
+    if any(re.search(_MONTHLY_CARD_BLOCK, h.text) for h in lines):
+        return None
+    combined = [
+        (h, m.group(1))
+        for h in lines
+        if h.score >= 0.85
+        and 500 <= h.point[0] <= 780
+        and 135 <= h.point[1] <= 205
+        and (m := re.fullmatch(r"剩余天数\s*[:：]?\s*(\d{1,3})", h.text))
+    ]
+    if len(combined) == 1:
+        return combined[0][1]
+    if len(combined) > 1:
+        return None
+    label = at(view, r"剩余天数[:：]?", 620, 168, 80, 30, 0.85)
+    digits = at(view, r"\d{1,3}", 725, 168, 60, 30, 0.85) if label else None
+    return digits.text if digits else None
+
+
+def monthly_card_claim(view):
+    """Return the '点击领取' control on the daily monthly card overlay."""
+    if monthly_card_days(view) is None:
+        return None
+    if at(view, _MONTHLY_CARD_DISMISS, 640, 620, 80, 30, 0.85):
+        return None
+    return at(view, "点击领取", 640, 620, 60, 30, 0.90)
+
+
+def monthly_card_close(view):
+    """Return the dismiss prompt after claiming the daily monthly card reward."""
+    if monthly_card_days(view) is None:
+        return None
+    if at(view, "点击领取", 640, 620, 60, 30, 0.85):
+        return None
+    return at(view, _MONTHLY_CARD_DISMISS, 640, 620, 80, 30, 0.90)
+
+
+def monthly_card_amount(view):
+    """Best-effort displayed reward quantity on the monthly card reward screen."""
+    if monthly_card_days(view) is None:
+        return ""
+    return value(view, r"[1-9]\d{0,4}", 640, 405, 40, 25, 0.78)
+
+
 def amount(view, x, y, dx=35):
     text = value(view, NUMBER, x, y, dx, 9, 0.87)
     return int(text.replace(",", "")) if text else None
@@ -582,6 +639,10 @@ def scene(view):
         return "battle_assist"
     if at(view, "战斗失败", 639, 190, 22, 12, 0.90):
         return "battle_defeat"
+    if monthly_card_claim(view):
+        return "monthly_card"
+    if monthly_card_close(view):
+        return "monthly_card_reward"
     if estate_header(view):
         return "estate"
     if tier(view):

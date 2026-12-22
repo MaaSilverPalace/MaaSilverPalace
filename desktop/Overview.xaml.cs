@@ -23,11 +23,11 @@ public partial class Overview : UserControl
         var free = new MenuItem { Header = "免费日常（自动领取）", Tag = "free", ToolTip = vm.FreeHint };
         free.Click += Route;
         menu.Items.Add(free);
-        var check = new MenuItem { Header = "仅检查免费日常", Tag = "check", ToolTip = "邮件、签到和地产，不点击领取" };
+        var check = new MenuItem { Header = "仅检查免费日常", Tag = "check", ToolTip = vm.ClaimSign ? "邮件、签到和地产，不点击领取" : "邮件和地产，不点击领取" };
         check.Click += Route;
         menu.Items.Add(check);
         menu.Items.Add(new Separator());
-        foreach (var task in vm.Tasks)
+        foreach (var task in vm.QueueRows.Where(t=>t.HasControls && t.Enabled))
         {
             var row = new MenuItem { Header = task.Label, DataContext = task, Tag = "single",
                 Icon = new TextBlock { Text = task.Symbol, Style = (Style)FindResource("Symbol") } };
@@ -139,7 +139,10 @@ public sealed partial class Workspace
     public string LastSummary => RecentRun is { } run ? run.Steps.Length==0 ? run.RunName : string.Join("、", run.Steps.Select(s => s.Label)) : RecentHint;
     public string LastOutcome => RecentRun?.DisplayOutcome ?? "暂无记录";
     public string LastColor => RecentRun?.Color ?? "#64778D";
+    public string OverviewCaption => Busy ? "当前画面" : "当前设备";
+    public string OverviewIndicator => Busy ? LiveColor : Indicator;
+    public string OverviewDetail => Busy ? ScreenState : DeviceName;
     public string LiveHint => !Online && !Busy && HistorySerial!="" ? "下方显示此实例上次连接的记录" :
-        !string.IsNullOrWhiteSpace(LiveDetail) ? LiveDetail :
-        (IsPc ? PcDisplay : Online ? Foreground : AutoBoot ? "任务开始时连接所选实例" : "打开设置选择启动平台");
+        Busy && !string.IsNullOrWhiteSpace(LiveDetail) ? LiveDetail :
+        IsPc ? PcDisplay : Online ? DeviceAddress : AutoBoot ? "任务开始时连接所选实例" : "打开设置选择启动平台";
 }

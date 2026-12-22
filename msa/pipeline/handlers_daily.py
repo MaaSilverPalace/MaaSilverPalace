@@ -488,27 +488,12 @@ def _sign_select_event(
     if page is None:
         page, _ = session.cache.observe(runner, raise_manual=True)
 
-    name = None
-    for attempt in range(4):
-        name = (
-            page.event_name
-            if page.event_name in pending
-            else next((key for key in pending if page.single(key)), None)
-        )
-        if name:
-            break
-        if attempt == 3:
-            missing = "、".join(EVENT_NAMES[k] for k in pending)
-            completed = "、".join(EVENT_NAMES[k] for k in checked)
-            prefix = f"已核对{completed} · " if completed else ""
-            raise Manual(f"{prefix}未确认{missing}，请核对活动列表或签到设置")
-        runner.wait(runner.timing.poll_ms / 1000)
-        session.cache.invalidate()
-        page = runner.until(
-            {"signin", "event_list"}, runner.timing.page_seconds, "未确认活动列表"
-        )
+    name, page = runner.next_sign(page, pending, checked, invalidate=session.cache.invalidate)
+    if not name:
+        session.scratch["sign.skipped"] = list(pending)
+        pending.clear()
+        return True
 
-    pending.remove(name)
     label = EVENT_NAMES[name]
     if page.event_name != name:
         runner.press(page, name, label)
@@ -548,12 +533,19 @@ def _sign_fortnight_flip(
 ) -> bool:
     runner = session.runner
     page = session.scratch["sign.page"]
-    if session.scratch.get("sign.active_event") != "fortnight":
+    active = session.scratch.get("sign.active_event")
+    # Until the selected event reaches this node it is still pending. Only
+    # confirmed missing tabs may go straight from selection to the summary.
+    session.scratch["sign.pending"].remove(active)
+    if active == "fortnight":
+        current = runner._fortnight(page)
+    elif active == "opening":
+        current = runner._opening(page)
+    else:
         session.cache.store_observed(
             runner, page, runner.last_state, preserve_once=True
         )
         return True
-    current = runner._fortnight(page)
     if current is None:
         session.scratch["sign.fortnight_done"] = True
         session.cache.invalidate()
@@ -687,7 +679,14 @@ def _sign_card_settled(view, claim_view, pending_hit) -> bool:
     return (
         view.scene == "signin"
         and view.event_name == claim_view.event_name
-        and view.sign_status == "done"
+        and (
+            view.sign_status == "done"
+            or (
+                pending_hit is not None
+                and view.event_name == "opening"
+                and view.sign_status == "other_week"
+            )
+        )
         and (
             not pending_hit
             or any(
@@ -858,19 +857,9 @@ def _record_sign(
     checked = session.scratch.get("sign.checked", [])
     claimed = session.scratch.get("sign.claimed", 0)
     available = session.scratch.get("sign.available", [])
-    summary = "、".join(EVENT_NAMES[k] for k in checked)
-    if available:
-        session.scratch["sign.result"] = (
-            "available",
-            "仅检查 · " + "、".join(available) + "可签，未领取",
-        )
-    elif not claimed:
-        session.scratch["sign.result"] = (
-            "empty",
-            summary + ("今日均已领取" if len(checked) > 1 else "今日已领取"),
-        )
-    else:
-        session.scratch["sign.result"] = ("done", f"已检查{summary}，领取 {claimed} 项")
+    session.scratch["sign.result"] = session.runner.sign_result(
+        checked, claimed, available, session.scratch.get("sign.skipped", ())
+    )
     return True
 
 

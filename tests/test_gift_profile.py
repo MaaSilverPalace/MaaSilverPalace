@@ -7,7 +7,7 @@ from msa import gifting, jobs, warrant
 from msa.flow import Manual
 from msa.ledger import Ledger
 from msa.screens import BASE
-from msa.vision import View
+from msa.vision import Hit, View
 from tests.test_level_rewards import book_view, icon
 from tests.test_msa import Replay, configured, hit, warrant_frame
 
@@ -43,6 +43,7 @@ def grid(active=False):
         [
             hit("选择角色", 116, 30),
             hit("默契度", 160, 662),
+            hit(GUEST if active else OTHER, 1005, 550),
             icon("profile_candidate", 118, 136, OTHER),
             icon("profile_candidate", 238, 274, GUEST),
             icon("profile_selected", 238, 274)
@@ -330,3 +331,172 @@ def test_ambiguous_selection_or_unsafe_visit_no_input(tmp_path):
             tmp_path,
         )
     assert not (tmp_path / "actions.jsonl").exists()
+
+
+def identity(who):
+    return View(
+        BASE,
+        [
+            hit("角色身份", 153, 31),
+            hit(who + "·医生", 165, 54),
+            hit(who, 284, 317),
+            hit("提升阅历", 384, 663),
+            hit("同谋", 1007, 662),
+            icon("profile_grid", 1186, 664),
+        ],
+    )
+
+
+def roles(active):
+    return View(
+        BASE,
+        [
+            hit("角色列表", 116, 30),
+            hit("等级", 152, 662),
+            icon("profile_candidate", 364, 418, "尔阁"),
+            icon("profile_candidate", 364, 556, "法索"),
+            icon("profile_selected", 364, 418 if active else 556),
+        ],
+    )
+
+
+def doorstep(who, second):
+    v = visit(who)
+    v.hits[-1] = hit(
+        f"{who}暂未被邀请来访，是否前往事务所门口向{second}赠送礼物？", 634, 349
+    )
+    return v
+
+
+def test_doorstep_requires_both_names_and_no_purchase():
+    assert gifting.visitor_prompt(visit("法索")) == "法索"
+    assert doorstep("尔阁", "尔阁").scene == "gift_visit"
+    assert not gifting.visitor_prompt(doorstep("尔阁", "法索"))
+    bad = doorstep("尔阁", "尔阁")
+    bad.hits.append(hit("消耗", 640, 295))
+    assert not gifting.visitor_prompt(bad)
+
+
+def test_skin_variants_are_grouped_and_ambiguous_matches_are_rejected(monkeypatch):
+    import numpy as np
+
+    from msa import gift_profile
+
+    samples = np.array(gift_profile.PORTRAITS["法索"][0])
+    assert gift_profile.portrait_name(samples) == "法索"
+    second = np.full_like(samples, 15)
+    monkeypatch.setitem(gift_profile.PORTRAITS, "法索", [samples, second, second])
+    assert gift_profile.portrait_name(second) == "法索"
+    monkeypatch.setitem(gift_profile.PORTRAITS, "尔阁", [second])
+    assert not gift_profile.portrait_name(second)
+
+
+def test_character_menu_to_doorstep_and_bag():
+    d = Journey(False)
+    d.frames = [View(BASE, [icon("mail", 1019, 188), hit("角色", 396, 315)])]
+    d.routes = [
+        ((396, 315), identity("法索")),
+        ((1186, 664), roles(False)),
+        ((364, 418), roles(True)),
+        ((666, 160), identity("尔阁")),
+        ((1007, 662), profile("尔阁")),
+        ((732, 96), doorstep("尔阁", "尔阁")),
+        ((782, 442), bag("尔阁")),
+        ((123, 583), bag("尔阁", selected=True)),
+    ]
+    assert gifting.prepare(client(d), "尔阁") == "尔阁"
+    assert not d.routes and (1107, 663) not in d.inputs
+
+
+@pytest.mark.parametrize("requested", ["", GUEST])
+def test_role_list_can_verify_selected_skin_without_a_matching_portrait(requested):
+    d = Journey(False)
+    d.frames = [roles(True)]
+    d.routes = [
+        ((666, 160), identity(GUEST)),
+        ((1007, 662), profile(GUEST)),
+        ((732, 96), visit(GUEST)),
+        ((782, 442), bag(GUEST)),
+        ((123, 583), bag(GUEST, selected=True)),
+    ]
+    assert gifting.prepare(client(d), requested) == GUEST
+    assert not d.routes and (1107, 663) not in d.inputs
+
+
+def test_current_role_from_profile_grid_keeps_the_confirmed_name():
+    d = Journey(False)
+    d.frames = [grid(True)]
+    d.routes = [((1186, 41), profile(GUEST)), ((732, 96), visit(OTHER))]
+    with pytest.raises(Manual, match="角色与预览不符"):
+        gifting.prepare(client(d), "")
+    assert d.inputs == [(1186, 41), (732, 96)]
+
+
+@pytest.mark.parametrize("subtitle,second,expected", [
+    ("厄什慄", "厄什栗", "厄什栗"),
+    ("法索", "厄什栗", ""),
+    ("厄什慄", "法索", ""),
+])
+def test_profile_name_repair_requires_corresponding_text_and_crops(subtitle, second, expected):
+    from msa import gift_profile
+
+    view = profile("厄什栗")
+    view.hits[1:3] = [
+        Hit("厄什栗", (123, 44, 60, 20), .91),
+        Hit(subtitle, (279, 143, 100, 40), .88),
+        hit("LV.6解锁厄什栗的肖像-", 306, 236),
+    ]
+    crops = {(120, 42, 68, 25): "厄什栗", (118, 42, 75, 26): second}
+    gift_profile.enrich(view, Image.new("RGB", BASE), lambda box: crops.get(box, ""))
+    assert gift_profile.name(view) == expected
+
+
+def test_current_role_needs_a_unique_selection():
+    view = roles(True)
+    view.hits.append(icon("profile_selected", 124, 142))
+    d = Replay(view)
+    with pytest.raises(Manual, match="选框"):
+        gifting.prepare(client(d), "")
+    assert not d.inputs
+
+
+def test_mismatched_identity_after_selection_stops_before_companion():
+    d = Journey(False)
+    d.frames = [roles(True)]
+    d.routes = [((666, 160), identity("法索"))]
+    with pytest.raises(Manual):
+        gifting.prepare(client(d), "尔阁")
+    assert d.inputs == [(666, 160)]
+
+
+@pytest.mark.parametrize("who", ["摩戈", "库拉蒂", "雷可司", "汀思黎", "馨西亚二世"])
+def test_preview_portraits_can_move_to_another_row_in_the_owned_roster(who):
+    from msa import gift_profile
+
+    view = View(BASE, [hit("角色列表", 116, 30), hit("等级", 152, 662)])
+    image = Image.new("RGB", BASE)
+    draw = ImageDraw.Draw(image)
+    for (dx, dy), color in zip(
+        gift_profile.SAMPLES, gift_profile.PORTRAITS[who][0], strict=True
+    ):
+        x, y = 484 + dx, 418 + dy
+        draw.rectangle((x - 5, y - 5, x + 4, y + 4), fill=tuple(color))
+    gift_profile.enrich(view, image, lambda _: "")
+    candidates = [(h.text, h.point) for h in view.hits if h.icon == "profile_candidate"]
+    assert candidates == [(who, (484, 418))]
+
+
+def test_preview_panel_cannot_open_companion():
+    from msa import gift_profile
+
+    view = View(
+        BASE,
+        [
+            hit("角色预览", 153, 31),
+            hit("角色身份", 161, 54),
+            hit("摩戈", 284, 317),
+            hit("查看手法", 310, 497),
+        ],
+    )
+    assert not gift_profile.identity(view)
+    assert view.scene != "gift_identity"

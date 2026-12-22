@@ -51,7 +51,7 @@ def test_detective_reload_and_gravity_use_different_inputs(shift):
     d = read(a)
     assert d.role == DETECTIVE and d.rounds == 1 and d.reload_attack
     rotation = Rotation("party")
-    assert play(rotation, d, 0) == BASIC
+    assert play(rotation, d, 0) == WAIT
     heavy = play(rotation, d, 0.5)
     assert heavy.hold and heavy.name == "普攻长按"
     a[654:658, 535:729] = [220, 208, 244]
@@ -73,7 +73,7 @@ def test_sugar_needs_a_full_cup_and_lit_mouse():
     c = read(a)
     assert c.role == CYNTHIA and c.attack_prompt and c.fluff == 0
     r = Rotation("burst")
-    assert play(r, c, 0) == BASIC
+    assert play(r, c, 0) == WAIT
     assert play(r, c, 0.65).name == "普攻长按"
     a[657:664, 817:828] = 125
     assert not read(a).attack_prompt
