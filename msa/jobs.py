@@ -73,7 +73,12 @@ def stable(runner, read):
         if runner.last_state.mode != "ready":
             previous = None
             continue
-        current, point = read(view)
+        # A reader may request a fresh pair when its field has not rendered yet.
+        result = read(view)
+        if result is None:
+            previous = None
+            continue
+        current, point = result
         if previous is not None:
             before, old_point = previous
             if before != current or any(

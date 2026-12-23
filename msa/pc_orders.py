@@ -205,9 +205,10 @@ def prepare_ticket(runner, icons, ticket):
     """Select and verify one recipe, leaving the final Space press to serve."""
     y, bean = ticket
     beans = orders.choices(icons, 222)
-    cups = orders.ingredients(icons, y, False)
-    if len(cups) > 1:
-        raise Manual("PC 工坊杯型不明确，停止配单")
+    # The optional cup immediately follows the bean. The last two slots are
+    # toppings or empty. A tinted large-cup template can make the empty end
+    # of the ticket resemble a second, small cup.
+    cups = orders.ingredients(icons, y, False, (284,))
     cup = cups[0] if cups else 0
     select(runner, bean, "coffee_beans")
     image, icons = select(runner, cup + 3, "coffee_beans")
