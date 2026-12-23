@@ -280,14 +280,53 @@ def test_pc_opens_catalogue_from_other_difficulty_only_for_expected_plan():
     assert taps == ["Esc"]
 
 
+def test_pc_previous_gate_map_requires_a_new_plan_and_matching_observations():
+    previous = page(
+        ("电激实验", 987, 40), ("可获得奖励：", 964, 513), ("消耗精力：30", 1083, 613),
+        ("前往", 993, 658), ("追踪", 1168, 658),
+    )
+    target = "重力实验"
+    home = city()
+    pc_hud.enrich(home)
+    r, taps = replay(previous, home)
+    assert not combat_nav.other_pc_stage(r, previous, target)
+    r.expected_name = "电激实验"
+    assert not combat_nav.other_pc_stage(r, previous, "电激实验")
+    r.expected_name = target
+    assert not combat_nav.other_pc_stage(r, replace(previous, pc=False), target)
+    assert not combat_nav.other_pc_stage(
+        r, replace(previous, hits=previous.hits + [hit("支付", 600, 120)]), target
+    )
+    r.repeat_stage = True
+    assert not combat_nav.other_pc_stage(r, previous, target)
+    r.repeat_stage = False
+    assert combat_nav.other_pc_stage(r, previous, target) is home
+    assert taps == ["Esc"]
+    for changed in (home, replace(previous, hits=previous.hits[:-1]),
+                    replace(previous, hits=previous.hits[:3] + [hit("快速移动", 1083, 657)])):
+        r, taps = replay(changed)
+        r.expected_name = target
+        with pytest.raises(Manual):
+            combat_nav.other_pc_stage(r, previous, target)
+        assert not taps
+
+
 @pytest.mark.parametrize("pipeline", [False, True])
-def test_explicit_pc_location_plan_can_leave_a_prior_difficulty_without_starting(tmp_path, pipeline):
-    previous = _stage_view("实战锻炼", energy_text="8/240+", pc=True)
+@pytest.mark.parametrize("source", ["difficulty", "map"])
+def test_explicit_pc_location_plan_can_leave_a_prior_stage_without_starting(tmp_path, pipeline, source):
+    if source == "map":
+        previous = page(
+            ("电激实验", 987, 40), ("可获得奖励：", 964, 513), ("消耗精力：30", 1083, 613),
+            ("前往", 993, 658), ("追踪", 1168, 658),
+        )
+    else:
+        previous = _stage_view("实战锻炼", energy_text="8/240+", pc=True)
     name = "永恒与瞬息"
     cases = training((name, 409, 214), ("60", 507, 213), ("前往", 448, 557))
     cases.hits[4] = hit("8/240+", 1079, 38)
     target = replace(stage(8, weekly=True), unlocked_tier=3)
-    runner, dev = _make_runner([previous] * 3 + [cases] * 3 + [target], is_pc=True)
+    prior = [previous] * (2 if source == "map" else 3)
+    runner, dev = _make_runner(prior + [cases] * 3 + [target], is_pc=True)
     runner.farm_revision = str(uuid4())
     _write_plan(tmp_path, runner.serial, runner.farm_revision, [
         {"Name": name, "Category": "重案回顾", "Limit": 1, "Marks": [], "Tier": 3},

@@ -517,8 +517,19 @@ def map_target(view, name):
 
 def map_action(view, name):
     if view.pc:
-        if map_target(view, name) and at(view, "可获得奖励[：:]?", 964, 513, 32, 12, .9):
+        if (view.transition or not map_target(view, name)
+                or not at(view, "可获得奖励[：:]?", 964, 513, 32, 12, .9)):
+            return None
+        # The same stage can have either layout depending on map unlocks.
+        # Reject mixed frames. The pair is evidence for a manual stop only.
+        controls = [
+            h for h in view.hits if not h.icon and h.score >= .60
+            and h.text in ("快速移动", "前往", "追踪", "取消追踪")
+        ]
+        if len(controls) == 1:
             return at(view, "快速移动", 1083, 657, 18, 10, .94)
+        if len(controls) == 2 and at(view, "追踪|取消追踪", 1168, 658, 24, 10, .94):
+            return at(view, "前往", 993, 658, 18, 10, .94)
         return None
     if not map_target(view, name) or not at(
         view, "可获得奖励[：:]?", 853, 483, 32, 12, 0.86

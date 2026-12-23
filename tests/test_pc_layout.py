@@ -422,6 +422,27 @@ def test_pc_map_requires_price_and_target():
     assert not screens.map_action(view, screens.DRILL)
 
 
+@pytest.mark.parametrize("tracking", ["追踪", "取消追踪"])
+def test_pc_map_recognizes_the_pair_without_treating_it_as_fast_travel(tracking):
+    view = page(
+        ("电激实验", 987, 40), ("可获得奖励：", 964, 513), ("消耗精力：30", 1083, 613),
+        ("前往", 993, 658), (tracking, 1168, 658),
+    )
+    assert identify(view).key == "battle_map"
+    assert screens.map_action(view, "电激实验").text == "前往"
+    runner = Mock()
+    with pytest.raises(combat.Manual, match="没有快速移动"):
+        combat_nav.travel_to(runner, view, "电激实验")
+    assert not runner.device.mock_calls
+    for i in range(len(view.hits)):
+        partial = replace(view, hits=view.hits[:i] + view.hits[i + 1:])
+        assert not screens.map_action(partial, "电激实验")
+    for extra in (hit("快速移动", 1083, 657), hit("前往", 1020, 658), hit("追踪", 1150, 661)):
+        assert not screens.map_action(replace(view, hits=[*view.hits, extra]), "电激实验")
+    assert not screens.map_action(view, "凝结实验")
+    assert not screens.map_action(replace(view, pc=False), "电激实验")
+
+
 def test_pc_stage_requires_contiguous_locks_and_selected_tier():
     view = page(
         ("实战锻炼", 106, 43),
