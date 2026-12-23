@@ -746,6 +746,8 @@ internal static class Program
         if(manual.BoundPlayer(mainPlayer.Serial) || manual.Startup.Timeout!=90 || manual.AutoBoot)
             throw new InvalidOperationException("Manual mode did not survive restart.");
         var oldPhase=vm.Phase;
+        if(Named<Button>("PcLessonButton").Visibility!=Visibility.Collapsed)
+            throw new InvalidOperationException("PC lesson visible for an Android device.");
         vm.Online=false;
         vm.SaveStartup(initialBoot with {Platform=1});
         vm.SetPC(@"D:\Program Files\SilverPalaceLauncherCN\Launcher.exe");
@@ -763,6 +765,8 @@ internal static class Program
         Named<RadioButton>("AutomationTab").IsChecked=true;
         Named<Expander>("AdvancedTiming").IsExpanded=true;
         Save("settings-pc-advanced",874,523);
+        if(Named<Button>("PcLessonButton") is not {Visibility:Visibility.Visible,IsEnabled:false})
+            throw new InvalidOperationException("PC practice needs a connected PC.");
         if(Named<Border>("FastCaptureRow").Visibility!=Visibility.Collapsed)
             throw new InvalidOperationException("PC should not offer MuMu capture.");
         Named<Expander>("AdvancedTiming").IsExpanded=false;

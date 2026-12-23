@@ -366,6 +366,108 @@ def test_static_validation_all_four_json_files(pipeline_dir):
 # ---------------------------------------------------------------------------
 
 
+def _pc_lesson(first_x=669):
+    hits = [
+        _h("Esc", 46, 60, score=.87),
+        _h("角色教学·侦探", 95, 177),
+        _h("普攻·双刃剑·真与诡教学", 123, 206),
+        _h("锁定", 1211, 367),
+        _h("化解", 1212, 395),
+        _h("闪避Shift", 1200, 422),
+    ]
+    for i in range(3):
+        x = first_x + i * 106
+        hits.extend([_h("短按", x, 68), _h(f"普攻{i+1}段", x, 157)])
+    return View(BASE, hits, pc=True)
+
+
+def test_pc_practice_checks_scrolling_labels_before_each_attack(pipeline_dir):
+    lesson = _pc_lesson()
+    changed = _pc_lesson(533)
+    changed.hits.append(_h("长按", 850, 68))
+    runner, device, _ = _make_runner(
+        [lesson, lesson, _pc_lesson(533), changed], is_pc=True, serial="pc-cn-test"
+    )
+    status = run_pipeline(
+        runner,
+        {"op": "practice", "intent": "lesson", "practice": practice.Practice()},
+        registry=_REGISTRY,
+        pipeline_dir=pipeline_dir,
+    )
+    assert status == "manual"
+    assert device.presses == [(640, 360, 65)] * 2
+    assert device.taps == []
+
+
+@pytest.mark.parametrize("case", ["prompt", "wrong_role", "misaligned", "transition",
+                                   "dark", "no_controls", "one_step", "android"])
+def test_pc_lesson_rejects_ambiguous_controls(case):
+    frame = _pc_lesson()
+    if case == "prompt":
+        frame.hits.append(_h("确认", 754, 426))
+    elif case == "wrong_role":
+        frame.hits[1] = _h("角色教学·其他", 95, 177)
+    elif case == "misaligned":
+        frame.hits = [h for h in frame.hits if h.text != "短按"]
+        frame.hits.extend([_h("短按", x, 68) for x in (611, 717, 823)])
+    elif case in ("dark", "transition"):
+        setattr(frame, case, True)
+    elif case == "no_controls":
+        del frame.hits[3:6]
+    elif case == "one_step":
+        del frame.hits[8:]
+    else:
+        frame = _practice_view()
+        frame.pc = True
+    runner, device, _ = _make_runner([frame], is_pc=True, serial="pc-cn-test")
+    assert practice.run_practice(runner, practice.Practice())[0] == "manual"
+    assert not device.presses and not device.taps
+
+
+def test_pc_practice_stops_as_soon_as_steps_fade_then_reports_hold(pipeline_dir):
+    start = _pc_lesson()
+    start.hits[2] = _h("普攻·双刃剑", 90, 206)
+    start.hits.append(_h("真与诡教学", 162, 206))
+    motion = _pc_lesson(428)
+    motion.hits[1] = _h("角色教学：侦探", 95, 179)
+    motion.hits[2] = _h("普攻·双刀剑·真与诡教学", 123, 206)
+    motion.hits[3] = _h("锁定0", 1211, 367, score=.79)
+    fade = View(BASE, start.hits[:6], pc=True)
+    hold = View(BASE, fade.hits.copy(), pc=True)
+    hold.hits[2] = _h("力攻击·双刃剑·真与诡教学", 129, 207)
+    hold.hits.extend([_h("长按", 645, 67), _h("强化重击", 643, 157)])
+    assert hold.scene == "practice_hold" and practice.target(hold) is None
+    runner, device, events = _make_runner(
+        [start, start, motion, fade, hold], is_pc=True, serial="pc-cn-test"
+    )
+    status = run_pipeline(
+        runner,
+        {"op": "practice", "intent": "lesson", "practice": practice.Practice()},
+        registry=_REGISTRY,
+        pipeline_dir=pipeline_dir,
+    )
+    assert status == "done" and device.presses == [(640, 360, 65)] * 2
+    assert runner.clock() >= 2.8
+    assert [f for k, f in events if k == "task"][-1]["message"].endswith("已停在蓄力教学")
+
+
+def test_pc_lesson_requires_middle_caption_and_cannot_replace_a_different_role():
+    from msa import pc_ui
+
+    v = _pc_lesson(397)
+    v.hits[7] = _h("普攻3", 397, 157)
+    v.hits[9] = _h("普攻4联", 511, 158, score=.80)
+    v.hits[11] = _h("普攻5段", 611, 157)
+    v.hits[1] = _h("角色教学·其他", 95, 179)
+    pc_ui._practice_fields(v, lambda *args: "角色教学·侦探")
+    assert practice.target(v) is None and len(v.hits) == 12
+    del v.hits[1]
+    pc_ui._practice_fields(v, lambda *args: "角色教学·侦探")
+    assert practice.target(v) == (640, 360)
+    del v.hits[7]
+    assert practice.target(v) is None
+
+
 def test_practice_lesson_pass_to_hold(pipeline_dir, monkeypatch):
     monkeypatch.setattr(practice, "local_view", lambda _vision, img: img)
     lesson_frame = _practice_view("短按")

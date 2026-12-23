@@ -317,7 +317,7 @@ public partial class MainWindow : Window
     private void SelectRun(object sender, SelectionChangedEventArgs e) => HistoryScroll?.ScrollToTop();
 
     private async Task<string> Perform(string stage, Func<CancellationToken, Task<string>> work, int limit = 45,
-        bool foregroundGame = false)
+        bool foregroundGame = false, Action<string>? onFinished = null)
     {
         if (active != null) return "busy";
         using var cancel = new CancellationTokenSource();
@@ -332,42 +332,55 @@ public partial class MainWindow : Window
         vm.Changed();
         var previousState = WindowState;
         bool minimize = foregroundGame && IsVisible && previousState != WindowState.Minimized;
+        async Task<string> RunWorker()
+        {
+            try
+            {
+                combined.Token.ThrowIfCancellationRequested();
+                if (minimize)
+                {
+                    // A foreground game can still be covered by our window.
+                    // Keep the worker's per-click occlusion check in effect.
+                    WindowState = WindowState.Minimized;
+                    vm.Log("已最小化助手，游戏中按 F10 停止 PC 操作");
+                }
+                var outcome = await work(combined.Token);
+                if (outcome == "failed" && lastError.Length == 0) Fail("本次操作未完成，请查看运行日志。");
+                return outcome;
+            }
+            catch (Exception) when (combined.IsCancellationRequested)
+            {
+                if (timeout.IsCancellationRequested) { Fail("操作超时，已终止执行器。"); return "failed"; }
+                vm.Phase = "已停止";
+                vm.Log("本次操作已停止", "warning");
+                return "stopped";
+            }
+            catch (Exception ex)
+            {
+                Fail(ex.Message);
+                return "failed";
+            }
+        }
+
         try
         {
-            combined.Token.ThrowIfCancellationRequested();
-            if (minimize)
-            {
-                // A foreground game can still be covered by our window.
-                // Keep the worker's per-click occlusion check in effect.
-                WindowState = WindowState.Minimized;
-                vm.Log("已最小化助手，游戏中按 F10 停止 PC 操作");
-            }
-            var outcome = await work(combined.Token);
-            if (outcome == "failed" && lastError.Length == 0) Fail("本次操作未完成，请查看运行日志。");
-            return outcome;
-        }
-        catch (Exception) when (combined.IsCancellationRequested)
-        {
-            if (timeout.IsCancellationRequested) { Fail("操作超时，已终止执行器。"); return "failed"; }
-            vm.Phase = "已停止";
-            vm.Log("本次操作已停止", "warning");
-            return "stopped";
-        }
-        catch (Exception ex)
-        {
-            Fail(ex.Message);
-            return "failed";
+            var result = await RunWorker();
+            // Persist the outcome before the UI is idle, including on manual stops.
+            onFinished?.Invoke(result);
+            return result;
         }
         finally
         {
+            // Restoring a minimized WPF window can dispatch another timer tick.
+            // Do not advertise an idle worker while that happens.
+            if (minimize && !closing && WindowState == WindowState.Minimized)
+                WindowState = previousState;
             active = null;
             vm.Busy = false;
             CancelButton.Visibility = Visibility.Collapsed;
             vm.Changed();
             liveSince = null;
             vm.LiveTime = "";
-            if (minimize && !closing && WindowState == WindowState.Minimized)
-                WindowState = previousState;
         }
     }
 
@@ -615,7 +628,8 @@ public partial class MainWindow : Window
         TaskOptionsPanel.ScrollToTop();
     }
 
-    private async void RunPractice(object sender, RoutedEventArgs e) => await Execute(["practice"]);
+    private async void RunPractice(object sender, RoutedEventArgs e) =>
+        await Execute(["practice"], source:vm.IsPc ? "PC 普攻测试" : "安卓普攻测试");
     private async void LocateBattle(object sender,RoutedEventArgs e) => await Execute(["practice"],source:"定位"+vm.NextTier,intent:"locate");
     private async void PreviewRefill(object sender,RoutedEventArgs e) => await Execute(["practice"],source:"补充预览",intent:"refill");
 
@@ -712,16 +726,18 @@ public partial class MainWindow : Window
         vm.Elapsed="00:00";
         watch.Restart();
         timer.Start();
-        var result=await Perform("正在"+label+"…", ct=>worker.Request(request,Handle,ct),3600,
-            foregroundGame: vm.IsPc);
-        vm.RefreshActivities();
-        vm.Phase=lastError.Length>0 ? lastError : label+" · "+RunOutcome(result);
-        timer.Stop();
-        watch.Stop();
-        vm.Elapsed=watch.Elapsed.ToString(@"mm\:ss");
-        vm.CurrentRun="";
-        row.Set(result,vm.Phase);
-        FinishRecord(result, [row.Id], vm.Options.WithoutClaims(), label);
+        await Perform("正在"+label+"…", ct=>worker.Request(request,Handle,ct),3600,
+            foregroundGame: vm.IsPc, onFinished: result =>
+            {
+                vm.RefreshActivities();
+                vm.Phase=lastError.Length>0 ? lastError : label+" · "+RunOutcome(result);
+                timer.Stop();
+                watch.Stop();
+                vm.Elapsed=watch.Elapsed.ToString(@"mm\:ss");
+                vm.CurrentRun="";
+                row.Set(result,vm.Phase);
+                FinishRecord(result, [row.Id], vm.Options.WithoutClaims(), label);
+            });
     }
 
     private void OpenBudget()
@@ -777,8 +793,6 @@ public partial class MainWindow : Window
             return;
         }
         if (vm.IsPc && !vm.PcReady) { ShowConnection(); return; }
-        if(vm.IsPc && tasks is ["practice"] && intent=="lesson")
-        { Fail("普攻教学仅适用于安卓。PC 可选择自动战斗或仅定位难度页。"); return; }
         if (preparePlayer && vm.AutoBoot && tasks[0]=="enter" && vm.PlayerChoice is { } target)
         {
             var prepared=await Perform("正在核对模拟器…",ct=>ConnectPlayer(target,ct,true,requiredSerial),
@@ -793,7 +807,9 @@ public partial class MainWindow : Window
         if (!vm.Online || device == null || vm.GameVersion == "未安装") { ShowConnection(); return; }
         if (!vm.MatchesDevice(device.Serial)) { Fail("所选平台与连接设备不匹配，请重新连接。"); return; }
         if (clearCoffee) { await RunCoffeeClear(); return; }
-        var practice = intent == "lesson" ? vm.Practice with { Mode = "lesson", Rounds = 1 } : vm.Practice;
+        var practice = intent == "lesson"
+            ? vm.Practice with { Mode = "lesson", Rounds = 1, Refill = false, RefillLimit = 1 }
+            : vm.Practice;
         string? skipBattle = null;
         string? farmRevision = intent=="locate" ? vm.FarmRevision : null;
         if (battle != null)
@@ -859,7 +875,8 @@ public partial class MainWindow : Window
         var serial = device.Serial;
         var request = new
         {
-            op = tasks is ["practice"] ? "practice" : "run", serial, pc=vm.IsPc, reportSchedule=true,
+            op = tasks is ["practice"] ? "practice" : "run", serial, pc=vm.IsPc,
+            reportSchedule=tasks is not ["practice"] || intent!="lesson",
             activities=vm.OrderedTasks.Where(t=>t.IsActivity && runTasks.Contains(t.Id)).ToDictionary(t=>t.Id,t=>vm.ActivityOptions(t.Id)),
             tasks=runTasks, closeAfterRun=closeAfterRun && runTasks.Length>1,
             singleStage, farmRevision, farmTargets=singleStage!=null ? [singleStage] : battle!=null ? vm.BattleSequence(battle.Rounds) : null,
@@ -868,33 +885,36 @@ public partial class MainWindow : Window
             timeout = vm.TimeoutSeconds, timing = vm.Timing, options,
             practice, battle, intent, fastCapture = vm.FastCapture
         };
-        var result = await Perform("正在初始化识别引擎…",
-            ct => worker.Request(request, Handle, ct), 7200, foregroundGame: vm.IsPc);
-        timer.Stop();
-        watch.Stop();
-        vm.Elapsed = watch.Elapsed.ToString(@"mm\:ss");
-        foreach (var t in rows)
-        {
-            if (t.Status == "running") t.Set(result == "stopped" ? "stopped" : "failed", lastError);
-            else if (t.Status == "") t.Set("skip");
-        }
-        var outcome = RunOutcome(result);
-        vm.Phase = lastError.Length > 0 ? lastError : "任务" + outcome;
-        var available=rows.Where(t=>t.Status=="available").Select(t=>t.Label).ToArray();
-        if(available.Length>0)
-        {
-            var note="有奖励尚未领取 · "+string.Join("、",available);
-            vm.Log(note,"warning");
-            if(result=="done") vm.Phase=note;
-        }
-        vm.CurrentRun = "";
-        FinishRecord(result, steps, options, source, runTasks.Contains("battle") && vm.BattleTask.Status!="skip");
+        await Perform("正在初始化识别引擎…",
+            ct => worker.Request(request, Handle, ct), 7200, foregroundGame: vm.IsPc, onFinished: result =>
+            {
+                timer.Stop();
+                watch.Stop();
+                vm.Elapsed = watch.Elapsed.ToString(@"mm\:ss");
+                foreach (var t in rows)
+                {
+                    if (t.Status == "running") t.Set(result == "stopped" ? "stopped" : "failed", lastError);
+                    else if (t.Status == "") t.Set("skip");
+                }
+                var outcome = RunOutcome(result);
+                vm.Phase = lastError.Length > 0 ? lastError : "任务" + outcome;
+                var available=rows.Where(t=>t.Status=="available").Select(t=>t.Label).ToArray();
+                if(available.Length>0)
+                {
+                    var note="有奖励尚未领取 · "+string.Join("、",available);
+                    vm.Log(note,"warning");
+                    if(result=="done") vm.Phase=note;
+                }
+                vm.CurrentRun = "";
+                FinishRecord(result, steps, options, source, runTasks.Contains("battle") && vm.BattleTask.Status!="skip", request.reportSchedule);
+            });
     }
 
     private static string RunOutcome(string result) =>
         result switch { "done" => "已完成", "partial" => "部分完成", "skip" => "已跳过", "stopped" => "已停止", _ => "失败" };
 
-    private void FinishRecord(string result, string[] steps, TaskOptions options, string source, bool reportEnergy = false)
+    private void FinishRecord(string result, string[] steps, TaskOptions options, string source,
+        bool reportEnergy = false, bool reportSchedule = true)
     {
         var outcome = RunOutcome(result);
         vm.Log($"运行结束 · {outcome} · {vm.Elapsed}", result == "done" ? "ok" : "warning");
@@ -904,7 +924,8 @@ public partial class MainWindow : Window
             foreach (var line in energySummary.Split('\n', StringSplitOptions.RemoveEmptyEntries))
                 vm.Log(line);
         }
-        vm.Log(scheduleSummary.Length > 0 ? scheduleSummary : "空闲行程 · 本次未能核实回满时间");
+        if (reportSchedule)
+            vm.Log(scheduleSummary.Length > 0 ? scheduleSummary : "空闲行程 · 本次未能核实回满时间");
         vm.SaveRecord(outcome, steps, options, source);
         if (HistoryNav.IsChecked == true && RunHistory.SelectedIndex <= 1)
             SelectRecord(vm.Records[0]);

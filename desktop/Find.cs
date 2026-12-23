@@ -39,7 +39,7 @@ public partial class MainWindow
             DeviceNav.IsChecked = true;
             AutomationTab.IsChecked = true;
         });
-        yield return new("识别与响应时间", "设置", "\uE713", "等待 间隔 超时 调优 " + (vm.IsPc ? "启动并探测 PC" : "侦探教学 安卓普攻测试"), () =>
+        yield return new("识别与响应时间", "设置", "\uE713", "等待 间隔 超时 调优 侦探教学 " + (vm.IsPc ? "启动并探测 PC 普攻测试" : "安卓普攻测试"), () =>
         {
             DeviceNav.IsChecked = true;
             AutomationTab.IsChecked = true;

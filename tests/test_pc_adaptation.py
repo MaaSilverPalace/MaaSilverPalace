@@ -329,6 +329,10 @@ def test_pc_invalid_template_is_not_ready(tmp_path, rect):
     [
         {"op": "run", "tasks": ["enter", "battle"]},
         {"op": "practice", "intent": "lesson"},
+        {"op": "practice", "practice": {"mode": "lesson"}},
+        {"op": "practice", "intent": "lesson", "practice": {"mode": "party"}},
+        {"op": "practice", "intent": "lesson", "practice": {"mode": "lesson", "refill": True}},
+        {"op": "practice", "intent": "lesson", "practice": {"mode": "lesson", "rounds": 2}},
     ],
 )
 def test_no_pc_launch_or_ledger_when_nothing_can_run(tmp_path, monkeypatch, data):

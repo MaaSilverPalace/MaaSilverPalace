@@ -858,6 +858,9 @@
                    ToolTip="通过官方启动器启动客户端，检测游戏窗口和画面，不进入游戏或执行任务。"/>
            <Button DockPanel.Dock="Left" Click="RunPractice" Style="{StaticResource InlineLink}" Height="28" Content="安卓普攻测试" ToolTip="运行侦探教学"
                    IsEnabled="{Binding AndroidIdle}" Visibility="{Binding IsAndroid,Converter={StaticResource VisibleWhenTrue}}" Margin="-6,0,8,0"/>
+           <Button x:Name="PcLessonButton" DockPanel.Dock="Left" Click="RunPractice" Style="{StaticResource InlineLink}" Height="28" Content="PC 普攻测试"
+                   ToolTip="先打开侦探定制训练的普攻短按教学。仅在该教学中短按鼠标左键，教学变化后停止。"
+                   IsEnabled="{Binding TaskIdle}" Visibility="{Binding IsPc,Converter={StaticResource VisibleWhenTrue}}" Margin="-6,0,8,0"/>
            <TextBlock x:Name="TimingFeedback" Style="{StaticResource Sub}" VerticalAlignment="Center"/>
           </DockPanel>
          </StackPanel>

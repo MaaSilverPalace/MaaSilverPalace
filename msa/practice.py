@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from .capabilities import PC_LESSON_HINT
 from .states import State, identify
 from .vision import ICONS, Hit, View, as_bgr
 
@@ -138,6 +139,9 @@ def local_view(vision, image, keys=None):
 def target(view):
     if view.size != (1280, 720) or view.scene != "practice":
         return None
+    if view.pc:
+        # PCDevice.short_press uses the locked mouse attack, never a UI click.
+        return (640, 360)
     for key, (x, y) in LANDMARKS.items():
         hit = view.single(key)
         if (
@@ -150,32 +154,37 @@ def target(view):
     return view.single("battle_attack").point
 
 
-def run_practice(runner, settings):
-    # The first full read excludes unrelated pages, tutorial videos, prompts
-    # and other exercises. Never enter, resume or settle a stage from here.
-    initial = runner.vision.read(runner.device.screenshot())
-    state = identify(initial)
-    runner.report(state)
-    if (
-        state.key != "practice"
-        or not target(initial)
-        or not any(
+def lesson_hint(pc):
+    return PC_LESSON_HINT if pc else "请先进入侦探定制训练的普攻短按教学，核对三个图标模板"
+
+
+def ready(view, state, pc):
+    if view.pc != pc or state.key != "practice" or not target(view):
+        return False
+    # PC classification already requires both titles, controls and aligned captions.
+    return pc or (
+        any(
             "角色教学" in h.text
             and "侦探" in h.text
             and h.score >= 0.80
             and h.point[0] < 300
             and 190 < h.point[1] < 247
-            for h in initial.hits
+            for h in view.hits
         )
-        or not any(
+        and any(
             h.text == "短按"
             and h.score >= 0.8
             and 310 <= h.point[0] <= 1120
             and 18 <= h.point[1] <= 83
-            for h in initial.hits
+            for h in view.hits
         )
-    ):
-        return "manual", "请先进入侦探定制训练的普攻短按教学，核对三个图标模板"
+    )
+
+
+def send_presses(runner, settings, invalidate=None):
+    from .flow import Manual
+
+    pc = getattr(runner.device, "is_pc", False) is True
     runner.report(State("practice_active", "侦探教学 · 普攻短按"))
     last_start = None
     sent = 0
@@ -187,22 +196,49 @@ def run_practice(runner, settings):
                 max(0, last_start + settings.interval_ms / 1000 - runner.clock())
             )
         before = runner.clock()
+        if invalidate:
+            invalidate()
         image = runner.device.screenshot()
-        point = target(local_view(runner.vision, image))
+        if pc:
+            frame = runner.vision.read(image)
+            if not frame.pc or identify(frame).key != "practice":
+                break
+        else:
+            frame = local_view(runner.vision, image)
+        point = target(frame)
         if not point:
             break
         if runner.clock() - before > 0.8 or runner.clock() > budget:
-            return "manual", f"练习画面变化或截图超时，已停止 · 短按 {sent} 次"
+            raise Manual(f"练习画面变化或截图超时，已停止 · 短按 {sent} 次")
         runner.wait(0)
         last_start = before
         runner.device.short_press(*point, settings.hold_ms)
         sent += 1
         runner.log(f"普攻短按 {sent}/{settings.presses} · {settings.hold_ms} 毫秒")
-    # Read the next instruction once, without resuming or switching exercises.
-    runner.wait(1.4)
+    # On PC, damage numbers and the next title still overlap at 1.4 seconds.
+    # Wait without further input, then read the new instruction once.
+    runner.wait(2.8 if pc else 1.4)
+    if invalidate:
+        invalidate()
+    return sent
+
+
+def run_practice(runner, settings):
+    from .flow import Manual
+
+    pc = getattr(runner.device, "is_pc", False) is True
+    initial = runner.vision.read(runner.device.screenshot())
+    state = identify(initial)
+    runner.report(state)
+    if not ready(initial, state, pc):
+        return "manual", lesson_hint(pc)
+    try:
+        sent = send_presses(runner, settings)
+    except Manual as error:
+        return "manual", str(error)
     final = identify(runner.vision.read(runner.device.screenshot()))
     runner.report(final)
-    if final.key == "practice_hold":
+    if sent and final.key == "practice_hold":
         return "done", f"普攻教学已通过 · 短按 {sent} 次，已停在蓄力教学"
     if sent < settings.presses or final.key != "practice":
         return "manual", f"练习画面已变化，已停止 · 短按 {sent} 次"

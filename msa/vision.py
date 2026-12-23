@@ -389,6 +389,8 @@ class View:
             return "combat_article"
         if panel := screens.scene(self):
             return panel
+        if self.pc and (lesson := pc_ui.practice_scene(self)):
+            return lesson
         if (
             screens.at(self, "馨西亚二世", 187, 278, 28, 12, 0.91)
             and screens.at(self, "千金", 128, 252)
@@ -409,7 +411,7 @@ class View:
             return subpage
         if destination := mission.scene(self):
             return destination
-        if self.single("battle_exit"):
+        if not self.pc and self.single("battle_exit"):
             if self.single("battle_attack") and any(
                 h.text.startswith("蓄力攻击")
                 and h.score >= 0.85

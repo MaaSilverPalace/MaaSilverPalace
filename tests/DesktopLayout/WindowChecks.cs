@@ -36,6 +36,14 @@ internal static class WindowChecks
         {
             var initial = window.WindowState;
             WindowState? during = null;
+            var vm=(Workspace)window.DataContext;
+            string? recorded=null;
+            void OnFinished(string result)
+            {
+                if(!vm.Busy || window.WindowState!=during || recorded!=null)
+                    throw new InvalidOperationException("The task must finish recording before the window is restored or idle.");
+                recorded=result;
+            }
             Task<string> Work(CancellationToken cancellation)
             {
                 during = window.WindowState;
@@ -44,8 +52,9 @@ internal static class WindowChecks
             }
             var method = typeof(MainWindow).GetMethod("Perform", BindingFlags.Instance | BindingFlags.NonPublic)!;
             var run = (Task<string>)method.Invoke(window,
-                ["测试", (Func<CancellationToken,Task<string>>)Work, 10, foreground])!;
+                ["测试", (Func<CancellationToken,Task<string>>)Work, 10, foreground, (Action<string>)OnFinished])!;
             if (run.GetAwaiter().GetResult() != (fail ? "failed" : "done") ||
+                recorded != (fail ? "failed" : "done") || vm.Busy ||
                 during != (foreground ? WindowState.Minimized : initial) || window.WindowState != initial)
                 throw new InvalidOperationException("Unexpected window state during a foreground task or after completion.");
             Ready();

@@ -8,7 +8,7 @@ from pathlib import Path
 from PIL import Image, ImageStat
 
 PC_BATTLE_HINT = "普通历练缺少有效的 PC 奖励标记，请在识别调试中校准「历练 · 奖励标记」"
-PC_LESSON_HINT = "普攻教学仅支持安卓，PC 可使用定位难度页和补充预览"
+PC_LESSON_HINT = "请在侦探定制训练中打开普攻短按教学，再单独运行 PC 普攻测试"
 
 
 def pc_template(path: Path):
@@ -60,6 +60,11 @@ def pc_request(data, options, emit, *, ready):
     from .pc_weekly import ORB_STAGES
 
     if data["op"] == "practice" and data.get("intent", "lesson") == "lesson":
+        lesson = data.get("practice")
+        if (data.get("intent") == "lesson" and isinstance(lesson, dict)
+                and lesson.get("mode") == "lesson" and lesson.get("rounds", 1) == 1
+                and lesson.get("refill", False) is False):
+            return data
         emit("task", task="practice", status="skip", message=PC_LESSON_HINT)
         return None
     if data["op"] != "run":
