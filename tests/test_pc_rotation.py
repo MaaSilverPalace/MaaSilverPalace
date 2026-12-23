@@ -229,6 +229,28 @@ def test_no_input_when_pc_timer_fades_on_confirmed_last_kill(monkeypatch):
     assert r.device.combat_action.call_count == 1
 
 
+def test_gate_key_with_world_marker_covering_its_right_edge():
+    image = Image.new("RGB", (1280, 720))
+    for x, y in [(2, 6), (2, 13), (8, 2), (15, 2), (9, 7), (9, 11), (9, 14),
+                 (14, 6), (13, 10), (9, 5), (9, 16), (16, 10)]:
+        image.putpixel((619 + x, 365 + y), (240, 222, 170))
+
+    def check(label="开启历练", distance=641):
+        v = View(image.size, [
+            Hit(label, (701, 367, 60, 15), .998),
+            Hit("29m", (distance - 13, 387, 26, 11), .985),
+        ], pc=True)
+        pc_ui.enrich(v, image)
+        return pc_hud.prompt(v, label)
+
+    assert check()
+    assert not check("领取奖励")
+    assert not check("对话")
+    assert not check(distance=660)
+    image.putpixel((628, 376), (20, 20, 20))
+    assert not check()
+
+
 def test_f_key_requires_caption_and_keycap():
     image = Image.new("RGB", (1280, 720))
     view = View(image.size, [Hit("开启历练", (708, 367, 54, 15), 0.99)], pc=True)

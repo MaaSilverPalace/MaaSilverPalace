@@ -21,7 +21,9 @@ from msa import (
     gift_profile,
     leisure,
     pc,
+    pc_hud,
     pc_ui,
+    route,
     screens,
     warrant_rewards,
 )
@@ -33,7 +35,7 @@ from msa.pipeline.routes import validate_platform
 from msa.pipeline.runtime import _can_recover_task, _prepare_pc_recovery
 from msa.practice import Practice
 from msa.states import identify
-from tests.test_pc_layout import hit, page, training
+from tests.test_pc_layout import city, hit, page, training
 from tests.test_pipeline_daily import pc_estate_board
 
 
@@ -111,6 +113,34 @@ def stage(have=20, *, weekly=False, left=3):
     if weekly:
         v.hits.append(hit(f"本周可收取奖励次数：{left}/3", 99, 78))
     return v
+
+
+def test_pc_fast_travel_checks_for_interaction_before_passing_the_gate():
+    nearby, prompt = city(), city()
+    nearby.hits.extend([hit("动机分析", 543, 218), hit("日常筹备", 543, 239)])
+    prompt.hits.extend([hit("F", 630, 374), hit("开启历练", 731, 374)])
+    pc_hud.enrich(nearby)
+    pc_hud.enrich(prompt)
+    target = stage()
+    target.hits[:2] = [hit("动机分析", 113, 43), hit("动机分析·三阶", 1035, 80)]
+    r, taps = replay(nearby, nearby, prompt, prompt, target)
+    r.device.walk = lambda *args: taps.append(args)
+    assert route.seek_gate(r, "动机分析") is target
+    assert taps == [(-3, -132, 440), "F"]
+
+
+def test_pc_gate_does_not_walk_past_a_partially_drawn_prompt():
+    shadow = city()
+    shadow.hits.extend([
+        hit("凝结实验", 517, 145), hit("潜质探索", 517, 172),
+        hit("开启历练", 731, 374),
+    ])
+    pc_hud.enrich(shadow)
+    r, taps = replay(*[shadow] * 120)
+    r.device.walk = lambda *args: taps.append(args)
+    with pytest.raises(Manual, match="入口"):
+        route.seek_gate(r, "凝结实验")
+    assert not taps
 
 
 def refill(have=20, held=6, crystals=620):

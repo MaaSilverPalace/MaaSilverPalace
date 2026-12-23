@@ -266,17 +266,25 @@ def enrich(view, image, read=None):
             (2, 13),
             (8, 2),
             (15, 2),
-            (20, 9),
             (9, 7),
             (9, 11),
             (9, 14),
             (14, 6),
             (13, 10),
         )
-        dark = ((5, 6), (5, 14), (12, 8), (13, 14), (16, 10), (17, 15))
-        if all(key.getpixel(p) > 116 for p in light) and all(
-            key.getpixel(p) < 85 for p in dark
-        ):
+        dark = ((5, 6), (5, 14), (12, 8), (13, 14), (17, 15))
+        intact = key.getpixel((20, 9)) > 116 and key.getpixel((16, 10)) < 85
+        # A quest diamond can cover the right edge at the hourglass. Require
+        # its distance immediately below, plus both ends of the visible stem.
+        covered = (
+            not intact and not view.transition
+            and screens.at(view, "开启历练", 732, 375, 15, 8, .95)
+            and screens.at(view, r"[1-9]\d{0,2}m", 642, 393, 6, 4, .95)
+            and key.getpixel((16, 10)) > 150
+            and all(key.getpixel(p) > 130 for p in ((9, 5), (9, 16)))
+        )
+        if ((intact or covered) and all(key.getpixel(p) > 116 for p in light)
+                and all(key.getpixel(p) < 85 for p in dark)):
             view.hits.append(Hit("F", (621, 367, 18, 18), 1))
 
 

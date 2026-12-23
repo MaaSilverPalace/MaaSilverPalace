@@ -42,6 +42,11 @@ def seek_gate(runner, name):
         if open_gate(view):
             stable_tap(runner, view, open_gate, "开启历练")
             return wait_for(runner, {"battle_stage"}, 22)
+        if view.pc and s.at(view, "开启历练", 732, 375, 20, 12, .80):
+            # The prompt already puts us within range, even when a quest
+            # marker obscures the key. Wait in place for a verifiable F.
+            previous = None
+            continue
         if steps >= 4:
             break
         point = landmark(view, name)
@@ -62,13 +67,16 @@ def seek_gate(runner, name):
         steps += 1
         runner.report(State("battle_gate", f"正在靠近{name}沙漏", "wait"))
         runner.wait(0)
+        # A full keyboard stride can pass through the interaction radius.
+        # Recheck the F prompt and the named landmark after each short step.
+        duration = 440 if view.pc else (1180 if y >= 156 else 660)
         world_motion(
             runner.device,
             225,
             570,
             225 + max(-88, min(88, round((x - 553) * 0.26))),
             438,
-            1180 if y >= 156 else 660,
+            duration,
         )
         previous = None
         runner.wait(1.15)
