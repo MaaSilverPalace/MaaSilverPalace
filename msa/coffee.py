@@ -293,7 +293,7 @@ def shop_anchor(view):
     )
 
 
-def route_to_shop(runner, first, *, city_only=False):
+def route_to_shop(runner, first, *, city_only=False, peak_reserve=None):
     """An independent visit need not have a still-open season mission."""
     from . import screens as s
     from . import warrant
@@ -331,9 +331,20 @@ def route_to_shop(runner, first, *, city_only=False):
         def item(f, scene=scene, label=label, x=x, y=y):
             if f.pc != pc or f.scene != scene or (scene == "home" and not f.in_menu) or s.overlay(f):
                 raise Manual("工坊入口已变化，没有继续点击")
-            return scene, button(f, label, x, y, 24, 14)
+            have = None
+            if pc and peak_reserve is not None and scene == "city_events":
+                from .leisure import balance
 
-        _, pt = stable(runner, item)
+                have = balance(f)
+            return have, button(f, label, x, y, 24, 14)
+
+        have, pt = stable(runner, item)
+        if have is not None and have - peak_reserve < STAGES["peak"].reward:
+            # Only skip on a stable low balance. A missing value still goes
+            # through the usual shop price and balance checks before a run.
+            runner.return_home(first)
+            required = peak_reserve + STAGES["peak"].reward
+            raise ScheduleTooLow(f"当前行程 {have}，需 {required}（含预留 {peak_reserve}），未前往工坊")
         runner.wait(0)
         runner.device.tap(*pt)
         runner.log("已点击" + label)
@@ -344,10 +355,10 @@ def route_to_shop(runner, first, *, city_only=False):
     return first
 
 
-def prepare(runner, stage):
+def prepare(runner, stage, *, peak_reserve=None):
     from .jobs import button, stable
 
-    first = route_to_shop(runner, runner.observe())
+    first = route_to_shop(runner, runner.observe(), peak_reserve=peak_reserve)
     if first.scene == "coffee_map":
 
         def travel(f):
@@ -579,7 +590,10 @@ def run(runner, book, task, mode, options, row):
 
     stage, reserve = config(options)
     if mode in ("run", "preview"):
-        prepare(runner, stage)
+        if options.get("autoPeak") and getattr(runner.device, "is_pc", False) is True:
+            prepare(runner, stage, peak_reserve=reserve)
+        else:
+            prepare(runner, stage)
     before, point = stable(
         runner, lambda view: info(view, stage.id, options.get("allowFirst", False))
     )

@@ -294,6 +294,20 @@ def test_pc_only_navigation_to_coffee_map_and_back():
     assert not taps
 
 
+def test_pc_auto_peak_checks_reserve_before_leaving_city():
+    city, events, cafe = cafe_pages()
+    opts = {"stage": "peak", "reserve": 168, "autoPeak": True, "claimReward": True}
+    r, taps = replay(menu(), menu(), menu(), city, city, city, city, menu())
+    with pytest.raises(coffee.ScheduleTooLow, match="当前行程 168，需 170"):
+        coffee.run(r, Mock(), coffee.REPLAY, "run", opts, None)
+    assert taps == [(300, 398), "Esc"]
+    for balance in ("168/300", "301/300"):
+        current = replace(city, hits=city.hits[:-1] + [hit(balance, 1090, 40)])
+        r, taps = replay(current, current, events, events, events, cafe)
+        assert coffee.route_to_shop(r, current, peak_reserve=166) is cafe
+        assert taps == [(640, 267), (121, 522)]
+
+
 def test_pc_uses_companion_shortcut_and_independent_names():
     profile = page(
         ("侧写", 85, 32),
