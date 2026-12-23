@@ -385,7 +385,12 @@ def exit_anchor(view):
     ):
         return screens.at(view, "邮件|邮箱", 89, 43)
     if view.scene in {"signin", "event_list"} and view.find("sign"):
-        return screens.at(view, "城中大事", 86, 43)
+        header = screens.at(view, "城中大事", 86, 43)
+        if header and view.event_name == "fortnight":
+            # OCR alternates between including and excluding the icon next
+            # to 城中大事. The event title stays fixed in the content pane.
+            return screens.at(view, "十四日推演", 1144, 157) or header
+        return header
     if view.scene in {"guide", "training", "tutorial"} and view.guide_header:
         return screens.at(view, "待办事项", 97, 32)
     if view.scene in {"warrant_book", "warrant_log", "warrant_preview"}:
