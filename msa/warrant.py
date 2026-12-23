@@ -206,6 +206,14 @@ def unique(values):
     return items.pop() if len(items) == 1 else ""
 
 
+def experience_ratio(text, *, pc):
+    # The PC counters are unpadded. During tab changes 6600 can briefly
+    # read as 0600, which must not be reported as a loss of weekly XP.
+    if pc and re.match(r"0\d", text):
+        return ""
+    return ratio(text)
+
+
 def metadata(view):
     labels = [t for t in view.hits if t.score >= 0.78]
     xp_pos = (116, 175) if view.pc else (273, 134)
@@ -216,9 +224,9 @@ def metadata(view):
         if (t.icon == "warrant_level" if view.pc else inside(t, (192, 125), 32, 26))
         and re.fullmatch(r"[1-9]\d{0,2}", t.text)
     )
-    xp = unique(ratio(t.text) for t in labels if inside(t, xp_pos, 66, 18))
+    xp = unique(experience_ratio(t.text, pc=view.pc) for t in labels if inside(t, xp_pos, 66, 18))
     weekly = unique(
-        ratio(t.text.removeprefix("本周经验上限").lstrip(":："))
+        experience_ratio(t.text.removeprefix("本周经验上限").lstrip(":："), pc=view.pc)
         for t in labels
         if t.text.startswith("本周经验上限")
         and (700 < t.point[0] < 1080 and 158 < t.point[1] < 192 if view.pc

@@ -73,10 +73,10 @@ def rail(view, image, read):
 def read_xp(view, recognize):
     """The city silhouette behind the bar can hide the small XP fraction."""
     from .vision import Hit
-    from .warrant import inside, ratio
+    from .warrant import experience_ratio, inside, ratio
 
     if any(
-        h.score >= .78 and inside(h, (116, 175), 66, 18) and ratio(h.text)
+        h.score >= .78 and inside(h, (116, 175), 66, 18) and experience_ratio(h.text, pc=True)
         for h in view.hits
     ):
         return

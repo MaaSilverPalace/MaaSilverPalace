@@ -345,7 +345,7 @@ def test_pc_estate_cross_checks_the_leading_digit_of_six_digit_totals(clipped):
 
     def read(box):
         seen.add(box)
-        x, y, w, h = box
+        x, y, w, _ = box
         if x < 1040:
             return "198,523" if x <= 970 and x + w >= 1028 else "98,523"
         if clipped and y > 28:
@@ -664,6 +664,16 @@ def test_pc_warrant_xp_recovers_only_matching_fractions(first, second, expected)
     conflict = page(("200/1000", 107, 174), ("300/1000", 108, 175))
     pc_warrant.read_xp(conflict, Mock(side_effect=AssertionError))
     assert not warrant.metadata(conflict)["xp"]
+
+
+def test_pc_warrant_does_not_report_a_dropped_experience_digit():
+    view = page(("0600/1000", 116, 175), ("本周经验上限：0600/12000", 903, 175))
+    assert not warrant.metadata(view)["weekly"] and not warrant.metadata(view)["xp"]
+    pc_warrant.read_xp(view, Mock(side_effect=["600/1000", "600/1000"]))
+    assert warrant.metadata(view)["xp"] == "600/1000"
+    for value in ("0/12000", "600/12000", "6600/12000", "12000/12000"):
+        view.hits[1] = hit("本周经验上限：" + value, 903, 175)
+        assert warrant.metadata(view)["weekly"] == value
 
 
 @pytest.mark.parametrize("label", ["当日纪事", "当目纪事"])
