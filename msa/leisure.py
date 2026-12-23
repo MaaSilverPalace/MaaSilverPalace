@@ -3,9 +3,10 @@
 import re
 
 from . import coffee, entry, screens
-from .adb import DeviceError
+from .adb import DeviceError, FocusLost
 from .flow import Manual
 from .jobs import stable
+from .pipeline.context import Stopped, is_stopped
 from .recovery import RecoveryClock
 from .warrant import inside
 
@@ -97,6 +98,10 @@ def report(runner):
             if current.scene == "city_events":
                 runner.return_home(current)
     except (Manual, DeviceError) as exc:
+        if is_stopped(exc):
+            raise Stopped() from exc
+        if isinstance(exc, FocusLost):
+            raise
         runner.log(f"核对空闲行程 · {exc}")
     finally:
         runner.task = task

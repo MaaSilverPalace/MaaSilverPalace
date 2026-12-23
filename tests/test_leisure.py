@@ -3,7 +3,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from msa import leisure
+from msa import energy_clock, leisure
+from msa.adb import DeviceError, FocusLost
 from msa.flow import Manual
 from msa.pipeline.context import Stopped
 from msa.pipeline.runtime import _report_schedule
@@ -103,8 +104,6 @@ def test_end_of_run_only(monkeypatch, op, mode, result, expected):
 @pytest.mark.parametrize("result,expected", [("done", ["energy", "schedule"]), ("failed", []),
                                             ("stopped", [])])
 def test_battle_summary_order(monkeypatch, result, expected):
-    from msa import energy_clock
-
     calls = []
     session = SimpleNamespace(op="run", runner=object(),
                               request={"reportSchedule": True, "tasks": ["enter", "battle", "mail"]})
@@ -121,4 +120,17 @@ def test_cancel_prevents_summary_navigation():
     runner = SimpleNamespace(task="battle", wait=stop, device=object())
     with pytest.raises(Stopped):
         leisure.report(runner)
+    assert runner.task == "battle"
+
+
+@pytest.mark.parametrize("report", [leisure.report, energy_clock.report])
+@pytest.mark.parametrize("error,expected", [(DeviceError("已按 F10，停止 PC 输入"), Stopped),
+                                            (FocusLost("窗口被遮挡"), FocusLost)])
+def test_pc_stop_during_recovery_clock_prevents_further_navigation_or_shutdown(report, error, expected):
+    def interrupt(_):
+        raise error
+
+    runner = SimpleNamespace(task="battle", wait=interrupt, device=object())
+    with pytest.raises(expected):
+        report(runner)
     assert runner.task == "battle"
