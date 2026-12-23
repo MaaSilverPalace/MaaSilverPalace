@@ -60,7 +60,7 @@ def preview(image: Image.Image, *, pc=False):
         scene=state.label,
         message=state.summary,
         boxes=boxes,
-        icons=[h.icon for h in result.hits if h.icon],
+        icons=[h.icon for h in result.hits if h.template_match],
     )
 
 

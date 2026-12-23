@@ -51,6 +51,12 @@ class Hit:
     box: tuple[int, int, int, int]
     score: float = 1.0
     icon: str = ""
+    # Derived UI states also carry an icon key, but are not calibrated matches.
+    template_match: bool = field(default=False, repr=False, compare=False)
+
+    @classmethod
+    def template(cls, key, box, score):
+        return cls(ICONS[key], box, score, key, template_match=True)
 
     @property
     def point(self):
@@ -1127,7 +1133,7 @@ class Vision:
         u, v = origins[0]
         if data[v : v + height, u : u + width].max() < 185:
             return None
-        return Hit(ICONS["mail"], (u, v, width, height), min(scores), "mail")
+        return Hit.template("mail", (u, v, width, height), min(scores))
 
     def daylight_menu(self, screen, hits, raw):
         # In direct sunlight the fill changes drastically but the three outlines
@@ -1179,7 +1185,7 @@ class Vision:
                 return
         x, y, r, b, *_ = self.templates["menu"]
         hits.append(
-            Hit(ICONS["menu"], raw((x, y, r - x, b - y)), scores["menu"], "menu")
+            Hit.template("menu", raw((x, y, r - x, b - y)), scores["menu"])
         )
 
     @property
@@ -1360,7 +1366,7 @@ class Vision:
                     and valid_menu_fallback(hits, match.score, match.box, (x1, y1))
                 ):
                     continue
-                hits.append(Hit(ICONS[key], raw(match.box), match.score, key))
+                hits.append(Hit.template(key, raw(match.box), match.score))
         if allowed_templates is None and not view.pc:
             self.daylight_menu(screen, hits, raw)
         result = View(image.size, hits, pc=getattr(self, "pc", False))

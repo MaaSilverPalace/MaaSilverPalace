@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from .capabilities import PC_LESSON_HINT
 from .states import State, identify
-from .vision import ICONS, Hit, View, as_bgr
+from .vision import Hit, View, as_bgr
 
 # This is the verified landscape layout. A different character, exercise or
 # resolution requires a new calibration and test. No city coordinate fallback.
@@ -132,7 +132,7 @@ def local_view(vision, image, keys=None):
                 break
             match = matches[0]
             dx, dy, w, h = match.box
-            hits.append(Hit(ICONS[key], (left + dx, top + dy, w, h), match.score, key))
+            hits.append(Hit.template(key, (left + dx, top + dy, w, h), match.score))
     return View(image.size, hits)
 
 

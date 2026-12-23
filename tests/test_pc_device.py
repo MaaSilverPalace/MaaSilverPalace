@@ -436,6 +436,26 @@ def test_pc_preview_releases_the_window_even_on_interruption(monkeypatch, tmp_pa
     device.close_focus_reader.assert_called_once()
 
 
+def test_preview_counts_only_calibrated_template_matches(monkeypatch):
+    from msa import __main__ as engine
+
+    page = View((1280, 720), [
+        Hit("邮件", (70, 33, 38, 21)),
+        Hit("领取全部不可用", (221, 647, 63, 18), 1, "mail_empty"),
+        Hit("邮箱", (930, 208, 28, 19), 1, "mail"),
+    ], pc=True)
+    monkeypatch.setattr(engine, "Vision", Mock(return_value=Mock(read=lambda _: page)))
+    send = Mock()
+    monkeypatch.setattr(engine, "emit", send)
+    image = Image.new("RGB", page.size)
+    engine.preview(image, pc=True)
+    assert send.call_args.kwargs["icons"] == []
+    page.hits.append(Hit.template("mail_context", (31, 24, 91, 37), .998))
+    engine.preview(image, pc=True)
+    assert send.call_args.kwargs["icons"] == ["mail_context"]
+    assert len(send.call_args.kwargs["boxes"]) == 4
+
+
 def test_pc_probe_rejects_android(monkeypatch):
     from msa import __main__ as engine
 
