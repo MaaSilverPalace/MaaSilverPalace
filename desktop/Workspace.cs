@@ -83,7 +83,7 @@ public record Settings(bool AutoLaunch, int TimeoutIndex, string[] Selected,
                        bool SidebarCollapsed = false, AutomationTiming? Timing = null, TaskOptions? Options = null,
     PracticeSettings? Practice = null, bool? FastCapture = null, bool Animations = true, int Version = 0,
     bool RestartAfterUpdate = true, DailyProfile? Daily = null, bool ShowDebugTools = false,
-    string[]? TaskOrder = null, bool CloseAfterRun = false);
+    string[]? TaskOrder = null, bool CloseAfterRun = false, bool AutoCheckUpdates = true, int StabilizerMode = 0, int StabilizerCount = 1);
 public record Record(string Date, string Device, string Outcome, string Duration,
                      StepResult[] Steps, Entry[] Logs, string Serial = "",
                      TaskOptions? Options = null, string Source = "", DailyReceipt? Daily = null,
@@ -118,9 +118,9 @@ public sealed class TaskRow(string id, string label, string description) : Binda
     public string Id { get; } = id;
     public string Label { get; } = label;
     public string Description { get; private set; } = description;
-    public bool IsActivity => Id is "craft" or "gift" or "coffee";
+    public bool IsActivity => Id is "gift" or "coffee";
     public bool CanReorder => Id is not ("enter" or "exit" or "practice");
-    public bool HasSettings => Id!="roam";
+    public bool HasSettings => Id is "enter" or "battle" or "warrant" or "gift" or "coffee";
     public bool HasControls => Id!="exit";
     public string QueueLabel => Id=="enter" ? "启动游戏" : Label;
     public string QueueHint => CanReorder ? Caption+"\n按住拖动排序，或聚焦勾选框后按 Alt + ↑ / ↓" :
@@ -140,7 +140,7 @@ public sealed class TaskRow(string id, string label, string description) : Binda
     public string Symbol => Id switch
     {
         "enter" => "\uE8AD", "mail" => "\uE715", "sign" => "\uE823", "warrant" => WarrantSymbol, "estate"=>"\uEC06", "battle" => "\uE7FC",
-        "craft"=>"\uE710", "gift"=>"\uEB51", "coffee"=>"\uEC32", _ => "\uE7BE"
+        "gift"=>"\uEB51", "coffee"=>"\uEC32", _ => "\uE7BE"
     };
     private string today="", todayDetail="";
     public void SetToday(string value,string detail)
@@ -152,7 +152,7 @@ public sealed class TaskRow(string id, string label, string description) : Binda
     }
     public string TodayDescription => !Enabled ? Description : Status=="running" ? Caption :
         todayDetail.Length>0 ? todayDetail : Description;
-    public string RowHint => SettingsHint+" · "+Description+(todayDetail.Length>0 ? "\n今日 · "+todayDetail : "");
+    public string RowHint => (HasSettings ? SettingsHint+" · " : "")+Description+(todayDetail.Length>0 ? "\n今日 · "+todayDetail : "");
     public string PlanState => !Enabled ? "未启用" : Status=="running" ? "进行中" : today.Length>0 ? today : Selected ? "待执行" : "未启用";
     public string PlanColor => PlanState switch
     {
@@ -180,7 +180,11 @@ public sealed class TaskRow(string id, string label, string description) : Binda
             if (!Enabled || selected == value) return;
             selected = value;
             SelectionChanged?.Invoke(this);
-            Changed();
+            Changed(nameof(Selected));
+            Changed(nameof(State));
+            Changed(nameof(PlanState));
+            Changed(nameof(PlanColor));
+            Changed(nameof(PlanFill));
         }
     }
     public string Status { get; private set; } = "";
@@ -211,8 +215,14 @@ public sealed class TaskRow(string id, string label, string description) : Binda
 
 public sealed partial class Workspace : Bindable
 {
+    public UpdateChecker Updates { get; } = new();
+    public bool AutoCheckUpdates { get; set; } = true;
     private static readonly string HistoryFile = Path.Combine(Worker.UserFolder, "history.json");
-    private static readonly string SettingsFile = Path.Combine(Worker.UserFolder, "settings.json");
+    private const string SettingsFile = "settings.json";
+    // Serialize all snapshots for the same settings file, including saves on close.
+    private static readonly object SettingsGate = new();
+    private static Task<bool> settingsWriter = Task.FromResult(true);
+    private static long settingsRevision;
     public ObservableCollection<Entry> Logs { get; } = [];
     private List<Entry>? RunLog { get; set; }
     private readonly HashSet<string> runPreviews = [];
@@ -313,15 +323,14 @@ public sealed partial class Workspace : Bindable
     public TaskRow[] Tasks { get; } =
     [
         new("enter", "进入游戏", "等待加载并确认游戏画面"),
-        new("mail", "邮件奖励", "检查并领取免费邮件附件"),
-        new("sign", "活动签到", "领取今日签到奖励"),
+        new("mail", "邮件奖励", "领取免费邮件附件"),
+        new("sign", "活动签到", "领取十四日推演和开幕签到奖励"),
         new("estate", "地产收益", "收取证券和古董币"),
         new("battle", "自动战斗", "实战锻炼"),
         new("roam", "城中漫游", "领取任务奖励和活跃度宝箱"),
         new("warrant", "侦探行令", "领取纪事和等级奖励"),
-        new("craft", "合成", "使用当前配方合成 1 份"),
-        new("gift", "赠礼", "送出 1 件偏好礼物"),
-        new("coffee", "咖啡工坊", "营业 1 局并领取行程奖励")
+        new("gift", "赠礼", "送第一件礼物，同一角色每天最多 3 件"),
+        new("coffee", "咖啡工坊", "连续峰值营业，保留指定行程")
     ];
     public TaskRow EnterTask => Tasks[0];
     public string DeviceName { get; set; } = "未连接设备";
@@ -385,7 +394,11 @@ public sealed partial class Workspace : Bindable
         }
         try
         {
-            if (File.Exists(SettingsFile) && JsonSerializer.Deserialize<Settings>(File.ReadAllText(SettingsFile)) is { Selected: not null } s)
+            // A second workspace must see the last click even if the user reopened immediately.
+            Task<bool> pending;
+            lock (SettingsGate) pending = settingsWriter;
+            pending.GetAwaiter().GetResult();
+            if (LocalStore.Load<Settings>(SettingsFile) is { Selected: not null } s)
             {
                 FastCapture = s.FastCapture ?? true;
                 if (s.Practice is { } p)
@@ -412,6 +425,9 @@ public sealed partial class Workspace : Bindable
                 CloseAfterRun = s.CloseAfterRun;
                 if (s.TaskOrder!=null) ApplyTaskOrder(s.TaskOrder);
                 RestartAfterUpdate = s.RestartAfterUpdate;
+                AutoCheckUpdates = s.AutoCheckUpdates;
+                StabilizerCount = s.StabilizerCount;
+                StabilizerMode = s.StabilizerMode;
                 TimeoutIndex = Math.Clamp(s.TimeoutIndex, 0, 3);
                 foreach (var t in OrderedTasks)
                     t.Selected = s.Selected.Contains(t.Id) &&
@@ -447,36 +463,75 @@ public sealed partial class Workspace : Bindable
         return true;
     }
 
+    private Task<bool> QueueSettingsWrite(AutomationTiming? timing = null)
+    {
+        // Snapshot UI state here. The background writer never reads UI properties.
+        var snapshot = new Settings(AutoLaunch, TimeoutIndex,
+            QueueRows.Where(t=>t.SavedSelection).Select(t=>t.Id).ToArray(), SidebarCollapsed, timing ?? Timing, Options, Practice,
+            FastCapture, Animations, 1, RestartAfterUpdate, daily, ShowDebugTools, TaskOrder, CloseAfterRun, AutoCheckUpdates, StabilizerMode, StabilizerCount);
+        lock (SettingsGate)
+        {
+            long revision = ++settingsRevision;
+            return settingsWriter = settingsWriter.ContinueWith(_ =>
+            {
+                lock (SettingsGate)
+                    if (revision != settingsRevision) return true;
+                try
+                {
+                    LocalStore.Save(SettingsFile, snapshot);
+                    return true;
+                }
+                catch (Exception ex) when (LocalStore.StorageError(ex)) { return false; }
+            }, TaskScheduler.Default);
+        }
+    }
+
     public bool SaveSettings(AutomationTiming? timing = null)
     {
-        try
-        {
-            Directory.CreateDirectory(Worker.UserFolder);
-            var preferences = new Settings(AutoLaunch, TimeoutIndex,
-                QueueRows.Where(t=>t.SavedSelection).Select(t=>t.Id).ToArray(), SidebarCollapsed, timing ?? Timing, Options, Practice,
-                FastCapture, Animations, 1, RestartAfterUpdate, daily, ShowDebugTools, TaskOrder, CloseAfterRun);
-            var temporary = SettingsFile + "." + Environment.ProcessId + ".tmp";
-            File.WriteAllText(temporary, JsonSerializer.Serialize(preferences));
-            File.Move(temporary, SettingsFile, true);
-            return true;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            Log("无法保存设置。", "warning");
-            return false;
-        }
+        if (QueueSettingsWrite(timing).GetAwaiter().GetResult()) return true;
+        Log("无法保存设置。", "warning");
+        return false;
+    }
+
+    private bool selectingAll;
+
+    public void ToggleAllTasks()
+    {
+        bool select = !AllSelected;
+        selectingAll = true;
+        try { foreach (var task in OrderedTasks) task.Selected = select; }
+        finally { selectingAll = false; }
+        SelectionUpdated();
     }
 
     private void UpdateSelection(TaskRow task)
     {
-        if (!task.Selected) task.Set("");
-        if (task==EnterTask || task==ExitTask)
+        if (!optionsReady) return;
+        if (!task.Selected && (task.Status!="" || task.Detail!="")) task.Set("");
+        if (selectingAll) return;
+        if (task==EnterTask)
         {
-            OptionChanged();
-            return;
+            EnterTask.Describe(AutoLaunch ? $"自动启动 · 超时 {TimeoutSeconds} 秒" : "需先手动打开游戏");
+            Changed(nameof(AutoLaunch));
         }
-        if (optionsReady && !SaveSettings()) Log("任务选择保存失败","warning");
-        Changed();
+        if (task==ExitTask) Changed(nameof(CloseAfterRun));
+        SelectionUpdated();
+    }
+
+    private static readonly string[] SelectionProperties = [
+        nameof(QueueCount), nameof(QueueCountText), nameof(SelectedQueue), nameof(HasQueue), nameof(QueueTasks),
+        nameof(SelectedText), nameof(AllSelected), nameof(SelectText), nameof(CanPrepare), nameof(CanStart),
+        nameof(MainButton), nameof(QueueButton), nameof(PlaySymbol), nameof(RunHint), nameof(RunPreview),
+        nameof(OverviewPlan), nameof(SelectedPercent), nameof(TodayCount), nameof(TodayAvailable), nameof(TodayPercent),
+        nameof(TodayHint), nameof(DailyTasks), nameof(DailyQueue), nameof(DailyBattleQueue), nameof(DailyRunHint),
+        nameof(FreeHint), nameof(TimerQueueSteps), nameof(TimerQueuePreview), nameof(TimerScope), nameof(TimerDetails)
+    ];
+
+    private async void SelectionUpdated()
+    {
+        var saved = QueueSettingsWrite();
+        foreach (var property in SelectionProperties) Changed(property);
+        if (!await saved) Log("任务选择保存失败","warning");
     }
 
     public void Log(string text, string type = "info")

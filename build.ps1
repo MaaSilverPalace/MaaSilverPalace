@@ -43,7 +43,7 @@ try {
     $intro = [IO.File]::ReadAllText("$PSScriptRoot\README.md").Replace('desktop/Art/AshleyTransparent.png', 'docs/preview/AshleyTransparent.png')
     $intro = $intro -replace '\[([^\]]+)\]\((?:desktop|msa)/[^)]+\)', '$1'
     [IO.File]::WriteAllText("$target\README.md", $intro, [Text.UTF8Encoding]::new($false))
-    Copy-Item -LiteralPath 'docs\usage.md','docs\reference.md','docs\capability-audit.md','docs\dungeon-routes.md','docs\automation.md','docs\combat-roles.md','docs\ui-and-combat.md' -Destination "$target\docs"
+    Copy-Item -LiteralPath 'docs\usage.md','docs\reference.md','docs\capability-audit.md','docs\pc-adaptation-audit.md','docs\dungeon-routes.md','docs\automation.md','docs\combat-roles.md','docs\ui-and-combat.md' -Destination "$target\docs"
     # The portable distribution includes the compiled engine, not a source tree.
     foreach ($guideName in 'automation.md', 'ui-and-combat.md', 'reference.md') {
         $guidePath = Join-Path "$target\docs" $guideName

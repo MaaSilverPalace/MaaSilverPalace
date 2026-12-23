@@ -46,7 +46,7 @@ public sealed class FarmLine(FarmGoal goal, int verified, int marked, int index,
     public string Hint => $"{goal.Category} · {goal.Name}\n自动结算 {verified} 局，手动记录 {marked} 局，剩余 {Left} 局。"+
         (Custom ? "\n本副本单独设置了"+Options+"。" : "\n难度和策略跟随战斗设置。")+
         (Status=="试跑" ? "\n自动尝试进本和战斗。整条路线尚未验证，建议先用「仅定位难度页」。" : "")+
-        (Weekly ? "\n每局消耗 60 精力和 1 次周奖励，不补充精力。已实测战败退出，胜利结算待验证。" :
+        (Weekly ? "\n每局消耗 60 精力和 1 次周奖励。已实测战败退出，胜利结算待验证。" :
            "\n未开放快速移动时，请在沙漏旁或难度页启动。各难度共用上限，双倍算一局。");
     public int Limit
     {
@@ -169,7 +169,7 @@ public sealed partial class Workspace
         (battle.AutoEnergy ? "" : $" · 本次共 ≤ {battle.RoundLimit} 局");
     public string FarmCaption => !FarmInEffect ? Practice.Summary :
         FarmBlock!="" ? FarmBlock : $"{BattleName} · 剩 {NextFarm!.Left} 局";
-    public PracticeSettings? EffectiveBattle(PracticeSettings original, bool scheduled=false)
+    public PracticeSettings? EffectiveBattle(PracticeSettings original)
     {
         if(FarmBlock!="") return null;
         if(!FarmEnabled) return original;
@@ -179,7 +179,7 @@ public sealed partial class Workspace
         foreach(var stage in route)
         {
             bool weeklyStage=IsWeeklyStage(stage);
-            if(weeklyStage && (scheduled || !AllowWeekly))
+            if(weeklyStage && !AllowWeekly)
             {
                 if(runs==0) return null;
                 break;
@@ -193,8 +193,7 @@ public sealed partial class Workspace
         // Keep the first target visible if even one run exceeds the budget.
         route=route.Take(Math.Max(1,runs)).ToArray();
         int weekly=route.Count(IsWeeklyStage);
-        return original with { Rounds=route.Length, WeeklyRounds=weekly, WeeklyFirst=IsWeeklyStage(route[0]),
-            Refill=original.Refill && weekly<route.Length, RefillLimit=weekly<route.Length ? original.RefillLimit : 1 };
+        return original with { Rounds=route.Length, WeeklyRounds=weekly, WeeklyFirst=IsWeeklyStage(route[0]) };
     }
 
     private static Dictionary<string,FarmPlan> ReadFarms()

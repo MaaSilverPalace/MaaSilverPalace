@@ -23,7 +23,7 @@ def close_button(view):
         if not h.icon and h.score >= 0.55
     ):
         return None
-    return label if screens.at(view, "已获得", 640, 194, 22, 12, 0.92) else None
+    return label if screens.at(view, "已获得", 640, 156 if view.pc else 194, 22, 12, 0.92) else None
 
 
 def read_center_count(view, image, read):
@@ -37,9 +37,11 @@ def read_center_count(view, image, read):
 
     # One centred footer only. Reject extra digits, another slot or particles.
     view.reward_rgb = b""
-    band = np.asarray(image.crop((255, 456, 1025, 473)).convert("RGB"))
+    top = 437 if view.pc else 456
+    band = np.asarray(image.crop((255, top, 1025, top + 17)).convert("RGB"))
     yy, xx = np.where(band.min(axis=2) > 165)
-    if len(xx) < 12 or not 10 <= int(yy.max() - yy.min()) <= 15:
+    minimum = 8 if view.pc else 10
+    if len(xx) < 12 or not minimum <= int(yy.max() - yy.min()) <= 15:
         return
     left, right = int(xx.min()) + 255, int(xx.max()) + 255
     if abs((left + right) / 2 - 640) > 4 or right - left > 74:
@@ -47,23 +49,33 @@ def read_center_count(view, image, read):
     width = right - left + 1
     # Only keep the centre of a single reward card. No screen, account text,
     # quantity label or input coordinates are included in this fixed-size crop.
-    icon = image.crop((590, 352, 690, 452)).convert("RGB")
+    icon = image.crop((600, 354, 680, 434) if view.pc else (590, 352, 690, 452)).convert("RGB")
     thumb = icon.resize((PREVIEW_SIZE, PREVIEW_SIZE), Image.Resampling.LANCZOS)
     view.reward_rgb = thumb.tobytes()
-    if any(abs(h.point[1] - 463) <= 13 and not h.icon for h in view.hits):
+    if any(abs(h.point[1] - top - 8) <= 13 and not h.icon for h in view.hits):
         return
-    box = (left - 6, 455, width + 12, 19)
+    box = (left - 6, top - 1, width + 12, 19)
     amount = read(box)
     if (
         re.fullmatch("[1-9][0-9]{0,5}", amount)
-        and 7 * len(amount) <= width <= 15 * len(amount)
-        and read((left - 10, 456, width + 20, 17)) == amount
+        and (5 if view.pc else 7) * len(amount) <= width <= 15 * len(amount)
+        and read((left - 10, top, width + 20, 17)) == amount
     ):
         view.hits.append(Hit(amount, box))
 
 
 def confirmed_counts(first, second):
-    # Only the single centered reward slot is calibrated so far.
+    if first.pc != second.pc:
+        return []
+    if first.pc and (first.rail_drops or second.rail_drops):
+        if (not close_button(first) or not close_button(second)
+                or not 1 <= len(first.rail_drops) == len(second.rail_drops) <= 8):
+            return []
+        pairs = zip(first.rail_drops, second.rail_drops)
+        if not all(a == b and stable_icon(left, right) for (a, left), (b, right) in pairs):
+            return []
+        return [amount for amount, _ in first.rail_drops]
+
     def read(view):
         if view.reward_rgb == b"":
             return None
@@ -71,7 +83,7 @@ def confirmed_counts(first, second):
             h
             for h in view.hits
             if not h.icon
-            and abs(h.point[1] - 463) <= 12
+            and abs(h.point[1] - (445 if view.pc else 463)) <= 12
             and re.fullmatch(r"[1-9]\d{0,5}", h.text)
         ]
         if (
@@ -115,7 +127,7 @@ def stable_icon(a, b):
 def record(book, name, counts, scope, icon=None):
     summary = "已核对「已获得」物品结果"
     if counts:
-        summary += f" · 弹窗数量 {counts[0]}，物品名称未确认"
+        summary += " · 弹窗数量 " + "、".join(map(str, counts)) + "，物品名称未确认"
     return book.save(
         {
             "kind": "free",

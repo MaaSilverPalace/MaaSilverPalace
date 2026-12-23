@@ -14,10 +14,9 @@ GUIDES = json.loads(
         encoding="utf8"
     )
 )
-# Only these six tested destinations may ever receive a single "前往" click.
+# Only these tested destinations may ever receive a single "前往" click.
 DESTINATIONS = {
     "gift": "profile_gift",
-    "craft": "materials_craft",
     "energy": "training",
     "leisure": "city_events",
     "coffee": "coffee_map",
@@ -50,7 +49,6 @@ LABELS = {
     "gift_grid": "赠礼 · 选择角色",
     "gift_locked": "赠礼 · 侧写未解锁",
     "city_events": "城中动向",
-    "materials_craft": "材料合成",
     "city_tasks": "城中动向 · 万能事务",
 }
 
@@ -70,6 +68,9 @@ def peak_portions(view):
 def coffee_buttons(view):
     if view.size != (1280, 720) or view.dark:
         return ""
+    if view.pc:
+        from .pc_coffee import result_layout
+        return result_layout(view)
 
     def at(label, x, y):
         return (
@@ -151,8 +152,12 @@ def scene(view):
     def at(text, x, y, dx=48, dy=18):
         return text in labels and inside(labels[text], (x, y), dx, dy)
 
-    if at("已获得", 640, 194) and at("点击空白区域关闭", 640, 664):
+    if at("已获得", 640, 156 if view.pc else 194) and at("点击空白区域关闭", 640, 664):
         return "item_received"
+    if view.pc:
+        from . import pc_coffee
+        if detected := pc_coffee.scene(view):
+            return detected
     # The peak score card slides up by ~14 px. Start the two-frame
     # verification only after its bottom prompt reaches the resting position.
     if (at("营业完成", 640, 156) and at("经营评分", 640, 324)
@@ -173,19 +178,19 @@ def scene(view):
             return "item_detail"
         return "coffee_item"
     if (
-        at("结束经营", 638, 254)
+        not view.pc and at("结束经营", 638, 254)
         and (at("是否退出咖啡工坊？", 635, 349) or at("是否退出咖啡工坊?", 635, 349))
         and at("返回", 496, 442)
         and at("退出", 782, 443)
     ):
         return "coffee_exit"
-    if (at("咖啡工坊", 163, 44) and at("日常营业", 181, 92)
+    if (not view.pc and at("咖啡工坊", 163, 44) and at("日常营业", 181, 92)
             and at("历史最高营收额", 774, 302) and at("营业奖励", 746, 447)
             and any(h.text == "峰值营业" and h.score >= .90 and inside(h, (788,193), 32,16)
                     for h in view.hits)):
         return "coffee_peak"
     if (
-        at("咖啡工坊", 163, 44)
+        not view.pc and at("咖啡工坊", 163, 44)
         and at("日常营业", 181, 92)
         and at("营业目标", 542, 334)
         and at("营业奖励", 541, 482)
@@ -202,7 +207,25 @@ def scene(view):
         return "coffee_beans"
     if at("基础配料选择", 942, 138) and at("糖浆", 905, 325):
         return "coffee_mix"
-    if (
+    if view.pc:
+        from . import screens
+
+        if not screens.overlay(view):
+            if (screens.at(view, "万能事务", 640, 268, 20, 10)
+                    and screens.at(view, "内幕交换", 934, 391, 22, 10)
+                    and screens.at(view, r"\d{1,3}/300", 1098, 40, 24, 10)):
+                return "city_events"
+            if (at("城中动向", 97, 32, 22, 10) and at("万能事务", 105, 52, 22, 10)
+                    and at("咖啡工坊", 121, 522, 24, 12) and at("红藤秘弈", 525, 522, 24, 12)):
+                return "city_tasks"
+            if (at("相关活动地点", 99, 103, 24, 10) and at("快速移动", 1079, 657, 20, 10)
+                    and at("奖励预览", 957, 533, 22, 10)):
+                # The same title must appear in the selected row and the details pane.
+                for text, code in (("咖啡工坊", "coffee_map"), ("红藤秘弈", "cards_map")):
+                    if (screens.at(view, text, 113, 179, 27, 12)
+                            and screens.at(view, text, 984, 41, 28, 12)):
+                        return code
+    elif (
         at("相关活动地点", 123, 128)
         and at("快速移动", 996, 663)
         and at("奖励预览", 840, 507)
@@ -212,14 +235,19 @@ def scene(view):
             for text, code in (("咖啡工坊", "coffee_map"), ("红藤秘弈", "cards_map"))
             if any(t.text == text and inside(t, (140, 225), 48, 22) for t in view.hits)
         )
-    if at("角色列表", 116, 30) and gift_profile.role_grid(view):
+    if gift_profile.role_grid(view):
         return "gift_roles"
-    if at("角色身份", 153, 31) and gift_profile.identity(view):
+    if gift_profile.identity(view):
         return "gift_identity"
-    if at("侧写", 139, 31) and gift_profile.locked(view):
+    if gift_profile.locked(view):
         return "gift_locked"
-    if at("选择角色", 116, 30) and gift_profile.grid(view):
+    if gift_profile.grid(view):
         return "gift_grid"
+    if view.pc:
+        if (at("侧写", 85, 32, 16, 9) and at("默契等级", 455, 182, 20, 12)
+                and at("赠礼", 557, 162, 18, 12) and not screens.overlay(view)):
+            return "profile_gift"
+        return gifting.scene(view)
     if at("侧写", 139, 31) and at("默契等级", 600, 122) and at("赠礼", 732, 96):
         return "profile_gift"
     if (
@@ -235,28 +263,7 @@ def scene(view):
         and at("红藤秘弈", 689, 566)
     ):
         return "city_tasks"
-    if at("材料合成", 164, 43) and at("所需材料", 885, 399) and at("合成", 887, 663):
-        return "materials_craft"
     return gifting.scene(view)
-
-
-def craft_fields(view, read):
-    """Read one recipe without touching the quantity slider. Its ratio can exceed 1."""
-    from .vision import Hit
-
-    if not any(
-        t.text in ("合成数量：1", "合成数量:1") and inside(t, (885, 549), 70, 16)
-        for t in view.hits
-    ):
-        return
-    for kind, box, pattern in (
-        ("owned", (829, 135, 115, 27), r"拥有数量[:：]\d{1,7}"),
-        ("stock", (876, 488, 54, 29), r"\d{1,4}/[1-9]\d{0,3}"),
-        ("maximum", (1086, 567, 26, 28), r"\d{1,3}"),
-    ):
-        value = read(box)
-        if re.fullmatch(pattern, value):
-            view.hits.append(Hit(value, box, 1, kind))
 
 
 def detail(view):
@@ -272,28 +279,9 @@ def detail(view):
         points = unique(
             t.text
             for t in view.hits
-            if inside(t, (1026, 40), 57, 18) and warrant.ratio(t.text)
+            if inside(t, (1098 if view.pc else 1026, 40), 40, 15) and warrant.ratio(t.text)
         )
         return "空闲行程 " + points if points else "可查看万能事务"
-    if view.scene == "materials_craft":
-        name = unique(
-            t.text
-            for t in view.hits
-            if inside(t, (884, 115), 55, 15)
-            and re.fullmatch(r"[\u4e00-\u9fff]{2,12}", t.text)
-        )
-        stock = unique(
-            t.text
-            for t in view.hits
-            if inside(t, (909, 501), 22, 14)
-            and re.fullmatch(r"\d{1,6}/[1-9]\d{0,4}", t.text)
-        )
-        maximum = unique(t.text for t in view.hits if t.icon == "maximum")
-        if name and stock and maximum:
-            have, cost = map(int, stock.split("/"))
-            if have // cost == int(maximum):
-                return f"{name} · 材料 {stock} · 可合成 {maximum} 份"
-        return (name + " · " if name else "") + "请核对材料和合成数量"
     if view.scene in ("coffee_map", "cards_map"):
         return "已定位活动地点，未快速移动"
     if view.scene == "profile_gift":
@@ -410,30 +398,7 @@ def locate(runner, request):
     raise Manual("没有找到所选任务，请重新检查行令")
 
 
-def locate_activity(runner, kind):
-    """Use only a live, unambiguous weekly shortcut. Never claim a reward here."""
-    from .flow import NAMES, Manual
-
-    runner.task = "locate"
-    view, _ = warrant.open_warrant(runner, ["week"])
-    view = warrant.open_tab(runner, view, "week")
-    from itertools import chain
-
-    for current in chain((view,), warrant.walk_tab(runner, view, "week")):
-        for row in warrant.missions(current):
-            if row.status != "进行中":
-                continue
-            try:
-                expected, goal = resolve({"tab": row.tab, "name": row.name, "progress": row.progress})
-            except ValueError:
-                continue
-            if goal == DESTINATIONS[kind] and expected == row:
-                return _go_to_row(runner, current, row, goal)
-    raise Manual(f"未找到「{NAMES[kind]}」的本周纪事入口，可在游戏中打开对应页面后单独运行")
-
-
 def _go_to_row(runner, current, row, goal):
-    from .flow import Manual
 
     point = confirm_target(runner, current, row)
     runner.device.tap(*point)
@@ -446,13 +411,5 @@ def _go_to_row(runner, current, row, goal):
     )
     if arrived.scene == "gift_locked":
         gift_profile.stop_locked(runner, arrived, leave=True)
-    if goal == "materials_craft":
-        # The recipe icon and slider arrive after the title during the transition.
-        for _ in range(2):
-            if "可合成" in runner.last_state.amount:
-                break
-            runner.wait(0.45)
-            if runner.observe().scene != goal or runner.last_state.mode != "ready":
-                raise Manual("材料页面已变化，请手动核对配方")
     runner.log("已定位 · " + runner.last_state.summary)
     return "done"

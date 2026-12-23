@@ -1,23 +1,4 @@
 {
-  "Queue_Craft": {
-    "recognition": {
-      "type": "DirectHit"
-    },
-    "action": {
-      "type": "Custom",
-      "param": {
-        "custom_action": "MSA_QueueActivity",
-        "custom_action_param": {
-          "kind": "craft"
-        }
-      }
-    },
-    "next": [
-      "Run_End"
-    ],
-    "pre_delay": 0,
-    "post_delay": 0
-  },
   "Queue_Gift": {
     "recognition": {
       "type": "DirectHit"
@@ -186,9 +167,6 @@
     },
     "next": [
       "Activity_Run",
-      "Activity_Craft_Preview",
-      "Activity_Craft_Execute",
-      "Activity_Craft_Check",
       "Activity_Gift_Preview",
       "Activity_Gift_Execute",
       "Activity_Gift_Check",
@@ -204,42 +182,6 @@
     "action": {
       "type": "Custom",
       "param": { "custom_action": "MSA_ActivityRun" }
-    },
-    "next": ["Activity_Done"],
-    "pre_delay": 0,
-    "post_delay": 0
-  },
-  "Activity_Craft_Preview": {
-    "recognition": { "type": "DirectHit" },
-    "action": {
-      "type": "Custom",
-      "param": {
-        "custom_action": "MSA_ActivityCraftPreview"
-      }
-    },
-    "next": ["Activity_Done"],
-    "pre_delay": 0,
-    "post_delay": 0
-  },
-  "Activity_Craft_Execute": {
-    "recognition": { "type": "DirectHit" },
-    "action": {
-      "type": "Custom",
-      "param": {
-        "custom_action": "MSA_ActivityCraftExecute"
-      }
-    },
-    "next": ["Activity_Done"],
-    "pre_delay": 0,
-    "post_delay": 0
-  },
-  "Activity_Craft_Check": {
-    "recognition": { "type": "DirectHit" },
-    "action": {
-      "type": "Custom",
-      "param": {
-        "custom_action": "MSA_ActivityCraftCheck"
-      }
     },
     "next": ["Activity_Done"],
     "pre_delay": 0,

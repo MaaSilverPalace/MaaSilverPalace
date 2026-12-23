@@ -39,13 +39,14 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         RestoreWindowSize();
+        AdvancedTiming.Expanded += (_, _) => PreferencesScroll.ScrollToEnd();
         if (Environment.GetCommandLineArgs().Contains("--pc")) vm.UsePcForSession();
         DataContext = vm;
         Motion.Connect(this);
         WarrantPage.ClaimRequested += async () =>
         {
-            if(vm.TaskIdle && vm.HasWarrantClaims)
-                await Execute(["enter","warrant"],vm.Options,vm.WarrantAction);
+            if(vm.CanClaimWarrant)
+                await Execute(["enter","warrant"],vm.AllWarrantRewards,"一键领取行令");
         };
         OverviewPage.Requested += OnOverview;
         PlansPage.Requested += OnPlanAction;
@@ -72,6 +73,8 @@ public partial class MainWindow : Window
 
     private async void OnLoaded(object sender, RoutedEventArgs e)
     {
+        Loaded -= OnLoaded;
+        var checkUpdatesOnStartup = vm.AutoCheckUpdates;
         if (vm.CanElevatePc && !Environment.GetCommandLineArgs().Contains("--pc-restarted"))
         {
             // Loaded can fire inside WindowChrome's initial frame setup. Let it finish
@@ -87,8 +90,35 @@ public partial class MainWindow : Window
             await ProbePc();
         if (!closing) liveTimer.Tick += CheckSchedule;
 #if DEBUG
-        if (Environment.GetCommandLineArgs().Contains("--smoke")) await SmokeTest();
+        if (Environment.GetCommandLineArgs().Contains("--smoke")) { await SmokeTest(); return; }
 #endif
+        if (closing || Environment.GetCommandLineArgs().Contains("--pc-probe")) return;
+        if (checkUpdatesOnStartup && vm.AutoCheckUpdates) await vm.Updates.CheckAsync();
+    }
+
+    private void ToggleUpdateChecks(object sender, RoutedEventArgs e)
+    {
+        if (!vm.SaveSettings()) vm.Log("无法保存自动检查更新设置", "warning");
+    }
+
+    private async void CheckUpdates(object sender, RoutedEventArgs e) =>
+        await vm.Updates.CheckAsync();
+
+    private void ShowUpdates()
+    {
+        DeviceNav.IsChecked = true;
+        AutomationTab.IsChecked = true;
+        PreferencesScroll.ScrollToTop();
+    }
+
+    private void ShowUpdateNotice(object sender, RoutedEventArgs e) => ShowUpdates();
+
+    private void OpenRelease(object sender, RoutedEventArgs e)
+    {
+        if (vm.Updates.ReleaseUrl is not string url) return;
+        try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
+        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
+        { MessageBox.Show(this, "无法打开浏览器，请手动访问\n" + url, "助手更新"); }
     }
 
     private async void OnOverview(string action, TaskRow? task)
@@ -102,11 +132,7 @@ public partial class MainWindow : Window
                 HomeNav.IsChecked = true;
                 await RunSingle(task);
                 break;
-            case "check" when !vm.Busy:
-                HomeNav.IsChecked = true;
-                await Execute(vm.DailyQueue.Where(id=>id!="warrant").ToArray(), vm.Options.ChecksOnly(), "检查日常");
-                break;
-            case "free" when !vm.Busy:
+            case "free" when !vm.Busy && vm.DailyQueue.Length>1:
                 HomeNav.IsChecked = true;
                 await Execute(vm.DailyQueue,vm.Options,"免费日常",closeAfterRun:vm.CloseAfterRun);
                 break;
@@ -129,7 +155,7 @@ public partial class MainWindow : Window
                 break;
             case "last": OpenRecords(vm.RecentRun); break;
             case "warrant": OpenTaskSettings(vm.WarrantTask); break;
-            case "coffee": OpenTaskSettings(vm.Tasks.Single(t => t.Id=="coffee")); break;
+            case "coffee": CoffeeNav.IsChecked=true; break;
             case "charge": OpenCharge(); break;
             case "singleStage":
                 OpenSingleStage();
@@ -156,6 +182,7 @@ public partial class MainWindow : Window
         PageTitle.Text = nav.Content.ToString();
         OverviewPage.Visibility = nav == OverviewNav ? Visibility.Visible : Visibility.Collapsed;
         HomePage.Visibility = nav == HomeNav ? Visibility.Visible : Visibility.Collapsed;
+        CoffeePage.Visibility = nav == CoffeeNav ? Visibility.Visible : Visibility.Collapsed;
         PlansPage.Visibility = nav == PlanNav ? Visibility.Visible : Visibility.Collapsed;
         TimerPage.Visibility = nav == TimerNav ? Visibility.Visible : Visibility.Collapsed;
         HistoryPage.Visibility = nav == HistoryNav ? Visibility.Visible : Visibility.Collapsed;
@@ -282,11 +309,27 @@ public partial class MainWindow : Window
         if (PreviewPage.IsVisible) Scene.Text = message;
     }
 
+    private int noticeVersion;
+    private async void ShowActivityNotice(string message)
+    {
+        var version=++noticeVersion;
+        ActivityNoticeText.Text=message;
+        ActivityNotice.Visibility=Visibility.Visible;
+        await Task.Delay(9000);
+        if (version==noticeVersion) ActivityNotice.Visibility=Visibility.Collapsed;
+    }
+
     private void Handle(JsonElement e)
     {
         var msg = e.Text("message");
         switch (e.Text("event"))
         {
+            case "pc_capabilities":
+                ReadPcCapabilities(e);
+                break;
+            case "notice":
+                ShowActivityNotice(msg);
+                break;
             case "action":
                 var entry=e.GetProperty("item").Deserialize<ActivityEntry>(Workspace.JsonOptions);
                 if(entry==null || entry.Serial!=vm.DeviceAddress) throw new InvalidDataException("操作记录与设备不匹配");
@@ -336,7 +379,7 @@ public partial class MainWindow : Window
                 vm.Changed(nameof(Workspace.WarrantAction));
                 var kind = state switch
                 {
-                    "failed" => "error", "available" => "warning", "running" => "info", _ => "ok"
+                    "failed" => "error", "available" or "skip" => "warning", "running" => "info", _ => "ok"
                 };
                 vm.Log(state == "running" ? msg : $"{row.Label} · {msg}", kind);
                 if (state == "failed") lastError = msg;
@@ -363,6 +406,7 @@ public partial class MainWindow : Window
     {
         vm.DeviceAddress = vm.Android = vm.GameVersion = vm.Resolution = vm.Foreground = "—";
         vm.DeviceName = "未连接设备";
+        vm.PcCapability = "等待检查 PC 识别模板";
         vm.Online = false;
         foreach (var row in vm.AllTasks) row.Set("");
         device = null;
@@ -377,10 +421,9 @@ public partial class MainWindow : Window
         vm.DeviceAddress = chosen.Serial;
         if (chosen.Serial.StartsWith("127.0.0.1:")) Address.Text = chosen.Serial;
         vm.Changed();
-        string outcome = await worker.Request(new { op = "info", serial = chosen.Serial }, Handle, ct);
+        string outcome = await worker.Request(new { op = "info", serial = chosen.Serial, pc = vm.IsPc }, Handle, ct);
         if (outcome == "done")
         {
-            vm.ResetActivity();
             vm.Log($"已连接 {chosen.Name} · {vm.Android}", "ok");
             if (vm.GameVersion == "未安装")
             {
@@ -474,8 +517,7 @@ public partial class MainWindow : Window
 
     private void SelectAll(object sender, RoutedEventArgs e)
     {
-        bool select = !vm.AllSelected;
-        foreach (var t in vm.OrderedTasks) t.Selected = select;
+        vm.ToggleAllTasks();
     }
 
     private async Task RunQueue()
@@ -495,6 +537,7 @@ public partial class MainWindow : Window
 
     private void OpenTaskSettings(TaskRow task)
     {
+        if (!task.HasSettings) return;
         if (task == vm.EnterTask) { ShowConnection(); return; }
         if (task == vm.BattleTask) { OpenCharge(); return; }
         HomeNav.IsChecked = true;
@@ -515,7 +558,9 @@ public partial class MainWindow : Window
 
     private Task RunSingle(TaskRow task)
     {
-        if (!task.Enabled || task == vm.WarrantTask && !vm.HasWarrantClaims)
+        if (task==vm.WarrantTask && vm.CanClaimWarrant)
+            return Execute(["enter","warrant"],vm.AllWarrantRewards,"一键领取行令");
+        if (!task.Enabled)
         {
             OpenTaskSettings(task);
             return Task.CompletedTask;
@@ -558,10 +603,10 @@ public partial class MainWindow : Window
 
     private async void ReadGrowth()
     {
-        if (!vm.CanReadGrowth || device == null) return;
+        if (!vm.CanReadGrowth || device == null || !vm.MatchesDevice(device.Serial)) return;
         vm.ReadingGrowth = true;
         vm.NoteGrowth("正在确认角色与培养清单…");
-        var request = new { op = "growth", serial = device.Serial, fastCapture = vm.FastCapture };
+        var request = new { op = "growth", serial = device.Serial, pc=vm.IsPc, fastCapture = vm.FastCapture };
         var result = await Perform("正在读取培养目标…", ct => worker.Request(request, Handle, ct), 120);
         vm.ReadingGrowth = false;
         if (result != "done" || lastError.Length > 0)
@@ -571,41 +616,41 @@ public partial class MainWindow : Window
         vm.Changed();
     }
 
-    private async void RunActivity(object sender, RoutedEventArgs e)
+    private async void ClearCoffeeStages(object sender, RoutedEventArgs e)
     {
-        if (!vm.CanRunActivity || device==null || device.Serial!=vm.DeviceAddress || vm.ActivityTask is not {} task) return;
-        var options=vm.ActivityOptions(task.Tab);
+        if(vm.Idle) await Execute(["enter","coffee"],clearCoffee:true);
+    }
+
+    private async Task RunCoffeeClear()
+    {
+        if(device==null || !vm.MatchesDevice(device.Serial)) return;
+        var row=vm.Tasks.Single(t=>t.Id=="coffee");
+        const string label="通关普通关卡";
         var request=new
         {
-            op="activity", mode="run", serial=device.Serial, reportSchedule=true, autoLaunch=false, fastCapture=vm.FastCapture, timing=vm.Timing,
-            mission=new { tab=task.Tab, name=task.Name, progress=task.Progress }, activityOptions=options
+            op="activity", mode="run", clearCoffee=true, serial=device.Serial, pc=vm.IsPc, reportSchedule=true,
+            autoLaunch=vm.AutoLaunch, fastCapture=vm.FastCapture, timing=vm.Timing, timeout=vm.TimeoutSeconds,
+            mission=new { tab="coffee", name="咖啡工坊", progress="" }, activityOptions=new { }
         };
-        var label=task.Name;
-        var row=vm.Editing;
+        HomeNav.IsChecked=true;
+        LogTab.IsChecked=true;
         scheduleSummary = energySummary = "";
         vm.BeginRecord();
         vm.CurrentRun=label;
-        vm.Log(vm.ActivityCaption);
+        vm.Log(label);
         row.Set("running",label+"执行中");
-        LogTab.IsChecked=true;
         vm.Elapsed="00:00";
         watch.Restart();
         timer.Start();
-        var result=await Perform("正在"+label+"…", ct=>worker.Request(request,e=>
-        {
-            Handle(e);
-            if(e.Text("event")=="log") vm.NoteActivity(e.Text("message"));
-        },ct),task.Tab=="coffee" && vm.ChosenStage.Id=="peak" ? 1800 : 420);
+        var result=await Perform("正在"+label+"…", ct=>worker.Request(request,Handle,ct),3600);
         vm.RefreshActivities();
-        var outcome=RunOutcome(result);
-        vm.Phase=lastError.Length>0 ? lastError : label+" · "+outcome;
-        vm.NoteActivity(vm.Phase);
+        vm.Phase=lastError.Length>0 ? lastError : label+" · "+RunOutcome(result);
         timer.Stop();
         watch.Stop();
         vm.Elapsed=watch.Elapsed.ToString(@"mm\:ss");
         vm.CurrentRun="";
         row.Set(result,vm.Phase);
-        FinishRecord(result, [row.Id], vm.Options.ChecksOnly(), label);
+        FinishRecord(result, [row.Id], vm.Options.WithoutClaims(), label);
     }
 
     private void OpenBudget()
@@ -621,7 +666,7 @@ public partial class MainWindow : Window
         if (action == "browse") { PlanNav.IsChecked = true; PlansPage.ShowCatalog("stages"); }
         else if (action == "timer") OpenTimer();
         else if (action == "runSingleStage" && vm.CanRunStage)
-            await Execute(["enter","battle"], vm.Options.ChecksOnly(), "单次挑战", singleStage:vm.DailyStage);
+            await Execute(["enter","battle"], vm.Options.WithoutClaims(), "单次挑战", singleStage:vm.DailyStage);
         else if (action == "claims") OpenTaskSettings(vm.WarrantTask);
         else if (action is "battle" or "farm" or "charge") OpenCharge();
         else if (action == "run") OnOverview("single", vm.BattleTask);
@@ -649,7 +694,7 @@ public partial class MainWindow : Window
     }
 
     private async Task Execute(string[] tasks, TaskOptions? options = null, string source = "",string? requiredSerial=null,bool preparePlayer=true,string intent="lesson", PracticeSettings? scheduledBattle=null,string? singleStage=null,
-        bool? autoLaunch=null,bool closeAfterRun=false)
+        bool? autoLaunch=null,bool closeAfterRun=false,bool clearCoffee=false)
     {
         if (active != null || tasks.Length == 0) return;
         CancelTaskDrag();
@@ -675,6 +720,8 @@ public partial class MainWindow : Window
         }
         if(requiredSerial!=null && device?.Serial!=requiredSerial) { Fail("设备不匹配，已停止。"); return; }
         if (!vm.Online || device == null || vm.GameVersion == "未安装") { ShowConnection(); return; }
+        if (!vm.MatchesDevice(device.Serial)) { Fail("所选平台与连接设备不匹配，请重新连接。"); return; }
+        if (clearCoffee) { await RunCoffeeClear(); return; }
         var practice = intent == "lesson" ? vm.Practice with { Mode = "lesson", Rounds = 1 } : vm.Practice;
         string? skipBattle = null;
         string? farmRevision = intent=="locate" ? vm.FarmRevision : null;
@@ -683,11 +730,10 @@ public partial class MainWindow : Window
             // Resolve the device first. A scheduled run may start with the emulator off.
             vm.RefreshActivities();
             farmRevision=vm.FarmRevision;
-            if(singleStage==null) battle=vm.EffectiveBattle(battle, scheduled:scheduledBattle!=null);
+            if(singleStage==null) battle=vm.EffectiveBattle(battle);
             if (battle==null)
             {
-                skipBattle=scheduledBattle!=null && vm.IsWeeklyStage(vm.BattleName) && vm.AllowWeekly
-                    ? "定时任务不使用周奖励" : vm.FarmSummary;
+                skipBattle=vm.FarmSummary;
                 if (scheduledBattle==null && tasks.All(id=>id is "enter" or "battle"))
                 {
                     vm.BattleTask.Set("quota",skipBattle);
@@ -704,11 +750,10 @@ public partial class MainWindow : Window
                 return;
             }
         }
-        var allowWeekly=scheduledBattle==null && singleStage==null && vm.AllowWeekly && battle is {WeeklyRounds:>0};
+        var allowWeekly=singleStage==null && vm.AllowWeekly && battle is {WeeklyRounds:>0};
         if (battle != null)
         {
             intent = singleStage!=null ? "stage_single" : battle.FightIntent;
-            if (singleStage==null && scheduledBattle==null) vm.StabilizerMode=0;
         }
         LogTab.IsChecked = true;
         options ??= vm.Options;
@@ -743,7 +788,7 @@ public partial class MainWindow : Window
         var serial = device.Serial;
         var request = new
         {
-            op = tasks is ["practice"] ? "practice" : "run", serial, reportSchedule=true,
+            op = tasks is ["practice"] ? "practice" : "run", serial, pc=vm.IsPc, reportSchedule=true,
             activities=vm.OrderedTasks.Where(t=>t.IsActivity && runTasks.Contains(t.Id)).ToDictionary(t=>t.Id,t=>vm.ActivityOptions(t.Id)),
             tasks=runTasks, closeAfterRun=closeAfterRun && runTasks.Length>1,
             singleStage, farmRevision, farmTargets=singleStage!=null ? [singleStage] : battle!=null ? vm.BattleSequence(battle.Rounds) : null,
@@ -772,11 +817,11 @@ public partial class MainWindow : Window
             if(result=="done") vm.Phase=note;
         }
         vm.CurrentRun = "";
-        FinishRecord(result, steps, options, source, runTasks.Contains("battle"));
+        FinishRecord(result, steps, options, source, runTasks.Contains("battle") && vm.BattleTask.Status!="skip");
     }
 
     private static string RunOutcome(string result) =>
-        result switch { "done" => "已完成", "skip" => "已跳过", "stopped" => "已停止", _ => "失败" };
+        result switch { "done" => "已完成", "partial" => "部分完成", "skip" => "已跳过", "stopped" => "已停止", _ => "失败" };
 
     private void FinishRecord(string result, string[] steps, TaskOptions options, string source, bool reportEnergy = false)
     {
@@ -854,10 +899,10 @@ public partial class MainWindow : Window
     {
         if (vm.Busy) return;
         ClearImage();
-        if (device == null || !vm.Online) { Fail("未连接游戏，可导入本地图片。"); return; }
+        if (device == null || !vm.MatchesDevice(device.Serial)) { Fail("未连接所选设备，可导入本地图片。"); return; }
         Scene.Text = "正在截取游戏画面并识别…";
         var serial = device.Serial;
-        var status = await Perform(Scene.Text, ct => worker.Request(new { op = "preview", serial, fastCapture=vm.FastCapture }, Handle, ct));
+        var status = await Perform(Scene.Text, ct => worker.Request(new { op = "preview", serial, pc=vm.IsPc, fastCapture=vm.FastCapture }, Handle, ct));
         if (status == "stopped") Scene.Text = "已停止";
     }
 
@@ -952,6 +997,7 @@ public partial class MainWindow : Window
     private void OnClosing(object? sender, CancelEventArgs e)
     {
         closing = true;
+        vm.Updates.Cancel();
         try { active?.Cancel(); } catch (ObjectDisposedException) { }
         worker.Shutdown(500);
         SaveWindowSize();

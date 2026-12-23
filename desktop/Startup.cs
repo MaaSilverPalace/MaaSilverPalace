@@ -41,6 +41,9 @@ public sealed partial class Workspace
     public static bool IsPcSerial(string serial) => serial.StartsWith("pc-cn-", StringComparison.Ordinal);
     public bool TaskIdle => Idle && (IsAndroid || PcReady);
     public string PcDisplay { get; set; } = "等待检测游戏窗口";
+    public string PcCapability { get; set; } = "等待检查 PC 识别模板";
+    public bool MatchesDevice(string serial) =>
+        Online && serial.Length > 0 && DeviceAddress == serial && IsPcSerial(serial) == IsPc;
     public Player[] Players { get; private set; }=[];
     public Player? PlayerChoice { get; private set; }
     public bool CanConnectPlayer => IsPlayer && PlayerChoice!=null && Idle;

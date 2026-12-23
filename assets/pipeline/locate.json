@@ -46,7 +46,6 @@
     "next": [
       "Locate_GoalBlocked",
       "Locate_GoalLocked",
-      "Locate_GoalCraft",
       "Locate_GoalArrived",
       "Locate_GoalTimeout",
       "Locate_GoalWait"
@@ -91,26 +90,6 @@
         "custom_action": "MSA_LocateHandleLocked"
       }
     },
-    "pre_delay": 0,
-    "post_delay": 0
-  },
-  "Locate_GoalCraft": {
-    "recognition": {
-      "type": "Custom",
-      "param": {
-        "custom_recognition": "MSA_LocateGoalMatch",
-        "custom_recognition_param": {
-          "expect": "materials_craft"
-        }
-      }
-    },
-    "action": {
-      "type": "Custom",
-      "param": {
-        "custom_action": "MSA_LocateConfirmCraft"
-      }
-    },
-    "next": ["Locate_Done"],
     "pre_delay": 0,
     "post_delay": 0
   },

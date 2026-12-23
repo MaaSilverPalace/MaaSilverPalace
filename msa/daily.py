@@ -58,7 +58,7 @@ def verdict(rows):
     return "done", f"当日达标 {done}/{len(found)} · 已领 {claimed} 项"
 
 
-def _terms(runner, settings, stage):
+def _terms(runner, settings, stage, *, allow_refill=False):
     if (
         not runner.serial
         or stage not in STAGES
@@ -66,13 +66,13 @@ def _terms(runner, settings, stage):
         or getattr(runner, "allow_weekly", False)
         or not isinstance(settings, Practice)
         or settings.mode not in ("skills", "burst", "party")
-        or settings.refill
+        or (settings.refill and not allow_refill)
         or settings.rounds != 1
         or settings.cap != 30
         or settings.reward != "single"
     ):
         raise ValueError("指定单局只允许已确认的普通本、单倍一局和 30 点上限")
-    combat.validate(settings, "fight_single")
+    combat.validate(settings, settings.fight_intent)
 
 
 def validate(runner, queue, settings, intent):
@@ -93,11 +93,11 @@ def validate_single(runner, queue, settings, intent):
         or runner.daily_stage is not None
     ):
         raise ValueError("单次挑战需要单独确认，只能执行进入游戏和战斗")
-    _terms(runner, settings, runner.single_stage)
+    _terms(runner, settings, runner.single_stage, allow_refill=True)
 
 
 def authorize_single(runner, settings, book):
-    _terms(runner, settings, runner.single_stage)
+    _terms(runner, settings, runner.single_stage, allow_refill=True)
     if runner.expected_name != runner.single_stage or runner.battle_budget != 30:
         raise Manual("单次挑战的目标或预算已变化，未进本")
     farming.stage_allowance(book, runner.farm_revision, runner.single_stage)

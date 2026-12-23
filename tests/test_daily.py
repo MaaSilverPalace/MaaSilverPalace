@@ -55,6 +55,16 @@ def test_daily_never_promotes_to_a_normal_run(malformed):
     assert not r.device.inputs and not r.device.events
 
 
+@pytest.mark.parametrize("limit", [1, 3, -1])
+def test_stage_single_allows_refill_with_one_payout_only(limit):
+    runner = single()
+    settings = replace(BATTLE, refill=True, refill_limit=limit)
+    daily.validate_single(runner, ["enter", "battle"], settings, "stage_single")
+    assert energy.budget(settings) == 30
+    assert energy.can_restore(settings, 10, 30, 0)
+    assert not energy.can_restore(settings, 30, 30, 0)
+
+
 def test_daily_needs_explicit_target_intent_and_daily_scope():
     r = setup(page())
     for tasks, intent in (
@@ -94,7 +104,7 @@ def single():
         ("stage_single", ["battle"], {"cap": 60}),
         ("stage_single", ["battle"], {"rounds": 2}),
         ("stage_single", ["battle"], {"reward": "auto"}),
-        ("stage_single", ["battle"], {"refill": True}),
+        ("stage_single", ["battle"], {"refill": True, "refill_limit": 0}),
     ],
 )
 def test_one_off_requires_its_own_authorization(intent, tasks, change):

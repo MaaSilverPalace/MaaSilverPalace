@@ -13,6 +13,8 @@ from msa import (
     growth,
     mission,
     pc_hud,
+    pc_ui,
+    pc_warrant,
     rewards,
     roam,
     screens,
@@ -40,6 +42,58 @@ def city():
         ("跳跃", 1210, 606),
         ("冲刺Shift", 1212, 634),
     )
+
+
+@pytest.mark.parametrize("grab_y,look_y", [(578, 605), (606, 635)])
+def test_indoor_pc_hud_needs_full_set_of_legends_and_no_dialog(grab_y, look_y):
+    view = page(
+        ("Enter", 70, 687),
+        ("Alt", 1224, 68),
+        ("功能轮盘Tab", 1201, 689),
+        ("缓行Ctrl", 1213, 662),
+        ("抓取", 1223, grab_y),
+        ("观察", 1223, look_y),
+    )
+    assert pc_hud.world_anchor(view)
+    for i in range(len(view.hits)):
+        assert not pc_hud.world_anchor(replace(view, hits=view.hits[:i] + view.hits[i + 1:]))
+    assert not pc_hud.world_anchor(replace(view, hits=view.hits + [hit("确认", 640, 200)]))
+    pc_hud.enrich(view)
+    assert identify(view).key == "home"
+
+
+def test_pc_title_logo_needs_the_complete_sidebar_and_unobstructed_title():
+    title = page(
+        ("白银之城", 632, 329),
+        ("公告", 1237, 180),
+        ("设置", 1237, 247),
+        ("登出", 1237, 313),
+        ("修复", 1237, 381),
+        ("退出", 1237, 663),
+        ("版本号：1.0.0.36", 84, 681),
+        ("著作权人：公司", 639, 677),
+    )
+    assert title.scene == "title" and pc_ui.is_title_logo(title)
+    for i in range(len(title.hits)):
+        assert not pc_ui.is_title_logo(replace(title, hits=title.hits[:i] + title.hits[i + 1:]))
+    for label in ("更新公告", "账号登录", "确认", "CLICK"):
+        assert not pc_ui.is_title_logo(replace(title, hits=title.hits + [hit(label, 640, 510)]))
+    assert not pc_ui.is_title_logo(replace(title, pc=False))
+    prompt = hit("CLICKTOSTART", 640, 509, "start")
+    opened = replace(title, hits=title.hits + [prompt])
+    assert not pc_ui.is_title_logo(opened)
+    assert opened.single("start") is prompt
+
+
+def test_pc_monthly_card_distinguishes_claim_from_dismiss():
+    card = page(("剩余天数:24", 657, 201), ("点击领取", 639, 565))
+    assert identify(card).key == "monthly_card"
+    assert not screens.monthly_card_close(card)
+    result = page(("剩余天数:24", 657, 201), ("点击空白区域关闭", 640, 564))
+    assert identify(result).key == "monthly_card_reward"
+    assert not screens.monthly_card_claim(result)
+    assert not screens.monthly_card_claim(replace(card, pc=False))
+    assert not screens.monthly_card_claim(page(("点击领取", 639, 565)))
 
 
 def test_pc_city_needs_independent_evidence_and_no_dialog():
@@ -157,7 +211,7 @@ def test_pc_chronicle_row_requires_own_travel_button():
     view = page(
         ("侦探行令", 97, 32),
         ("纪事", 90, 51),
-        ("累计合成5次道具", 389, 321),
+        ("累计采集5个采集物", 389, 321),
         ("1/5", 367, 361),
         ("前往", 1126, 338),
         ("领取", 1126, 414),
@@ -323,6 +377,47 @@ def test_pc_payout_needs_both_prices_and_exactly_one_selection():
     assert not rewards.selected(image, pc=True)
     image.paste("black", (870, 312, 882, 324))
     assert rewards.selected(image, pc=True) == "double"
+
+
+@pytest.mark.parametrize(
+    "first,second,expected",
+    [
+        ("0/1000", "0/1000", "0/1000"),
+        ("700/1000", "700/1000", "700/1000"),
+        ("0/1000", "200/1000", ""),
+        ("1100/1000", "1100/1000", ""),
+        ("10/20", "10/20", ""),
+        ("", "", ""),
+    ],
+)
+def test_pc_warrant_xp_recovers_only_matching_fractions(first, second, expected):
+    view = page(("41", 59, 168))
+    pc_warrant.read_xp(view, Mock(side_effect=[first, second]))
+    assert warrant.metadata(view)["xp"] == expected
+    conflict = page(("200/1000", 107, 174), ("300/1000", 108, 175))
+    pc_warrant.read_xp(conflict, Mock(side_effect=AssertionError))
+    assert not warrant.metadata(conflict)["xp"]
+
+
+def test_pc_double_rewards_require_the_two_rows_and_all_five_badges():
+    view = page(
+        ("历练成功", 639, 159),
+        ("获得", 639, 189),
+        ("退出历练", 469, 658),
+        ("再来一次", 809, 657),
+        ("消耗：30", 809, 623),
+        ("150", 781, 385),
+        ("150", 683, 496),
+        *(("双倍", x, 299) for x in (417, 513, 612, 710, 808)),
+    )
+    assert rewards.pc_double_grid(view)
+    assert not rewards.pc_double_grid(replace(view, pc=False))
+    for i in range(len(view.hits)):
+        assert not rewards.pc_double_grid(replace(view, hits=view.hits[:i] + view.hits[i + 1:]))
+    for extra in ("双倍", "确认购买"):
+        assert not rewards.pc_double_grid(replace(view, hits=view.hits + [hit(extra, 200, 100)]))
+    view.hits[-1] = hit("双倍", 809, 405)
+    assert not rewards.pc_double_grid(view)
 
 
 def test_pc_exit_only_after_results_settle():

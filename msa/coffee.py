@@ -5,12 +5,17 @@ import json
 import re
 from dataclasses import dataclass
 
+from . import pc_coffee, screens
 from .adb import FocusLost
-from .flow import Manual
+from .flow import ActivityLocked, Manual
 from .vision import ASSETS, Hit
 from .warrant import inside, unique
 
 REPLAY = {"tab": "coffee", "name": "咖啡工坊", "progress": ""}
+
+
+class AlreadyCleared(Manual):
+    """The selected normal stage already meets its goal."""
 
 
 class ScheduleTooLow(Manual):
@@ -43,6 +48,8 @@ STAGES = {
 
 
 def selected(view):
+    if view.pc and view.scene in ("coffee_peak", "coffee_menu"):
+        return pc_coffee.selected(view, STAGES)
     if view.scene == "coffee_peak":
         return STAGES["peak"]
     if view.scene != "coffee_menu":
@@ -59,6 +66,8 @@ def selected(view):
 
 
 def add_fields(view, read, screen=None):
+    if view.pc:
+        return pc_coffee.fields(view, read, STAGES)
     stage = selected(view)
     if view.scene == "coffee_peak":
         fields = [
@@ -77,6 +86,11 @@ def add_fields(view, read, screen=None):
         cost_rect = (877, 608, 30, 27) if first else (954, 608, 20, 26)
         if layout == "peak":
             cost_rect = (948, 612, 31, 20)
+            # The enabled minus has a bright horizontal bar on a dark circle.
+            if screen is not None and all(
+                min(screen.getpixel((x, 352))[:3]) > 140 for x in (498, 503, 508)
+            ) and all(max(screen.getpixel((503, y))[:3]) < 115 for y in (345, 360)):
+                view.hits.append(Hit("减少份数", (488, 337, 30, 30), 1, "peak_minus"))
         fields = [
             ("schedule", (1097, 27, 80, 27), r"\d{1,3}/300"),
             ("coffee_cost", cost_rect, r"\d{1,3}"),
@@ -160,8 +174,12 @@ def info(view, stage_id="intro", allow_first=False):
     stage = selected(view)
     if stage is None or stage.id != stage_id:
         raise Manual("当前关卡与所选关卡不符，请打开咖啡工坊的日常营业")
+    if view.pc:
+        return pc_coffee.info(view, stage, allow_first)
     if any("需要通关" in h.text and h.score >= .85 and inside(h, (1015,620), 90,30)
            for h in view.hits):
+        if stage.id == "peak":
+            raise ActivityLocked("峰值营业尚未解锁，请先在咖啡工坊设置中点击「通关普通关卡」")
         raise Manual(f"「{stage.name}」尚未解锁，请先通关前置关卡")
     if stage.id == "peak":
         return peak_info(view, stage)
@@ -251,18 +269,27 @@ def peak_info(view, stage):
             "score": None if best == "暂无记录" else int(best[:-2]), "goal": 0}, point
 
 
+def counter(view):
+    if view.pc:
+        from .pc_hud import prompt
+
+        return prompt(view, "咖啡工坊")
+    return next((h for h in view.hits if h.text == "咖啡工坊" and h.score > .9
+                 and inside(h, (759, 380), 64, 25)), None)
+
+
 def shop_anchor(view):
     # The sign projects higher for a shorter character. It also appears
     # several seconds after the city HUD on a cold load.
     return (
         view.scene == "home"
         and not view.in_menu
-        and any(
+        and (counter(view) or any(
             h.text == "咖啡工坊"
             and h.score >= 0.92
-            and (inside(h, (759, 380), 64, 25) or inside(h, (559, 249), 84, 92))
+            and inside(h, (559, 249), 84, 92)
             for h in view.hits
-        )
+        ))
     )
 
 
@@ -272,6 +299,8 @@ def route_to_shop(runner, first, *, city_only=False):
     from . import warrant
     from .jobs import button, stable
 
+    pc = first.pc
+    city = (300, 399) if pc else (215, 413)
     if first.scene in warrant.PAGES:
         runner.return_home(first)
         first = runner.observe()
@@ -285,14 +314,14 @@ def route_to_shop(runner, first, *, city_only=False):
             "未打开游戏菜单",
             # On cold login the menu header appears before the lower row.
             check=lambda f: f.in_menu and any(
-                h.text == "城中动向" and h.score >= .92 and inside(h, (215, 413), 24, 14)
+                h.text == "城中动向" and h.score >= .92 and inside(h, city, 24, 14)
                 for h in f.hits
             ),
         )
     for scene, label, x, y, dest in (
-        ("home", "城中动向", 215, 413, "city_events"),
-        ("city_events", "万能事务", 640, 326, "city_tasks"),
-        ("city_tasks", "咖啡工坊", 183, 566, "coffee_map"),
+        ("home", "城中动向", *city, "city_events"),
+        ("city_events", "万能事务", 640, 268 if pc else 326, "city_tasks"),
+        ("city_tasks", "咖啡工坊", 121 if pc else 183, 522 if pc else 566, "coffee_map"),
     ):
         if city_only and first.scene == "city_events":
             return first
@@ -300,7 +329,7 @@ def route_to_shop(runner, first, *, city_only=False):
             continue
 
         def item(f, scene=scene, label=label, x=x, y=y):
-            if f.scene != scene or (scene == "home" and not f.in_menu) or s.overlay(f):
+            if f.pc != pc or f.scene != scene or (scene == "home" and not f.in_menu) or s.overlay(f):
                 raise Manual("工坊入口已变化，没有继续点击")
             return scene, button(f, label, x, y, 24, 14)
 
@@ -326,7 +355,7 @@ def prepare(runner, stage):
                 re.search("消耗|领取|购买|确认", h.text) for h in f.hits
             ):
                 raise Manual("请核对咖啡工坊的快速移动入口")
-            return f.scene, button(f, "快速移动", 995, 663)
+            return f.scene, button(f, "快速移动", *((1079, 657) if f.pc else (995, 663)))
 
         _, pt = stable(runner, travel)
         runner.device.tap(*pt)
@@ -341,10 +370,7 @@ def prepare(runner, stage):
     if first.scene == "home":
 
         def near(f):
-            return any(
-                h.text == "咖啡工坊" and h.score > 0.9 and inside(h, (759, 380), 64, 25)
-                for h in f.hits
-            )
+            return bool(counter(f))
 
         if not near(first):
 
@@ -382,7 +408,10 @@ def prepare(runner, stage):
                 origin = sign
                 runner.log(f"正在靠近咖啡工坊 · 第 {step + 1} 段")
                 runner.wait(0)
-                runner.device.gesture(226, 569, 226, 469, 430)
+                if first.pc:
+                    runner.device.walk(0, -100, 430)
+                else:
+                    runner.device.gesture(226, 569, 226, 469, 430)
                 runner.wait(1.4)
                 page = runner.until(
                     {"home"},
@@ -396,12 +425,17 @@ def prepare(runner, stage):
                     break
 
         def enter(f):
-            if f.scene != "home" or f.in_menu or not near(f):
+            if f.pc != first.pc or f.scene != "home" or f.in_menu or not near(f):
                 raise Manual("请走到咖啡工坊旁并打开日常营业")
+            if f.pc:
+                return "F", counter(f).point
             return f.scene, button(f, "咖啡工坊", 759, 380, 64, 25)
 
-        _, pt = stable(runner, enter)
-        runner.device.tap(*pt)
+        action, pt = stable(runner, enter)
+        if action == "F":
+            runner.device.interact()
+        else:
+            runner.device.tap(*pt)
         runner.log("已到柜台，正在读取日常营业")
         first = runner.until({"coffee_menu", "coffee_peak"}, 40, "未识别咖啡工坊营业页")
 
@@ -414,6 +448,8 @@ def prepare(runner, stage):
             from .screens import overlay
             if f.scene != first.scene or overlay(f):
                 raise Manual("工坊标签已变化")
+            if f.pc:
+                return label, button(f, label, 130 if label == "日常营业" else 300, 92, 95, 36)
             return label, button(f, label, x, 92, 22, 12)
         _, pt = stable(runner, tab)
         runner.device.tap(*pt)
@@ -428,6 +464,9 @@ def prepare(runner, stage):
             from .screens import overlay
             if f.scene != "coffee_menu" or overlay(f):
                 raise Manual("请打开日常营业")
+            if f.pc:
+                match = pc_coffee.row(f, stage)
+                return [match.point] if match else []
             return [
                 h.point
                 for h in f.hits
@@ -437,6 +476,8 @@ def prepare(runner, stage):
             ]
 
         if not visible(first):
+            if first.pc:
+                raise Manual("当前 PC 列表未显示所选关卡，未开始营业")
             def list_anchor(f):
                 if visible(f):
                     raise Manual("关卡列表正在变化")
@@ -466,6 +507,10 @@ def exit_menu(runner):
     from .jobs import button, ensure, stable
 
     def close(f):
+        if f.pc:
+            if f.scene not in ("coffee_menu", "coffee_peak") or screens.overlay(f):
+                raise Manual("未确认 PC 咖啡工坊关卡页")
+            return "Esc", button(f, "日常营业", 130, 92, 95, 36)
         icon = f.single("close")
         if f.scene not in ("coffee_menu", "coffee_peak") or not icon or not inside(icon, (1185, 42), 12, 10):
             raise Manual("未确认工坊关卡页关闭按钮")
@@ -479,10 +524,13 @@ def exit_menu(runner):
         if f.scene != "coffee_exit":
             raise Manual("未确认退出工坊的提示")
         ensure(f)
-        return f.scene, button(f, "退出", 782, 443)
+        return f.scene, button(f, "退出", *((754, 426) if f.pc else (782, 443)))
 
-    _, pt = stable(runner, close)
-    runner.device.tap(*pt)
+    action, pt = stable(runner, close)
+    if action == "Esc":
+        runner.device.back()
+    else:
+        runner.device.tap(*pt)
     runner.wait(0.8)
     page = runner.until({"coffee_exit", "home"}, 15, "等待工坊退出提示")
     if page.scene == "coffee_exit":
@@ -499,7 +547,7 @@ def config(options):
         "stage",
         "allowFirst",
         "claimReward",
-        "peakLimit",
+        "peakLimit", "autoPeak", "clearOnly",
     }:
         raise ValueError("工坊选项无效")
     key = options.get("stage", "intro")
@@ -509,6 +557,12 @@ def config(options):
         or key not in STAGES
         or type(options.get("allowFirst", False)) is not bool
         or type(options.get("claimReward", False)) is not bool
+        or type(options.get("autoPeak", False)) is not bool
+        or type(options.get("clearOnly", False)) is not bool
+        or (options.get("autoPeak") and (
+            key != "peak" or "peakLimit" in options or options.get("claimReward") is not True
+        ))
+        or (options.get("clearOnly") and (key == "peak" or options.get("claimReward")))
         or ("peakLimit" in options and (
             key != "peak" or type(options["peakLimit"]) is not int
             or options["peakLimit"] not in range(2, 101, 2)
@@ -529,6 +583,8 @@ def run(runner, book, task, mode, options, row):
     before, point = stable(
         runner, lambda view: info(view, stage.id, options.get("allowFirst", False))
     )
+    if options.get("clearOnly") and (before["score"] or 0) >= stage.goal:
+        raise AlreadyCleared(f"「{stage.name}」已通关")
     claim = options.get("claimReward", False)
     budget = options.get("peakLimit", stage.reward)
     required = reserve + (budget if claim else 0)
@@ -541,7 +597,8 @@ def run(runner, book, task, mode, options, row):
             task,
             before,
             f"{stage.name} · {record} · 行程 {before['have']}/300 · "
-            + (f"仅达到 {budget} 行程档时领取" if claim and stage.id == "peak" and "peakLimit" in options
+            + ("按可用行程领取，每份 2 行程" if options.get("autoPeak")
+               else f"仅达到 {budget} 行程档时领取" if claim and stage.id == "peak" and "peakLimit" in options
                else f"领奖消耗 {stage.reward} 行程" if claim else "跳过营业奖励"),
             options,
             replay=task == REPLAY,
@@ -597,7 +654,7 @@ def peak_score(view):
                    and inside(h, (640, 360), 26, 13))
     if not score or int(score) > 99999:
         raise Manual("无法确认峰值营业评分")
-    return int(score), button(view, "点击空白处继续", 640, 675, 18, 12)
+    return int(score), button(view, "点击空白处继续", 640, 668 if view.pc else 675, 18, 12)
 
 
 def play(runner, book, pending, *, inspect_items=True):
@@ -656,7 +713,7 @@ def play(runner, book, pending, *, inspect_items=True):
         leave(runner, book, pending, inspect_items=inspect_items)
 
 
-def settlement(view, price=4, *, claim=False, score=None):
+def settlement(view, price=4, *, claim=False, score=None, portions=None):
     from .jobs import button
     from .mission import coffee_buttons, peak_portions
 
@@ -671,7 +728,7 @@ def settlement(view, price=4, *, claim=False, score=None):
         selected_count, available = peak_portions(view)
         if score is not None and available != min(50, score // 500):
             raise Manual("峰值营业份数与成绩不符，未领奖")
-        if selected_count != available or (available > 1 and score is None):
+        if selected_count != (available if portions is None else portions) or (available > 1 and score is None):
             raise Manual("未确认峰值营业全部奖励份数，未领奖")
         price *= selected_count
     cost = unique(h.text for h in view.hits if h.icon == "coffee_cost")
@@ -680,6 +737,12 @@ def settlement(view, price=4, *, claim=False, score=None):
             or int(balance.split("/")[0]) > 300 or view.guard
             or any(re.search("购买|支付|兑换|充值|不足|确认|取消|是否", h.text) for h in view.hits)):
         raise Manual("结算标价或行程不明，请核对")
+    if view.pc:
+        label = "领取奖励" if claim else "跳过" if layout == "skip" else "跳过并退出"
+        target = pc_coffee.result_button(view, label)
+        if not target:
+            raise Manual("未确认 PC 营业结算按钮")
+        return {"have": int(balance.split("/")[0]), "rewardCost": int(cost)}, target.point
     point = (
         button(view, "跳过", 427, 663)
         if layout == "skip"
@@ -688,6 +751,42 @@ def settlement(view, price=4, *, claim=False, score=None):
     if claim:
         point = button(view, "领取奖励", 851 if layout == "skip" else 922, 663, 23, 12)
     return {"have": int(balance.split("/")[0]), "rewardCost": int(cost)}, point
+
+
+def _peak_total(row):
+    if type(row.get("score")) is not int or row["score"] < 500:
+        raise Manual("峰值营业未确认可领取的份数")
+    usable = row["before"]["have"] - row["options"].get("reserve", 0)
+    return 2 * min(50, row["score"] // 500, usable // 2)
+
+
+def _peak_selection(runner, row):
+    from .jobs import stable
+    from .mission import peak_portions
+
+    target = _peak_total(row) // 2
+    if target < 1:
+        raise Manual("可用行程不足一份")
+    expected = min(50, row["score"] // 500)
+    while True:
+        def read(view, expected=expected):
+            if peak_portions(view) != (expected, min(50, row["score"] // 500)):
+                raise Manual("峰值营业份数未按预期变化，未提交")
+            end, point = settlement(view, 2, claim=True, score=row["score"], portions=expected)
+            if expected == target:
+                return end, point
+            minus = view.single("peak_minus")
+            if not minus or not inside(minus, (503, 352), 4, 4):
+                raise Manual("未识别到峰值营业减少份数按钮")
+            return end, minus.point
+
+        end, point = stable(runner, read)
+        if expected == target:
+            return end, point
+        runner.wait(0)
+        runner.device.tap(*point)
+        expected -= 1
+        runner.wait(.35)
 
 
 def claim_reward(runner, book, row):
@@ -699,9 +798,13 @@ def claim_reward(runner, book, row):
             or row.get("claimSent") or row["before"]["item"] != stage.name
             or row["before"]["cost"] != stage.reward or book.latest("coffee") != row):
         raise Manual("本局领奖记录不匹配，不会重复领取")
-    end, point = stable(runner, lambda f: settlement(f, stage.reward, claim=True, score=row.get("score")))
+    auto = row["options"].get("autoPeak")
+    if auto:
+        end, point = _peak_selection(runner, row)
+    else:
+        end, point = stable(runner, lambda f: settlement(f, stage.reward, claim=True, score=row.get("score")))
     total = end["rewardCost"]
-    if total != row["options"].get("peakLimit", stage.reward):
+    if total != (_peak_total(row) if auto else row["options"].get("peakLimit", stage.reward)):
         raise Manual("领奖总价与目标档位不符，未提交领取")
     if end["have"] < row["before"]["have"] or end["have"] - total < reserve:
         raise Manual("行程减少或领奖后低于预留，未提交领取")
@@ -722,12 +825,12 @@ def finish_claim(runner, book, row):
     total = row.get("claimCost", stage.reward)
     expected = stage.reward
     if stage.id == "peak" and row.get("score") is not None:
-        expected *= min(50, row["score"] // 500)
+        expected = _peak_total(row) if row["options"].get("autoPeak") else expected * min(50, row["score"] // 500)
     if (row != book.latest("coffee") or row["state"] != "pending"
             or row.get("claimSent") is not True or row["options"].get("claimReward") is not True
             or row["before"]["item"] != stage.name or row["before"]["cost"] != stage.reward
             or type(total) is not int or total != expected or total <= 0
-            or total != row["options"].get("peakLimit", stage.reward)
+            or (not row["options"].get("autoPeak") and total != row["options"].get("peakLimit", stage.reward))
             or type(row.get("claimBalance")) is not int or row["claimBalance"] < reserve + total):
         raise Manual("未确认本次营业领奖记录，未操作")
     end = {"have": row["claimBalance"], "rewardCost": total}
@@ -764,7 +867,8 @@ def finish_claim(runner, book, row):
     have, _ = stable(runner, balance)
     if have != end["have"] - total:
         raise Manual("行程变化与营业标价不一致，已提交一次，未重复领取")
-    book.save(row, "verified", f"{stage.name} · 已领取营业奖励 · 行程 {end['have']} → {have}",
+    reward = f"古董币 +{total * 1000:,}" if stage.id == "peak" else "已领取营业奖励"
+    book.save(row, "verified", f"{stage.name} · {reward} · 行程 {end['have']} → {have}",
               after={**end, "have": have}, rewardClaimed=True)
 
 

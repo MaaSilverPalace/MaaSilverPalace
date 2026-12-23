@@ -145,6 +145,8 @@ def weekly_result(runner, row, settings):
             or not button
             or not have.endswith("/240")
             or not settings.reserve + 60 <= int(have.split("/")[0]) <= 240
+            or (view.pc and have != row["before"]["have"]
+                and not energy.gained_one(row["before"]["have"], have))
             or not s.at(
                 view, rf"本周可收取奖励次数[：:]{left}/3", 640, 332, 275, 140, 0.94
             )
@@ -273,6 +275,19 @@ def single_loot(vision, image, view, task):
     return {material: int(qty), "盎司": amount, "声望": 150}
 
 
+def pc_double_grid(view):
+    """The PC result puts a bonus badge on each of five bonus drops."""
+    return bool(
+        view.pc
+        and s.victory(view)
+        and len([h for h in view.hits if not h.icon and h.text == "双倍"]) == 5
+        and all(s.at(view, "双倍", x, 300, 10, 7, .93) for x in (417, 514, 612, 711, 809))
+        and s.at(view, "消耗[：:]30", 809, 627, 17, 9, .92)
+        and s.at(view, "150", 781, 387, 14, 9, .93)
+        and s.at(view, "150", 683, 497, 14, 9, .93)
+    )
+
+
 def finish(runner, book, pending, *, review=False):
     saved = (
         review
@@ -309,7 +324,10 @@ def finish(runner, book, pending, *, review=False):
             ):
                 break
             continue
-        if ("双倍" in {h.text for h in view.hits}) != (pending["claim"] == "double"):
+        double = [h for h in view.hits if not h.icon and h.text == "双倍"]
+        if ((bool(double) != (pending["claim"] == "double"))
+                or (view.pc and double and not pc_double_grid(view)
+                    and (len(double) != 1 or double[0].score < .93))):
             raise Manual("结算档位与选择不一致，未操作")
         # Keep unknown layouts unlabelled. Require two identical observations.
         items = {}

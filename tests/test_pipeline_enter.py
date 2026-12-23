@@ -514,7 +514,7 @@ def test_enter_already_at_target_page_skips_return_home(tmp_path):
     assert session.task_results["enter"] == ("done", "已确认游戏画面")
 
 
-@pytest.mark.parametrize("task", ["mail", "sign", "estate", "warrant", "battle", "roam", "coffee", "craft", "gift"])
+@pytest.mark.parametrize("task", ["mail", "sign", "estate", "warrant", "battle", "roam", "coffee", "gift"])
 def test_enter_from_nested_role_list(tmp_path, task):
     roles = View((1280,720), [_hit("角色列表",116,30), _hit("等级",152,662),
                                _icon("profile_selected",124,142)])

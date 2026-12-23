@@ -110,48 +110,74 @@ def reconcile(runner, book, row, *, collect=False):
             )
             return message
         previous = delta
-    if (collect and getattr(runner.device, "is_pc", False) is not True
-            and _missed(row, samples) and book.latest("estate") == row):
+    if collect and _missed(row, samples) and book.latest("estate") == row:
+        point = (301, 119)
+        if getattr(runner.device, "is_pc", False) is True:
+            point = (156, 105)
+            if not all(sample.ready == point for sample in samples):
+                raise Manual("PC 收益区发生变化，未重试")
         runner.wait(0)
         runner.claim_started = True
         row = book.save(
             row, "pending", "余额未变且产出持续增加，重试收益区一次", attempt=2
         )
-        runner.device.tap(301, 119)
+        runner.device.tap(*point)
         return reconcile(runner, book, row)
     raise Manual("未识别到稳定的收益冷却，已停止收取")
 
 
 def assist(runner, scene):
+    pc = scene.pc
+    counter = (1225, 139) if pc else (1180, 162)
+
     def ready(view):
-        return screens.estate_header(view) and screens.at(view, "协助完成[，,]可领取奖励", 1040,130,26,10,.84)
+        return (view.pc == pc and not view.transition and screens.estate_header(view)
+                and screens.assistance(view) and (not pc or (
+                    income(view) and screens.at(view, r"[1-3]", *counter, 16, 10, .94))))
 
     def report(view):
-        return (not screens.overlay(view) and screens.at(view,"协助报告",640,190,30,16)
+        if (view.pc != pc or view.transition or screens.overlay(view)
+                or any(any(t in h.text for t in ("购买", "消耗", "花费", "兑换", "充值", "不足"))
+                       for h in view.hits if not h.icon and h.score >= .6)):
+            return None
+        if pc:
+            title = screens.at(view, "协助报告", 640, 166, 28, 40, .93)
+            close = screens.at(view, "关闭", 450, 655, 72, 22, .93)
+            start = screens.at(view, "一键协助", 830, 655, 72, 22, .95)
+            if (title and close and start and abs(close.point[1] - start.point[1]) <= 5
+                    and abs(close.point[0] + start.point[0] - 1280) <= 12
+                    and sum(h.text == "一键协助" for h in view.hits) == 1):
+                return start
+            return None
+        return (screens.at(view,"协助报告",640,190,30,16)
                 and screens.at(view,"关闭",428,664,30,15)
                 and screens.at(view,"一键协助",854,664,30,15))
 
     if not ready(scene):
         return scene
     runner.wait(.3)
-    if not ready(runner.observe()):
+    other = runner.observe()
+    if (not ready(other) or (pc and ready(scene).text != ready(other).text)):
         raise Manual("地产协助提示已变化")
-    runner.device.tap(1179,130)
+    runner.wait(0)
+    runner.claim_started = True
+    runner.device.tap(*((1225, 109) if pc else (1179, 130)))
     runner.wait(2)
     for _ in range(6):
-        if report(runner.observe()):
+        initial = report(runner.observe())
+        if initial:
             runner.wait(.3)
             button = report(runner.observe())
-            if button:
+            if button and all(abs(x-y) <= 4 for x, y in zip(initial.point, button.point)):
                 break
         runner.wait(.45)
     else:
         raise Manual("未核实协助报告和一键协助按钮")
-    runner.claim_started = True
+    runner.wait(0)
     runner.device.tap(*button.point)
     runner.wait(3)
-    scene = runner.until({"estate"},15,"未确认协助开始",check=lambda v: income(v) and
-                         screens.at(v,r"([1-9])/\1",1180,162,18,12,.8) and not ready(v))
+    scene = runner.until({"estate"},15,"未确认协助开始",check=lambda v: v.pc == pc and income(v) and
+                         screens.at(v,r"([1-9])/\1",*counter,18,12,.8) and not screens.assistance(v))
     runner.claim_started = False
     runner.log("地产 · 已领取协助报告并确认一键协助开始")
     return scene
@@ -185,7 +211,7 @@ def run(runner, root=USER):
             transition="进入地产",
             arrival="estate",
         )
-    if runner.options.claim_estate and runner.serial and not scene.pc:
+    if runner.options.claim_estate and runner.serial:
         scene = assist(runner, scene)
     info = income(scene)
     if not info:

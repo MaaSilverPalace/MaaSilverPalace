@@ -47,13 +47,13 @@ public sealed record TimerPlan(Guid Revision, string Serial, bool Enabled, int H
         DailyStage==other.DailyStage && ClaimLevels==other.ClaimLevels && (WarrantClaims ?? []).SequenceEqual(other.WarrantClaims ?? []);
 
     public TaskOptions RunOptions(TaskOptions options) => Valid && UseClaims ?
-        options.RestrictWarrant(WarrantClaims,ClaimLevels) : options.ChecksOnly();
+        options.RestrictWarrant(WarrantClaims,ClaimLevels) : options.WithoutClaims();
 
-    public string[] LegacyTasks(bool signEnabled)
+    public string[] LegacyTasks(IEnumerable<string> selected)
     {
-        if (signEnabled || !Tasks.Contains("sign")) return Tasks;
-        var remaining = Tasks.Where(t=>t!="sign").ToArray();
-        return remaining is ["enter"] ? [] : remaining;
+        var remaining=Tasks.Where(id=>id is "enter" or "battle" ||
+            (UseClaims && selected.Contains(id))).ToArray();
+        return remaining is ["enter"] && Tasks.Length>1 ? [] : remaining;
     }
 
     public DateTime? After(DateTime now)
@@ -72,7 +72,7 @@ public sealed record TimerPlan(Guid Revision, string Serial, bool Enabled, int H
 public sealed record TimerRun(TimerPlan Plan, string[] Tasks, TaskOptions Options, PracticeSettings? Battle,
     bool AutoLaunch, bool CloseAfterRun)
 {
-    public string Source => Plan.FollowsQueue || Plan.UseClaims || Battle != null ? "定时运行" : "定时检查";
+    public string Source => "定时运行";
 }
 
 public sealed partial class Workspace
@@ -95,8 +95,8 @@ public sealed partial class Workspace
     public string TimerQueueHint => schedule is { Enabled:true, FollowsQueue:false }
         ? "当前仍按旧定时执行。重新保存后，将跟随任务中心的勾选、顺序和设置。"
         : "到点按任务中心最新的勾选、顺序和设置执行，修改队列后无需重新保存定时。";
-    public string TimerBattleHint => Practice.Valid
-        ? $"自动战斗 · {Practice.Budget} · 不用稳定剂和周奖励"
+    public string TimerBattleHint => NextBattle.Valid
+        ? $"自动战斗 · {NextBattle.Budget}{(AllowWeekly ? " · 可领周奖励" : "")}"
         : "请先检查自动战斗的消耗上限和预留精力";
     private void TimerEdited()
     {
@@ -115,10 +115,10 @@ public sealed partial class Workspace
     public string TimerResult => string.IsNullOrWhiteSpace(schedule?.LastNote) ? "暂时没有触发记录" : StepResult.DisplayStatus(schedule.LastNote);
     public string TimerScope => schedule is not { Enabled: true } plan ? "保存并启用后按本机时间运行" :
         plan.FollowsQueue ? (HasQueue ? $"跟随任务中心 · {QueueCount} 项" : "队列为空，到点跳过") :
-        plan.LegacyTasks(ClaimSign) is not {Length:>0} tasks ? "签到已关闭，到点跳过" :
+        plan.LegacyTasks(SelectedQueue) is not {Length:>0} tasks ? "无已勾选的旧任务，到点跳过" :
         "旧定时 · " + string.Join("、", RowsFor(tasks).Select(t => t.Label)) +
         (plan.CloseAfterRun ? "、关闭游戏" : "") +
-        (plan.Battle is {} battle ? $" · {battle.Budget}" : plan.UseClaims ? " · 按任务设置" : " · 不领奖");
+        (plan.Battle is {} battle ? $" · {battle.Budget}" : " · 按任务设置");
     public string TimerDetails => schedule is { Enabled:true, FollowsQueue:true }
         ? TimerQueuePreview + (BattleTask.Selected ? "\n" + TimerBattleHint : "") : TimerScope;
 
@@ -184,7 +184,7 @@ public sealed partial class Workspace
             TimerInfo = "请先连接已安装游戏的设备";
         else if (TimerEnabled && !HasQueue)
             TimerInfo = TimerQueuePreview;
-        else if (TimerEnabled && BattleTask.Selected && !Practice.Valid)
+        else if (TimerEnabled && BattleTask.Selected && !NextBattle.Valid)
             TimerInfo = "请先检查自动战斗设置和预留精力";
         else if (!next.Valid)
             TimerInfo = days.Length == 0 ? "请选择至少一天" : "请检查设备和时间";
@@ -242,13 +242,13 @@ public sealed partial class Workspace
                 ? PcReady && string.IsNullOrEmpty(schedule.Instance) && schedule.Serial==DeviceAddress
                 : string.IsNullOrEmpty(schedule.Instance) || IsPlayer && PlayerChoice?.Key==schedule.Instance);
             bool reconnect=match && !string.IsNullOrEmpty(schedule.Instance) && BoundPlayer(schedule.Serial);
-            var tasks = schedule.FollowsQueue ? QueueTasks : schedule.LegacyTasks(ClaimSign);
+            var tasks = schedule.FollowsQueue ? QueueTasks : schedule.LegacyTasks(SelectedQueue);
             var reason = now >= due.AddMinutes(1) ? "已错过运行时间" :
                 Busy ? "有任务正在运行" :
                 !match || (!Online || DeviceAddress != schedule.Serial) && !reconnect ? "绑定设备未连接" :
                 GameVersion == "未安装" ? "游戏未安装" :
-                tasks.Length==0 ? (schedule.FollowsQueue ? "任务队列为空" : "签到已关闭") :
-                schedule.FollowsQueue && BattleTask.Selected && !Practice.Valid ? "自动战斗设置无效" : "";
+                tasks.Length==0 ? (schedule.FollowsQueue ? "任务队列为空" : "没有已勾选的旧任务") :
+                schedule.FollowsQueue && BattleTask.Selected && !NextBattle.Valid ? "自动战斗设置无效" : "";
             var note = due.ToString("MM/dd HH:mm") + "  " + (reason == "" ? "已触发 · 等待结果" : "跳过 · " + reason);
             var marked = schedule with { LastSlot = due, LastNote = note };
             LocalStore.Save(TimerFile, marked);
@@ -258,7 +258,7 @@ public sealed partial class Workspace
             Changed();
             if (reason != "") return null;
             return marked.FollowsQueue
-                ? new(marked, tasks, Options, BattleTask.Selected ? Practice : null, AutoLaunch, CloseAfterRun)
+                ? new(marked, tasks, Options, BattleTask.Selected ? NextBattle : null, AutoLaunch, CloseAfterRun)
                 : new(marked, tasks, marked.RunOptions(Options), marked.Battle,
                     marked.AutoLaunch ?? AutoLaunch, marked.CloseAfterRun);
         }

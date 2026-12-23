@@ -48,6 +48,8 @@ class Desktop:
             self._ensure_thread_dpi()
         k.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
         k.OpenProcess.restype = wt.HANDLE
+        k.GetExitCodeProcess.argtypes = [wt.HANDLE, ct.POINTER(wt.DWORD)]
+        k.GetExitCodeProcess.restype = wt.BOOL
         k.QueryFullProcessImageNameW.argtypes = [
             wt.HANDLE,
             wt.DWORD,
@@ -130,6 +132,19 @@ class Desktop:
                 return Path(name.value)
         finally:
             self.k.CloseHandle(process)
+
+    def watch_client(self, window):
+        # Read-only process handle. Keeping it prevents PID reuse during a run.
+        handle = self.k.OpenProcess(0x1000, False, window.pid)
+        if handle and self.read(window.hwnd) != window:
+            self.k.CloseHandle(handle)
+            return None
+        return handle
+
+    def client_exit_code(self, handle):
+        code = wt.DWORD()
+        if handle and self.k.GetExitCodeProcess(handle, ct.byref(code)):
+            return code.value
 
     def elevated(self, pid):
         """Query only the Windows elevation flag, without changing either process."""
@@ -218,7 +233,21 @@ class Desktop:
         if self.u.GetAsyncKeyState(0x79) & 0x8000:
             raise DeviceError("已按 F10，停止 PC 输入")
         if not self.focused(window):
-            raise FocusLost("游戏已切到后台、最小化或窗口已变化，已停止输入")
+            current = self.read(window.hwnd)
+            if current and current.pid == window.pid and current.size != window.size:
+                before, after = window.size, current.size
+                raise FocusLost(
+                    f"游戏客户区从 {before[0]} × {before[1]} 变为 {after[0]} × {after[1]}，已停止输入"
+                )
+            if current and current.pid == window.pid:
+                if current.framed != window.framed:
+                    raise FocusLost("游戏切换了全屏或窗口模式，已停止输入")
+                if self.u.IsIconic(current.hwnd):
+                    raise FocusLost("游戏已最小化，已停止输入")
+                if current.origin != window.origin:
+                    raise FocusLost("游戏窗口位置已变化，已停止输入")
+                raise FocusLost("游戏已切到后台，已停止输入")
+            raise FocusLost("原游戏窗口已关闭或被替换，已停止输入")
         if point is not None:
             x, y = point
             w, h = window.size

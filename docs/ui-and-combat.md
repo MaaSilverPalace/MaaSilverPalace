@@ -6,9 +6,9 @@
 
 ## 总览和任务
 
-[总览](preview/overview-today.png) · [任务中心](preview/home.png) · [体力计划](preview/charge.png) · [单项设置](preview/task-sign.png) · [自动战斗](preview/task-battle.png) · [PC 战斗设置](preview/charge-pc.png) · [最近结果](preview/recent.png) · [战斗教程](preview/lesson.png)
+[总览](preview/overview-today.png) · [任务中心](preview/home.png) · [体力计划](preview/charge.png) · [赠礼设置](preview/activity-gift.png) · [自动战斗](preview/task-battle.png) · [PC 战斗设置](preview/charge-pc.png) · [最近结果](preview/recent.png) · [战斗教程](preview/lesson.png)
 
-总览展示执行范围、精力、今日执行数、行令进度、当前设备、上次结果与快捷入口。「更多运行」可选免费日常或仅检查免费日常。任务中心左栏用勾选框和运行按钮区分选择与立即执行，右侧可以切换日志、设置与结果。运行期间显示游戏进度。
+总览展示执行范围、精力、今日执行数、行令进度、当前设备、上次结果与快捷入口。「更多运行」可选免费日常或单项任务。任务中心左栏用勾选框和运行按钮区分选择与立即执行，右侧可以切换日志、设置与结果。运行期间显示游戏进度。
 
 | 参考 | 观察 | MaaSilverPalace 的选择 |
 | --- | --- | --- |

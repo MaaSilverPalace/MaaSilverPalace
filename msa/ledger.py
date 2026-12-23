@@ -11,7 +11,7 @@ from . import game_day
 from .flow import Manual
 from .vision import USER
 
-ACTIVITIES = ("craft", "gift", "coffee")
+ACTIVITIES = ("gift", "coffee")
 
 
 def _current_activity(row, now):
@@ -190,6 +190,8 @@ class Ledger:
         if self.authorize(row["kind"], row["task"], row["id"]) != row:
             raise Manual("操作记录已变化，不重复提交")
         pending = self.save(row, "pending", message)
+        if row["kind"] in ("gift", "coffee") and getattr(runner.device, "is_pc", False) is True:
+            runner.claim_started = True
         runner.device.tap(*point)
         return pending
 

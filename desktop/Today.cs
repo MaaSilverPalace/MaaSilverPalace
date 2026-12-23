@@ -63,7 +63,7 @@ public sealed partial class Workspace
     public string TodayAvailable => Tracked.Count(t=>RecentStep(t.Id)?.Available==true) is >0 and var count
         ? $"{count} 项待领" : "";
     public double TodayPercent => HistorySerial=="" || Tracked.Length==0 ? 0 : 100d*Completed/Tracked.Length;
-    public string TodayHint => HistorySerial=="" ? "连接设备后读取今天的记录" : "点击查看今日简报。统计已勾选的任务，包含检查，不计游戏启停。\n"+
+    public string TodayHint => HistorySerial=="" ? "连接设备后读取今天的记录" : "点击查看今日简报。统计已勾选的任务，不计游戏启停。\n"+
         string.Join("\n",Tracked.Select(t=>t.Label+" · "+(RecentStep(t.Id)?.DisplayDetail ?? "尚未运行")));
     private WarrantSnapshot? TodayPass => Warrant is { } w && DateTime.TryParse(w.At,out var time) && GameDayStart(time)==day ? w : null;
     private WarrantMission[] PassRows(string tab) => TodayPass?.Items.Where(x=>x.Tab==tab).ToArray() ?? [];
@@ -119,5 +119,5 @@ public sealed partial class Workspace
             EffectiveBattle(NextBattle) is not {} battle ? "跳过战斗 · "+FarmSummary :
             !battle.Valid ? "请检查体力计划" : battle.Refill ? $"{BattleName} · {battle.RefillSummary}" :
             $"{BattleName} · {NextTier} · 最多消耗 {battle.Maximum} 精力" : "不消耗精力");
-    public string FreeHint => "进入游戏，按设置收取邮件、"+(ClaimSign ? "签到、" : "")+"地产、行令纪事及等级奖励。不进本，不赠礼，不用道具。";
+    public string FreeHint => DailyQueue.Length>1 ? "领取已勾选的免费奖励 · "+string.Join("、",DailyTasks.Where(t=>t.Id!="battle").Select(t=>t.Label)) : "请先在任务中心勾选免费奖励任务";
 }

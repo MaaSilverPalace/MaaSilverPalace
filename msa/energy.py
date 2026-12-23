@@ -85,18 +85,40 @@ class Stock:
     button: tuple
 
 
+def inventory(view):
+    layout = s.refill_layout(view)
+    stock = s.amount(view, *layout.item, 14)
+    price = s.amount(view, *layout.crystal, 17)
+    wallet = s.amount(view, layout.wallet_x, 40, 26)
+    if (not s.refill_cancel(view) or stock is None or not 0 <= stock <= 9999
+            or price != wallet or wallet is None):
+        return None
+    return stock, wallet
+
+
+def preview_valid(view, pattern):
+    layout = s.refill_layout(view)
+    return bool(
+        identify(view).key == "energy_refill"
+        and s.at(view, pattern, 640, layout.cost_y, 23)
+        and s.at(view, "确认", *layout.confirm, 16)
+        and s.refill_cancel(view)
+        and s.energy(view)
+    )
+
+
 def offer(view):
-    button = s.at(view, "确认", 782, 544, 16, 9, 0.95)
-    stock = s.amount(view, 580, 343, 14)
-    price = s.amount(view, 700, 343, 17)
-    wallet = s.amount(view, 1175, 40, 26)
+    layout = s.refill_layout(view)
+    button = s.at(view, "确认", *layout.confirm, 16, 9, 0.95)
+    values = inventory(view)
     if (
         not view.stabilizer_selected
         or view.guard
         or identify(view).key != "energy_refill"
         or not button
-        or not s.at(view, "消耗1稳定剂补充60精力", 640, 399, 22, 10, 0.96)
-        or not s.at(view, "取消", 495, 544, 16, 9, 0.95)
+        or not s.at(view, "消耗1稳定剂补充60精力", 640, layout.cost_y, 22, 10, 0.96)
+        or not s.energy(view)
+        or sum(h.text == "确认" for h in view.hits) != 1
         or any(
             "消耗" in h.text
             and h.text != "消耗1稳定剂补充60精力"
@@ -104,13 +126,39 @@ def offer(view):
             for h in view.hits
             if not h.icon
         )
-        or stock is None
-        or not 1 <= stock <= 9999
-        or price != wallet
-        or wallet is None
+        or not values or values[0] == 0
     ):
         raise Manual("未同时确认稳定剂、库存与选中框，不会点击确认")
+    stock, wallet = values
+    balance(s.energy(view))
     return Stock(stock, wallet, s.energy(view), button.point)
+
+
+def _verify_pc_stock(runner, page, before):
+    """Re-open a verified stage preview and cancel even when stock disagrees."""
+    from .combat import read
+    from .combat_nav import wait_for
+
+    point = s.refill_icon(page)
+    if (not point or not s.entrance(page, runner.battle_tier, runner.battle_name)):
+        raise Manual("未能重新核对稳定剂库存，不会重复补充")
+    runner.wait(0)
+    runner.device.tap(*point)
+    runner.wait(1)
+    first = read(runner)
+    runner.wait(.25)
+    second = read(runner)
+    cancel = s.refill_cancel(second)
+    if (not first.pc or not second.pc or not cancel or not s.refill_cancel(first)
+            or s.refill_cancel(first).point != cancel.point):
+        raise Manual("无法核对补充后的取消按钮，未再次操作")
+    runner.wait(0)
+    runner.device.tap(*cancel.point)
+    wait_for(runner, {"battle_stage"}, 10)
+    expected = before["held"] - 1, before["crystals"]
+    if any(inventory(v) != expected or s.energy(v) != s.energy(page) for v in (first, second)):
+        raise Manual("未确认稳定剂减少 1 支且晶体不变，停止后续操作")
+    return {"held": expected[0], "crystals": expected[1]}
 
 
 def reconcile(runner, book, row):
@@ -120,21 +168,27 @@ def reconcile(runner, book, row):
         view = read(runner)
         if view.scene not in ("training", "battle_stage") or s.overlay(view):
             raise Manual("未识别到历练页面，不会重复使用稳定剂")
-        return s.energy(view)
+        return view
 
-    have = inspect()
+    first = inspect()
     runner.wait(0.3)
-    if not have or have != inspect():
+    second = inspect()
+    have = s.energy(second)
+    if (not have or have != s.energy(first) or first.pc != second.pc
+            or (second.pc and s.refill_icon(first) != s.refill_icon(second))):
         raise Manual("精力读数不稳定，已停止")
     before = row["before"]
     change = balance(have) - balance(before["have"])
     if change not in (60, 61):
         raise Manual("未确认精力增加 60 点，已暂停后续操作。请检查道具与精力")
+    after = {"have": have}
+    if second.pc:
+        after.update(_verify_pc_stock(runner, second, before))
     book.save(
         row,
         "complete",
         f"稳定剂 1 支 · 精力 {before['have']} → {have}",
-        after={"have": have},
+        after=after,
         matched=True,
     )
     return have
@@ -152,11 +206,11 @@ def restore(runner, book, have, settings):
         s.tier(page) != runner.battle_tier
         or not s.entrance(page, runner.battle_tier, runner.battle_name)
         or s.energy(page) != have
-        or not s.at(page, r"\d+/240[+＋]", 1055, 40, 15, 9, 0.91)
+        or not (point := s.refill_icon(page))
     ):
         raise Manual("未找到难度页的精力加号，未补充")
     runner.wait(0)
-    runner.device.tap(1097, 41)
+    runner.device.tap(*point)
     runner.wait(1)
     first_view = read(runner)
     runner.wait(0.25)
@@ -165,17 +219,18 @@ def restore(runner, book, have, settings):
         identify(view).key == "energy_refill"
         and not view.guard
         and s.energy(view) == have
-        and s.amount(view, 580, 343, 14) == 0
-        and s.at(view, "取消", 495, 544, 16, 9, 0.95)
+        and s.amount(view, *s.refill_layout(view).item, 14) == 0
+        and view.pc == page.pc
+        and s.refill_cancel(view)
         for view in (first_view, second_view)
     ):
         runner.wait(0)
-        runner.device.tap(*s.at(second_view, "取消", 495, 544, 16, 9, 0.95).point)
+        runner.device.tap(*s.refill_cancel(second_view).point)
         wait_for(runner, {"battle_stage"}, 10)
         raise Insufficient("稳定剂已用完，未使用晶体")
     first = offer(first_view)
     second = offer(second_view)
-    if first != second or second.energy != have:
+    if first != second or second.energy != have or first_view.pc != page.pc or second_view.pc != page.pc:
         raise Manual("补充数量或余额发生变化，未提交")
     expected = getattr(runner, "stabilizer_stock", None)
     if expected is not None and second.held != expected:
@@ -201,7 +256,6 @@ def restore(runner, book, have, settings):
     wait_for(runner, {"battle_stage"}, 10)
     after = reconcile(runner, book, pending)
     runner.stabilizer_stock = second.held - 1
-    runner.log(
-        f"已用稳定剂 {runner.stabilizer_used} 支 · 预计剩余 {runner.stabilizer_stock} 支"
-    )
+    label = "核实剩余" if page.pc else "预计剩余"
+    runner.log(f"已用稳定剂 {runner.stabilizer_used} 支 · {label} {runner.stabilizer_stock} 支")
     return after

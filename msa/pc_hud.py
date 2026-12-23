@@ -39,7 +39,7 @@ def world_anchor(view):
         return None
     # Accept both the joined and split OCR forms of the key legends.
     wheel = screens.at(view, r"(?i)功能轮盘(?:tab)?", 1201, 690, 38, 11, 0.88)
-    walk = screens.at(view, r"(?i)缓行(?:ctrl)?", 1214, 662, 38, 11, 0.88)
+    walk = screens.at(view, r"(?i)(?:缓行|奔跑)(?:ctrl)?", 1214, 662, 38, 11, 0.88)
     moves = sum(
         bool(screens.at(view, name, 1210, y, 40, 11, 0.88))
         for name, y in (
@@ -54,6 +54,15 @@ def world_anchor(view):
     bar = screens.at(view, r"(?i)alt|esc", 1225, 68, 22, 12, 0.78)
     if (wheel or walk) and moves >= 3 and (chat or bar):
         return wheel or walk
+
+    # Indoors the horse and jump actions disappear. In the café sprint is
+    # hidden too. Require an intact pair of controls in the same layout.
+    if wheel and walk and chat and bar:
+        for grab_y, look_y in ((578, 606), (606, 635)):
+            if screens.at(view, "抓取", 1223, grab_y, 22, 10, 0.92) and screens.at(
+                view, "观察", 1223, look_y, 22, 10, 0.92
+            ):
+                return wheel
 
     # In the field the game may show the expanded shortcut and skill bars.
     if not {"E", "Q"} <= hotkeys(view):
@@ -113,7 +122,19 @@ def prompt(view, label):
     return hits[0] if len(prompts) == 1 else None
 
 
-def scan(vision, image, expected_total):
+def weekly_goal(view, stage, text):
+    """A weekly boss objective has no kill counter. Do not accept a normal wave."""
+    match = re.fullmatch(r'击败[“"]([\u4e00-\u9fff·]{2,14})[”"]', text)
+    if not match:
+        return False
+    if stage in ("", "永恒与瞬息"):
+        return match[1] == "生与死"
+    # A second boss needs a matching, independently visible name on its HP bar.
+    return bool(stage == "告别与焚毁" and match[1] != "生与死"
+                and screens.at(view, re.escape(match[1]), 640, 40, 94, 26, .94))
+
+
+def scan(vision, image, expected_total, *, weekly=False, stage=""):
     """PC overlays use a smaller, centred HP bar and a split objective."""
     from .combat import Hud, line
 
@@ -125,16 +146,23 @@ def scan(vision, image, expected_total):
         and line(vision, image, (1165 + x, 412, 1205 + x, 433)) == "闪避"
         for x in (0, 40)
     ):
-        return battle(view, expected_total=expected_total)
-    goal = screens.GOAL.fullmatch(line(vision, image, (50, 167, 183, 194)))
-    if not goal:
-        title = line(vision, image, (51, 169, 143, 192))
-        count = line(vision, image, (143, 169, 184, 191))
-        goal = screens.GOAL.fullmatch(title + count)
-    clock = screens.CLOCK.fullmatch(line(vision, image, (619, 108, 679, 129)))
-    if not goal:
-        return None
-    kills, total = map(int, goal.groups())
+        return battle(view, expected_total=expected_total, weekly=weekly, stage=stage)
+    text = line(vision, image, (50, 167, 183, 194))
+    if weekly:
+        if not weekly_goal(view, stage, text):
+            return battle(view, expected_total=expected_total, weekly=True, stage=stage)
+        kills, total = 0, 1
+    else:
+        goal = screens.GOAL.fullmatch(text)
+        if not goal:
+            title = line(vision, image, (51, 169, 143, 192))
+            count = line(vision, image, (143, 169, 184, 191))
+            goal = screens.GOAL.fullmatch(title + count)
+        if not goal:
+            return None
+        kills, total = map(int, goal.groups())
+    timer = screens.WEEKLY_CLOCK if weekly else screens.CLOCK
+    clock = timer.fullmatch(line(vision, image, (619, 108, 679, 129)))
     if not clock:
         # The PC timer vanishes before the objective fades. This observation
         # cannot establish a new encounter or authorize any combat input.
@@ -146,7 +174,7 @@ def scan(vision, image, expected_total):
         0 < total <= 30
         and kills <= total
         and expected_total in (0, total)
-        and 0 < seconds <= 300
+        and 0 < seconds <= (600 if weekly else 300)
     ):
         return None
     # The shield and the end of the bar can be mistaken for extra digits.
@@ -163,24 +191,30 @@ def scan(vision, image, expected_total):
     return None
 
 
-def battle(view, *, expected_total=0):
+def battle(view, *, expected_total=0, weekly=False, stage=""):
     from .combat import Hud
 
-    if view.size != screens.BASE or view.dark or screens.overlay(view) or view.in_menu:
+    if not view.pc or view.size != screens.BASE or view.dark or view.transition or screens.overlay(view) or view.in_menu:
         return None
     if not {"Q", "E"} <= hotkeys(view):
         return None
     objectives, clocks, health = [], [], []
+    timer = screens.WEEKLY_CLOCK if weekly else screens.CLOCK
     for h in view.hits:
         if h.score < 0.90 or h.icon:
             continue
         x, y = h.point
-        if x < 425 and 95 < y < 415 and (goal := screens.GOAL.fullmatch(h.text)):
-            objectives.append(tuple(map(int, goal.groups())))
+        if x < 425 and 95 < y < 415:
+            if weekly and weekly_goal(view, stage, h.text):
+                objectives.append((0, 1))
+            elif goal := screens.GOAL.fullmatch(h.text):
+                if weekly:
+                    return None
+                objectives.append(tuple(map(int, goal.groups())))
         if (
             500 < x < 780
             and 25 < y < 190
-            and (clock := screens.CLOCK.fullmatch(h.text))
+            and (clock := timer.fullmatch(h.text))
         ):
             clocks.append(int(clock[1]) * 60 + int(clock[2]))
         if (
@@ -196,7 +230,7 @@ def battle(view, *, expected_total=0):
     if (
         kills > total
         or total > 30
-        or not 0 < clocks[0] <= 300
+        or not 0 < clocks[0] <= (600 if weekly else 300)
         or expected_total
         and expected_total != total
     ):

@@ -80,7 +80,7 @@ def test_scroll_gap_retries_with_short_steps_without_guessing(
         return replace(base, hits=rows)
 
     upper = items(["任务甲", "任务乙", "任务丙"])
-    middle = items(["任务丙", "累计合成5次道具", "任务戊"])
+    middle = items(["任务丙", "累计采集5个采集物", "任务戊"])
     lower = items(["任务戊", "任务己", "任务庚"])
     calls = []
 
@@ -101,7 +101,7 @@ def test_scroll_gap_retries_with_short_steps_without_guessing(
     else:
         rows = warrant.scan_tab(r, upper, "week")
         assert len(rows) == 7
-        assert rows[3].name == "累计合成5次道具" and rows[3].progress == "1/5"
+        assert rows[3].name == "累计采集5个采集物" and rows[3].progress == "1/5"
     assert calls == [False, True] and not device.inputs
 
 

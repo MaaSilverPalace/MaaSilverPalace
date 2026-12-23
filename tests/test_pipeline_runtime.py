@@ -591,7 +591,7 @@ def test_full_task_center_queue_honors_custom_order(is_pc):
     )
     tasks = [
         "enter", "gift", "mail", "sign", "estate", "battle",
-        "roam", "warrant", "craft", "coffee",
+        "roam", "warrant", "coffee",
     ]
     request = {
         "op": "run",
@@ -599,7 +599,6 @@ def test_full_task_center_queue_honors_custom_order(is_pc):
         "battle": Practice(mode="party", reward="auto", rounds=8),
         "intent": "fight_auto",
         "activities": {
-            "craft": {"reserve": 2},
             "gift": {"reserve": 1, "recipient": ""},
             "coffee": {"reserve": 0, "stage": "intro", "allowFirst": False},
         },

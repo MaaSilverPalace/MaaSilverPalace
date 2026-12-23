@@ -12,7 +12,7 @@ from msa.ledger import Ledger, exclusive
 from msa.viewport import BASE, ScreenDevice, Viewport, upscaled_from
 from msa.vision import Hit, View
 
-TASK = {"tab": "week", "name": "累计合成5次道具", "progress": "0/5"}
+TASK = {"tab": "week", "name": "赠送任意角色5次礼物", "progress": "0/5"}
 
 
 def test_once_including_lost_adb_reply(tmp_path):
@@ -20,13 +20,13 @@ def test_once_including_lost_adb_reply(tmp_path):
     with exclusive(tmp_path):
         with pytest.raises(Manual), exclusive(tmp_path):
             pytest.fail("double lock")
-        plan = book.preview("craft", TASK, {"have": 6}, "preview", {})
-        assert book.authorize("craft", TASK, plan["id"]) == plan
+        plan = book.preview("gift", TASK, {"have": 6}, "preview", {})
+        assert book.authorize("gift", TASK, plan["id"]) == plan
         with pytest.raises(Manual):
-            book.authorize("craft", {**TASK, "progress": "1/5"}, plan["id"])
+            book.authorize("gift", {**TASK, "progress": "1/5"}, plan["id"])
 
         def tap(*args):
-            assert book.latest("craft")["state"] == "pending"
+            assert book.latest("gift")["state"] == "pending"
             raise OSError("device disconnected")
 
         runner = SimpleNamespace(device=SimpleNamespace(tap=tap))
@@ -35,25 +35,25 @@ def test_once_including_lost_adb_reply(tmp_path):
     with exclusive(tmp_path):
         recovered = Ledger("local", lambda *a, **kw: None, tmp_path)
         with pytest.raises(Manual):
-            recovered.authorize("craft", TASK, plan["id"])
+            recovered.authorize("gift", TASK, plan["id"])
         with pytest.raises(Manual):
-            recovered.preview("craft", TASK, {}, "new", {})
-        assert Ledger("remote", print, tmp_path).latest("craft") is None
+            recovered.preview("gift", TASK, {}, "new", {})
+        assert Ledger("remote", print, tmp_path).latest("gift") is None
         for changed in (
             {"tab": "day", "progress": "1/5"},
             {"progress": "1/6"},
             {"progress": "0/5"},
         ):
             recovered.reconcile([{**TASK, **changed, "status": "进行中"}])
-            assert recovered.latest("craft")["state"] == "pending"
+            assert recovered.latest("gift")["state"] == "pending"
         recovered.reconcile([{**TASK, "progress": "1/5", "status": "进行中"}])
-        assert recovered.latest("craft")["state"] == "complete"
-        assert "after" not in recovered.latest("craft")
+        assert recovered.latest("gift")["state"] == "complete"
+        assert "after" not in recovered.latest("gift")
 
 
 def test_stale_or_corrupt_ledger(tmp_path):
     book = Ledger("local", lambda *a, **kw: None, tmp_path)
-    row = book.preview("craft", TASK, {}, "preview", {})
+    row = book.preview("gift", TASK, {}, "preview", {})
     book.path.write_text(
         book.path.read_text(encoding="utf8").replace(
             row["at"], (datetime.now() - timedelta(minutes=4)).isoformat()
@@ -61,62 +61,14 @@ def test_stale_or_corrupt_ledger(tmp_path):
         encoding="utf8",
     )
     with pytest.raises(Manual, match="过期"):
-        book.authorize("craft", TASK, row["id"])
+        book.authorize("gift", TASK, row["id"])
     book.path.write_text('{"serial":', encoding="utf8")
     with pytest.raises(Manual):
-        book.latest("craft")
+        book.latest("gift")
 
 
 def h(text, x, y, icon=""):
     return Hit(text, (x - 10, y - 8, 20, 16), 1, icon)
-
-
-def recipe(stock=6, owned=0, label="英雄的心得"):
-    return View(
-        BASE,
-        [
-            h("材料合成", 164, 43),
-            h("所需材料", 885, 399),
-            h("合成", 887, 663),
-            h(label, 885, 115),
-            h("合成数量：1", 885, 549),
-            h(f"拥有数量：{owned}", 885, 147),
-            h(f"{stock}/3", 909, 501, "stock"),
-            h(str(stock // 3), 1099, 581, "maximum"),
-            h("882170", 1029, 40),
-        ],
-    )
-
-
-def test_recipe_guard_and_inventory(tmp_path):
-    before, point = jobs.craft_info(recipe())
-    assert point == (887, 663) and jobs.validate(before, {"reserve": 3}) == 3
-    with pytest.raises(Manual):
-        jobs.validate(before, {"reserve": 4})
-    with pytest.raises(ValueError):
-        jobs.validate(before, {"reserve": False})
-    f = recipe()
-    f.hits.append(h("购买", 421, 513))
-    with pytest.raises(Manual):
-        jobs.craft_info(f)
-    book = Ledger("local", lambda *a, **kw: None, tmp_path)
-    row = book.preview("craft", TASK, before, "preview", {})
-    sent = []
-    runner = SimpleNamespace(
-        wait=lambda _: None,
-        last_state=SimpleNamespace(mode="ready"),
-        observe=lambda: recipe(label="其他配方"),
-        device=SimpleNamespace(tap=lambda *xy: sent.append(xy)),
-    )
-    with pytest.raises(Manual):
-        jobs.craft(runner, book, TASK, "execute", {}, row)
-    assert not sent
-    runner.observe = lambda: recipe(3, 1) if sent else recipe()
-    runner.until = lambda *a: runner.observe()
-    jobs.craft(runner, book, TASK, "execute", {}, row)
-    assert sent == [(887, 663)]
-    assert book.latest("craft")["after"]["owned"] == 1
-    assert book.latest("craft")["after"]["have"] == 3
 
 
 def test_gift_strict_one_role_and_quantity():
@@ -335,37 +287,6 @@ def test_wait_for_cafe_does_not_lose_goal_state():
     hud.hits.append(h("是否购买", 542, 211))
     with pytest.raises(Manual):
         runner.observe()
-
-
-def test_execute_craft_returns_to_its_own_weekly_row(tmp_path):
-    """Exercise the shared dispatch, including the post-debit review and resume path."""
-    from tests.test_msa import Replay, configured, warrant_frame
-
-    weekly = warrant_frame("week")
-    weekly.hits[14:17] = [
-        h(TASK["name"], 586, 369),
-        h("1/5", 581, 417),
-        h("前往", 1054, 389),
-    ]
-    after = recipe(3, 1)
-    after.hits.append(h("关闭", 1185, 42, "close"))
-
-    class CraftDevice(Replay):
-        def tap(self, x, y):
-            assert (x, y) in [(887, 663), (1185, 42)]
-            self.inputs.append((x, y))
-            self.frames = [after if x == 887 else weekly]
-
-    d = CraftDevice(recipe())
-    r = configured(d)
-    r.serial = "local"
-    book = Ledger("local", r.emit, tmp_path)
-    query = {"serial": "local", "mission": TASK, "mode": "preview"}
-    assert jobs.run(r, query, tmp_path) == "done"
-    key = book.latest("craft")["id"]
-    assert jobs.run(r, dict(query, mode="execute", token=key), tmp_path) == "done"
-    assert book.latest("craft")["progress"] == "1/5"
-    assert [a for a in d.inputs if a[0] != "swipe"] == [(887, 663), (1185, 42)]
 
 
 def test_review_independent_cafe_without_reopening_or_redeeming(tmp_path):

@@ -17,7 +17,6 @@ public partial class MainWindow
         return Perform("正在检测启动目标…",async ct=>
         {
             ResetDevice();
-            vm.ResetActivity();
             var result=await worker.Request(new { op="players",pc=vm.IsPc },e=>
             {
                 if(e.Text("event")=="players")
@@ -61,7 +60,6 @@ public partial class MainWindow
     {
         var seconds=launch ? vm.Startup.Timeout : 30;
         ResetDevice();
-        vm.ResetActivity();
         vm.DeviceName=p.Name;
         vm.Changed();
         Device? connected=null;
@@ -95,7 +93,8 @@ public partial class MainWindow
         vm.SaveStartup(vm.Startup with { Platform=mode });
         ConnectionScroll.ScrollToTop();
         if (mode==1 && RequestPcAdmin()) return;
-        await Scan(applyPc:mode==1);
+        // Selecting the input platform is not an instruction to change display settings.
+        await Scan();
     }
 
     private async void PlayerChanged(object sender,SelectionChangedEventArgs e)
@@ -104,7 +103,6 @@ public partial class MainWindow
         await Perform("正在切换实例…",async ct=>
         {
             ResetDevice();
-            vm.ResetActivity();
             vm.PickPlayer(p);
             if(p.Running && p.Serial.Length>0) return await ConnectPlayer(p,ct,false);
             Standby(p);
@@ -181,6 +179,8 @@ public partial class MainWindow
             vm.Foreground=e.Text("mode")=="未启动" ? "未启动" :
                 e.GetProperty("foreground").GetBoolean() ? "前台运行" : "未在前台";
             vm.PcDisplay=e.Text("mode")+"  ·  "+vm.Resolution;
+            if(e.TryGetProperty("capabilities",out var capabilities))
+                ReadPcCapabilities(capabilities);
             var warning=e.Text("warning");
             if(warning.Length>0)
             {
@@ -193,6 +193,14 @@ public partial class MainWindow
             vm.Log(vm.Phase);
             vm.Changed();
         },ct);
+
+    private void ReadPcCapabilities(JsonElement status)
+    {
+        if (!vm.IsPc) return;
+        vm.PcCapability=status.Text("message");
+        vm.Changed(nameof(Workspace.PcCapability));
+        if (!status.GetProperty("battleReady").GetBoolean()) vm.Log(vm.PcCapability,"warning");
+    }
 
     private bool RequestPcAdmin()
     {

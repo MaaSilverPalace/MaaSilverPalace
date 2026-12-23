@@ -134,6 +134,7 @@ def _enter_start(
     session.scratch["enter.valid"] = valid
     session.scratch["enter.attempt"] = 0
     session.scratch["enter.accept_title"] = True
+    session.scratch["enter.logo_opened"] = False
     session.scratch["enter.wait_hint"] = "等待进入游戏超时"
     session.scratch["enter.wait_transition"] = ""
     session.scratch["enter.deadline"] = None
@@ -214,6 +215,8 @@ def _enter_state(
     if branch == "title":
         accept_title = bool(session.scratch.get("enter.accept_title", True))
         if accept_title and state.mode == "ready" and view.scene == "title":
+            if session.scratch.get("enter.logo_opened") and pc_ui.is_title_logo(view):
+                return None
             return True
         return None
 
@@ -396,8 +399,12 @@ def _enter_tap_title(
     runner = session.runner
     view, _state, _valid, _scenes = _enter_observe(session)
     attempt = session.scratch.get("enter.attempt", 0)
-    runner.press(view, "start", "进入游戏", scope="更新后标题" if attempt else "")
-    session.scratch["enter.accept_title"] = False
+    if pc_ui.is_title_logo(view):
+        runner.press(view, "start", "显示 PC 开始提示", scope="PC 标题标志")
+        session.scratch["enter.logo_opened"] = True
+    else:
+        runner.press(view, "start", "进入游戏", scope="更新后标题" if attempt else "")
+        session.scratch["enter.accept_title"] = False
     session.scratch["enter.wait_hint"] = "进入游戏后未确认主界面"
     session.scratch["enter.wait_transition"] = ""
     session.scratch["enter.deadline"] = runner.clock() + runner.timeout
@@ -419,6 +426,8 @@ def _enter_monthly_card(
         raise Manual("月卡奖励界面未能关闭，请在游戏中手动处理")
     view, _state, _valid, _scenes = _enter_observe(session)
     if view.scene == "monthly_card":
+        if view.pc and runner.sent.get("monthly_card_claim"):
+            raise Manual("月卡领取已提交，未重复点击，请核对奖励画面")
         button = screens.monthly_card_claim(view)
         if not button:
             raise Manual("无法核实月卡领取按钮")
@@ -429,7 +438,9 @@ def _enter_monthly_card(
             session.cache.invalidate()
             return True
         confirm = screens.monthly_card_claim(fresh)
-        if not stable(view, button, fresh, confirm):
+        if not stable(view, button, fresh, confirm) or (
+            view.pc and screens.monthly_card_days(view) != screens.monthly_card_days(fresh)
+        ):
             raise Manual("月卡画面已变化，未点击领取")
         days = screens.monthly_card_days(fresh)
         runner.device.tap(*confirm.point)
@@ -437,6 +448,8 @@ def _enter_monthly_card(
         session.scratch["enter.monthly_card_taps"] = taps + 1
         session.scratch["enter.monthly_card_claimed"] = True
         runner.log(f"检测到月卡每日奖励（剩余 {days} 天），已点击领取")
+        if view.pc:
+            runner.wait(1.3)
     elif view.scene == "monthly_card_reward":
         button = screens.monthly_card_close(view)
         if not button:

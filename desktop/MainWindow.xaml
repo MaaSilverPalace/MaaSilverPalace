@@ -64,6 +64,7 @@
      <RadioButton x:Name="OverviewNav" Tag="&#xE80F;" Style="{StaticResource Nav}" Content="总览" Checked="Navigate" IsChecked="True"/>
      <RadioButton x:Name="HomeNav" Tag="&#xE9D5;" Style="{StaticResource Nav}" Content="任务中心" Checked="Navigate"/>
      <RadioButton x:Name="PlanNav" Tag="&#xE945;" Style="{StaticResource Nav}" Content="体力计划" Checked="Navigate" ToolTip="刷本队列、培养与材料目录"/>
+     <RadioButton x:Name="CoffeeNav" Tag="&#xEC32;" Style="{StaticResource Nav}" Content="咖啡工坊" Checked="Navigate"/>
      <RadioButton x:Name="TimerNav" Tag="&#xE823;" Style="{StaticResource Nav}" Content="定时任务" Checked="Navigate"/>
      <RadioButton x:Name="HistoryNav" Tag="&#xE81C;" Style="{StaticResource Nav}" Content="运行记录" Checked="Navigate"/>
     </StackPanel>
@@ -97,6 +98,9 @@
       <TextBlock Style="{StaticResource Symbol}" Text="&#xE76C;" FontSize="10" Margin="8,0,0,0" Foreground="{StaticResource Hint}"/>
      </StackPanel>
     </Button>
+    <Button DockPanel.Dock="Right" Style="{StaticResource InlineLink}" WindowChrome.IsHitTestVisibleInChrome="True"
+            Content="发现新版" ToolTip="{Binding Updates.Status}" Click="ShowUpdateNotice" Margin="0,0,8,0" Height="30"
+            Visibility="{Binding Updates.Available,Converter={StaticResource VisibleWhenTrue}}"/>
     <TextBlock x:Name="PageTitle" Text="总览" Margin="8,0,0,0" FontFamily="{StaticResource DisplayUI}" FontSize="20.5" Foreground="{StaticResource InkStrong}" VerticalAlignment="Center"/>
    </DockPanel>
    <Grid Grid.Row="1" Margin="18,0">
@@ -306,74 +310,26 @@
            <ScrollViewer x:Name="TaskOptionsPanel" VerticalScrollBarVisibility="Auto" Margin="0,0,-10,0">
             <StackPanel Margin="0,0,10,0">
              <local:Warrant x:Name="WarrantPage" Visibility="{Binding EditingWarrant,Converter={StaticResource VisibleWhenTrue}}"/>
-             <StackPanel Visibility="{Binding EditingMail,Converter={StaticResource VisibleWhenTrue}}">
-              <DockPanel Height="38">
-               <CheckBox x:Name="ToggleClaimMail" DockPanel.Dock="Right" Style="{StaticResource Toggle}" IsChecked="{Binding ClaimMail,Mode=TwoWay}" AutomationProperties.Name="自动领取免费附件"/>
-               <TextBlock Text="自动领取免费附件" VerticalAlignment="Center"/>
-              </DockPanel>
-              <TextBlock Style="{StaticResource Sub}" TextWrapping="Wrap" LineHeight="19" Margin="0,4,0,0" Text="关闭后只检查，已读邮件会保留。"/>
+             <StackPanel x:Name="PeakSettings" Visibility="{Binding CoffeePanel,Converter={StaticResource VisibleWhenTrue}}" Margin="0,9,0,0">
+              <TextBlock Text="峰值营业" FontWeight="SemiBold" FontSize="15"/>
+              <TextBlock Style="{StaticResource Sub}" Margin="0,6,0,14" TextWrapping="Wrap" LineHeight="20"
+                         Text="手动和定时队列都会连续营业，扣除预留后不足 2 点行程时结束。"/>
+              <StackPanel Orientation="Horizontal">
+               <TextBlock Text="预留行程" Style="{StaticResource Sub}" Width="82"/>
+               <ComboBox Width="100" x:Name="CoffeeKeep" ItemsSource="{x:Static local:Workspace.CoffeeReserves}"
+                         SelectedItem="{Binding CoffeeReserve,Mode=TwoWay}" AutomationProperties.Name="预留行程"/>
+              </StackPanel>
+              <TextBlock Style="{StaticResource Sub}" TextWrapping="Wrap" LineHeight="20" Margin="0,14,0,0"
+                         Text="每 500 PT 可领一份，每份用 2 点行程换 2,000 古董币，每局最多 50 份。"/>
              </StackPanel>
-             <StackPanel Visibility="{Binding EditingEstate,Converter={StaticResource VisibleWhenTrue}}">
-              <DockPanel Height="38">
-               <CheckBox DockPanel.Dock="Right" Style="{StaticResource Toggle}" IsChecked="{Binding ClaimEstate,Mode=TwoWay}" AutomationProperties.Name="自动收取地产收益"/>
-               <TextBlock Text="自动收取地产收益" VerticalAlignment="Center"/>
-              </DockPanel>
-              <TextBlock Style="{StaticResource Sub}" TextWrapping="Wrap" LineHeight="20" Margin="0,4,0,0"
-                         Text="只收取证券和古董币，关闭后只查看余额。"/>
-             </StackPanel>
-             <StackPanel Visibility="{Binding EditingSign,Converter={StaticResource VisibleWhenTrue}}">
-              <DockPanel Height="38">
-               <CheckBox x:Name="ToggleClaimSign" DockPanel.Dock="Right" Style="{StaticResource Toggle}" IsChecked="{Binding ClaimSign,Mode=TwoWay}" AutomationProperties.Name="自动领取今日奖励"/>
-               <TextBlock Text="自动领取今日奖励" VerticalAlignment="Center"/>
-              </DockPanel>
-              <ItemsControl x:Name="SignEvents" ItemsSource="{Binding Events}" IsEnabled="{Binding ClaimSign}" Margin="0,5,0,0">
-               <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="2"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
-               <ItemsControl.ItemTemplate>
-                <DataTemplate>
-                 <CheckBox Style="{StaticResource Check}" Content="{Binding Label}" FontSize="14" MinHeight="31"
-                           IsChecked="{Binding Selected, Mode=TwoWay}" IsEnabled="{Binding CanChange}"/>
-                </DataTemplate>
-               </ItemsControl.ItemTemplate>
-              </ItemsControl>
-              <TextBlock Style="{StaticResource Sub}" TextWrapping="Wrap" LineHeight="19" Margin="0,5,0,0" Text="开启时至少选一项，不补签。关闭后跳过签到，不检查、不领取。"/>
-             </StackPanel>
-             <StackPanel Visibility="{Binding ActivityPanel,Converter={StaticResource VisibleWhenTrue}}">
-              <Grid IsEnabled="{Binding CanEditActivity}">
-               <Grid.ColumnDefinitions><ColumnDefinition Width="72"/><ColumnDefinition/></Grid.ColumnDefinitions>
-               <Grid.RowDefinitions><RowDefinition Height="40"/><RowDefinition Height="40"/></Grid.RowDefinitions>
-               <TextBlock Style="{StaticResource Sub}" Text="执行内容" Visibility="{Binding ItemPanel,Converter={StaticResource VisibleWhenTrue}}"/>
-               <TextBlock Grid.Column="1" VerticalAlignment="Center" TextWrapping="Wrap" LineHeight="20" Text="{Binding ActivityTarget}"
-                          Visibility="{Binding ItemPanel,Converter={StaticResource VisibleWhenTrue}}"/>
-               <TextBlock Style="{StaticResource Sub}" Text="收礼人" Visibility="{Binding GiftPanel,Converter={StaticResource VisibleWhenTrue}}"/>
-               <DockPanel Grid.Column="1" VerticalAlignment="Center" Visibility="{Binding GiftPanel,Converter={StaticResource VisibleWhenTrue}}">
-                <ComboBox x:Name="GiftPicker" Width="132" VerticalAlignment="Center" DisplayMemberPath="Label" SelectedValuePath="Id"
-                          Margin="0,0,10,0" ItemsSource="{x:Static local:Workspace.GiftChoices}"
-                          SelectedValue="{Binding GiftRecipient,Mode=TwoWay}" AutomationProperties.Name="收礼人"/>
-                <TextBlock Style="{StaticResource Sub}" TextWrapping="Wrap" Text="赠送 1 件偏好礼物" ToolTip="{Binding ActivityTarget}"/>
-               </DockPanel>
-               <TextBlock Style="{StaticResource Sub}" Text="营业关卡" Visibility="{Binding CoffeePanel,Converter={StaticResource VisibleWhenTrue}}"/>
-               <DockPanel Grid.Column="1" VerticalAlignment="Center" Visibility="{Binding CoffeePanel,Converter={StaticResource VisibleWhenTrue}}">
-                <ComboBox x:Name="StagePicker" Width="168" DisplayMemberPath="Name" Margin="0,0,10,0" IsEnabled="{Binding CanRunActivity}"
-                          ItemsSource="{x:Static local:Workspace.CoffeeStages}" SelectedItem="{Binding ChosenStage,Mode=TwoWay}"
-                          AutomationProperties.Name="营业关卡"/>
-                <TextBlock Style="{StaticResource Sub}" Text="{Binding CoffeeGoal}" TextWrapping="Wrap"/>
-               </DockPanel>
-               <TextBlock Grid.Row="1" Style="{StaticResource Sub}" Text="{Binding ReserveLabel}"/>
-               <DockPanel Grid.Column="1" Grid.Row="1" VerticalAlignment="Center">
-                <ComboBox x:Name="Keep" ItemsSource="{Binding ReserveChoices}" SelectedItem="{Binding ActivityReserve,Mode=TwoWay}"
-                          Width="90" Margin="0,0,10,0" VerticalAlignment="Center"/>
-                <CheckBox DockPanel.Dock="Right" Style="{StaticResource Check}" HorizontalAlignment="Right" Content="允许首通" ToolTip="只对本次操作有效。首通道具由游戏自动发放，营业奖励另按标价消耗行程。"
-                          VerticalAlignment="Center" Visibility="{Binding ShowFirstClear,Converter={StaticResource VisibleWhenTrue}}"
-                          IsChecked="{Binding AllowFirst,Mode=TwoWay}"/>
-                <TextBlock Style="{StaticResource Sub}" TextWrapping="Wrap" Text="{Binding ReserveHint}"/>
-               </DockPanel>
-              </Grid>
-              <DockPanel Margin="0,5,0,0">
-               <Button DockPanel.Dock="Right" Style="{StaticResource Action}" Content="{Binding ActivityCaption}" Margin="10,0,0,0"
-                       x:Name="StartActivity" Click="RunActivity" IsEnabled="{Binding CanRunActivity}"/>
-               <TextBlock Text="{Binding ActivityTip}" Style="{StaticResource Sub}" TextWrapping="Wrap" MaxHeight="40"
-                          TextTrimming="CharacterEllipsis" ToolTip="{Binding ActivityTip}"/>
-              </DockPanel>
+             <StackPanel Visibility="{Binding GiftPanel,Converter={StaticResource VisibleWhenTrue}}" Margin="0,9,0,0">
+              <StackPanel Orientation="Horizontal">
+               <TextBlock Style="{StaticResource Sub}" Text="收礼人" Width="72"/>
+               <ComboBox x:Name="GiftPicker" Width="168" DisplayMemberPath="Label" SelectedValuePath="Id"
+                         ItemsSource="{x:Static local:Workspace.GiftChoices}" SelectedValue="{Binding GiftRecipient,Mode=TwoWay}" AutomationProperties.Name="收礼人"/>
+              </StackPanel>
+              <TextBlock Style="{StaticResource Sub}" TextWrapping="Wrap" Margin="0,14,0,0" LineHeight="21"
+                         Text="按角色赠礼页的顺序送第一件礼物。每人每天最多收 3 件，全账号每天最多送 12 件。"/>
              </StackPanel>
             </StackPanel>
            </ScrollViewer>
@@ -455,6 +411,33 @@
        </Grid>
       </Border>
      </Grid>
+    </Grid>
+    <Grid x:Name="CoffeePage" local:Motion.Reveal="True" Visibility="Collapsed">
+     <Border Style="{StaticResource Panel}" Padding="24,18">
+      <DockPanel>
+       <StackPanel DockPanel.Dock="Top">
+        <TextBlock Style="{StaticResource Title}" Text="普通关卡"/>
+        <TextBlock Style="{StaticResource Sub}" Margin="0,7,0,12" TextWrapping="Wrap" LineHeight="20"
+                   Text="按顺序通关，自动跳过已达标的关卡。只领首通奖励，不消耗行程。"/>
+       </StackPanel>
+       <Button DockPanel.Dock="Bottom" x:Name="ClearCoffee" Click="ClearCoffeeStages" Style="{StaticResource Action}"
+               IsEnabled="{Binding Idle}" HorizontalAlignment="Right" MinWidth="178" Content="通关全部普通关卡" Margin="0,12,0,0"/>
+       <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <ItemsControl x:Name="OrdinaryStageList" ItemsSource="{x:Static local:Workspace.OrdinaryStages}">
+         <ItemsControl.ItemTemplate>
+          <DataTemplate>
+           <Border BorderBrush="{StaticResource Separator}" BorderThickness="0,0,0,1" Height="36">
+            <DockPanel VerticalAlignment="Center">
+             <TextBlock DockPanel.Dock="Right" Style="{StaticResource Sub}" Text="{Binding Goal,StringFormat={}{0:N0} PT}"/>
+             <TextBlock Text="{Binding Name}" FontSize="14" VerticalAlignment="Center"/>
+            </DockPanel>
+           </Border>
+          </DataTemplate>
+         </ItemsControl.ItemTemplate>
+        </ItemsControl>
+       </ScrollViewer>
+      </DockPanel>
+     </Border>
     </Grid>
     <local:Plans x:Name="PlansPage" local:Motion.Reveal="True" Visibility="Collapsed"/>
     <local:Schedule x:Name="TimerPage" local:Motion.Reveal="True" Visibility="Collapsed"/>
@@ -645,6 +628,8 @@
           <TextBlock Text="游戏窗口" Width="88" Style="{StaticResource Sub}"/>
           <TextBlock Text="{Binding PcDisplay}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
          </DockPanel>
+         <TextBlock Margin="15,0,15,4" Style="{StaticResource Sub}" Text="{Binding PcCapability}"
+                    FontSize="12.5" TextWrapping="Wrap"/>
          <DockPanel Margin="15,0,15,4">
           <Button DockPanel.Dock="Right" Style="{StaticResource InlineLink}" Content="以管理员身份重启" Click="ElevatePc" Height="28"
                   Visibility="{Binding CanElevatePc,Converter={StaticResource VisibleWhenTrue}}" Margin="8,0,0,0"/>
@@ -716,9 +701,32 @@
         <TextBlock x:Name="DeviceHint" Foreground="#995D1C" FontSize="13" TextWrapping="Wrap" Margin="0,6,0,0"/>
        </StackPanel>
       </ScrollViewer>
-      <ScrollViewer local:Motion.Reveal="True" Grid.Row="1" IsEnabled="{Binding Idle}" VerticalScrollBarVisibility="Auto" Margin="0,0,-10,0"
+      <ScrollViewer x:Name="PreferencesScroll" local:Motion.Reveal="True" Grid.Row="1" IsEnabled="{Binding Idle}" VerticalScrollBarVisibility="Auto" Margin="0,0,-10,0"
                     Visibility="{Binding ElementName=AutomationTab, Path=IsChecked, Converter={StaticResource VisibleWhenTrue}}">
        <StackPanel Margin="0,4,12,8">
+        <Border Style="{StaticResource SoftBox}" Margin="0,8,0,0" Padding="12,10">
+         <StackPanel>
+          <DockPanel>
+           <Button x:Name="CheckUpdatesButton" DockPanel.Dock="Right" Style="{StaticResource SecondaryButton}" Content="检查更新"
+                   Height="32" Click="CheckUpdates" IsEnabled="{Binding Updates.CanCheck}"/>
+           <Button x:Name="ReleaseButton" DockPanel.Dock="Right" Style="{StaticResource Action}" Content="前往 GitHub 下载"
+                   Margin="0,0,8,0" Padding="12,0" Height="32" Click="OpenRelease" ToolTip="{Binding Updates.ReleaseUrl}"
+                   Visibility="{Binding Updates.Available,Converter={StaticResource VisibleWhenTrue}}"/>
+           <StackPanel Margin="0,0,8,0">
+            <TextBlock Text="{Binding Updates.VersionLabel}" Style="{StaticResource Title}"/>
+            <TextBlock x:Name="UpdateStatus" Text="{Binding Updates.Status}" Style="{StaticResource Sub}" FontSize="12.5" Margin="0,3,0,0" TextWrapping="Wrap"/>
+           </StackPanel>
+          </DockPanel>
+          <DockPanel Margin="0,10,0,0">
+           <CheckBox x:Name="UpdateSwitch" DockPanel.Dock="Right" Style="{StaticResource Toggle}" IsChecked="{Binding AutoCheckUpdates,Mode=TwoWay}"
+                     Click="ToggleUpdateChecks" AutomationProperties.Name="自动检查助手更新"/>
+           <StackPanel Orientation="Horizontal">
+            <TextBlock Text="自动检查助手更新" FontSize="14" VerticalAlignment="Center"/>
+            <TextBlock Text="每次启动时检查一次 GitHub 正式版，仅提醒" Style="{StaticResource Sub}" FontSize="12.5" Margin="12,0,0,0"/>
+           </StackPanel>
+          </DockPanel>
+         </StackPanel>
+        </Border>
         <Border x:Name="FastCaptureRow" BorderBrush="{StaticResource Separator}" BorderThickness="0,0,0,1" Padding="0,11" Visibility="{Binding IsAndroid,Converter={StaticResource VisibleWhenTrue}}">
          <DockPanel>
           <CheckBox x:Name="FastCaptureSwitch" DockPanel.Dock="Right" Style="{StaticResource Toggle}" IsChecked="{Binding FastCapture,Mode=TwoWay}"
@@ -870,5 +878,10 @@
     </Border>
    </Grid>
   </Grid>
+  <Border x:Name="ActivityNotice" Background="#FFF0D0" Padding="16,10" Margin="20,58,20,0" CornerRadius="8"
+          Panel.ZIndex="100" Grid.RowSpan="10" Grid.ColumnSpan="10" VerticalAlignment="Top" HorizontalAlignment="Center"
+          Visibility="Collapsed" IsHitTestVisible="False">
+   <TextBlock x:Name="ActivityNoticeText" TextWrapping="Wrap" MaxWidth="520" Foreground="#784608"/>
+  </Border>
  </Grid>
 </Window>

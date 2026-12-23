@@ -64,6 +64,17 @@ def stable_tap(runner, first, which, label, *, settling=None):
         return which(view)
 
     a = checked(first)
+    if which is open_gate and first.pc and a and settling is None:
+        # When the player stops, the F key can fade for one frame before
+        # settling. Keep observing only this prompt on the same world HUD.
+        def settling(v):
+            return (
+                v.pc and not v.transition and identify(v).key == "home"
+                and s.at(v, "开启历练", *a0, 15, 9, .90)
+                and not any(h.text in ("领取奖励", "对话", "咖啡工坊") for h in v.hits)
+            )
+
+        a0 = a.point
     # Only an explicitly recognised loading panel may extend the read window.
     # The tap itself is never retried.
     for attempt in range(9 if settling else 1):
@@ -399,46 +410,52 @@ def close_difficulty(runner, stage=None, tier=None):
         ):
             return close
 
-    stable_tap(runner, read(runner), button, "关闭" + name + "难度页")
+    first = read(runner)
+    if first.pc:
+        # Escape is independent of any personal close-button template.
+        runner.wait(.25)
+        second = read(runner)
+        if not all(v.pc and v.scene == "battle_stage" and s.entrance(v, selected, name)
+                   for v in (first, second)):
+            raise Manual("未能再次确认副本和难度，未退出")
+        runner.wait(0)
+        runner.device.back()
+        runner.wait(.8)
+    else:
+        stable_tap(runner, first, button, "关闭" + name + "难度页")
     return wait_for(runner, {"home", "menu", "training", "growth", *GROUPS}, 25)
+
+
+def open_refill_preview(runner):
+    previous = None
+    for _ in range(2):
+        page = read(runner)
+        point = s.refill_icon(page)
+        if (page.scene != "training" or not point or (previous and previous != point)):
+            raise Manual("请从历练目录预览补充方式")
+        previous = point
+        runner.wait(0.15)
+    runner.device.tap(*point)
+    runner.wait(0.95)
 
 
 def refill(runner):
     # No positive dialog button. Only the two known option tiles and Cancel.
-    def check(view, pattern):
-        return (
-            identify(view).key == "energy_refill"
-            and s.at(view, pattern, 640, 399, 23)
-            and s.at(view, "确认", 782, 544, 16)
-            and s.at(view, "取消", 495, 544, 16)
-            and s.energy(view)
-            and not view.guard
-        )
+    from .energy import preview_valid
 
-    for _ in range(2):
-        page = read(runner)
-        if (
-            page.scene != "training"
-            or s.overlay(page)
-            or not s.energy(page)
-            or not s.at(page, r"\d+/240[+＋]", 1007, 39, 16)
-        ):
-            raise Manual("请从历练目录预览补充方式")
-        runner.wait(0.15)
-    runner.device.tap(1049, 41)
-    runner.wait(0.95)
+    open_refill_preview(runner)
     info = []
     for i, pattern in enumerate(
         ("消耗1稳定剂补充60精力", "消耗60反应釜晶体补充60精力")
     ):
         for _ in range(2):
             view = read(runner)
-            if not check(view, pattern):
+            if not preview_valid(view, pattern):
                 raise Manual("补充方式未核实，已停止，不会点击确认")
             runner.wait(0.15)
         info.append(s.refill_detail(view))
         runner.device.tap(
-            *((700, 281) if i == 0 else s.at(view, "取消", 495, 544, 16).point)
+            *(s.refill_layout(view).preview if i == 0 else s.refill_cancel(view).point)
         )
         runner.wait(0.85)
     if read(runner).scene != "training":

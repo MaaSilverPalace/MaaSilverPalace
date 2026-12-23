@@ -25,31 +25,30 @@ public sealed partial class Workspace
         }
     }
 
-    // Only the next manual battle receives the item allowance. Never save it in Practice.
     public int StabilizerMode
     {
         get;
-        set { if (value is >=0 and <=2 && field!=value) { field=value; Changed(); } }
+        set { if (value is >=0 and <=2 && field!=value) { field=value; OptionChanged(); } }
     }
     public static int[] StabilizerCounts { get; } = Enumerable.Range(1,99).ToArray();
     public int StabilizerCount
     {
         get;
-        set { if (value is >=1 and <=99 && field!=value) { field=value; Changed(); } }
+        set { if (value is >=1 and <=99 && field!=value) { field=value; OptionChanged(); } }
     } = 1;
     public bool SpecifyStabilizers => StabilizerMode == 1;
     public string StabilizerHint => StabilizerMode switch
     {
-        1 => $"最多补 {StabilizerCount*60} 精力，仅下次手动运行有效。",
-        2 => "仅下次手动运行，按需逐支使用，达到消耗上限或副本目标即停。",
-        _ => "每支补 60 精力，仅下次手动运行有效。"
+        1 => $"最多补 {StabilizerCount*60} 精力，手动与定时共用此设置。",
+        2 => "按需逐支使用，达到消耗上限或副本目标即停。",
+        _ => "每支补 60 精力，手动与定时共用此设置。"
     };
     public PracticeSettings NextBattle => StabilizerMode == 0 ? Practice :
         (Practice with { Refill=true, RefillLimit=SpecifyStabilizers ? StabilizerCount : -1 }).WithEnergyLimit();
     public bool CanStartBattle => TaskIdle && EffectiveBattle(NextBattle) is { Valid:true };
     public bool ScheduledDiffers => schedule is { Enabled: true, Battle: { } saved } && saved != Practice;
     public string BattleNotice => ScheduledDiffers ? "旧定时仍用原参数，重新保存后跟随队列。" :
-        StabilizerMode!=0 ? "手动运行 · " + NextBattle.RefillSummary : OptionFeedback;
+        StabilizerMode!=0 ? "手动和定时 · " + NextBattle.RefillSummary : OptionFeedback;
     public static BattleEstimate Forecast(PracticeSettings p, int current, string[]? route=null)
     {
         if (!p.Valid || current is < 0 or > 240) return new(0,0,current,0,0,0);
@@ -60,7 +59,7 @@ public sealed partial class Workspace
                 p.WeeklyRounds==p.Rounds || index==0 && p.WeeklyFirst;
             int unit=isWeekly || p.Reward=="double" ? 60 : 30;
             if (p.Maximum-spent<unit) break;
-            if (!isWeekly && balance-p.Reserve < unit && restored/60 < p.RefillAllowance && balance<=180 && balance+60-p.Reserve>=unit)
+            if (balance-p.Reserve < unit && restored/60 < p.RefillAllowance && balance<=180 && balance+60-p.Reserve>=unit)
             {
                 balance+=60;
                 restored+=60;
@@ -120,7 +119,6 @@ public sealed partial class Workspace
         SaveFarm(draft with { Enabled=true,Goals=goals });
         if(CurrentFarm?.Goals!=goals) return false;
         Practice=candidate;
-        StabilizerMode=0;
         OptionChanged();
         return true;
     }

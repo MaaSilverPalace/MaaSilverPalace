@@ -35,6 +35,7 @@ BATTLE = {"tab": "battle", "name": STAGE, "progress": ""}
 ESTATE = {"tab": "estate", "name": "城市地产", "progress": ""}
 GOAL = re.compile(r"击败所有敌人[：:]?(\d{1,2})/([1-9]\d?)")
 CLOCK = re.compile(r"(0[0-5])[:：]([0-5]\d)[.。]\d{2}$")
+WEEKLY_CLOCK = re.compile(r"(0\d|10)[:：]([0-5]\d)[.。]\d{2}$")
 NUMBER = r"(?:[1-9]\d{0,2}(?:,\d{3})+|0|[1-9]\d{0,8})"
 
 
@@ -104,6 +105,14 @@ def monthly_card_days(view):
     lines = [h for h in view.hits if not h.icon and h.score >= 0.52]
     if any(re.search(_MONTHLY_CARD_BLOCK, h.text) for h in lines):
         return None
+    if view.pc:
+        combined = at(view, r"剩余天数[:：]\d{1,3}", 657, 202, 48, 14, .90)
+        if combined:
+            return re.split(r"[:：]",combined.text)[1]
+        if at(view, r"剩余天数[:：]?", 639, 202, 36, 14, .90):
+            digits = at(view, r"\d{1,3}", 711, 202, 17, 14, .92)
+            return digits.text if digits else None
+        return None
     combined = [
         (h, m.group(1))
         for h in lines
@@ -125,18 +134,20 @@ def monthly_card_claim(view):
     """Return the '点击领取' control on the daily monthly card overlay."""
     if monthly_card_days(view) is None:
         return None
-    if at(view, _MONTHLY_CARD_DISMISS, 640, 620, 80, 30, 0.85):
+    y = 566 if view.pc else 620
+    if at(view, _MONTHLY_CARD_DISMISS, 640, y, 80, 30, 0.85):
         return None
-    return at(view, "点击领取", 640, 620, 60, 30, 0.90)
+    return at(view, "点击领取", 640, y, 60, 16 if view.pc else 30, 0.90)
 
 
 def monthly_card_close(view):
     """Return the dismiss prompt after claiming the daily monthly card reward."""
     if monthly_card_days(view) is None:
         return None
-    if at(view, "点击领取", 640, 620, 60, 30, 0.85):
+    y = 566 if view.pc else 620
+    if at(view, "点击领取", 640, y, 60, 30, 0.85):
         return None
-    return at(view, _MONTHLY_CARD_DISMISS, 640, 620, 80, 30, 0.90)
+    return at(view, _MONTHLY_CARD_DISMISS, 640, y, 80, 30, 0.90)
 
 
 def monthly_card_amount(view):
@@ -151,10 +162,15 @@ def amount(view, x, y, dx=35):
     return int(text.replace(",", "")) if text else None
 
 
+def assistance(view):
+    x, y, dx = (1114, 111, 24) if getattr(view, "pc", False) else (1040, 130, 26)
+    return at(view, "协助完成[，,]可领取奖励", x, y, dx, 10, .92 if getattr(view, "pc", False) else .90)
+
+
 def overlay(view, *, estate=False):
     # The assistance reminder on the right is distinct from both the income
     # control and a reward pop-up. Ignore only that exact inline reminder.
-    reminder = at(view, "协助完成[，,]可领取奖励", 1040, 130, 26, 9) if estate else None
+    reminder = assistance(view) if estate else None
     return view.guard or any(
         not h.icon
         and h is not reminder
@@ -261,13 +277,58 @@ def reward_energy_hint(view):
         return at(view, r"(?:0|[1-9]\d{0,2})/240[(（]", 1143, 41, 18, 10, 0.90)
 
 
+@dataclass(frozen=True)
+class RefillLayout:
+    title: tuple[int, int]
+    item: tuple[int, int]
+    crystal: tuple[int, int]
+    wallet_x: int
+    cost_y: int
+    cancel: tuple[int, int]
+    confirm: tuple[int, int]
+    preview: tuple[int, int]
+
+
+TOUCH_REFILL = RefillLayout((375, 200), (580, 343), (700, 343), 1175, 399,
+                            (495, 544), (782, 544), (700, 281))
+PC_REFILL = RefillLayout((428, 232), (592, 345), (688, 345), 1223, 392,
+                         (525, 508), (754, 508), (688, 300))
+
+
+def refill_layout(view):
+    return PC_REFILL if view.pc else TOUCH_REFILL
+
+
+def refill_icon(view):
+    """The plus sign must be part of the unique balance on the expected page."""
+    if (view.scene not in {"training", "battle_stage"} or getattr(view, "transition", False)
+            or overlay(view) or not energy(view)):
+        return None
+    pc = getattr(view, "pc", False)
+    if view.scene == "battle_stage":
+        if not entrance(view, tier(view), stage_name(view)):
+            return None
+        center, plus = (1118, 1159) if pc else (1055, 1097)
+    else:
+        center, plus = (1079, 1121) if pc else (1007, 1049)
+    if at(view, r"\d+/240[+＋]", center, 40, 16, 10, .91):
+        return plus, 41
+
+
+def refill_cancel(view):
+    if (view.scene == "energy_refill" and not view.transition and not view.guard
+            and sum(h.text == "取消" for h in view.hits) == 1):
+        return at(view, "取消", *refill_layout(view).cancel, 16, 9, .95)
+
+
 def refill_detail(view):
+    layout = refill_layout(view)
     line = value(
-        view, r"消耗\d{1,4}(?:稳定剂|反应釜晶体)补充\d{1,3}精力", 640, 399, 24, 12
+        view, r"消耗\d{1,4}(?:稳定剂|反应釜晶体)补充\d{1,3}精力", 640, layout.cost_y, 24, 12
     )
-    remaining = value(view, r"今日还可补充\d+次", 640, 419, 27, 10)
-    stock = amount(view, 580, 343, 15)
-    crystals = amount(view, 700, 343, 15)
+    remaining = value(view, r"今日还可补充\d+次", 640, layout.cost_y + 20, 27, 10)
+    stock = amount(view, *layout.item, 15)
+    crystals = amount(view, *layout.crystal, 17)
     count = f"稳定剂 {stock} · 晶体 {crystals}" if None not in (stock, crystals) else ""
     return " · ".join(filter(None, (line, remaining, count)))
 
@@ -326,15 +387,20 @@ def reward_prompt(view):
 
 def weekly_offer(view):
     # Never route the single/double dialog through the weekly button.
+    title = (364, 192) if view.pc else (295, 151)
+    cancel = (525, 507) if view.pc else (496, 544)
     if (
-        view.guard
+        view.guard or view.transition
         or not energy(view)
-        or not at(view, "领取奖励", 295, 151)
+        or not at(view, "领取奖励", *title)
         or not at(view, r"本周可收取奖励次数[：:][1-3]/3", 640, 332, 275, 140, 0.94)
         or not at(
             view, r"消耗(?:精力)?[：:x×X]60(?:获取奖励)?", 640, 332, 265, 140, 0.95
         )
-        or not at(view, "放弃奖励", 496, 544, 18, 9, 0.95)
+        or not at(view, "放弃奖励", *cancel, 18, 9, 0.95)
+        or sum(h.text == "领取奖励" for h in view.hits if not h.icon) != 2
+        or sum("消耗" in h.text and re.search(r"\d", h.text) is not None
+               for h in view.hits if not h.icon) != 1
         or any(
             re.search(
                 "补充|购买|支付|充值|不足|双倍|2倍|晶体|稳定剂|重试|再来|道具|额外",
@@ -344,7 +410,7 @@ def weekly_offer(view):
         )
     ):
         return None
-    return at(view, "领取奖励", 782, 544, 18, 9, 0.95)
+    return claim_button(view)
 
 
 def victory(view):
@@ -451,7 +517,8 @@ def travel_confirmation(view, prompt):
 
 
 def weekly_left(view):
-    text = value(view, r"本周可收取奖励次数[：:][0-3]/3", 157, 88, 32, 10, 0.9)
+    at_xy = (99, 78) if view.pc else (157, 88)
+    text = value(view, r"本周可收取奖励次数[：:][0-3]/3", *at_xy, 32, 10, 0.9)
     return int(text[-3]) if text else None
 
 
@@ -459,9 +526,8 @@ def squad_button(view):
     if (
         view.guard
         or overlay(view)
-        or not view.single("close")
-        or not at(view, "搭档", 143, 44, 18, 10, 0.93)
-        or not at(view, "快速编队", 795, 663, 21, 10, 0.93)
+        or (not view.pc and not view.single("close"))
+        or not at(view, "搭档", 89 if view.pc else 143, 44, 18, 10, 0.93)
         or any(
             re.search("花费|精力|消耗|道具|晶体|购买", h.text)
             for h in view.hits
@@ -469,7 +535,16 @@ def squad_button(view):
         )
     ):
         return None
-    return at(view, "开始战斗", 1076, 663, 16, 10, 0.95)
+    if view.pc:
+        form = at(view, "快速编队", 910, 658, 115, 14, .95)
+        battle = at(view, "开始战斗", 1125, 658, 58, 14, .96)
+        if (form and battle and abs(form.point[1] - battle.point[1]) <= 6
+                and 140 <= battle.point[0] - form.point[0] <= 310
+                and sum(h.text == "开始战斗" for h in view.hits) == 1):
+            return battle
+        return None
+    if at(view, "快速编队", 795, 663, 21, 10, 0.93):
+        return at(view, "开始战斗", 1076, 663, 16, 10, 0.95)
 
 
 def enemies(view):
@@ -584,21 +659,31 @@ def goal(view):
     return meter[0] if meter else None
 
 
+def defeat_title(view):
+    return at(view, "战斗失败", 639, 159 if view.pc else 190, 22, 12, .90)
+
+
+def defeat_panel(view, *, weekly):
+    title = defeat_title(view)
+    if not title or title.score < .95 or overlay(view) or view.transition:
+        return False
+    if view.pc:
+        if not at(view, "提示", 640, 209, 26, 24, .90):
+            return False
+        labels = [at(view, t, x, 493, 45, 43, .91) for t, x in
+                  zip(("角色阅历", "动机", "演绎", "手法"), (450, 576, 704, 830))]
+        return bool(all(labels) and max(h.point[1] for h in labels) - min(h.point[1] for h in labels) <= 6)
+    y = 503 if weekly else 518
+    cols = (401, 560, 717, 876) if weekly else (402, 560, 717, 877)
+    return at(view, "提示", 640, 247) and all(
+        at(view, label, x, y) for label, x in zip(("角色阅历", "动机", "演绎", "手法"), cols)
+    )
+
+
 def defeat(view):
     # This is the end-of-party results panel, not a mid-fight revive offer.
     if (
-        overlay(view)
-        or not at(view, "战斗失败", 639, 190, 22, 12, 0.95)
-        or not at(view, "提示", 640, 247)
-        or not all(
-            at(view, label, x, 518)
-            for label, x in (
-                ("角色阅历", 402),
-                ("动机", 560),
-                ("演绎", 717),
-                ("手法", 877),
-            )
-        )
+        not defeat_panel(view, weekly=False)
         or any(
             re.search(
                 r"消耗|不足|晶体|稳定剂|使用|购买|花费|付费|道具|精力|复活|重试|再战|[0-9]",
@@ -609,35 +694,33 @@ def defeat(view):
         )
     ):
         return None
-    return at(view, "复苏", 640, 663, 14, 9, 0.96)
+    return at(view, "复苏", 640, 658 if view.pc else 663, 14, 9, 0.96)
 
 
 def weekly_exit(view):
     # The 60-point retry is a separate control on the right. Only exit.
+    retry = (809, 657) if view.pc else (852, 662)
+    cost = (809, 621) if view.pc else (851, 620)
+    leave = (469, 658) if view.pc else (427, 663)
     if (
-        overlay(view)
+        not defeat_panel(view, weekly=True)
         or not energy(view)
-        or not at(view, "战斗失败", 639, 190, 22, 12, 0.95)
-        or not at(view, "提示", 640, 247)
-        or not at(view, "重试", 852, 662, 14, 9, 0.94)
-        or not at(view, r"消耗[：:]60", 851, 620, 20, 10, 0.92)
-        or not all(
-            at(view, t, x, 503)
-            for t, x in (("角色阅历", 401), ("动机", 560), ("演绎", 717), ("手法", 876))
-        )
+        or not at(view, "重试", *retry, 14, 9, 0.94)
+        or not at(view, r"消耗[：:]60", *cost, 20, 10, 0.92)
+        or any(re.search("晶体|付费|复活|购买|不足|补充", h.text) for h in view.hits)
     ):
         return None
-    return at(view, "退出历练", 427, 663, 15, 10, 0.95)
+    return at(view, "退出历练", *leave, 15, 10, 0.95)
 
 
 def scene(view):
     if view.size != BASE or view.dark:
         return ""
-    if at(view, "选择精力补充方式", 375, 200, 25, 12, 0.82):
+    if at(view, "选择精力补充方式", *refill_layout(view).title, 25, 12, 0.82):
         return "energy_refill"
     if at(view, r"是否开启辅助化解.*", 640, 347, 80, 28, 0.82):
         return "battle_assist"
-    if at(view, "战斗失败", 639, 190, 22, 12, 0.90):
+    if defeat_title(view):
         return "battle_defeat"
     if monthly_card_claim(view):
         return "monthly_card"
@@ -708,18 +791,30 @@ def unlocked_tier(view, image):
 
 def tier_row(name, level, *, pc=False):
     if pc:
-        return 96 + (level - 1) * 54
+        top = 115 if GROUP_BY_NAME[name] == "cases" else 96
+        return top + (level - 1) * 54
     if GROUP_BY_NAME[name] == "cases":
         return 134 + (level - 1) * 71
     return 110 + (level - 1) * 68
 
 
-def stabilizer_selected(image):
+def stabilizer_selected(image, *, pc=False):
     if image.size != BASE:
         return False
     import numpy as np
 
     gray = np.asarray(image.convert("L"))
+
+    if pc:
+        # Verify all four sides of the item and reject a lit second tile.
+        def edge(x):
+            return int((gray[260:353, x - 1:x + 3] > 160).sum())
+
+        return (
+            min(edge(547), edge(636)) > 125
+            and max(edge(643), edge(732)) < 45
+            and all((gray[y - 1:y + 3, 553:632] > 160).sum() > 105 for y in (253, 356))
+        )
 
     def border(x):
         return int((gray[225:355, x : x + 4] > 160).sum())

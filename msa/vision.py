@@ -91,6 +91,8 @@ class View:
 
     def single(self, key: str, **kwargs) -> Hit | None:
         hits = self.find(key, **kwargs)
+        if self.pc and key == "start" and not hits:
+            return pc_ui.title_start(self)
         if self.pc and key in pc_ui.ENTRIES:
             return pc_ui.target(self, key, hits)
         if key in warrant.BUTTONS:
@@ -357,6 +359,7 @@ class View:
     @property
     def scene(self) -> str:
         inputs = (
+            self.pc,
             self.size,
             self.dark,
             self.transition,
@@ -626,7 +629,6 @@ SCENE_TEMPLATES: dict[str, frozenset[str]] = {
     "estate": frozenset({"close"}),
     "coffee_menu": frozenset({"close"}),
     "coffee_peak": frozenset({"close"}),
-    "materials_craft": frozenset({"close"}),
     "city_events": frozenset({"close"}),
     "city_tasks": frozenset({"close"}),
     "inventory": frozenset({"close"}),
@@ -991,11 +993,17 @@ class Vision:
         for key in ICONS:
             path = USER / ("templates-pc" if pc else "templates") / (key + ".png")
             if path.is_file() and path.with_suffix(".json").is_file():
+                if pc:
+                    from .capabilities import pc_template
+
+                    rect = pc_template(path)
+                    if rect is None:
+                        continue
                 with Image.open(path) as icon:
                     pattern = as_bgr(icon)
                     if self.resource.override_image(path.name, pattern):
                         self._patterns[path.name] = pattern
-                        self.templates[key] = json.loads(
+                        self.templates[key] = rect if pc else json.loads(
                             path.with_suffix(".json").read_text()
                         )
                         if (
@@ -1251,7 +1259,17 @@ class Vision:
                     hits.append(Hit("历练", raw(roi), match.score))
         # The spaced English letters are often split or missed by the text detector.
         # Read this region directly, only after confirming the title menu.
-        if view.on_title and not view.single("start") and screen.width >= 820:
+        if view.pc and view.on_title and view.size == screens.BASE and not view.guard:
+            # The PC prompt uses spaced letters and a higher baseline. A
+            # full-screen detector often returns only "LI", "C" and "K".
+            roi = (489, 493, 302, 32)
+            prompt = self.recognize(
+                JRecognitionType.OCR, JOCR(roi=roi, only_rec=True, threshold=0.89), data
+            )
+            if (len(prompt) == 1 and not view.find("start") and not screens.overlay(view)
+                    and re.sub(r"\s+", "", prompt[0].text).upper() == "CLICKTOSTART"):
+                hits.append(Hit("CLICKTOSTART", roi, prompt[0].score, "start"))
+        elif view.on_title and not view.single("start") and screen.width >= 820:
             x, y, w, h = RULES["title"]["start_roi"]
             roi = (x + (screen.width - 1280) // 2, y, w, h)
             prompt = self.recognize(
@@ -1301,11 +1319,6 @@ class Vision:
         if allowed_templates is None and not view.pc:
             self.daylight_menu(screen, hits, raw)
         result = View(image.size, hits, pc=getattr(self, "pc", False))
-        if result.pc:
-            from .pc_hud import enrich
-
-            pc_ui.enrich(result, screen)
-            enrich(result)
         if (
             screen.size == (1280, 720)
             and not result.pc
@@ -1338,10 +1351,42 @@ class Vision:
                 )
                 return re.sub(r"\s+", "", rows[0].text) if len(rows) == 1 else ""
 
+            if result.pc:
+                from .pc_hud import enrich
+
+                pc_ui.enrich(result, screen, read_field)
+                enrich(result)
+            # On PC the gold crest obscures the final glyph after the fade.
+            if (
+                result.pc and not result.guard
+                and screens.at(result, "获得", 639, 189)
+                and screens.at(result, "再来一次", 809, 657, 16, 7, .95)
+                and screens.at(result, "退出历练", 469, 658, 16, 7, .95)
+                and not screens.at(result, "历练成功", 639, 159, 23, 10, .84)
+            ):
+                for rect in ((592, 146, 96, 28), (591, 145, 98, 30)):
+                    if read_field(rect, .84) == "历练成功":
+                        hits.append(Hit("历练成功", rect, .84))
+                        break
+            if (
+                result.pc and not result.guard and not screens.map_name(result)
+                and screens.at(result, "快速移动", 1083, 657, 18, 10, .94)
+                and screens.at(result, "可获得奖励[：:]?", 964, 513, 32, 12)
+                and screens.at(result, r"消耗精力[：:]\d+", 1083, 613, 25, 12, .88)
+                and not any(h.text in screens.GROUP_BY_NAME and abs(h.point[0] - 984) <= 44
+                            and abs(h.point[1] - 42) <= 13 for h in hits)
+            ):
+                # Full-frame OCR can drop 手 from 凶手的执意 even at 99%.
+                # Only accept an exact catalogue match in both title crops.
+                rect = (945, 28, 106, 27)
+                name = read_field(rect)
+                if name in screens.GROUP_BY_NAME and read_field((943, 27, 111, 29)) == name:
+                    hits.append(Hit(name, rect, .94))
             if not result.pc and result.single("menu") and not result.guard:
                 rect = (720, 366, 80, 28)
                 if not screens.at(result, "开启历练", 756, 379, 14, 9, .95) and read_field(rect) == "开启历练":
                     hits.append(Hit("开启历练", rect))
+            if result.single("menu") and not result.guard:
                 # Small floating gate titles can lose a character in full-frame OCR.
                 # Anchor the crop to the category and require an exact catalogue entry.
                 for h in tuple(hits):
@@ -1364,7 +1409,9 @@ class Vision:
             if result.scene == "guide":
                 from .roam import mark_chests
                 mark_chests(result, screen)
-            if not result.pc:
+            if result.pc:
+                pc_ui.estate_fields(result, read_field)
+            else:
                 estate_fields(result, read_field)
             if any(h.text in ("侧写", "选择角色", "角色身份", "角色列表") for h in result.hits):
                 from . import gift_profile
@@ -1387,7 +1434,6 @@ class Vision:
 
                 warrant_items.enrich(result, screen)
         if result.scene in warrant.PAGES or result.scene in (
-            "materials_craft",
             "gift_bag",
             "gift_selected",
             "coffee_menu",
@@ -1404,9 +1450,7 @@ class Vision:
                 )
                 return results[0].text.strip() if len(results) == 1 else ""
 
-            if result.scene == "materials_craft":
-                mission.craft_fields(result, digits)
-            elif result.scene in ("coffee_menu", "coffee_peak", "coffee_result", "coffee_clear"):
+            if result.scene in ("coffee_menu", "coffee_peak", "coffee_result", "coffee_clear"):
                 from .coffee import add_fields
 
                 add_fields(result, digits, screen)
@@ -1466,7 +1510,7 @@ class Vision:
             if result.size == screens.BASE:
                 verify_stage_energy(result, read_field)
         if result.scene == "energy_refill":
-            result.stabilizer_selected = screens.stabilizer_selected(screen)
+            result.stabilizer_selected = screens.stabilizer_selected(screen, pc=result.pc)
         if result.scene == "training" and screen.size == (1280, 720):
 
             def read_control(rect):

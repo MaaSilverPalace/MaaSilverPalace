@@ -1260,7 +1260,7 @@ def warrant_frame(tab="day", subtitle="纪事"):
             hit("登录游戏1次", 585, 253),
             hit("1/1", 580, 302),
             hit("领取", 1054, 273),
-            hit("累计合成5次道具", 586, 369),
+            hit("累计消耗5点空闲行程", 586, 369),
             hit("0/5", 581, 417),
             hit("前往", 1054, 389),
             hit("消耗任意精力", 585, 485),
@@ -1355,38 +1355,7 @@ def test_warrant_stops_if_page_changes_before_scroll():
     assert not replay.inputs and not any(k == "warrant" for k, data in replay.events)
 
 
-CRAFT_REQUEST = {"name": "累计合成5次道具", "tab": "week", "progress": "0/5"}
-
-
-def craft_page():
-    return View(
-        (1280, 720),
-        [
-            hit("材料合成", 164, 43),
-            hit("所需材料", 885, 399),
-            hit("合成", 887, 663),
-            hit("英雄的心得", 884, 115),
-            hit("合成数量：1", 885, 549),
-        ],
-    )
-
-
-def test_locate_one_verified_task_and_stop_before_crafting():
-    log = warrant_frame("week")
-    recipe = craft_page()
-    mission.craft_fields(recipe, lambda box: "6/3" if box[1] == 488 else "2")
-    replay = Replay(log, log, log, page("正在加载"), recipe)
-    assert mission.locate(configured(replay), CRAFT_REQUEST) == "done"
-    assert replay.inputs == [(1054, 389)]
-    assert identify(recipe).amount == "英雄的心得 · 材料 6/3 · 可合成 2 份"
-    recipe.hits.append(hit("3/3", 911, 500))
-    assert "可合成" not in identify(recipe).amount
-    r = craft_page()
-    mission.craft_fields(r, lambda box: "6/3" if box[1] == 488 else "1")
-    assert "可合成" not in identify(r).amount
-    r = craft_page()
-    r.hits[-1] = hit("合成数量：2", 885, 549)
-    mission.craft_fields(r, lambda _: pytest.fail("Ignored batch setting"))
+LEISURE_REQUEST = {"name": "累计消耗5点空闲行程", "tab": "week", "progress": "0/5"}
 
 
 @pytest.mark.parametrize(
@@ -1416,7 +1385,7 @@ def test_locate_stops_without_tapping_on_row_changes(change):
         fresh = page("是否购买")
     replay = Replay(view, view, fresh)
     with pytest.raises(Manual):
-        mission.locate(configured(replay), CRAFT_REQUEST)
+        mission.locate(configured(replay), LEISURE_REQUEST)
     assert replay.inputs == []
 
 
@@ -1426,7 +1395,7 @@ def test_locate_never_retries_after_navigation_and_rejects_other_requests():
     weak.hits = [h for h in weak.hits if h.text != "前往"]
     replay = Replay(log, log, weak, log, log, page("未识别的结果"))
     with pytest.raises(Manual):
-        mission.locate(configured(replay), CRAFT_REQUEST)
+        mission.locate(configured(replay), LEISURE_REQUEST)
     assert replay.inputs == [(1054, 389)]
     for invalid in (
         {"progress": "5/5"},
@@ -1438,7 +1407,7 @@ def test_locate_never_retries_after_navigation_and_rejects_other_requests():
     ):
         untouched = Replay(log)
         with pytest.raises(ValueError):
-            mission.locate(configured(untouched), {**CRAFT_REQUEST, **invalid})
+            mission.locate(configured(untouched), {**LEISURE_REQUEST, **invalid})
         assert not untouched.inputs
 
 
@@ -1470,7 +1439,7 @@ def test_activity_location_does_not_use_quick_travel(title, key):
     log = warrant_frame("season")
     name = "通关5次" + title
     log.hits = [
-        hit(name, 590, 369) if h.text == CRAFT_REQUEST["name"] else h for h in log.hits
+        hit(name, 590, 369) if h.text == LEISURE_REQUEST["name"] else h for h in log.hits
     ]
     replay = Replay(log, log, log, view)
     assert (
@@ -1501,9 +1470,9 @@ def test_other_mission_destinations():
     )
     assert identify(profile).key == "profile_gift"
     assert not mission.scene(
-        page("城中动向", "侧写", "赠礼", "材料合成", "所需材料", "合成")
+        page("城中动向", "侧写", "赠礼")
     )
-    assert len(mission.GUIDES) == 15
+    assert len(mission.GUIDES) == 14
     assert {g.get("Route") for g in mission.GUIDES if g.get("Route")} == set(
         mission.DESTINATIONS
     )
@@ -1926,15 +1895,3 @@ def test_weekly_cards_keep_separate_prices_and_buttons():
     assert card(view, "告别与焚毁").point == (635, 610)
     assert card(view, "永恒与瞬息").point == (399, 611)
     assert catalogue(view).stages[1].material == "不灭的淬火链剑"
-
-
-def test_craft_stock_roi_includes_both_digits():
-    view = craft_page()
-    def digits(box):
-        x, y, w, _ = box
-        if y == 488:
-            assert x <= 881 and x + w >= 928
-            return "11/3"
-        return "3"
-    mission.craft_fields(view, digits)
-    assert "材料 11/3 · 可合成 3 份" in identify(view).amount

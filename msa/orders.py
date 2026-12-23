@@ -324,6 +324,11 @@ def serve(runner, submitted, goal=250, current=0, heat=False, *, seconds=None):
     """One timed run, no mouse input outside verified order controls."""
     from .coffee import round_seconds
 
+    if getattr(runner.device, "is_pc", False) is True:
+        from .pc_orders import serve as serve_pc
+
+        return serve_pc(runner, submitted, goal, seconds=seconds)
+
     start = runner.clock()
     end = start + (seconds or (45 if not goal else 235 if heat else 86))
     last_timer = seconds

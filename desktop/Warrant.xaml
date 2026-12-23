@@ -8,29 +8,21 @@
      <StackPanel>
       <DockPanel Height="32">
        <CheckBox x:Name="ToggleClaimWarrant" DockPanel.Dock="Right" Style="{StaticResource Toggle}"
-                 IsEnabled="{Binding HasWarrantTabs}" IsChecked="{Binding ClaimWarrant,Mode=TwoWay}" AutomationProperties.Name="领取达标纪事"/>
-       <Button DockPanel.Dock="Right" Style="{StaticResource InlineLink}" Content="全选纪事"
-               Click="SelectAllChronicles" Margin="0,0,12,0" ToolTip="选中当日、本周、本期，安卓端优先使用一键收取"/>
-       <TextBlock VerticalAlignment="Center" Text="领取达标纪事"/>
+                 IsChecked="{Binding ClaimWarrant,Mode=TwoWay}" AutomationProperties.Name="领取达标纪事"/>
+       <TextBlock VerticalAlignment="Center" Text="队列领取全部达标纪事（当日、本周、本期）"/>
       </DockPanel>
-      <ItemsControl ItemsSource="{Binding WarrantChoices}" Margin="0,8,0,6" HorizontalAlignment="Left">
-       <ItemsControl.ItemsPanel><ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
-       <ItemsControl.ItemTemplate><DataTemplate>
-        <CheckBox Style="{StaticResource Check}" Content="{Binding Label}" Margin="0,0,24,0" MinHeight="30" FontSize="14" IsChecked="{Binding Selected,Mode=TwoWay}"/>
-       </DataTemplate></ItemsControl.ItemTemplate>
-      </ItemsControl>
      </StackPanel>
     </Border>
     <DockPanel Height="48">
      <CheckBox x:Name="ToggleClaimLevels" DockPanel.Dock="Right" Style="{StaticResource Toggle}"
                IsChecked="{Binding ClaimLevels,Mode=TwoWay}" AutomationProperties.Name="领取等级奖励"/>
-     <TextBlock VerticalAlignment="Center" Text="领取已解锁的等级奖励"/>
+     <TextBlock VerticalAlignment="Center" Text="队列领取已解锁的等级奖励"/>
     </DockPanel>
    </StackPanel>
    <DockPanel Margin="0,8,0,0">
     <Button x:Name="ClaimPass" DockPanel.Dock="Right" Style="{StaticResource Action}" IsEnabled="{Binding CanClaimWarrant}"
             Content="{Binding WarrantAction}" Click="Claim" MinWidth="128"/>
-    <TextBlock Text="{Binding WarrantCoverage}" Style="{StaticResource Sub}"/>
+    <TextBlock Text="立即领取全部纪事和已解锁等级奖励" TextWrapping="Wrap" Style="{StaticResource Sub}"/>
    </DockPanel>
   </StackPanel>
 </UserControl>

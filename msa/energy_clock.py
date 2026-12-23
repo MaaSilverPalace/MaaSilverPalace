@@ -33,20 +33,11 @@ def anchor(view):
             or view.transition or view.guard or screens.overlay(view)):
         raise Manual("未确认历练精力栏")
     have = energy.balance(screens.energy(view))
-    stage = view.scene == "battle_stage"
-    x = 1055 if stage else 1007
-    icon = None
-    if (not view.pc and screens.at(view, r"\d+/240[+＋]", x, 40, 16, 10, .91)
-            and (not stage or screens.entrance(view, screens.tier(view), screens.stage_name(view)))):
-        icon = (x + 42, 41)
-    return (view.scene, have), icon
+    return (view.scene, have), screens.refill_icon(view)
 
 
 def cancel_point(view):
-    if (view.pc or view.size != screens.BASE or view.dark or view.transition or view.guard
-            or view.scene != "energy_refill"):
-        return None
-    button = screens.at(view, "取消", 495, 544, 16, 9, .95)
+    button = screens.refill_cancel(view)
     return button.point if button else None
 
 

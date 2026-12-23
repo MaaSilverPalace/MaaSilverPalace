@@ -29,22 +29,20 @@ public sealed partial class Workspace
     private const string WarrantFile = "warrants.json";
     private Dictionary<string,WarrantSnapshot> warrants = [];
     public TaskRow WarrantTask => Tasks.Single(t => t.Id=="warrant");
-    public string WarrantRange => WarrantChoices.Count(t=>t.Selected) switch
-    {
-        0 => "行录", 1 => WarrantChoices.Single(t=>t.Selected).Label,
-        2 => "两类纪事", _ => "全部纪事"
-    };
     public string WarrantCoverage => (ClaimWarrant,ClaimLevels) switch
     {
         (true,true) => "领取纪事和等级奖励",
-        (true,false) => "领取"+WarrantRange,
+        (true,false) => "领取全部纪事",
         (false,true) => "领取行录等级奖励",
         _ => "未开启领取"
     };
     public bool HasWarrantClaims => ClaimWarrant || ClaimLevels;
-    public bool CanClaimWarrant => TaskIdle && HasWarrantClaims;
-    public string WarrantAction => Busy && WarrantTask.Status=="running" ? "领取中…" :
-        ClaimLevels && !ClaimWarrant ? "领取等级奖励" : ClaimWarrant && !ClaimLevels ? "领取纪事奖励" : "领取行令";
+    public bool CanClaimWarrant => TaskIdle;
+    public TaskOptions AllWarrantRewards => Options with
+    {
+        ClaimWarrant=true, ClaimLevels=true, WarrantTabs=["day","week","season"]
+    };
+    public string WarrantAction => Busy && WarrantTask.Status=="running" ? "领取中…" : "一键领取";
     public WarrantSnapshot? Warrant => HistorySerial is {Length:>0} serial ? warrants.GetValueOrDefault(serial) : null;
     private void LoadWarrants()
     {

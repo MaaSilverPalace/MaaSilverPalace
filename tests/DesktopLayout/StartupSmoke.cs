@@ -8,6 +8,7 @@ internal static class StartupSmoke
 {
     public static void Run(Application app,MainWindow window,Workspace vm,bool standby)
     {
+        vm.AutoCheckUpdates=false;
         T Get<T>(string name) where T:DependencyObject => (T)window.FindName(name);
         if(standby)
         {
@@ -43,7 +44,7 @@ internal static class StartupSmoke
                 if(standby)
                 {
                     await Until(()=>vm.IsPlayer && !vm.Online && vm.PlayerChoice is {Running:false});
-                    if(vm.RecentRun?.Serial!=vm.Startup.LastSerial || vm.CanRunActivity ||
+                    if(vm.RecentRun?.Serial!=vm.Startup.LastSerial ||
                         vm.MainButton!="启动并运行" || !vm.LiveHint.Contains("上次连接") || vm.TodayCount=="—")
                         throw new InvalidOperationException("Stopped player did not restore the dashboard safely.");
                     Console.WriteLine("Startup detected stopped player. Offline history visible, game actions inactive.");

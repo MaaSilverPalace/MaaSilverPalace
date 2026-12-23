@@ -20,7 +20,6 @@ NAMES = {
     "warrant": "侦探行令",
     "estate": "地产收益",
     "battle": "自动战斗",
-    "craft": "合成",
     "gift": "赠礼",
     "coffee": "咖啡工坊",
     "roam": "城中漫游",
@@ -32,8 +31,7 @@ TASK_PAGES = {
     "sign": {"event_list", "signin"},
     "mail": {"mailbox"},
     "battle": GUIDE_PAGES | {"battle_stage", "battle_map"},
-    "craft": {"materials_craft", *warrant.PAGES},
-    "gift": {"gift_roles", "gift_identity", "gift_grid", "profile_gift", "gift_visit", "gift_talk", "gift_bag", "gift_selected", *warrant.PAGES},
+    "gift": {"gift_roles", "gift_identity", "gift_grid", "profile_gift", "gift_locked", "gift_visit", "gift_talk", "gift_bag", "gift_selected", *warrant.PAGES},
     "coffee": {"coffee_menu", "coffee_peak", "coffee_map", "city_events", "city_tasks", *warrant.PAGES},
     "roam": GUIDE_PAGES,
 }
@@ -146,6 +144,10 @@ class TaskOptions:
 
 class Manual(RuntimeError):
     pass
+
+
+class ActivityLocked(Manual):
+    """Known prerequisite missing before any spending. Other tasks may proceed."""
 
 
 def plan(selected, options=None):
@@ -574,6 +576,13 @@ class Runner:
                 "等待进入游戏超时",
                 startup=True,
             )
+            if screen.scene == "title" and pc_ui.is_title_logo(screen):
+                self.press(screen, "start", "显示 PC 开始提示", scope="PC 标题标志")
+                screen = self.until(
+                    valid | {"title"} | monthly_scenes, self.timeout,
+                    "等待 PC 开始提示超时", startup=True,
+                    check=lambda v: v.scene != "title" or not pc_ui.is_title_logo(v),
+                )
             if self.last_state.key != "restart" and screen.scene == "title":
                 self.press(
                     screen, "start", "进入游戏", scope="更新后标题" if attempt else ""
@@ -795,7 +804,7 @@ class Runner:
             raise Manual("未确认物品结果和空白关闭区，不点击")
         self.wait(0.25)
         fresh = self.observe()
-        if self.last_state.mode != "ready" or not stable(
+        if self.last_state.mode != "ready" or view.pc != fresh.pc or not stable(
             view, close_button(view), fresh, close_button(fresh)
         ):
             raise Manual("物品结果已变化，未关闭")
@@ -1300,7 +1309,7 @@ class Runner:
             self.claim_started
             or not self.last_state
             or self.last_state.mode != "ready"
-            or self.task not in ("mail", "sign", "estate")
+            or self.task not in ("mail", "sign", "estate", "gift", "coffee")
         ):
             return False
 
@@ -1318,7 +1327,14 @@ class Runner:
             if view.scene == "estate":
                 if not screens.income(view):
                     return None
-                return screens.at(view, "城市地产", 161, 43)
+                return screens.at(view, "城市地产", 103 if view.pc else 161, 43)
+            if view.pc:
+                if view.scene in entry.PC_BACK:
+                    # Never hand off from a bag, a pending selection or a dialog.
+                    return next((h for h in view.hits if not h.icon and h.score >= .92
+                                 and h.text in {"侧写", "角色身份", "角色列表", "选择角色", "万能事务",
+                                                "相关活动地点", "内幕交换"}), None)
+                return pc_ui.exit_anchor(view)
             close = view.single("close")
             if close and warrant.inside(close, (1185, 42)):
                 return close
@@ -1333,6 +1349,7 @@ class Runner:
             fresh = self.observe()
             if (
                 self.last_state.mode != "ready"
+                or first.pc != fresh.pc
                 or not stable(first, hit, fresh, anchor(fresh))
                 or bool(first.in_menu) != bool(fresh.in_menu)
             ):

@@ -14,8 +14,9 @@ class RecoveryClock:
     tick: int
 
     def countdown(self, view, have):
+        row = 463 if view.pc else 489
         text = "".join(h.text for h in sorted(view.hits, key=lambda hit: hit.point[0])
-                       if h.score >= .8 and inside(h, (625, 489), 192, 13))
+                       if not h.icon and h.score >= .8 and inside(h, (625, row), 192, 13))
         # OCR may include the tiny clock icon as a Q next to the numbers.
         clocks = re.findall(r"(?<!\d)(\d{1,3})[:：]([0-5]\d)[:：]([0-5]\d)(?!\d)", text)
         if len(clocks) != 2 or "下次恢复" not in text or "完全恢复" not in text:

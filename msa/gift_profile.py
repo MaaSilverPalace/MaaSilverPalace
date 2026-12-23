@@ -19,6 +19,13 @@ PORTRAITS = json.loads(
 
 
 def identity(view):
+    if view.pc:
+        return bool(
+            screens.at(view, "角色身份", 97, 32, 22, 10)
+            and (screens.at(view, "查看手法", 221, 407, 34, 14, .86)
+                 or screens.at(view, "提升阅历|潜质突破", 280, 659, 36, 14))
+            and not screens.overlay(view)
+        )
     return bool(
         screens.at(view, "角色身份", 153, 31, 28, 13)
         and (
@@ -30,6 +37,9 @@ def identity(view):
 
 
 def role_grid(view):
+    if view.pc:
+        return bool(screens.at(view, "角色列表", 67, 31, 19, 10)
+                    and screens.at(view, "等级", 93, 658, 22, 12))
     return bool(
         screens.at(view, "角色列表", 116, 30, 25, 15)
         and screens.at(view, "等级", 144, 662, 35, 16)
@@ -50,6 +60,10 @@ def portrait_name(samples):
 
 
 def locked(view):
+    if view.pc:
+        return bool(screens.at(view, "侧写", 85, 32, 16, 10)
+                    and screens.at(view, "尚未解锁.{1,9}同谋", 318, 337, 185, 96, .9)
+                    and screens.at(view, "提前揭示", 255, 450, 130, 95, .94))
     return bool(
         screens.at(view, "侧写", 139, 31, threshold=0.84)
         and screens.at(view, "尚未解锁.{1,9}同谋", 370, 331, 46, 15, 0.86)
@@ -68,6 +82,9 @@ def condition(view):
 
 
 def grid(view):
+    if view.pc:
+        return bool(screens.at(view, "选择角色", 67, 31, 18, 10)
+                    and screens.at(view, "默契度", 103, 657, 19, 12))
     return bool(
         screens.at(view, "选择角色", 116, 30) and screens.at(view, "默契度", 160, 662)
     )
@@ -93,12 +110,53 @@ def _verify_profile_labels(view, read):
         view.hits[view.hits.index(h)] = Hit(who, h.box)
 
 
+def _pc_profile(view, read):
+    """An animated portrait may hide one glyph. Verify it on two tight crops."""
+    from .vision import Hit
+
+    if not screens.at(view, "默契等级", 455, 182, 20, 12, .92):
+        return
+    title = screens.value(view, r"[\u4e00-\u9fff·]{1,10}", 128, 52, 55, 10, .94)
+    if not title:
+        return
+    body = screens.at(view, re.escape(title), 265, 214, 82, 13, .78)
+    if body and body.score < .92:
+        width = 27 * len(title)
+        if (read((192, 198, width + 14, 36)) == title
+                and read((193, 197, width + 11, 37), threshold=.90) == title):
+            view.hits[view.hits.index(body)] = Hit(title, body.box)
+    if not screens.at(view, "赠礼", 557, 162, 18, 12):
+        labels = [h for h in view.hits if not h.icon and inside(h, (557, 162), 18, 12)]
+        if (all(h.text in {"赠", "礼"} for h in labels) and len(labels) <= 1
+                and read((542, 150, 43, 25)) == read((544, 151, 39, 23)) == "赠礼"):
+            view.hits.append(Hit("赠礼", (542, 150, 43, 25)))
+
+
+def _pc_grid(view, rgb):
+    import numpy as np
+
+    from .vision import Hit
+
+    # The portraits have the same artwork as mobile, at 80% scale. The
+    # offsets are measured from the artwork, excluding the level footer.
+    for y in (118, 228, 339, 449):
+        for x in (68, 164, 260, 356):
+            points = [(x + round(.8 * dx), y + round(.8 * dy)) for dx, dy in SAMPLES]
+            samples = np.array([rgb[j-4:j+4, i-4:i+4].mean((0, 1)) for i, j in points])
+            box = (x - 40, y - 40, 80, 80)
+            if who := portrait_name(samples):
+                view.hits.append(Hit(who, box, 1, "profile_candidate"))
+            if all((rgb[y-28:y+33, k-1:k+2].min(2) > 170).any(axis=1).sum() >= 54
+                   for k in (x-44, x+44)):
+                view.hits.append(Hit("选中", box, 1, "profile_selected"))
+
+
 def enrich(view, screen, read):
     """Recover the small label and recognize controls on the two distinct screens."""
     from .vision import Hit
 
     if not (
-        screens.at(view, "侧写", 139, 31, threshold=0.84)
+        screens.at(view, "侧写", 85 if view.pc else 139, 31, threshold=0.84)
         or grid(view)
         or identity(view)
         or role_grid(view)
@@ -110,6 +168,21 @@ def enrich(view, screen, read):
 
     def brightness(x, y):
         return rgb[y - 2 : y + 2, x - 2 : x + 2].min(2).mean()
+
+    if view.pc:
+        if grid(view):
+            _pc_grid(view, rgb)
+            return
+        if role_grid(view):
+            return
+        if screens.at(view, "侧写", 85, 32, 16, 10):
+            _pc_profile(view, read)
+        # Three solid squares, a hollow fourth one, and the dark centre seam.
+        x = 1120 if identity(view) else 1073
+        if (min(brightness(x - 4, 37), brightness(x + 4, 37), brightness(x - 4, 45)) > 145
+                and brightness(x + 4, 45) < 88 and brightness(x - 11, 40) < 70):
+            view.hits.append(Hit("选择角色", (x - 15, 25, 30, 30), 1, "profile_grid"))
+        return
 
     roles = role_grid(view)
     if not grid(view) and not roles:
@@ -176,7 +249,18 @@ def enrich(view, screen, read):
 def name(view):
     if view.scene != "profile_gift" or screens.overlay(view):
         return ""
+    if view.pc:
+        title = screens.value(view, r"[\u4e00-\u9fff·]{1,10}", 128, 52, 55, 10, .94)
+        if title and matching_body(view, title):
+            return title
+        return ""
     return screens.value(view, r"[\u4e00-\u9fff·]{1,10}", 170, 54, 58, 12, 0.94)
+
+
+def matching_body(view, who):
+    if view.pc:
+        return screens.at(view, re.escape(who), 265, 214, 82, 13, .90)
+    return screens.at(view, re.escape(who), 350, 162, 85, 16, .92)
 
 
 def stop_locked(runner, view, *, leave=False):
@@ -195,24 +279,32 @@ def stop_locked(runner, view, *, leave=False):
             other.scene == "gift_locked"
             and condition(other) == hint
             and not screens.overlay(other)
-            and initial
-            and close
-            and inside(initial, (1185, 42), 8, 8)
-            and inside(close, initial.point, 3, 3)
+            and other.pc == view.pc
+            and (view.pc or (initial and close and inside(initial, (1185, 42), 8, 8)
+                 and inside(close, initial.point, 3, 3)))
         ):
             runner.log(hint)
-            runner.device.tap(*close.point)
+            if view.pc:
+                runner.device.back()
+            else:
+                runner.device.tap(*close.point)
             runner.wait(0.8)
             runner.until({"home", "gift_identity", *PAGES}, 24, hint + "。请返回角色页")
-    raise Manual(hint or "角色未解锁，未赠礼")
+    if hint:
+        from .flow import ActivityLocked
+
+        raise ActivityLocked(hint + "。请在游戏中完成剧情或手动揭示侧写")
+    raise Manual("角色未解锁，未赠礼")
 
 
 def identity_name(view):
     if view.scene != "gift_identity" or screens.overlay(view):
         return ""
-    title = screens.value(view, r"[\u4e00-\u9fff·]{1,20}", 180, 54, 68, 14, 0.9)
+    x = 130 if view.pc else 180
+    title = screens.value(view, r"[\u4e00-\u9fff·]{1,20}", x, 53, 68, 12, 0.9)
     who = title.split("·")[0]
-    if who and screens.at(view, re.escape(who), 314, 318, 62, 16, 0.9):
+    position = (231, 263) if view.pc else (314, 318)
+    if who and screens.at(view, re.escape(who), *position, 62, 16, 0.9):
         return who
     return ""
 
@@ -223,29 +315,38 @@ def open_profile(runner, first, target):
     from .jobs import stable
     from .warrant import PAGES
 
-    if first.scene in PAGES:
+    if first.scene in PAGES or (first.pc and first.scene in {"gift_roles", "gift_identity"}):
         runner.return_home(first)
         first = runner.until({"home"}, 18, "未返回主界面")
     if first.scene == "home":
+        pc = first.pc
+        label = "同谋" if pc else "角色"
 
         def role_button(view):
-            x, y = (445, 319) if view.pc else (396, 315)
-            if view.scene == "home" and view.in_menu and not screens.overlay(view):
-                return screens.at(view, "角色", x, y, 21, 13, 0.94)
+            x, y = (757, 399) if pc else (396, 315)
+            if view.pc == pc and view.scene == "home" and view.in_menu and not screens.overlay(view):
+                return screens.at(view, label, x, y, 21, 13, 0.94)
 
         if not first.in_menu:
             runner.press(first, "menu", "菜单")
-        runner.until({"home"}, 15, "未识别菜单中的角色入口", check=role_button)
+        runner.until({"home"}, 15, f"未识别菜单中的{label}入口", check=role_button)
 
         def menu(view):
             button = role_button(view)
             if not button:
-                raise Manual("角色入口已变化")
-            return "角色", button.point
+                raise Manual(f"{label}入口已变化")
+            return label, button.point
 
         _, point = stable(runner, menu)
         runner.device.tap(*point)
-        runner.log("赠礼 · 打开角色")
+        runner.log("赠礼 · 打开" + label)
+        if pc:
+            # PC has a separate companion shortcut. The identity page has no
+            # labelled 同谋 button and its top bar is a different character list.
+            first = runner.until({"profile_gift", "gift_locked"}, 35, "未确认同谋侧写")
+            if first.scene == "gift_locked":
+                stop_locked(runner, first, leave=True)
+            return first
         first = runner.until({"gift_identity"}, 30, "未打开角色身份页")
 
     if first.scene == "gift_identity" and target and identity_name(first) != target:
@@ -352,27 +453,46 @@ def choose(runner, first, target):
             not who
             or who != name(first)
             or not mark
-            or not inside(mark, (1186, 664), 3, 3)
-            or not screens.at(view, re.escape(who), 350, 162, 85, 16, 0.92)
+            or not inside(mark, (1073, 40) if view.pc else (1186, 664), 3, 3)
+            or not matching_body(view, who)
         ):
             raise Manual("未确认侧写角色或角色列表入口，未切换")
         return who, mark.point
+
+    def grid_back(view):
+        if view.pc:
+            return screens.at(view, "选择角色", 67, 31, 18, 10)
+        back = view.single("profile_back")
+        return back if back and inside(back, (1186, 41), 3, 3) else None
+
+    def leave_grid(point):
+        if first.pc:
+            runner.device.back()
+        else:
+            runner.device.tap(*point)
+
+    def grid_name(view, pattern):
+        xy = (1118, 568) if view.pc else (1030, 550)
+        return screens.value(view, pattern, *xy, 60, 18, .92)
 
     def card(view):
         candidates = [
             h for h in view.hits if h.icon == "profile_candidate" and h.text == target
         ]
         selected = view.single("profile_selected")
-        back = view.single("profile_back")
+        back = grid_back(view)
+        xs = (68, 164, 260, 356) if view.pc else (118, 238, 358, 478)
+        ys = (118, 228, 339, 449) if view.pc else (136, 274, 412, 550)
         if (
             view.scene != "gift_grid"
+            or view.pc != first.pc
             or screens.overlay(view)
             or not back
-            or not inside(back, (1186, 41), 3, 3)
             or not selected
             or len(candidates) != 1
-            or candidates[0].point[0] not in (118, 238, 358, 478)
-            or candidates[0].point[1] not in (136, 274, 412, 550)
+            or candidates[0].point[0] not in xs
+            or candidates[0].point[1] not in ys
+            or selected.point[0] not in xs or selected.point[1] not in ys
         ):
             raise Manual(f"未唯一识别「{target}」，请在侧写中选好角色")
         return selected.point, candidates[0].point
@@ -386,17 +506,17 @@ def choose(runner, first, target):
     if first.scene == "gift_grid" and not target:
         def current(view):
             selected = view.single("profile_selected")
-            back = view.single("profile_back")
-            who = screens.value(view, r"[\u4e00-\u9fff·]{1,10}", 1030, 550, 60, 18, 0.92)
+            back = grid_back(view)
+            who = grid_name(view, r"[\u4e00-\u9fff·]{1,10}")
             if (
                 view.scene != "gift_grid" or screens.overlay(view) or not selected
-                or not who or not back or not inside(back, (1186, 41), 3, 3)
+                or not who or not back or view.pc != first.pc
             ):
                 raise Manual("未确认侧写列表的选框和姓名，未赠礼")
             return (who, selected.point), back.point
 
         (who, _), back = stable(runner, current)
-        runner.device.tap(*back)
+        leave_grid(back)
         first = runner.until(
             {"profile_gift", "gift_locked"}, 25, "未确认当前角色侧写",
             check=lambda f: locked(f) or name(f) == who,
@@ -411,16 +531,16 @@ def choose(runner, first, target):
                 raise Manual("未确认角色选框，未继续操作")
 
         def same_name(view):
-            return screens.at(view, re.escape(target), 1030, 550, 60, 18, 0.92)
+            return grid_name(view, re.escape(target))
 
         def checked_back(view):
             if card(view) != (pt, pt) or not same_name(view):
                 raise Manual("选中头像与角色名不符")
-            return target, view.single("profile_back").point
+            return target, grid_back(view).point
 
         runner.until({"gift_grid"}, 12, "未识别选中角色的姓名", check=same_name)
         _, back = stable(runner, checked_back)
-        runner.device.tap(*back)
+        leave_grid(back)
         first = runner.until(
             {"profile_gift", "gift_locked"},
             25,

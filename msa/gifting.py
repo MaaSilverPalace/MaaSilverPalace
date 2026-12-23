@@ -1,13 +1,20 @@
-"""Office dialogue and favourited, non-gold gift candidates. No purchase path."""
+"""Gift by visible position or preferred purple item. Never buy or switch recipients."""
 
 import re
 
-from . import gift_profile, screens
+from . import gift_profile, pc_gift, screens
 from .warrant import inside, unique
+
+DAILY_MAX = 12
+PERSON_MAX = 3
+
+
+class NoGiftsLeft(Exception):
+    """The game reports no remaining gifts for today or this recipient."""
 
 
 def config(options):
-    if not isinstance(options, dict) or options.keys() - {"recipient", "reserve"}:
+    if not isinstance(options, dict) or options.keys() - {"recipient", "reserve", "slot", "fillDaily"}:
         raise ValueError("请检查赠礼对象和预留数量")
     reserve = options.get("reserve", 0)
     who = options.get("recipient", "")
@@ -15,10 +22,20 @@ def config(options):
         raise ValueError("保留数量无效")
     if not isinstance(who, str) or (who and who not in gift_profile.PORTRAITS):
         raise ValueError("不支持该赠礼对象")
+    slot = options.get("slot", 0)
+    if type(slot) is not int or not 0 <= slot <= 14 or type(options.get("fillDaily", False)) is not bool:
+        raise ValueError("请核对礼物位置和每日赠送设置")
     return who, reserve
 
 
 def scene(view):
+    if view.pc:
+        if (screens.at(view, "提示", 640, 276, 20, 10, .93)
+                and screens.at(view, "确认", 754, 426, 18, 10, .95)
+                and visit_cancel(view) and visitor_prompt(view)):
+            return "gift_visit"
+        return pc_gift.scene(view)
+
     def has(label, x, y, dx=55):
         return any(
             t.text.endswith(label) and inside(t, (x, y), dx, 16) for t in view.hits
@@ -38,6 +55,11 @@ def scene(view):
     if has("确认", 782, 442) and has("取消", 496, 443) and visitor_prompt(view):
         return "gift_visit"
     return ""
+
+
+def visit_cancel(view):
+    point = (525, 426) if view.pc else (496, 443)
+    return screens.at(view, "取消", *point, 22, 12, .93)
 
 
 def visitor_prompt(view):
@@ -70,6 +92,9 @@ def visitor_prompt(view):
 
 def add_fields(view, screen, read):
     from .vision import Hit
+
+    if view.pc:
+        return pc_gift.add_fields(view, screen, read)
 
     def pixel(x, y):
         return screen.getpixel((x, y))[:3]
@@ -132,12 +157,16 @@ def icon(view, key):
 
 
 def person(view):
+    if view.pc:
+        return pc_gift.person(view)
     return screens.value(view, r"[\u4e00-\u9fff·]{1,10}", 974, 180, 85, 16, 0.92)
 
 
 def daily(view):
     from .jobs import field
 
+    if view.pc:
+        return pc_gift.daily(view)
     return field(view, (1138, 510, 60, 16), r"今日可赠送[:：](\d{1,2})")
 
 
@@ -153,7 +182,13 @@ def detail(view):
     )
 
 
-def candidate(view):
+def _slot_point(view, slot):
+    if view.pc:
+        return pc_gift.slot_point(view, slot)
+    return (123 + 79 * (slot - 1), 583)
+
+
+def candidate(view, slot=0):
     from .flow import Manual
     from .jobs import ensure
 
@@ -162,17 +197,27 @@ def candidate(view):
         screens.overlay(view)
         or view.scene != "gift_bag"
         or not person(view)
-        or not int(daily(view) or 0)
-        or not int(icon(view, "gift_limit") or 0)
+        or (view.pc and not pc_gift.recipient(view))
+        or not daily(view)
+        or not icon(view, "gift_limit")
+        or int(daily(view)) > DAILY_MAX
+        or int(icon(view, "gift_limit")) > PERSON_MAX
     ):
         raise Manual("未确认角色、可赠送次数或个人限额")
+    if not int(daily(view)) or not int(icon(view, "gift_limit")):
+        raise NoGiftsLeft(f"{person(view)} · 今日赠礼次数已用完")
+    if slot and not any(h.icon == "gift_mark" for h in view.hits):
+        point = _slot_point(view, slot)
+        if not point:
+            raise Manual(f"没有确认第 {slot} 格礼物的位置，未选择")
+        return person(view), point
     choices = [h.point for h in view.hits if h.icon == "gift_choice"]
     if not choices or any(h.icon == "gift_mark" for h in view.hits):
         raise Manual("未确认带爱心的紫色礼物，未选择")
     return person(view), choices[0]
 
 
-def selected(view):
+def selected(view, slot=0):
     from .flow import Manual
     from .jobs import button, ensure, field
 
@@ -182,11 +227,13 @@ def selected(view):
         screens.overlay(view)
         or view.scene != "gift_selected"
         or not who
-        or not screens.at(view, re.escape(who) + "今日可接受", 1118, 440, 66, 19, 0.90)
+        or not (pc_gift.recipient(view) if view.pc else
+                screens.at(view, re.escape(who) + "今日可接受", 1118, 440, 66, 19, 0.90))
     ):
         raise Manual("请核对角色与赠送界面")
     marks = [h.point for h in view.hits if h.icon == "gift_mark"]
-    item = field(view, (254, 398, 90, 15), r"([\u4e00-\u9fff·]{2,14})")
+    item = pc_gift.item_name(view) if view.pc else field(
+        view, (254, 398, 90, 15), r"([\u4e00-\u9fff·]{2,14})")
     # The same name can alternate between these two glyphs as the visitor moves.
     if item == "自律机械貓咪玩偶":
         item = "自律机械猫咪玩偶"
@@ -194,16 +241,20 @@ def selected(view):
     trust = icon(view, "trust")
     if (
         len(marks) != 1
-        or marks[0] not in [h.point for h in view.hits if h.icon == "gift_choice"]
+        or (slot and marks[0] != _slot_point(view, slot))
+        or (not slot and marks[0] not in [h.point for h in view.hits if h.icon == "gift_choice"])
         or not re.fullmatch(r"1/[1-9]\d{0,2}", amount or "")
         or not item
         or not trust
-        or icon(view, "gain") != "+200"
+        or (not slot and icon(view, "gain") != "+200")
+        or (slot and not re.fullmatch(r"\+[1-9]\d{0,3}", icon(view, "gain") or ""))
         or not any("可作为礼物赠送" in h.text for h in view.hits)
     ):
+        if slot:
+            raise Manual(f"未确认第 {slot} 格的礼物、数量和默契加成，未送出")
         raise Manual("需选中 1 件角色偏好的紫色礼物，请核对礼物名称、图标及数量")
     today, limit = int(daily(view) or 0), int(icon(view, "gift_limit") or 0)
-    if not 0 < limit <= 3 or not today:
+    if not 0 < limit <= PERSON_MAX or not 0 < today <= DAILY_MAX:
         raise Manual("未确认剩余赠送次数")
     return {
         "person": who,
@@ -214,10 +265,10 @@ def selected(view):
         "today": today,
         "limit": limit,
         "trust": trust,
-    }, button(view, "赠送", 1107, 663)
+    }, (pc_gift.send_button(view).point if view.pc else button(view, "赠送", 1107, 663))
 
 
-def prepare(runner, target=""):
+def prepare(runner, target="", slot=0):
     from .flow import Manual
     from .jobs import button, stable
 
@@ -241,8 +292,11 @@ def prepare(runner, target=""):
             who = gift_profile.name(f)
             if not who or (target and who != target):
                 raise Manual("侧写与指定收礼人不符，未打开赠礼")
-            if target and not screens.at(f, re.escape(target), 350, 162, 85, 16, 0.92):
+            if target and not gift_profile.matching_body(f, target):
                 raise Manual("侧写标题和角色名未同时确认，未打开赠礼")
+            if f.pc:
+                button(f, "赠礼", 557, 162, 18, 12)
+                return who, (547, 191)
             return who, button(f, "赠礼", 732, 96)
 
         name, pt = stable(runner, profile)
@@ -258,12 +312,13 @@ def prepare(runner, target=""):
                 f.scene != "gift_visit"
                 or not target
                 or (name and name != target)
-                or not screens.at(f, "取消", 496, 443, 25, 13, 0.90)
+                or not visit_cancel(f)
                 or sum(h.text == "确认" and h.score >= 0.6 for h in f.hits) != 1
             ):
                 raise Manual("返回事务所的角色与预览不符")
             doorstep = any("事务所门口" in h.text for h in f.hits)
-            return (target, doorstep), button(f, "确认", 782, 442)
+            point = (754, 426) if f.pc else (782, 442)
+            return (target, doorstep), button(f, "确认", *point)
 
         (name, doorstep), pt = stable(runner, visit)
         place = "事务所门口" if doorstep else "事务所"
@@ -272,6 +327,10 @@ def prepare(runner, target=""):
 
         def office_ready(f):
             # The home HUD can appear before the visitor's actions.
+            if f.pc and f.scene == "home":
+                from .pc_hud import interaction
+
+                return bool(not screens.overlay(f) and interaction(f, "对话"))
             return f.scene != "home" or (
                 not f.in_menu
                 and not screens.overlay(f)
@@ -290,10 +349,17 @@ def prepare(runner, target=""):
             def dialogue(f):
                 if f.scene != "home" or not office_ready(f):
                     raise Manual("请走到对应访客旁，打开「对话」")
+                if f.pc:
+                    from .pc_hud import interaction
+
+                    return "F", interaction(f, "对话").point
                 return "对话", button(f, "对话", 741, 410)
 
-            _, pt = stable(runner, dialogue)
-            runner.device.tap(*pt)
+            action, pt = stable(runner, dialogue)
+            if action == "F":
+                runner.device.interact()
+            else:
+                runner.device.tap(*pt)
             first = runner.until({"gift_talk", "gift_bag"}, 18, "未确认访客赠礼菜单")
     if first.scene == "gift_talk":
 
@@ -305,14 +371,15 @@ def prepare(runner, target=""):
                 or (name and name != person(f))
             ):
                 raise Manual("访客身份未确认，停止赠礼")
-            return person(f), button(f, "赠送礼物", 886, 383)
+            return person(f), (pc_gift.talk_options(f)[0].point if f.pc
+                               else button(f, "赠送礼物", 886, 383))
 
         visitor, pt = stable(runner, option)
         name = visitor
         runner.device.tap(*pt)
         first = runner.until({"gift_bag"}, 12, "未确认礼物库存")
     if first.scene == "gift_bag":
-        who, pt = stable(runner, candidate)
+        who, pt = stable(runner, lambda view: candidate(view, slot))
         if name and name != who:
             raise Manual("访客已变化")
         name = who
@@ -326,8 +393,9 @@ def run(runner, book, task, mode, options, row):
     from .jobs import stable, validate
 
     target, reserve = config(options)
-    expected = prepare(runner, target) if mode in ("run", "preview") else target
-    before, point = stable(runner, selected)
+    slot = options.get("slot", 0)
+    expected = prepare(runner, target, slot) if mode in ("run", "preview") else target
+    before, point = stable(runner, lambda view: selected(view, slot))
     if expected and before["person"] != expected:
         raise Manual("赠礼对象已变化")
     validate(before, {"reserve": reserve})
@@ -368,6 +436,7 @@ def verify(runner, book, row):
             f.scene == "gift_bag"
             and not screens.overlay(f)
             and person(f) == before["person"]
+            and (not f.pc or pc_gift.recipient(f))
             and daily(f)
             and int(daily(f)) == before["today"] - 1
             and icon(f, "gift_limit")

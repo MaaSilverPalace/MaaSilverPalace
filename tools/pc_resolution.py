@@ -82,6 +82,10 @@ def display_settings(raw, changes=None):
     return current, b"".join(lines)
 
 
+class ClientRunning(ValueError):
+    """The client is already running, including before it creates a window."""
+
+
 def check_stopped():
     if not os.getenv("SystemRoot") or os.name != "nt":
         raise ValueError("仅支持在 Windows 上写入 PC 国服配置。")
@@ -99,7 +103,7 @@ def check_stopped():
     if "tasklist.exe" not in names:
         raise ValueError("无法确认游戏是否已退出。")
     if names & {"silverpalaceclient.exe", "silverpalaceclient-win64-shipping.exe"}:
-        raise ValueError("请先退出 PC 游戏客户端，再修改配置。")
+        raise ClientRunning("请先退出 PC 游戏客户端，再修改配置。")
 
 
 def update(path, changes, *, backups=None):

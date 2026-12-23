@@ -4,9 +4,11 @@ from . import screens, warrant
 
 LAYERS = {
     "gift_roles", "gift_identity", "gift_grid", "profile_gift", "gift_locked",
-    "gift_bag", "gift_talk", "gift_visit", "gift_selected", "materials_craft",
+    "gift_bag", "gift_talk", "gift_visit", "gift_selected",
     "city_events", "city_tasks", "coffee_map", "cards_map", "inventory", "inner_page",
 }
+PC_BACK = {"city_events", "city_tasks", "coffee_map", "cards_map", "profile_gift",
+           "gift_locked", "gift_identity", "gift_roles", "gift_grid"}
 RETURN_PAGES = LAYERS | {
     "home", "estate", "mailbox", "signin", "event_list", "training", "guide",
     "tutorial", "coffee_menu", "coffee_peak", *warrant.PAGES,
@@ -56,9 +58,23 @@ def exit_point(view):
     if view.guard or view.transition or view.scene not in LAYERS:
         return None
     if view.scene == "gift_visit":
-        cancel = screens.at(view, "取消", 496, 443, 25, 13)
+        from .gifting import visit_cancel
+
+        cancel = visit_cancel(view)
         return cancel.point if cancel else None
     if screens.overlay(view):
+        return None
+    if view.pc and view.scene in PC_BACK:
+        # These page names already require independent, platform-specific anchors.
+        return "esc"
+    if view.pc and view.scene in {"gift_bag", "gift_selected", "gift_talk"}:
+        from . import pc_gift
+
+        if view.scene == "gift_talk":
+            options = pc_gift.talk_options(view)
+            return options[-1].point if options else None
+        if view.scene == "gift_bag" and not any(h.icon == "gift_mark" for h in view.hits):
+            return "esc"
         return None
     if view.scene == "gift_roles":
         return (666, 160) if view.single("profile_selected") else None
@@ -93,7 +109,10 @@ def unwind(runner, view, destination=()):
                 or fresh.single("inner_home") != view.single("inner_home")):
             raise Manual("页面或返回按钮已变化，未点击")
         runner.wait(0)
-        runner.device.tap(*point)
+        if point == "esc":
+            runner.device.back()
+        else:
+            runner.device.tap(*point)
         runner.log("已退出 · " + runner.last_state.label)
         runner.wait(.6)
         view = runner.until(

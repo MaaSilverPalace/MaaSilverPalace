@@ -11,7 +11,6 @@ from msa import warrant_rewards as rail
 from msa.flow import Manual
 from msa.ledger import Ledger
 from tests import test_gift_profile as gift
-from tests.test_activities import TASK, recipe
 from tests.test_coffee import menu
 from tests.test_daily_e2e import difficulty, interrupted
 from tests.test_level_rewards import (
@@ -29,11 +28,10 @@ def loading(frame):
     return replace(frame, hits=[*frame.hits, hit("正在加载", 640, 350)])
 
 
-@pytest.mark.parametrize("kind", ["gift", "craft", "coffee"])
+@pytest.mark.parametrize("kind", ["gift", "coffee"])
 def test_loading_cannot_reuse_an_old_button(tmp_path, kind):
     request, page = {
         "gift": (gift.PREVIEW, gift.bag(gift.GUEST, selected=True)),
-        "craft": ({"mission": TASK}, recipe()),
         "coffee": (
             {
                 "mission": coffee.REPLAY,
@@ -58,9 +56,12 @@ def test_loading_cannot_reuse_an_old_button(tmp_path, kind):
 
 
 def test_loading_resets_pair_but_temporary_wait_recovers():
-    game = Replay(recipe(), loading(recipe()), recipe(9), recipe(9))
-    before, _ = jobs.stable(configured(game), jobs.craft_info)
-    assert before["have"] == 9 and not game.inputs
+    stage = coffee.STAGES["intro"]
+    first = menu(stage, record="300PT", have=200)
+    fresh = menu(stage, record="300PT", have=199)
+    game = Replay(first, loading(first), fresh, fresh)
+    before, _ = jobs.stable(configured(game), coffee.info)
+    assert before["have"] == 199 and not game.inputs
 
 
 def local(day, hour, minute):
@@ -84,7 +85,7 @@ def test_week_reset_does_not_credit_an_old_intent(tmp_path, monkeypatch, legacy)
     book = Ledger("test", lambda *a, **k: None, tmp_path)
     old = book.preview("gift", gift.TASK, {}, "preview", {})
     book.save(old, "pending", "submitted")
-    other = book.preview("craft", TASK, {}, "preview", {})
+    other = book.preview("coffee", {"tab": "season", "name": "通关5次咖啡工坊", "progress": "0/5"}, {}, "preview", {})
     if legacy:
         events = [json.loads(line) for line in book.path.read_text("utf8").splitlines()]
         for event in events:
@@ -92,7 +93,7 @@ def test_week_reset_does_not_credit_an_old_intent(tmp_path, monkeypatch, legacy)
         book.path.write_text("".join(json.dumps(e) + "\n" for e in events), "utf8")
     now = local(14, 4, 0)
     with pytest.raises(Manual, match="期限"):
-        book.authorize("craft", TASK, other["id"])
+        book.authorize("coffee", {"tab": "season", "name": "通关5次咖啡工坊", "progress": "0/5"}, other["id"])
     book.save(
         book.latest("gift"), "verified", "late inventory check", after={"today": 1}
     )

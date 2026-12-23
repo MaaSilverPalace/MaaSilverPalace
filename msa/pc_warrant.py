@@ -64,6 +64,26 @@ def rail(view, image, read):
         view.hits.append(Hit(hit.text, hit.box, hit.score, "rail_collect"))
 
 
+def read_xp(view, recognize):
+    """The city silhouette behind the bar can hide the small XP fraction."""
+    from .vision import Hit
+    from .warrant import inside, ratio
+
+    if any(
+        h.score >= .78 and inside(h, (116, 175), 66, 18) and ratio(h.text)
+        for h in view.hits
+    ):
+        return
+    box = (84, 166, 78, 22)
+    text = recognize(box)
+    if (
+        re.fullmatch(r"(?:0|[1-9]\d{0,3})/1000", text)
+        and ratio(text)
+        and text == recognize((85, 168, 75, 18))
+    ):
+        view.hits.append(Hit(text, box, .87))
+
+
 def enrich(view, image, recognize):
     import numpy as np
 
@@ -95,6 +115,7 @@ def enrich(view, image, recognize):
     level = recognize(rect)
     if re.fullmatch(r"[1-9]\d{0,2}", level) and recognize((33, 149, 49, 42)) == level:
         view.hits.append(Hit(level, rect, 1, "warrant_level"))
+        read_xp(view, recognize)
 
     if view.scene != "warrant_log" or not all(
         view.single("warrant_" + k) for k in TABS

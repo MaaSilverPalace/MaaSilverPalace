@@ -16,6 +16,8 @@ PAGES = {"city_events", "coffee_menu", "coffee_peak"}
 
 def balance(view, *, popup=False):
     x = 1028 if view.scene == "city_events" and not popup else 1052
+    if view.pc:
+        x = 1098 if view.scene == "city_events" and not popup else 1122
     values = {
         int(m[1]) for h in view.hits
         if h.score >= .9 and inside(h, (x, 40), 27, 12)
@@ -27,14 +29,25 @@ def balance(view, *, popup=False):
 
 def anchor(view):
     have = balance(view)
-    if (view.scene not in PAGES or view.size != (1280, 720) or view.pc or view.dark
+    if (view.scene not in PAGES or view.size != (1280, 720) or view.dark
             or view.transition or screens.overlay(view) or have is None):
         raise Manual("未确认空闲行程图标")
+    if view.pc:
+        if view.scene != "city_events":
+            raise Manual("请在城中动向核对 PC 空闲行程")
+        return (view.scene, have), (1056, 40)
     return (view.scene, have), (973 if view.scene == "city_events" else 989, 40)
 
 
 def cancel_point(view):
-    if view.pc or view.size != (1280, 720) or view.dark or view.transition:
+    if view.size != (1280, 720) or view.dark or view.transition or view.guard:
+        return None
+    if view.pc:
+        if (screens.at(view, "选择空闲行程补充方式", 440, 232, 25, 12, .90)
+                and screens.at(view, "空闲行程补充.*", 386, 193, 60, 12, .82)
+                and sum(h.text == "取消" for h in view.hits) == 1):
+            hit = screens.at(view, "取消", *screens.PC_REFILL.cancel, 16, 9, .95)
+            return hit.point if hit else None
         return None
     if not any(h.text.startswith("空闲行程补充") and h.score > .8
                and inside(h, (350, 156), 85, 14) for h in view.hits):
@@ -47,15 +60,13 @@ def cancel_point(view):
 def read_clock(runner):
     (scene, have), icon = stable(runner, anchor)
     reading = CLOCK.read(runner, have, icon, cancel_point, lambda view: balance(view, popup=True))
-    if have < CAP:
+    if icon and have < CAP:
         runner.until({scene}, 7, "未确认返回行程页面")
     return CLOCK.summary(*reading)
 
 
 def report(runner):
     """Best effort only. Never follow a failed or cancelled task with navigation."""
-    if getattr(runner.device, "is_pc", False) is True:
-        return
     task = runner.task
     runner.task = "enter"
     message = ""
@@ -70,7 +81,7 @@ def report(runner):
             if not name or not tier or not screens.entrance(first, tier, name):
                 return
             first = close_difficulty(runner, name, tier)
-        navigate = first.scene not in PAGES
+        navigate = first.scene not in PAGES or (first.pc and first.scene != "city_events")
         if navigate:
             if first.scene not in entry.RETURN_PAGES:
                 return

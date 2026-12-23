@@ -1006,8 +1006,9 @@ def _estate_claim(
     if not runner.options.claim_estate:
         raise Manual("当前为仅检查模式，禁止收取地产收益")
     scene, _ = session.cache.observe(runner, raise_manual=True)
-    # Android-only assistance harvest runs outside the estate ledger lock.
-    if runner.options.claim_estate and runner.serial and not scene.pc and not session.is_pc:
+    if session.is_pc != scene.pc:
+        raise Manual("地产页面与所选设备不匹配")
+    if runner.options.claim_estate and runner.serial:
         scene = estate_mod.assist(runner, scene)
         session.cache.invalidate()
     info = screens.income(scene)

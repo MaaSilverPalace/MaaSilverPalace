@@ -37,11 +37,11 @@ public sealed record DailyProfile(string Stage="燃烧实验", int Tier=2, strin
     public PracticeSettings WithBudget(PracticeSettings defaults) => defaults with
     {
         Tier=Tier, Mode=Mode, Rounds=1, Reward="single", Cap=defaults.Cap==0 ? 30 : Math.Min(30,defaults.Cap),
-        Refill=false, RefillLimit=1, WeeklyFirst=false, WeeklyRounds=0
+        WeeklyFirst=false, WeeklyRounds=0
     };
 
     public static bool Compatible(string? stage,PracticeSettings? battle) =>
-        stage!=null && Stages.Contains(stage) && battle is { Valid:true, Refill:false, Cap:30, Rounds:1, Reward:"single" } &&
+        stage!=null && Stages.Contains(stage) && battle is { Valid:true, Cap:30, Rounds:1, Reward:"single" } &&
         Modes.Any(m=>m.Id==battle.Mode);
 }
 
@@ -63,9 +63,9 @@ public sealed partial class Workspace
         get => daily.Mode;
         set { if(value!=DailyMode && DailyProfile.Modes.Any(m=>m.Id==value)) { daily=daily with {Mode=value}; OptionChanged(); } }
     }
-    public PracticeSettings SingleBattle => daily.WithBudget(Practice);
+    public PracticeSettings SingleBattle => daily.WithBudget(NextBattle);
     // Quick actions have a fixed scope independent of the user's queue.
-    public TaskRow[] DailyTasks => OrderedTasks.Where(t=>t.Enabled && t.Id is "mail" or "sign" or "estate" or "battle" or "warrant").ToArray();
+    public TaskRow[] DailyTasks => OrderedTasks.Where(t=>t.Enabled && (t.Id=="battle" || (t.Selected && t.Id is "mail" or "sign" or "estate" or "warrant"))).ToArray();
     public string[] DailyBattleQueue => ["enter",.. DailyTasks.Select(t=>t.Id)];
     public bool CanRunStage => TaskIdle && SingleBattle.Valid;
     public bool CanRunDaily => TaskIdle && !InvalidBattleBudget;

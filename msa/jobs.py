@@ -47,30 +47,6 @@ def ensure(view):
         raise Manual("存在消耗、领取或其他提示，已停止操作")
 
 
-def craft_info(view):
-    if view.scene != "materials_craft":
-        raise Manual("请先打开材料合成并选中配方")
-    ensure(view)
-    item = field(view, (885, 115, 60, 16), r"([\u4e00-\u9fff]{2,12})")
-    count = field(view, (885, 549, 55, 17), r"合成数量[:：](\d+)")
-    result = field(view, (885, 147, 55, 15), r"拥有数量[:：](\d{1,7})")
-    stock = field(view, (909, 501, 22, 14), r"(\d{1,6}/[1-9]\d{0,4})")
-    limit = unique(h.text for h in view.hits if h.icon == "maximum")
-    money = field(view, (1029, 40, 60, 18), r"(\d{1,8})")
-    if count != "1" or not all((item, result, stock, limit, money)):
-        raise Manual("仅支持单一原料、合成数量 1 的配方。未读清库存或货币，请重新预览")
-    have, cost = map(int, stock.split("/"))
-    if have // cost != int(limit):
-        raise Manual("合成上限与材料数量不符，已停止")
-    return {
-        "item": item,
-        "have": have,
-        "cost": cost,
-        "owned": int(result),
-        "money": int(money),
-    }, button(view, "合成", 887, 663)
-
-
 def parse_reserve(options):
     if not isinstance(options, dict) or options.keys() - {"reserve"}:
         raise ValueError("请检查保留数量")
@@ -109,60 +85,6 @@ def stable(runner, read):
     raise Manual("页面仍在加载，未连续确认目标和库存，已停止")
 
 
-def craft(runner, book, task, mode, options, row):
-    before, point = stable(runner, craft_info)
-    reserve = validate(before, options)
-    if mode in ("run", "preview"):
-        row = book.preview(
-            "craft",
-            task,
-            before,
-            f"{before['item']} × 1 · 原料 {before['have']} → {before['have'] - before['cost']} · 预留 {reserve}",
-            options,
-            replay=task["tab"] == "craft",
-        )
-        if mode == "preview":
-            return
-    if row["before"] != before:
-        raise Manual("配方或库存与预览不符，请重新核对")
-    pending = book.boundary(row, runner, point, "正在合成 1 份")
-    runner.wait(1.65)
-    verify_craft(runner, book, pending)
-
-
-def verify_craft(runner, book, row):
-    before = row["before"]
-    view = runner.until(
-        {"item_received", "materials_craft"}, 12, "未识别到合成结果，已停止"
-    )
-    if view.scene == "item_received":
-        ensure(view)
-        current = runner.observe()
-        if current.scene != "item_received" or runner.last_state.mode != "ready":
-            raise Manual("结果页已切换，停止操作")
-        ensure(current)
-        pt = button(current, "点击空白区域关闭", 640, 664)
-        book.save(row, "pending", "已收到合成物品")
-        runner.device.tap(*pt)
-        runner.wait(1)
-        runner.until({"materials_craft"}, 10, "未能返回合成页面")
-    after, _ = stable(runner, craft_info)
-    if (
-        after["item"] == before["item"]
-        and after["cost"] == before["cost"]
-        and after["have"] == before["have"] - before["cost"]
-        and after["owned"] == before["owned"] + 1
-    ):
-        book.save(
-            row,
-            "verified",
-            f"已合成 {before['item']} × 1 · 原料 {before['have']} → {after['have']}",
-            after=after,
-        )
-        return
-    raise Manual("未识别到合成结果，不会重复合成")
-
-
 def review(runner, book, kind, task):
     """Resume only the remaining navigation and progress checks, never the debit."""
     row = book.latest(kind)
@@ -172,12 +94,10 @@ def review(runner, book, kind, task):
         return finish_replay(runner, book, row)
     current = runner.observe()
     if row["state"] == "verified" and current.scene in (
-        "materials_craft",
         "gift_bag",
         "coffee_menu",
     ):
         if (kind, current.scene) not in {
-            ("craft", "materials_craft"),
             ("gift", "gift_bag"),
             ("coffee", "coffee_menu"),
         }:
@@ -297,7 +217,6 @@ def run(runner, data, root=USER):
             return "done"
     goal = "coffee_map" if task == REPLAY else mission.resolve(task)[1]
     kind = {
-        "materials_craft": "craft",
         "profile_gift": "gift",
         "coffee_map": "coffee",
     }.get(goal)
@@ -340,9 +259,7 @@ def run(runner, data, root=USER):
             if now.scene in {"home", *warrant.PAGES}:
                 review(runner, book, kind, task)
                 return "done"
-            if row["state"] == "pending" and kind == "craft":
-                verify_craft(runner, book, row)
-            elif row["state"] == "pending" and kind == "gift":
+            if row["state"] == "pending" and kind == "gift":
                 gifting.verify(runner, book, row)
             elif kind == "coffee" and now.scene == "coffee_result":
                 from . import coffee
@@ -381,9 +298,7 @@ def run(runner, data, root=USER):
                 mission.locate(runner, task)
                 runner.task = "activity"
         options = row["options"] if row else data.get("activityOptions", {})
-        if kind == "craft":
-            craft(runner, book, task, mode, options, row)
-        elif kind == "gift":
+        if kind == "gift":
             if mode == "execute" and data.get("activityOptions", options) != options:
                 raise Manual("收礼人或预留数量已变更，请重新预览")
             gifting.run(runner, book, task, mode, options, row)

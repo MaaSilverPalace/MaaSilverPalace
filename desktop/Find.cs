@@ -13,15 +13,12 @@ public partial class MainWindow
         foreach (var task in vm.OrderedTasks.Where(t => t.HasSettings && t != vm.BattleTask))
             yield return new(task.Label, "任务设置", task.Symbol, task.Id switch
             {
-                "mail" => "邮箱 附件 领取",
-                "sign" => "十四日推演 开幕 每日 自动领取",
-                "estate" => "城市地产 收取 收益 证券 古董币 冷却",
                 "warrant" => "大月卡 战令 通行证 行录 等级奖励 一键收取 领取行令 纪事 领取设置",
-                "craft" => "合成 道具 材料 原料 配方",
+                "coffee" => "峰值营业 行程 预留行程 古董币",
                 "gift" => "赠送 礼物 送礼 灰姑娘 馨西亚二世 角色侧写",
-                "coffee" => "日常营业 配单 选关 首通 咖啡豆 杯型 牛奶 糖浆 雪顶 火候",
                 _ => ""
             }, () => OnOverview("configure", task));
+        yield return new("咖啡工坊 · 普通关卡", "通关", "\uEC32", "日常营业 通关 普通关卡", () => CoffeeNav.IsChecked=true);
         yield return new("单次挑战", "体力计划", "\uE73A", "指定副本 单倍 一局 打一局 燃烧实验", OpenSingleStage);
         yield return new("今日简报", "总览", "\uE9D5", "每日 日常 今日执行 结果 收支 汇总 消耗 掉落 核实", () => OnOverview("report", null));
         yield return new("刷本与体力", "体力计划", "\uE945", "自动战斗 常规战斗 日常清体力 一阶 普攻 技能 单倍 双倍 多角色轮换 切人 换人 角色蓄力 侦探 灰姑娘 馨西亚二世 刷本计划 副本规划 难度 自动 智能 预留 预约 稳定剂 用药 补充精力 局数 消耗上限 精力上限 倍率 战斗策略 长按 蓄力时长 刷本上限 次数 进度 打本 快速移动 周本 " +
@@ -35,6 +32,7 @@ public partial class MainWindow
         yield return new("培养目标", "体力计划", "\uE77B", "角色 周奖励 来源 采集区 大世界 材料", () => { PlanNav.IsChecked = true; PlansPage.ShowCatalog("growth"); });
         yield return new("材料估算", "体力计划", "\uE945", "精力 预算 次数 排序 预留 上限 核对", OpenBudget);
         yield return new("定时任务", "自动化", "\uE823", "计划 时间 自动 星期 每日", OpenTimer);
+        yield return new("检查更新", "设置", "\uE72C", "助手更新 版本 GitHub 下载 新版 自动检查更新", ShowUpdates);
         yield return new("连接与启动", "设置", "\uE7F4", "进入游戏 登录 启动 超时 更新重启 MuMu ADB 模拟器 地址 运行平台 PC 国服 雷电 LDPlayer 夜神 逍遥 蓝叠 BlueStacks", ShowConnection);
         yield return new("偏好与高级", "设置", "\uE713", "动效 调试" + (vm.IsAndroid ? " MuMu 增强截图" : ""), () =>
         {

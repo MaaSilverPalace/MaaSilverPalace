@@ -13,6 +13,7 @@ from functools import cache
 from PIL import Image
 
 from msa.adb import Android, DeviceError, FocusLost, discover
+from msa.capabilities import pc_request, pc_status
 from msa.flow import Runner, TaskOptions, Timing, paced_delay, plan
 from msa.ledger import Ledger, control, exclusive
 from msa.pipeline import Stopped, is_stopped, request_stop, run_pipeline
@@ -127,6 +128,19 @@ def track(device, data):
 
     try:
         pc = getattr(device, "is_pc", False) is True
+        if pc != data["serial"].startswith("pc-cn-"):
+            raise DeviceError("当前控制器与所选设备不匹配，已停止运行")
+        partial = False
+        if pc and data["op"] in ("run", "practice"):
+            status = pc_status(USER)
+            emit("pc_capabilities", **status)
+            planned = pc_request(data, options, emit, ready=status["battleReady"])
+            if planned is None:
+                reason = "任务已跳过"
+                return "skip"
+            partial = planned is not data
+            data = planned
+
         @cache
         def load_vision():
             return Vision(pc=True) if pc else Vision()
@@ -140,6 +154,13 @@ def track(device, data):
                 and data.get("autoLaunch", True) is True,
             )
         vision = load_vision()
+        if (pc and data["op"] == "run" and "battle" in data.get("tasks", ())
+                and "battle_prize" not in vision.templates):
+            data = pc_request(data, options, emit, ready=False)
+            if data is None:
+                reason = "任务已跳过"
+                return "skip"
+            partial = True
         if vision.backend == "fast":
             emit("log", message="图像识别 · DirectML 快速模式")
         elif vision.fallback:
@@ -205,6 +226,9 @@ def track(device, data):
         elif request["op"] == "run" and "battle" in request.get("tasks", ()):
             request["battle"] = Practice.parse(request.get("battle"))
         outcome = _run_request(runner, request)
+        if partial and outcome == "done":
+            reason = "其余任务已完成，自动战斗已跳过"
+            return "partial"
         reason = {"done": "任务完成", "manual": "任务失败", "failed": "任务失败"}[
             outcome
         ]
@@ -269,10 +293,14 @@ def handle(data):
             raise ValueError("请在横屏 16:9 游戏画面中标定图标")
         pc = data.get("pc") is True
         save_icon(viewport.image(image), key, viewport.rect(data["box"]), pc=pc)
+        if pc:
+            emit("pc_capabilities", **pc_status(USER))
         emit("log", message="已保存本机模板 · " + ICONS[key])
         preview(image, pc=pc)
         return "done"
     pc = data["serial"].startswith("pc-cn-")
+    if "pc" in data and data["pc"] is not pc:
+        raise DeviceError("请求的平台和所选设备不匹配，请重新连接")
     if pc:
         from msa.pc import PCDevice
 

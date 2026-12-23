@@ -1,4 +1,4 @@
-"""MaaFramework pipeline handlers for `activity` (craft, gift, coffee, ledger review/archive)."""
+"""MaaFramework pipeline handlers for `activity` (gift, coffee, ledger review/archive)."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from maa.context import Context
 from maa.custom_action import CustomAction
 
 from .. import coffee, gifting, jobs, mission, warrant, warrant_rewards
-from ..flow import Manual
+from ..flow import ActivityLocked, Manual
 from ..ledger import Ledger, exclusive, needs_review
 from ..screens import ESTATE, REFILL, is_battle
 from .actions import CallbackRegistry, begin_task, finish_task
@@ -16,7 +16,6 @@ from .context import PipelineSession
 
 # A list item can run on the current game page without a Warrant scan.
 _STANDALONE = {
-    "craft": {"tab": "craft", "name": "合成", "progress": ""},
     "gift": {"tab": "gift", "name": "赠礼", "progress": ""},
     "coffee": coffee.REPLAY,
 }
@@ -30,9 +29,6 @@ _REVIEW_NODES = {
 }
 
 _ACTIVITY_NODES = {
-    ("craft", "preview"): "Activity_Craft_Preview",
-    ("craft", "execute"): "Activity_Craft_Execute",
-    ("craft", "check"): "Activity_Craft_Check",
     ("gift", "preview"): "Activity_Gift_Preview",
     ("gift", "execute"): "Activity_Gift_Execute",
     ("gift", "check"): "Activity_Gift_Check",
@@ -174,7 +170,7 @@ def _activity_review_run(
 
 
 # ---------------------------------------------------------------------------
-# Craft / Gift / Coffee Activities (Activity_Start)
+# Gift / Coffee Activities (Activity_Start)
 # ---------------------------------------------------------------------------
 
 
@@ -195,7 +191,6 @@ def _activity_validate(
     else:
         goal = "coffee_map" if task == coffee.REPLAY else mission.resolve(task)[1]
         kind = {
-            "materials_craft": "craft",
             "profile_gift": "gift",
             "coffee_map": "coffee",
         }.get(goal)
@@ -228,8 +223,6 @@ def validate_queue_options(queue, options):
             gifting.config(values)
         elif kind == "coffee":
             coffee.config(values)
-        else:
-            jobs.parse_reserve(values)
 
 
 def _leave_activity(runner, kind):
@@ -241,17 +234,62 @@ def _leave_activity(runner, kind):
         runner.return_home()
         return
 
-    def close(view):
-        icon = view.single("close")
-        scene = "materials_craft"
-        if view.scene != scene or not icon or not warrant.inside(icon, (1185, 42), 12, 10):
-            raise Manual("未识别到任务页关闭按钮，已停止后续任务")
-        jobs.ensure(view)
-        return scene, icon.point
 
-    _, point = jobs.stable(runner, close)
-    runner.device.tap(*point)
-    runner.until({"home", *warrant.PAGES}, 30, "任务结束后未能返回主界面")
+def _run_selection(session, kind, task, options):
+    """A new input is allowed only after the previous receipt has been closed."""
+    runner = session.runner
+    if kind == "coffee" and session.op == "activity" and session.request.get("clearCoffee") is True:
+        cleared = 0
+        for stage in coffee.STAGES.values():
+            if stage.id == "peak":
+                continue
+            runner.wait(0)
+            runner.log(f"通关检查 · {stage.name}")
+            try:
+                _execute_once(session, kind, task, {
+                    "stage": stage.id, "allowFirst": True, "claimReward": False,
+                    "reserve": 0, "clearOnly": True,
+                })
+            except coffee.AlreadyCleared as exc:
+                runner.log(str(exc))
+                continue
+            cleared += 1
+        message = f"普通关卡已通关 · 本次完成 {cleared} 关"
+        runner.log(message)
+        return message
+
+    fill = kind == "gift" and options.get("fillDaily") is True
+    drain = kind == "coffee" and options.get("autoPeak") is True and session.op == "run"
+    if not fill and not drain:
+        return _execute_once(session, kind, task, options)
+
+    count = spent = 0
+    limit = gifting.PERSON_MAX if fill else 150  # 300 行程，每份至少 2 点
+    while count < limit:
+        runner.wait(0)
+        session.scratch.pop("activity.receipt", None)
+        message = _execute_once(session, kind, task, options)
+        receipt = session.scratch.pop("activity.receipt", None)
+        if not receipt:
+            return message
+        count += 1
+        after = receipt["after"]
+        runner.log(message)
+        if fill:
+            person = receipt["before"]["person"]
+            message = f"{person} · 已送 {count} 件，今日全账号还可送 {after['today']} 件，角色还可收 {after['limit']} 件"
+            limit = min(limit, count + after["today"], count + after["limit"])
+            if receipt["before"]["have"] - 1 <= options.get("reserve", 0) and options.get("reserve", 0):
+                return message + " · 已达礼物预留"
+            options = {**options, "recipient": person}
+        else:
+            if not receipt.get("rewardClaimed") or after["rewardCost"] < 2:
+                raise Manual("上一局未核实扣减，未开始下一局")
+            spent += after["rewardCost"]
+            message = f"峰值营业 {count} 局 · 古董币 +{spent * 1000:,} · 消耗 {spent} 行程，剩余 {after['have']}"
+            if after["have"] - options.get("reserve", 0) < 2:
+                return message
+    return message
 
 
 def _queue_activity(session, _context, _argv, params):
@@ -265,12 +303,32 @@ def _queue_activity(session, _context, _argv, params):
         runner.return_home()
         session.cache.invalidate()
     runner.task = "activity"
-    message = _execute_once(session, kind, _STANDALONE[kind], session.request["activities"][kind])
+    status = "done"
+    try:
+        message = _run_selection(session, kind, _STANDALONE[kind], session.request["activities"][kind])
+    except ActivityLocked as exc:
+        status, message = "failed", str(exc)
+        runner.emit("notice", message=message)
+    except Manual as exc:
+        from .context import is_stopped
+
+        if (not session.is_pc or is_stopped(exc) or runner.claim_started
+                or session.current_index + 1 >= len(session.queue)):
+            raise
+        runner.task = kind
+        if not runner._daily_handoff():
+            raise
+        runner.log(f"{_STANDALONE[kind]['name']} · {exc}，已安全返回，继续下一项")
+        session.cache.invalidate()
+        finish_task(session, kind, "failed", str(exc))
+        return True
+    if session.scratch.pop("activity.skipped", False) or session.scratch.pop("coffee.skipped", False):
+        status = "skip"
     if session.current_index + 1 < len(session.queue):
         _leave_activity(runner, kind)
         session.cache.invalidate()
     runner.task = kind
-    finish_task(session, kind, "skip" if session.scratch.pop("coffee.skipped", False) else "done", message)
+    finish_task(session, kind, status, message)
     return True
 
 
@@ -286,7 +344,7 @@ def _activity_run(
     if not isinstance(options, dict) or "token" in session.request:
         raise ValueError("任务参数无效")
     if task == _STANDALONE[kind]:
-        {"gift": gifting.config, "craft": jobs.parse_reserve, "coffee": coffee.config}[kind](options)
+        {"gift": gifting.config, "coffee": coffee.config}[kind](options)
         runner = session.runner
         runner.task = "enter"
         try:
@@ -294,7 +352,7 @@ def _activity_run(
         finally:
             runner.task = "activity"
             session.cache.invalidate()
-    _execute_once(session, kind, task, options)
+    _run_selection(session, kind, task, options)
     return True
 
 
@@ -307,26 +365,25 @@ def _execute_once(session, kind, task, options):
     elif kind == "coffee":
         coffee.config(options)
 
-    execute = {"craft": jobs.craft, "gift": gifting.run, "coffee": coffee.run}[kind]
+    execute = {"gift": gifting.run, "coffee": coffee.run}[kind]
     session.cache.invalidate()
     with exclusive(session.root):
         book = Ledger(runner.serial, runner.emit, session.root)
         book.end_interrupted({kind})
         try:
-            if kind == "craft" and task == _STANDALONE[kind] and (
-                not runner.last_state or runner.last_state.key != "materials_craft"
-            ) and runner.observe().scene in {"home", *warrant.PAGES}:
-                mission.locate_activity(runner, kind)
-                runner.task = "activity"
-            elif kind != "gift" and task != _STANDALONE[kind] and runner.observe().scene in {"home", *warrant.PAGES}:
+            if kind != "gift" and task != _STANDALONE[kind] and runner.observe().scene in {"home", *warrant.PAGES}:
                 mission.locate(runner, task)
                 runner.task = "activity"
             execute(runner, book, task, "run", options, None)
             row = book.latest(kind)
             if not row or row["task"] != task or row["state"] != "verified":
                 raise Manual("未识别到操作结果，已停止")
-            book.save(row, "complete", row["message"])
+            session.scratch["activity.receipt"] = book.save(row, "complete", row["message"])
             return row["message"]
+        except gifting.NoGiftsLeft as exc:
+            session.scratch["activity.skipped"] = str(exc)
+            runner.log(str(exc))
+            return str(exc)
         except coffee.ScheduleTooLow as exc:
             session.scratch["coffee.skipped"] = str(exc)
             runner.log(str(exc))
@@ -334,74 +391,6 @@ def _execute_once(session, kind, task, options):
         finally:
             book.end_interrupted({kind})
             session.cache.invalidate()
-
-
-def _activity_craft_preview(
-    session: PipelineSession,
-    _context: Context,
-    _argv: CustomAction.RunArg,
-    _params: dict[str, Any],
-) -> bool:
-    runner = session.runner
-    data = session.request
-    task = session.scratch["activity.task"]
-    options = data.get("activityOptions", {})
-    session.cache.invalidate()
-    with exclusive(session.root):
-        book = Ledger(_serial(session), runner.emit, session.root)
-        previous = book.latest("craft")
-        if previous and previous["state"] in ("pending", "verified"):
-            raise Manual("上次操作须先核对，不会重复执行")
-        if runner.observe().scene in {"home", *warrant.PAGES}:
-            mission.locate(runner, task)
-            runner.task = "activity"
-        jobs.craft(runner, book, task, "preview", options, None)
-    session.cache.invalidate()
-    return True
-
-
-def _activity_craft_execute(
-    session: PipelineSession,
-    _context: Context,
-    _argv: CustomAction.RunArg,
-    _params: dict[str, Any],
-) -> bool:
-    runner = session.runner
-    data = session.request
-    task = session.scratch["activity.task"]
-    session.cache.invalidate()
-    with exclusive(session.root):
-        book = Ledger(_serial(session), runner.emit, session.root)
-        row = book.authorize("craft", task, data.get("token"))
-        options = row["options"]
-        jobs.craft(runner, book, task, "execute", options, row)
-        jobs.review(runner, book, "craft", task)
-    session.cache.invalidate()
-    return True
-
-
-def _activity_craft_check(
-    session: PipelineSession,
-    _context: Context,
-    _argv: CustomAction.RunArg,
-    _params: dict[str, Any],
-) -> bool:
-    runner = session.runner
-    data = session.request
-    task = session.scratch["activity.task"]
-    session.cache.invalidate()
-    with exclusive(session.root):
-        book = Ledger(_serial(session), runner.emit, session.root)
-        row = _require_check_row(book, "craft", task, data.get("token"))
-        now = runner.observe()
-        if now.scene in {"home", *warrant.PAGES}:
-            jobs.review(runner, book, "craft", task)
-        else:
-            if row["state"] == "pending":
-                jobs.verify_craft(runner, book, row)
-            jobs.review(runner, book, "craft", task)
-    session.cache.invalidate()
-    return True
 
 
 def _activity_gift_preview(
@@ -574,7 +563,7 @@ def _activity_done(
 ) -> bool:
     scope = params.get("scope", "activity")
     mode = session.scratch.get("activity.mode") or session.request.get("mode")
-    if skipped := session.scratch.pop("coffee.skipped", None):
+    if skipped := session.scratch.pop("coffee.skipped", None) or session.scratch.pop("activity.skipped", None):
         session.record_task("activity", "skip", skipped)
         return True
     if mode == "run":
@@ -596,13 +585,10 @@ def register(registry: CallbackRegistry) -> None:
     registry.register_action("MSA_ActivityReviewValidate", _activity_review_validate)
     registry.register_action("MSA_ActivityReviewRun", _activity_review_run)
 
-    # Craft / Gift / Coffee
+    # Gift / Coffee
     registry.register_action("MSA_ActivityValidate", _activity_validate)
     registry.register_action("MSA_ActivityRun", _activity_run)
     registry.register_action("MSA_QueueActivity", _queue_activity)
-    registry.register_action("MSA_ActivityCraftPreview", _activity_craft_preview)
-    registry.register_action("MSA_ActivityCraftExecute", _activity_craft_execute)
-    registry.register_action("MSA_ActivityCraftCheck", _activity_craft_check)
     registry.register_action("MSA_ActivityGiftPreview", _activity_gift_preview)
     registry.register_action("MSA_ActivityGiftExecute", _activity_gift_execute)
     registry.register_action("MSA_ActivityGiftCheck", _activity_gift_check)

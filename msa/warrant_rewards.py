@@ -206,7 +206,9 @@ def read_drops(view, image, read):
     from .free_rewards import PREVIEW_SIZE
 
     view.rail_drops = ()
-    top = 455 if plain else 353
+    compact = view.pc and plain
+    top = (436 if compact else 455) if plain else 353
+    half_step = 48 if compact else 60
     strip = np.asarray(image.crop((120, top, 1160, top + 20)).convert("RGB"))
     y, x = np.where(strip.min(axis=2) > 155)
     columns = np.unique(x)
@@ -220,20 +222,20 @@ def read_drops(view, image, read):
         if not h.icon and h.score >= 0.6 and abs(h.point[1] - top - 9) <= 10
     ]
     for i, group in enumerate(groups):
-        center = 640 + (2 * i + 1 - len(groups)) * 60
+        center = 640 + (2 * i + 1 - len(groups)) * half_step
         rows = y[(x >= group.min()) & (x <= group.max())]
         width = int(group.max() - group.min()) + 1
         if (
             abs(120 + (int(group.min()) + int(group.max())) / 2 - center) > 4
-            or not 10 <= int(rows.max() - rows.min()) <= 15
-            or not 6 <= width <= 78
+            or not (8 if compact else 10) <= int(rows.max() - rows.min()) <= 15
+            or not (5 if compact else 6) <= width <= 78
         ):
             return
         half = max(12, (width + 13) // 2)
         value = read((center - half, top, half * 2, 20))
         if (
             not re.fullmatch("[1-9][0-9]{0,5}", value)
-            or not 6 * len(value) <= width <= 15 * len(value)
+            or not (5 if compact else 6) * len(value) <= width <= 15 * len(value)
             or read((center - half - 4, top, half * 2 + 8, 19)) != value
         ):
             return
@@ -242,8 +244,9 @@ def read_drops(view, image, read):
             return
         if matches:
             labels.remove(matches[0])
-        bottom = 452 if plain else 351
-        icon = image.crop((center - 50, bottom - 100, center + 50, bottom)).convert("RGB")
+        bottom = (434 if compact else 452) if plain else 351
+        radius = 40 if compact else 50
+        icon = image.crop((center - radius, bottom - radius * 2, center + radius, bottom)).convert("RGB")
         thumb = icon.resize((PREVIEW_SIZE, PREVIEW_SIZE), Image.Resampling.LANCZOS)
         drops.append((int(value), thumb.tobytes()))
     if not labels:
@@ -260,6 +263,8 @@ def level_popup(view):
 def receipt(first, second):
     from .free_rewards import stable_icon
 
+    if first.pc != second.pc:
+        return None
     plain = first.scene == "item_received"
     if plain and not (first.rail_drops or second.rail_drops):
         icon = free_rewards.confirmed_icon(first, second)

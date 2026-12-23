@@ -259,6 +259,28 @@ def test_weekly_requires_explicit_foreground_consent(route):
     assert not route.book.path.exists()
 
 
+def test_authorized_weekly_uses_60_point_refill_threshold(route, monkeypatch):
+    from msa import combat_nav, energy
+
+    route.plan["Goals"] = [dict(goal("永恒与瞬息", 1), Category="重案回顾")]
+    route.save()
+    runner = SimpleNamespace(
+        serial="S", farm_revision=route.plan["Revision"],
+        vision=SimpleNamespace(templates={"battle_exit", "battle_attack", "battle_prize"}),
+        log=lambda t: None, emit=lambda *a, **k: None, allow_weekly=True,
+        battle_budget=60, stabilizer_used=0,
+    )
+
+    def locate(runner, tier, *, settings):
+        assert energy.may_restore(runner, settings, 45, 60)
+        assert not energy.may_restore(runner, settings, 60, 60)
+        raise energy.Insufficient("checked")
+
+    monkeypatch.setattr(combat_nav, "locate", locate)
+    with pytest.raises(energy.Insufficient, match="checked"):
+        combat.once(runner, Practice(mode="party", reward="auto", refill=True), route.book.root)
+
+
 def test_budget_and_timer_cannot_expand_limit(route, monkeypatch):
     route.credit("one")
     route.credit("two")

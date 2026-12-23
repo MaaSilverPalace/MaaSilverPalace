@@ -108,7 +108,7 @@
        <Button x:Name="DailyRun" Width="96" Style="{StaticResource NightGhost}" Margin="8,0,0,0" Tag="runDaily" Click="Route" IsEnabled="{Binding TaskIdle}"
                Content="日常清体力" ToolTip="{Binding DailyRunHint}"/>
        <Button x:Name="MoreRun" Style="{StaticResource NightGhost}" Margin="8,0,0,0" Padding="11,0" Click="SingleMenu" IsEnabled="{Binding TaskIdle}"
-               ToolTip="免费日常、仅检查或运行单个任务">
+               ToolTip="免费日常或运行单个任务">
         <StackPanel Orientation="Horizontal">
          <TextBlock Text="更多运行"/><TextBlock Text="&#xE70D;" Style="{StaticResource Symbol}" FontSize="10" Margin="6,1,0,0" Foreground="#D4E4F7"/>
         </StackPanel>

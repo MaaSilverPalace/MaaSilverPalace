@@ -81,15 +81,15 @@ internal static class FarmChecks
             weekly.EffectiveBattle(weekly.NextBattle)==null && weekly.FarmSummary.Contains("周奖励"),"Adding a goal granted weekly rewards.");
         weekly.AllowWeekly=true;
         weekly=new Workspace { DeviceAddress="test-weekly",Online=true };
-        Check(weekly.AllowWeekly && !state.AllowWeekly && weekly.EffectiveBattle(timer,scheduled:true)==null,
-            "Weekly setting was lost or leaked into a timer or another device.");
+        Check(weekly.AllowWeekly && !state.AllowWeekly && weekly.EffectiveBattle(timer) is { WeeklyRounds:1 },
+            "Weekly setting was lost or leaked to another device.");
         var mixed=weekly.EffectiveBattle(timer with { Reward="single",Mode="party",Refill=true })!;
         Check(mixed is {Rounds:2,WeeklyRounds:1,Maximum:90,Cost:60,Valid:true} &&
             Workspace.Forecast(mixed,90,weekly.BattleSequence(2)) is { Runs:2, Weekly:1,Singles:1, Left:0 } &&
-            Workspace.Forecast(mixed,25,weekly.BattleSequence(2)) is { Runs:0,Restored:0 },"Invalid weekly budget.");
+            Workspace.Forecast(mixed,25,weekly.BattleSequence(2)) is { Runs:1,Restored:60 },"Invalid weekly budget.");
         weekly.ChangeFarm(weekly.FarmLines[0].Goal,"down");
-        Check(weekly.EffectiveBattle(timer,scheduled:true) is {Rounds:1,WeeklyRounds:0},
-            "Scheduled battle went past a weekly stage.");
+        Check(weekly.EffectiveBattle(timer) is {Rounds:2,WeeklyRounds:1},
+            "Scheduled battle omitted an enabled weekly stage.");
         weekly.AllowWeekly=false;
         Check(weekly.EffectiveBattle(timer) is {Rounds:1,WeeklyRounds:0},"Disabled weekly goal changed the order.");
         weekly.AllowWeekly=true;

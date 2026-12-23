@@ -831,32 +831,10 @@ def _practice_refill_open(
 ) -> bool:
     runner = session.runner
     try:
-        for _ in range(2):
-            page = combat.read(runner)
-            if (
-                page.scene != "training"
-                or s.overlay(page)
-                or not s.energy(page)
-                or not s.at(page, r"\d+/240[+＋]", 1007, 39, 16)
-            ):
-                raise Manual("请从历练目录预览补充方式")
-            runner.wait(0.15)
-        runner.device.tap(1049, 41)
-        runner.wait(0.95)
+        combat_nav.open_refill_preview(runner)
     finally:
         session.cache.invalidate()
     return True
-
-
-def _refill_dialog_valid(view: Any, pattern: str) -> bool:
-    return bool(
-        identify(view).key == "energy_refill"
-        and s.at(view, pattern, 640, 399, 23)
-        and s.at(view, "确认", 782, 544, 16)
-        and s.at(view, "取消", 495, 544, 16)
-        and s.energy(view)
-        and not view.guard
-    )
 
 
 def _practice_refill_check(
@@ -876,7 +854,7 @@ def _practice_refill_check(
         view = None
         for _ in range(2):
             view = combat.read(runner)
-            if not _refill_dialog_valid(view, pattern):
+            if not energy.preview_valid(view, pattern):
                 raise Manual("补充方式未核实，已停止，不会点击确认")
             runner.wait(0.15)
         assert view is not None
@@ -885,10 +863,10 @@ def _practice_refill_check(
         )
         if option == "stabilizer":
             # Switch to the second tile (crystal) to inspect it; never tap confirm.
-            runner.device.tap(700, 281)
+            runner.device.tap(*s.refill_layout(view).preview)
         else:
             # Always tap Cancel after verifying crystal preview; never tap confirm.
-            cancel = s.at(view, "取消", 495, 544, 16)
+            cancel = s.refill_cancel(view)
             runner.device.tap(*cancel.point)
         runner.wait(0.85)
     finally:

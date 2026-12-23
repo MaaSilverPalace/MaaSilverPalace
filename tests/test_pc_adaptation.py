@@ -1,0 +1,431 @@
+"""PC navigation replay. All actions are recorded in memory, never sent to a device."""
+
+import json
+from dataclasses import replace
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+from PIL import Image, ImageDraw
+
+from msa import __main__ as worker
+from msa import (
+    capabilities,
+    coffee,
+    combat_nav,
+    energy,
+    energy_clock,
+    entry,
+    estate,
+    free_rewards,
+    gift_profile,
+    leisure,
+    pc,
+    screens,
+    warrant_rewards,
+)
+from msa.adb import DeviceError, FocusLost
+from msa.flow import Manual, Runner, TaskOptions
+from msa.ledger import Ledger
+from msa.pipeline.context import PipelineSession
+from msa.pipeline.routes import validate_platform
+from msa.pipeline.runtime import _can_recover_task, _prepare_pc_recovery
+from msa.practice import Practice
+from msa.states import identify
+from tests.test_pc_layout import hit, page, training
+from tests.test_pipeline_daily import pc_estate_board
+
+
+def replay(*frames):
+    pending = iter(frames)
+    taps = []
+    device = SimpleNamespace(
+        screenshot=lambda: next(pending),
+        tap=lambda *pt: taps.append(pt),
+        is_pc=True,
+        back=lambda: taps.append("Esc"),
+        interact=lambda: taps.append("F"),
+        foreground=lambda: True,
+        exit_reason=lambda: None,
+    )
+    vision = SimpleNamespace(read=lambda value: value, pc=True)
+    timer = [0.0]
+    runner = Runner(
+        device,
+        vision,
+        Mock(),
+        wait=lambda t=0: timer.__setitem__(0, timer[0] + t),
+        clock=lambda: timer[0],
+        serial="pc-cn-test",
+    )
+    runner.task = "activity"
+    return runner, taps
+
+
+def menu():
+    return page(
+        ("城中大事", 300, 319),
+        ("角色", 445, 319),
+        ("地图", 1050, 319),
+        ("侦探行令", 976, 319),
+        ("城中动向", 300, 398),
+        ("同谋", 757, 399),
+    )
+
+
+def overview():
+    return page(("万能事务", 640, 267), ("内幕交换", 933, 390), ("168/300", 1090, 40))
+
+
+def cafe_pages():
+    return (
+        overview(),
+        page(
+            ("城中动向", 97, 32),
+            ("万能事务", 104, 52),
+            ("咖啡工坊", 121, 522),
+            ("红藤秘弈", 524, 522),
+        ),
+        page(
+            ("相关活动地点", 99, 102),
+            ("咖啡工坊", 113, 179),
+            ("咖啡工坊", 972, 40),
+            ("奖励预览", 957, 533),
+            ("快速移动", 1079, 657),
+        ),
+    )
+
+
+def stage(have=20, *, weekly=False, left=3):
+    name = "永恒与瞬息" if weekly else "实战锻炼"
+    v = page(
+        (name, 113, 43),
+        (name + "·三阶", 1035, 80),
+        ("敌方情报", 997, 235),
+        ("阅历49", 1021, 289),
+        ("进入历练", 1112, 657),
+        ("消耗：60" if weekly else "消耗：30", 1113, 621),
+        (f"{have}/240+", 1119, 39),
+    )
+    if weekly:
+        v.hits.append(hit(f"本周可收取奖励次数：{left}/3", 99, 78))
+    return v
+
+
+def refill(have=20, held=6, crystals=620):
+    return replace(
+        page(
+            ("选择精力补充方式", 428, 232),
+            ("取消", 525, 508),
+            ("确认", 754, 507),
+            (str(held), 592, 345),
+            (str(crystals), 688, 345),
+            (str(crystals), 1223, 40),
+            (f"{have}/240", 1122, 40),
+            ("消耗1稳定剂补充60精力", 639, 392),
+            ("下次恢复00:00:03完全恢复16:48:03", 626, 462),
+        ),
+        stabilizer_selected=True,
+    )
+
+
+def test_pc_switch_does_not_change_original_queue_or_use_android_templates(tmp_path):
+    data = {
+        "op": "run",
+        "tasks": ["mail", "battle", "gift", "roam", "estate"],
+        "closeAfterRun": True,
+        "battle": {"rounds": 3},
+        "activities": {"gift": {"reserve": 2}},
+    }
+    emit = Mock()
+    planned = capabilities.pc_request(data, TaskOptions(), emit, ready=False)
+    assert planned["tasks"] == ["enter", "mail", "gift", "roam", "estate"]
+    assert not planned["closeAfterRun"] and planned["activities"] == data["activities"]
+    assert data["closeAfterRun"] and "battle" in data["tasks"]
+    assert capabilities.pc_request(data, TaskOptions(), emit, ready=True) is data
+    assert [c.kwargs["task"] for c in emit.call_args_list if c.args == ("task",)] == [
+        "battle",
+        "exit",
+    ]
+    for folder in ("templates", "templates-pc"):
+        path = tmp_path / folder / "battle_prize.png"
+        path.parent.mkdir()
+        template = Image.new("RGB", (28, 22))
+        template.paste("white", (6, 4, 20, 15))
+        template.save(path)
+        path.with_suffix(".json").write_text("[172,274,200,296,1280,720]")
+        assert capabilities.pc_battle_ready(tmp_path) is (folder == "templates-pc")
+
+
+@pytest.mark.parametrize(
+    "rect",
+    [
+        None,
+        {},
+        [0, 0, 27, 22, 1280, 720],
+        [-1, 1, 27, 23, 1280, 720],
+        [0, 0, 28, 22, 1920, 1080],
+        [False, 0, 28, 22, 1280, 720],
+    ],
+)
+def test_pc_invalid_template_is_not_ready(tmp_path, rect):
+    path = tmp_path / "battle_prize.png"
+    Image.new("RGB", (28, 22)).save(path)
+    path.with_suffix(".json").write_text(json.dumps(rect) if rect is not None else "{")
+    assert capabilities.pc_template(path) is None
+    path.write_bytes(b"invalid")
+    path.with_suffix(".json").write_text("[172,274,200,296,1280,720]")
+    assert capabilities.pc_template(path) is None
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"op": "run", "tasks": ["enter", "battle"]},
+        {"op": "practice", "intent": "lesson"},
+    ],
+)
+def test_no_pc_launch_or_ledger_when_nothing_can_run(tmp_path, monkeypatch, data):
+    monkeypatch.setattr(worker, "USER", tmp_path)
+    monkeypatch.setattr(worker, "emit", Mock())
+    monkeypatch.setattr(worker, "Vision", Mock(side_effect=AssertionError))
+    monkeypatch.setattr(worker, "Ledger", Mock(side_effect=AssertionError))
+    device = Mock(is_pc=True)
+    assert worker.track(device, dict(data, serial="pc-cn-test")) == "skip"
+    device.prepare.assert_not_called()
+    device.screenshot.assert_not_called()
+
+
+def test_mismatched_selected_platform_precedes_device_creation(tmp_path, monkeypatch):
+    for selected, serial in ((False, "pc-cn-test"), (True, "emulator-5554")):
+        with pytest.raises(DeviceError, match="不匹配"):
+            worker.handle(
+                {"op": "run", "serial": serial, "pc": selected, "tasks": ["mail"]}
+            )
+    runner, taps = replay()
+    session = PipelineSession(runner=runner, request={"pc": False}, root=tmp_path)
+    with pytest.raises(Manual, match="不匹配"):
+        validate_platform(session)
+    session.request["pc"] = True
+    validate_platform(session)
+    runner.vision.pc = False
+    with pytest.raises(Manual):
+        validate_platform(session)
+    assert not taps
+
+
+def test_pc_only_navigation_to_coffee_map_and_back():
+    city, events, cafe = cafe_pages()
+    assert [v.scene for v in (city, events, cafe)] == [
+        "city_events",
+        "city_tasks",
+        "coffee_map",
+    ]
+    assert all(replace(v, pc=False).scene != v.scene for v in (city, events, cafe))
+    r, taps = replay(menu(), menu(), city, city, city, events, events, events, cafe)
+    assert coffee.route_to_shop(r, menu()) is cafe
+    assert taps == [(300, 398), (640, 267), (121, 522)]
+    r, taps = replay(cafe, events, events, city, city, menu())
+    assert entry.unwind(r, cafe).in_menu and taps == ["Esc"] * 3
+    r, taps = replay(page(("确认", 754, 507)))
+    with pytest.raises(Manual):
+        entry.unwind(r, cafe)
+    assert not taps
+
+
+def test_pc_uses_companion_shortcut_and_independent_names():
+    profile = page(
+        ("侧写", 85, 32),
+        ("厄什栗", 97, 50),
+        ("厄什栗", 237, 214),
+        ("默契等级", 455, 182),
+        ("赠礼", 557, 162),
+    )
+    r, taps = replay(menu(), menu(), menu(), profile)
+    assert gift_profile.open_profile(r, menu(), "厄什栗") is profile
+    assert gift_profile.name(profile) == "厄什栗" and taps == [(757, 399)]
+    profile.hits[2] = hit("法索", 237, 214)
+    assert not gift_profile.name(profile)
+    role = page(
+        ("角色身份", 97, 32),
+        ("法索·侦探", 109, 51),
+        ("法索", 203, 263),
+        ("查看手法", 221, 407),
+        ("潜质突破", 280, 658),
+    )
+    assert gift_profile.identity_name(role) == "法索"
+    assert not gift_profile.identity(replace(role, pc=False))
+
+
+def test_pc_clock_cancel_only_and_zero_ambiguity():
+    popup = refill(71)
+    directory = training()
+    directory.hits[-1] = hit("71/240+", 1079, 39)
+    r, taps = replay(directory, directory, popup, popup, directory)
+    assert "16:48:03" in energy_clock.read_clock(r)
+    assert taps == [(1121, 41), (525, 508)]
+    clock = page(
+        ("空闲行程补充", 386, 193),
+        ("选择空闲行程补充方式", 440, 232),
+        ("下次恢复00:00:10完全恢复52:24:10", 626, 462),
+        ("168/300", 1121, 40),
+        ("取消", 525, 508),
+        ("确认", 754, 507),
+    )
+    city = overview()
+    r, taps = replay(city, city, clock, clock, city)
+    assert "52:24:10" in leisure.read_clock(r)
+    assert taps == [(1056, 40), (525, 508)]
+    assert not leisure.cancel_point(popup) and not energy_clock.cancel_point(clock)
+    popup.hits.append(hit("取消", 495, 544))
+    assert not energy_clock.cancel_point(popup)
+    assert not leisure.CLOCK.countdown(clock, 167)
+
+
+def test_pc_stabilizer_pixel_and_text_guards():
+    image = Image.new("L", screens.BASE)
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((547, 253, 637, 357), outline=240, width=2)
+    assert screens.stabilizer_selected(image, pc=True)
+    assert not screens.stabilizer_selected(image)
+    draw.rectangle((643, 253, 733, 357), outline=240, width=2)
+    assert not screens.stabilizer_selected(image, pc=True)
+    assert energy.offer(refill()) == energy.Stock(6, 620, "20/240", (754, 507))
+    for text in (
+        "消耗60反应釜晶体补充60精力",
+        "消耗2稳定剂补充120精力",
+        "取消",
+        "已购买",
+    ):
+        popup = refill()
+        popup.hits.append(hit(text, 640, 392))
+        with pytest.raises(Manual):
+            energy.offer(popup)
+    with pytest.raises(Manual):
+        energy.offer(replace(refill(), pc=False))
+
+
+@pytest.mark.parametrize(
+    "held,crystals,valid", [(5, 620, True), (6, 620, False), (5, 560, False)]
+)
+def test_pc_stabilizer_after_counts_before_next_round(tmp_path, held, crystals, valid):
+    after = refill(80, held, crystals)
+    r, taps = replay(
+        stage(),
+        refill(),
+        refill(),
+        stage(80),
+        stage(80),
+        stage(80),
+        after,
+        after,
+        stage(80),
+    )
+    r.battle_name, r.battle_tier, r.battle_budget, r.stabilizer_used = (
+        "实战锻炼",
+        "三阶",
+        100,
+        0,
+    )
+    book = Ledger(r.serial, Mock(), tmp_path)
+    settings = Practice(refill=True, mode="basic")
+    if valid:
+        assert energy.restore(r, book, "20/240", settings) == "80/240"
+        assert book.latest("refill")["after"] == {
+            "have": "80/240",
+            "held": 5,
+            "crystals": 620,
+        }
+    else:
+        with pytest.raises(Manual, match="晶体不变"):
+            energy.restore(r, book, "20/240", settings)
+        assert book.latest("refill")["state"] == "pending"
+    assert taps == [(1159, 41), (754, 507), (1159, 41), (525, 508)]
+
+
+def test_pc_weekly_count_tier_and_esc_without_user_template():
+    v = stage(72, weekly=True)
+    assert screens.entrance(v, "三阶", "永恒与瞬息").point == (1112, 657)
+    assert screens.weekly_left(v) == 3 and not screens.weekly_left(replace(v, pc=False))
+    image = Image.new("RGB", screens.BASE)
+    image.paste("white", (165, 211, 235, 236))
+    for y in (277, 331, 385):
+        image.paste((90, 90, 90), (212, y - 5, 227, y + 5))
+    assert screens.unlocked_tier(v, image) == 3
+    r, taps = replay(v, v, training())
+    assert combat_nav.close_difficulty(r, "永恒与瞬息", "三阶").scene == "training"
+    assert taps == ["Esc"]
+
+
+def test_pc_assistance_is_separate_from_estate_claim():
+    ready = pc_estate_board(ready=False)
+    ready.hits.extend([hit("协助完成，可领取奖励", 1114, 111), hit("2", 1225, 139)])
+    report = page(("协助报告", 640, 159), ("关闭", 469, 658), ("一键协助", 809, 658))
+    done = pc_estate_board(ready=False)
+    done.hits.append(hit("2/2", 1225, 139))
+    r, taps = replay(ready, report, report, done)
+    r.task = "estate"
+    assert estate.assist(r, ready) is done and not r.claim_started
+    assert taps == [(1225, 109), (809, 658)]
+    bad = replace(report, hits=report.hits + [hit("消耗100", 810, 616)])
+    r, taps = replay(ready, *[bad] * 6)
+    with pytest.raises(Manual):
+        estate.assist(r, ready)
+    assert taps == [(1225, 109)]
+
+
+def test_two_free_items_use_pc_pitch_and_verify_both_icons():
+    frame = Image.new("RGB", screens.BASE)
+    v = page(("已获得", 640, 156), ("点击空白区域关闭", 640, 664))
+    for x, width in ((592, 6), (688, 30)):
+        frame.paste("red", (x - 40, 354, x + 40, 434))
+        frame.paste("blue", (x - 25, 361, x + 25, 413))
+        frame.paste("white", (x - width // 2, 440, x + width // 2, 451))
+    reader = lambda box: "1" if box[0] < 610 else "5000"
+    free_rewards.read_center_count(v, frame, reader)
+    warrant_rewards.read_drops(v, frame, reader)
+    assert free_rewards.close_button(v).point == (640, 664)
+    assert free_rewards.confirmed_counts(v, v) == [1, 5000]
+    other = replace(v, rail_drops=v.rail_drops[::-1])
+    assert not free_rewards.confirmed_counts(v, other)
+    assert not free_rewards.close_button(replace(v, pc=False))
+    assert not free_rewards.close_button(
+        replace(v, hits=v.hits + [hit("确认", 754, 507)])
+    )
+
+
+def test_pc_recovers_only_a_confirmed_crash_before_input_once(tmp_path):
+    r, taps = replay()
+    session = PipelineSession(runner=r, request={"op": "run"}, root=tmp_path)
+    session.can_recover = True
+    r.report(identify(menu()))
+    assert not _can_recover_task(session, "mail")
+    r.device.exit_reason = lambda: 4
+    r.device.recover_client = Mock()
+    for kind in ("gift", "coffee", "battle", "roam"):
+        assert not _can_recover_task(session, kind)
+    r.claim_started = True
+    assert not _can_recover_task(session, "mail")
+    r.claim_started = False
+    _prepare_pc_recovery(session, "mail")
+    assert not _can_recover_task(session, "mail")
+    r.device.recover_client.assert_called_once_with(r.vision)
+    assert not taps
+
+
+@pytest.mark.parametrize(
+    "code,result", [(0, 1), (259, None), (1, None), (0xC0000005, 4)]
+)
+def test_pc_process_exit_distinguishes_close_from_crash(code, result):
+    device = pc.PCDevice.__new__(pc.PCDevice)
+    device.desktop = Mock()
+    device._client = object()
+    device.desktop.client_exit_code.return_value = code
+    assert device.exit_reason() == result
+    device.wait = Mock()
+    device.game = "only-this-game"
+    device.prepare = Mock()
+    device.desktop.locate.return_value = object()
+    with pytest.raises(FocusLost):
+        device.recover_client(Mock())
+    device.prepare.assert_not_called()

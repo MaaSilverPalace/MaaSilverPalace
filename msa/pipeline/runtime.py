@@ -296,10 +296,13 @@ def run_pipeline(
             else "enter"
         )
 
-        # Android single-shot crash recovery (never during combat or after claim_started).
+        # Recover only a confirmed crash. Losing focus is not authorization to relaunch.
         if isinstance(exc, FocusLost) and _can_recover_task(session, task):
             try:
-                _prepare_android_recovery(session, task)
+                if session.is_pc:
+                    _prepare_pc_recovery(session, task)
+                else:
+                    _prepare_android_recovery(session, task)
             except (Manual, DeviceError, FocusLost) as rec_exc:
                 session.clear_error()
                 session.capture_error(rec_exc)
@@ -398,6 +401,11 @@ def _can_recover_task(session: PipelineSession, task: str) -> bool:
     runner = session.runner
     if not session.can_recover or runner.recovered:
         return False
+    if session.is_pc:
+        return (task in {"enter", "mail", "sign", "estate", "warrant"}
+                and runner.last_state is not None and not runner.claim_started
+                and not runner.sent.get("monthly_card_claim")
+                and runner.device.exit_reason() == 4)
     if task == "enter":
         return runner.last_state is not None
     if task == "battle":
@@ -408,6 +416,21 @@ def _can_recover_task(session: PipelineSession, task: str) -> bool:
             and not runner.claim_started
         )
     return task in ("mail", "sign", "estate", "warrant")
+
+
+def _prepare_pc_recovery(session: PipelineSession, task: str) -> None:
+    """At most one cold restart, before any unresolved daily submission."""
+    runner = session.runner
+    runner.wait(0)
+    if not _can_recover_task(session, task):
+        raise Manual("未确认 PC 异常退出或已有操作待核对，未重启")
+    runner.recovered = True
+    runner.log(f"PC 客户端异常退出，重新核实窗口后继续{NAMES[task]}，仅恢复一次")
+    session.cache.invalidate()
+    runner.device.recover_client(runner.vision)
+    session.cache.invalidate()
+    if not runner.device.foreground():
+        raise Manual("重启后未确认 PC 客户端在前台，已停止")
 
 
 def _prepare_android_recovery(session: PipelineSession, task: str) -> None:
@@ -464,7 +487,7 @@ def _finalize_outcome(session: PipelineSession, succeeded: bool = False) -> str:
                 "task",
                 task=task,
                 status="manual",
-                message=state.label + "，已停止操作",
+                message=str(exc) if session.is_pc and state.key == "away" else state.label + "，已停止操作",
             )
             return "manual"
         if isinstance(exc, (Manual, DeviceError)):

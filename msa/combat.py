@@ -309,7 +309,7 @@ def objective(vision, image, previous, expected_total):
 
 
 def countdown(vision, image, weekly=False):
-    pattern = re.compile(r"(0\d|10)[:：]([0-5]\d)[.。]\d{2}$") if weekly else s.CLOCK
+    pattern = s.WEEKLY_CLOCK if weekly else s.CLOCK
     clock = pattern.search(line(vision, image, (582, 132, 709, 160)))
     if not clock:
         clock = pattern.fullmatch(line(vision, image, (598, 133, 699, 158)))
@@ -320,13 +320,13 @@ def countdown(vision, image, weekly=False):
     return None
 
 
-def scan(vision, image, weekly=False, *, expected_total=0, previous=-1):
+def scan(vision, image, weekly=False, *, expected_total=0, previous=-1, stage=""):
     if image.size != s.BASE:
         return None
-    if getattr(vision, "pc", False) is True and not weekly:
+    if getattr(vision, "pc", False) is True:
         from .pc_hud import scan as pc_scan
 
-        return pc_scan(vision, image, expected_total)
+        return pc_scan(vision, image, expected_total, weekly=weekly, stage=stage)
     view = local_view(vision, image, BUTTONS)
     exit_icon = mark(view, "battle_exit")
     attack = mark(view, "battle_attack")
@@ -490,6 +490,7 @@ def fight(runner, settings):
             weekly=weekly,
             expected_total=runner.battle_total,
             previous=prev,
+            **({"stage": runner.battle_name} if weekly and pc else {}),
         )
         now = runner.clock()
         if now - start >= settings.seconds:
@@ -1004,7 +1005,7 @@ def once(runner, settings, root):
                 raise Manual("本次未确认使用周奖励次数，未进入重案回顾")
             if runner.battle_budget < 60:
                 raise energy.Insufficient("重案回顾需要 60 精力，剩余预算不足")
-            settings = replace(settings, refill=False, refill_limit=1)
+            settings = replace(settings, reward="double")  # 周本补充门槛也是 60 点
         locate(runner, settings.tier, settings=settings)
         pt, have = stage(runner)
         runner.wait(0.26)
@@ -1035,6 +1036,10 @@ def once(runner, settings, root):
             )
         )
         settings = replace(settings, reward=selected)
+        if weekly:
+            # A refill may have been authorized at the gate. It is never
+            # authorized on the weekly payout dialog.
+            settings = replace(settings, refill=False, refill_limit=1)
         runner.round_cost = cost
         task = s.battle_task(runner.battle_tier, runner.battle_name)
         runner.log(
@@ -1097,22 +1102,40 @@ def finish_round(runner, book, row, settings):
         follow(runner)
     pending = rewards.submit(runner, book, row, settings)
     receipt = rewards.finish(runner, book, pending)
+    cost = pending["before"]["cost"]
+    message = f"{note} · 已领{rewards.LABEL[selected]} · 消耗 {cost} 精力"
+    if getattr(runner.device, "is_pc", False) is True:
+        # On PC, verify the debit before the next round can pick another target.
+        after = return_to_balance(runner, book, receipt, same_stage=runner.same_next)
+        return message + f" · 余额 {after}", after
     # The result screen, not another trip to the stage menu, ends this run.
     # The remaining amount only estimates whether another run is possible.
     # once() always checks the live balance and reserve before entering.
-    cost = pending["before"]["cost"]
     estimate = max(0, energy.balance(pending["before"]["have"]) - cost)
-    message = f"{note} · 已领{rewards.LABEL[selected]} · 消耗 {cost} 精力"
     book.save(receipt, "complete", message, settlement="result")
     return message, f"{estimate}/240"
 
 
 def return_to_balance(runner, book, receipt, *, same_stage=False):
-    from .combat_nav import open_gate, stable_tap, training, wait_for
+    from .combat_nav import open_gate, select_stage, stable_tap, training, wait_for
 
     view = wait_for(
         runner, {"home", "menu", "growth", *GUIDE_PAGES, *GROUPS, "battle_stage"}, 55
     )
+    if receipt.get("claim") == "weekly":
+        name = receipt["task"]["name"].rpartition("·")[0]
+        if name != runner.battle_name or s.GROUP_BY_NAME.get(name) != "cases":
+            raise Manual("重案回顾记录不符，未继续挑战")
+        if view.scene != "battle_stage":
+            # The two weekly cards open the balance page without entering combat.
+            original = runner.task
+            try:
+                runner.task = "battle_balance"
+                page = view if view.scene == "training" else training(runner)
+                view = select_stage(runner, page, name)
+            finally:
+                runner.task = original
+        return reconcile(runner, book, receipt, view)
     # The results screen does not show the remaining energy. For a repeat,
     # read it on the local difficulty page and leave that page open.
     if same_stage and open_gate(view):
@@ -1122,6 +1145,8 @@ def return_to_balance(runner, book, receipt, *, same_stage=False):
         if s.stage_name(view) != runner.battle_name:
             raise Manual("原地入口与本局副本不符，未继续挑战")
         runner.log(f"同关连刷 · 已回到「{runner.battle_name}」难度页")
+        return reconcile(runner, book, receipt, view)
+    if view.scene in ("battle_stage", "training"):
         return reconcile(runner, book, receipt, view)
     # Opening the guide for the post-run balance is a distinct navigation.
     original = runner.task

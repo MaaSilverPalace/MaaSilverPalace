@@ -60,7 +60,6 @@ TASK_ENTRY_NODES = {
     "battle": "Battle_Start",
     "warrant": "Warrant_Start",
     "roam": "Roam_Start",
-    "craft": "Queue_Craft",
     "gift": "Queue_Gift",
     "coffee": "Queue_Coffee",
 }
@@ -73,7 +72,6 @@ TASK_DONE_NODES = {
     "battle": "Battle_Done",
     "warrant": "Warrant_Done",
     "roam": "Roam_Done",
-    "craft": "Queue_Craft",
     "gift": "Queue_Gift",
     "coffee": "Queue_Coffee",
 }
@@ -97,6 +95,11 @@ def validate_platform(session: PipelineSession) -> None:
     serial = session.runner.serial or ""
     serial_pc = serial.startswith("pc-cn-")
     device_pc = session.is_pc
+    vision_pc = getattr(session.runner.vision, "pc", None)
+    if (type(vision_pc) is bool and vision_pc != device_pc
+            or session.request.get("pc", device_pc) is not device_pc
+            or session.request.get("serial", serial) != serial):
+        raise Manual("所选设备、控制器与识别平台不匹配，已停止运行")
     if serial_pc and not device_pc:
         raise Manual("设备序列号为 PC 国服，但当前控制器不是 PC 端，已停止运行")
     if serial and not serial_pc and device_pc:
@@ -259,18 +262,18 @@ def compile_request(
         session.queue = queue
         if not queue:
             return "Run_End", override
-        if set(queue) & {"craft", "gift", "coffee"}:
+        if set(queue) & {"gift", "coffee"}:
             from .handlers_activity import validate_queue_options
 
             validate_queue_options(queue, session.request.get("activities"))
         session.battle = session.request.get("battle")
         session.intent = session.request.get("intent")
         _validate_run_battle(session, queue)
-        session.can_recover = (
-            not session.is_pc
-            and session.runner.auto_launch is True
-            and not set(queue).intersection({"craft", "gift", "coffee", "roam"})
-            and ("battle" not in queue or bool(session.runner.daily_stage))
+        session.can_recover = session.runner.auto_launch is True and (
+            session.is_pc or (
+                not set(queue).intersection({"gift", "coffee", "roam"})
+                and ("battle" not in queue or bool(session.runner.daily_stage))
+            )
         )
         # Wire queue sequentially: Enter_Done -> Mail_Start -> ... -> Run_End
         for idx, task in enumerate(queue):
@@ -285,6 +288,10 @@ def compile_request(
 
     if op == "practice":
         intent = session.request.get("intent", "lesson")
+        if session.is_pc and intent == "lesson":
+            from ..capabilities import PC_LESSON_HINT
+
+            raise Manual(PC_LESSON_HINT)
         settings = session.request.get("practice")
         if intent == "lesson" and getattr(settings, "mode", None) == "lesson":
             entry = "Practice_Lesson_Start"

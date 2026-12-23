@@ -114,11 +114,11 @@
        </DockPanel>
        </UniformGrid>
        <TextBlock x:Name="RoleHintLabel" Text="{Binding NextRoleHint}" Style="{StaticResource ChargeHelp}" Margin="0,1,0,5"/>
-      <CheckBox Content="手动运行可领周奖励（每局 60 精力、1 次周奖励）" Style="{StaticResource Check}"
+      <CheckBox Content="手动和定时可领周奖励（每局 60 精力、1 次周奖励）" Style="{StaticResource Check}"
                 Visibility="{Binding HasWeeklyGoals, Converter={StaticResource VisibleWhenTrue}}" IsEnabled="{Binding FarmEditable}"
                 IsChecked="{Binding AllowWeekly,Mode=TwoWay}" FontSize="13" Margin="0,0,0,6"
-                ToolTip="仅在当前设备记住选择。定时任务遇到周本就停止刷本。"/>
-      <DockPanel Margin="0,0,0,8" ToolTip="普通本可用精力不够下一局时逐支补充，每支恢复 60 点。定时、周本和单次挑战不用药，始终不消耗晶体。">
+                ToolTip="仅在当前设备记住选择。定时与手动使用同一授权。"/>
+      <DockPanel Margin="0,0,0,8" ToolTip="每支恢复 60 点。设置自动保存，适用于普通本、周本、单次挑战和定时任务，不消耗晶体。">
        <TextBlock Text="稳定剂" Style="{StaticResource BattleLabel}"/>
        <ComboBox x:Name="StabilizerModePicker" Width="132" VerticalAlignment="Center" SelectedIndex="{Binding StabilizerMode,Mode=TwoWay}" AutomationProperties.Name="稳定剂用量">
         <ComboBoxItem Content="不使用"/>

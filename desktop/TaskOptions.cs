@@ -82,12 +82,9 @@ public sealed record TaskOptions(
     [property: JsonPropertyName("claim_warrant")] bool ClaimWarrant = false,
     [property: JsonPropertyName("claim_levels")] bool ClaimLevels = false)
 {
-    // Only an explicit inspection may visit sign-in without claiming.
-    [JsonPropertyName("check_sign"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
-    public bool CheckSign { get; init; }
-    public TaskOptions ChecksOnly() => this with
+    public TaskOptions WithoutClaims() => this with
     {
-        ClaimMail=false, CheckSign=ClaimSign || CheckSign, ClaimSign=false,
+        ClaimMail=false, ClaimSign=false,
         ClaimEstate=false, ClaimWarrant=false, ClaimLevels=false
     };
     public TaskOptions RestrictWarrant(string[]? allowed, bool levels=false)
@@ -112,25 +109,17 @@ public sealed class TaskChoice(string id, string label) : Bindable
         get => selected;
         set
         {
-            if (value == selected || (!value && !CanChange)) return;
+            if (value == selected) return;
             selected = value;
             Changed(nameof(Selected));
             Edited?.Invoke();
         }
     }
 
-    public bool CanChange { get; private set; } = true;
-    internal void AllowChange(bool value)
-    {
-        CanChange = value;
-        Changed(nameof(CanChange));
-    }
 }
 
 public sealed partial class Workspace
 {
-    public TaskChoice[] Events { get; } = [new("fortnight", "十四日推演"), new("opening", "开幕签到")];
-    public TaskChoice[] WarrantChoices { get; } = [new("day", "当日纪事"), new("week", "本周纪事"), new("season", "本期纪事")];
     public TaskRow PracticeTask { get; } = new("practice", "侦探教学", "普攻短按 · 单独运行");
     public TaskRow BattleTask => Tasks.Single(t=>t.Id=="battle");
     public bool InvalidBattleBudget => EffectiveBattle(NextBattle) is { Valid:false };
@@ -181,23 +170,16 @@ public sealed partial class Workspace
     }
     public string BattleHint => "按可用精力连续刷本。普通本" + (BattleReward=="auto" ? "优先双倍，剩 30–59 点领单倍，不足 30 点时结束。达到计划目标或消耗上限也会停止。" : "按所选倍率领奖，精力不足时结束。") +
         "周本每局固定消耗 60 精力和 1 次周奖励。";
-    private bool claimEstate=true;
     private bool claimWarrant=true, claimLevels=true;
     public bool ClaimLevels
     {
         get=>claimLevels;
         set { if(claimLevels!=value) { claimLevels=value; OptionChanged(); } }
     }
-    public bool HasWarrantTabs => WarrantChoices.Any(t=>t.Selected);
     public bool ClaimWarrant
     {
-        get=>claimWarrant && HasWarrantTabs;
-        set { if(claimWarrant!=value) { claimWarrant=value && HasWarrantTabs; OptionChanged(); } }
-    }
-    public bool ClaimEstate
-    {
-        get=>claimEstate;
-        set { if(claimEstate!=value) { claimEstate=value; OptionChanged(); } }
+        get=>claimWarrant;
+        set { if(claimWarrant!=value) { claimWarrant=value; OptionChanged(); } }
     }
     public TaskRow[] AllTasks { get; private set; } = [];
     public PracticeSettings Practice
@@ -220,25 +202,20 @@ public sealed partial class Workspace
         get => Practice.IntervalMs;
         set { if (PracticeSettings.Intervals.Contains(value) && value != IntervalMs) { Practice = Practice with { IntervalMs = value }; OptionChanged(); } }
     }
-    private bool claimMail = true, claimSign = true;
     private int timeoutIndex = 2;
     private bool optionsReady;
     private TaskRow? editing;
     public TaskRow Editing
     {
-        get => editing ?? DailyTasks.First(t => t.Id is "mail" or "estate" or "sign");
+        get => editing ?? Tasks.Single(t=>t.Id=="gift");
         set
         {
-            if (value == null || value == Editing || !AllTasks.Contains(value)) return;
+            if (value == null || value.Id is not ("gift" or "warrant" or "coffee") || value == Editing || !AllTasks.Contains(value)) return;
             editing = value;
-            ResetActivity();
             Changed();
         }
     }
     public bool EditingWarrant => Editing == WarrantTask;
-    public bool EditingEstate => Editing.Id == "estate";
-    public bool EditingMail => Editing.Id == "mail";
-    public bool EditingSign => Editing.Id == "sign";
     public string OptionFeedback { get; private set; } = "修改后自动保存";
     public bool AutoLaunch
     {
@@ -256,40 +233,17 @@ public sealed partial class Workspace
         get => timeoutIndex;
         set { if (value is >= 0 and <= 3 && value != timeoutIndex) { timeoutIndex = value; OptionChanged(); } }
     }
-    public bool ClaimMail
-    {
-        get => claimMail;
-        set { if (claimMail != value) { claimMail = value; OptionChanged(); } }
-    }
-    public bool ClaimSign
-    {
-        get => claimSign;
-        set { if (claimSign != value) { claimSign = value; OptionChanged(); } }
-    }
-
-    private static string[] SelectedKeys(TaskChoice[] choices) =>
-        choices.Where(c => c.Selected).Select(c => c.Id).ToArray();
-
-    public TaskOptions Options => new(ClaimMail, ClaimSign, SelectedKeys(Events), SelectedKeys(WarrantChoices),ClaimEstate,ClaimWarrant,ClaimLevels);
+    public TaskOptions Options => new(true, true, ["fortnight","opening"],
+        ClaimWarrant ? ["day","week","season"] : [], true, ClaimWarrant, ClaimLevels);
     private void LoadOptions(TaskOptions saved)
     {
-        claimMail = saved.ClaimMail;
-        claimEstate = saved.ClaimEstate;
-        claimSign = saved.ClaimSign;
-        if (saved.WarrantTabs != null)
-            foreach (var choice in WarrantChoices) choice.Selected = saved.WarrantTabs.Contains(choice.Id);
-        claimWarrant = saved.ClaimWarrant && saved.WarrantTabs is {Length:>0} && HasWarrantTabs;
+        claimWarrant = saved.ClaimWarrant && saved.WarrantTabs is {Length:>0};
         claimLevels = saved.ClaimLevels;
-        // Missing activity ids must never broaden an automatic claim.
-        if (saved.Events?.Any(id => Events.Any(c => c.Id == id)) == true)
-            foreach (var item in Events) item.Selected = saved.Events.Contains(item.Id);
-        else claimSign = false;
     }
 
     private void InitializeOptions()
     {
         AllTasks = [.. Tasks, PracticeTask, ExitTask];
-        foreach (var item in Events.Concat(WarrantChoices)) item.Edited = OptionChanged;
         UpdateOptions();
         optionsReady = true;
     }
@@ -304,16 +258,8 @@ public sealed partial class Workspace
 
     private void UpdateOptions()
     {
-        if(!HasWarrantTabs) claimWarrant=false;
-        bool multiple = Events.Count(c => c.Selected) > 1;
-        foreach (var choice in Events) choice.AllowChange(!choice.Selected || multiple);
-        string events = Events.Count(c => c.Selected) == 2 ? "两项活动" : Events.Single(c => c.Selected).Label;
         EnterTask.Describe(AutoLaunch ? $"自动启动 · 超时 {TimeoutSeconds} 秒" : "需先手动打开游戏");
-        Tasks[1].Describe(ClaimMail ? "领取免费附件" : "只检查附件");
-        Tasks[2].Enabled = ClaimSign;
-        Tasks[2].Describe(ClaimSign ? events + " · 自动领" : "已关闭 · 跳过签到");
         WarrantTask.Describe(WarrantCoverage);
-        Tasks.Single(t=>t.Id=="estate").Describe(ClaimEstate ? "收取证券和古董币" : "只检查收益");
         BattleTask.Describe(FarmCaption);
         Changed(nameof(BattleBudget));
         Changed(nameof(WarrantCoverage));

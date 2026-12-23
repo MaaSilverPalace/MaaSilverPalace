@@ -26,14 +26,13 @@ internal static class PlanningChecks
         var claims = vm.Options with { ClaimMail = true, ClaimSign = true };
         var all = claims with { ClaimWarrant=true, ClaimLevels=true, WarrantTabs=["day","week","season"] };
         var weekOnly = all with { WarrantTabs=["week"] };
-        Check(all.ChecksOnly() is {ClaimMail:false,ClaimSign:false,ClaimWarrant:false,ClaimLevels:false,ClaimEstate:false},
+        Check(all.WithoutClaims() is {ClaimMail:false,ClaimSign:false,ClaimWarrant:false,ClaimLevels:false,ClaimEstate:false},
             "Check-only options must exclude all claims");
         var oldTimer=new TimerPlan(Guid.NewGuid(),"device",true,9,0,[DayOfWeek.Wednesday],["enter","warrant"],true);
         var oldSign=oldTimer with { Tasks=["enter","sign","mail"] };
-        Check(oldSign.LegacyTasks(false) is ["enter","mail"] && oldSign.LegacyTasks(true) is ["enter","sign","mail"] &&
-            (oldSign with { Tasks=["enter","sign"] }).LegacyTasks(false).Length==0 &&
-            !(oldSign with {UseClaims=false}).RunOptions(all with {ClaimSign=false}).CheckSign &&
-            (oldSign with {UseClaims=false}).RunOptions(all).CheckSign, "Legacy timer re-enabled disabled sign-in.");
+        Check(oldSign.LegacyTasks(["mail"]) is ["enter","mail"] && oldSign.LegacyTasks(["sign","mail"]) is ["enter","sign","mail"] &&
+            (oldSign with { Tasks=["enter","sign"] }).LegacyTasks(["mail"]).Length==0 &&
+            (oldSign with {UseClaims=false}).LegacyTasks(["mail","sign"]).Length==0, "Legacy timer re-enabled disabled sign-in.");
         var limitedTimer=oldTimer with {Version=2,WarrantClaims=["day"]};
         var bothTimer=limitedTimer with {Version=4,ClaimLevels=true};
         Check(!oldTimer.RunOptions(all).ClaimLevels &&
@@ -58,7 +57,7 @@ internal static class PlanningChecks
         Check(vm.TakeDue(tomorrow.AddSeconds(-1)) == null, "Early timer");
         var fire = vm.TakeDue(tomorrow);
         Check(fire is { Plan.FollowsQueue:true, Tasks: ["enter", "mail", "sign"] } &&
-              fire.Options.ClaimSign==vm.ClaimSign && fire.Options.ClaimMail==vm.ClaimMail,
+              fire.Options.ClaimSign && fire.Options.ClaimMail,
             "Wrong scheduled tasks or options");
         var saved = fire!.Plan;
         Check(saved.Tasks.Length==0 && !saved.Matches(saved with { UseClaims = true }) &&
@@ -112,14 +111,14 @@ internal static class PlanningChecks
         vm.MoveTask(vm.BattleTask,0);
         vm.AutoLaunch=false;
         vm.CloseAfterRun=true;
-        vm.ClaimMail=true;
-        vm.ClaimSign=false;
+        vm.Tasks.Single(t=>t.Id=="mail").Selected=true;
+        vm.Tasks.Single(t=>t.Id=="sign").Selected=false;
         vm.StabilizerMode=2;
         var run = vm.TakeDue(next);
-        Check(run is { Battle: { Rounds:2, Reward:"double", Maximum:120, Refill:false },
-            Tasks:["enter","battle","mail"], AutoLaunch:false, CloseAfterRun:true, Options:{ClaimMail:true,ClaimSign:false,CheckSign:false} },
+        Check(run is { Battle: { Rounds:2, Reward:"double", Maximum:120, Refill:true },
+            Tasks:["enter","battle","mail"], AutoLaunch:false, CloseAfterRun:true, Options:{ClaimMail:true} },
             "Timer did not follow post-save reordering, launch and battle settings");
-        vm.ClaimSign=true;
+        vm.Tasks.Single(t=>t.Id=="sign").Selected=true;
         Check(vm.NextBattle.Refill, "Timer consumed manual stabilizer permission");
         vm.RestoreTaskOrder();
         vm.AutoLaunch=true;
@@ -130,11 +129,11 @@ internal static class PlanningChecks
         foreach (var task in vm.OrderedTasks) task.Selected=true;
         vm.MoveTask(vm.Tasks.Single(t=>t.Id=="gift"),0);
         vm.BattleCapIndex=18;
-        var plannedSettings=vm.Practice;
+        var plannedSettings=vm.NextBattle;
         var loaded=vm.TakeDue(later);
-        Check(loaded is {Battle:{Rounds:3,Refill:false,Reward:"double"},Options:{ClaimWarrant:true,ClaimLevels:true}} &&
+        Check(loaded is {Battle:{Rounds:3,Refill:true,Reward:"double"},Options:{ClaimWarrant:true,ClaimLevels:true}} &&
             loaded.Battle==plannedSettings && loaded.Tasks.SequenceEqual(vm.QueueTasks) &&
-            loaded.Tasks is ["enter","gift","mail","sign","estate","battle","roam","warrant","craft","coffee"],
+            loaded.Tasks is ["enter","gift","mail","sign","estate","battle","roam","warrant","coffee"],
             "Timer did not run the complete queue in its current order.");
         var legacy=oldTimer with { Version=4, DailyStage="燃烧实验", Battle=vm.SingleBattle, Tasks=vm.DailyBattleQueue };
         var upgraded=legacy.MigrateLegacyDaily();

@@ -443,15 +443,6 @@ def _locate_goal_match(
             session.scratch["locate.arrived"] = view
             return True
         return None
-    if expect == "materials_craft":
-        if (
-            goal == "materials_craft"
-            and state.mode == "ready"
-            and view.scene == "materials_craft"
-        ):
-            session.scratch["locate.arrived"] = view
-            return True
-        return None
     if expect == "goal":
         if state.mode == "ready" and view.scene == goal:
             session.scratch["locate.arrived"] = view
@@ -483,25 +474,6 @@ def _locate_handle_locked(
     arrived = session.scratch["locate.arrived"]
     session.cache.invalidate()
     gift_profile.stop_locked(session.runner, arrived, leave=True)
-    return True
-
-
-def _locate_confirm_craft(
-    session: PipelineSession,
-    _context: Context,
-    _argv: CustomAction.RunArg,
-    _params: dict[str, Any],
-) -> bool:
-    runner = session.runner
-    goal = session.scratch["locate.goal"]
-    # The recipe icon and slider arrive after the title during the transition.
-    for _ in range(2):
-        if runner.last_state and "可合成" in runner.last_state.amount:
-            break
-        runner.wait(0.45)
-        session.cache.invalidate()
-        if runner.observe().scene != goal or runner.last_state.mode != "ready":
-            raise Manual("材料页面已变化，请手动核对配方")
     return True
 
 
@@ -552,6 +524,5 @@ def register(registry: CallbackRegistry) -> None:
     registry.register_action("MSA_LocateFindTarget", _locate_find_target)
     registry.register_action("MSA_LocateHandleBlocked", _locate_handle_blocked)
     registry.register_action("MSA_LocateHandleLocked", _locate_handle_locked)
-    registry.register_action("MSA_LocateConfirmCraft", _locate_confirm_craft)
     registry.register_action("MSA_LocateTimeout", _locate_timeout)
     registry.register_action("MSA_LocateDone", _locate_done)

@@ -20,12 +20,9 @@ public partial class Overview : UserControl
     {
         if (DataContext is not Workspace vm) return;
         var menu = new ContextMenu { PlacementTarget = (Button)sender, Placement = PlacementMode.Bottom };
-        var free = new MenuItem { Header = "免费日常（自动领取）", Tag = "free", ToolTip = vm.FreeHint };
+        var free = new MenuItem { Header = "免费日常（自动领取）", Tag = "free", ToolTip = vm.FreeHint, IsEnabled = vm.DailyQueue.Length>1 };
         free.Click += Route;
         menu.Items.Add(free);
-        var check = new MenuItem { Header = "仅检查免费日常", Tag = "check", ToolTip = vm.ClaimSign ? "邮件、签到和地产，不点击领取" : "邮件和地产，不点击领取" };
-        check.Click += Route;
-        menu.Items.Add(check);
         menu.Items.Add(new Separator());
         foreach (var task in vm.QueueRows.Where(t=>t.HasControls && t.Enabled))
         {

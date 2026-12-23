@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import shutil
-from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -35,7 +34,7 @@ OUR_JSON_FILES = (
     "locate.json",
     "activity.json",
 )
-CRAFT_TASK = {"tab": "week", "name": "累计合成5次道具", "progress": "0/5"}
+WEEKLY_GIFT = {"tab": "week", "name": "赠送任意角色5次礼物", "progress": "0/5"}
 GIFT_TASK = {"tab": "week", "name": "赠送任意角色3次礼物", "progress": "0/3"}
 
 
@@ -216,23 +215,6 @@ def _warrant_log_view(
     return View(BASE, hits, active_warrant=tab)
 
 
-def _craft_view(stock: int = 6, owned: int = 0, label: str = "英雄的心得", with_close: bool = True) -> View:
-    hits = [
-        _h("材料合成", 164, 43),
-        _h("所需材料", 885, 399),
-        _h("合成", 887, 663),
-        _h(label, 885, 115),
-        _h("合成数量：1", 885, 549),
-        _h(f"拥有数量：{owned}", 885, 147),
-        _h(f"{stock}/3", 909, 501, "stock"),
-        _h(str(stock // 3), 1099, 581, "maximum"),
-        _h("882170", 1029, 40),
-    ]
-    if with_close:
-        hits.append(_h("关闭", 1185, 42, "close"))
-    return View(BASE, hits)
-
-
 def _gift_selected_view() -> View:
     return View(
         BASE,
@@ -368,9 +350,6 @@ def test_static_validation_all_four_json_files(pipeline_dir):
     assert {
         "Activity_Start",
         "Activity_Validate",
-        "Activity_Craft_Preview",
-        "Activity_Craft_Execute",
-        "Activity_Craft_Check",
         "Activity_Gift_Preview",
         "Activity_Gift_Execute",
         "Activity_Gift_Check",
@@ -546,37 +525,16 @@ def test_growth_rejects_non_growth_page(pipeline_dir):
 # ---------------------------------------------------------------------------
 
 
-def test_locate_valid_craft_route_stops_at_target(pipeline_dir):
-    log = _warrant_log_view("week", [("累计合成5次道具", "0/5", "前往")])
-    loading = View(BASE, [_h("加载中", 640, 360)])
-    craft_page = _craft_view()
-    # open_warrant/open_tab reads log; confirm_target verifies 2nd log frame; WaitGoal reads loading then craft_page
-    runner, device, events = _make_runner([log, log, log, loading, craft_page])
-    status = run_pipeline(
-        runner,
-        {"op": "locate", "mission": CRAFT_TASK},
-        registry=_REGISTRY,
-        pipeline_dir=pipeline_dir,
-    )
-    assert status == "done"
-    assert runner.task == "locate"
-    # Tapped "前往" exactly once, never tapped "合成".
-    assert device.taps == [(1055, 273)]
-    assert any(
-        kind == "log" and "已定位" in fields["message"] for kind, fields in events
-    )
-
-
 def test_locate_rejects_forbidden_word_near_go_button(pipeline_dir):
     bad_log = _warrant_log_view(
         "week",
-        [("累计合成5次道具", "0/5", "前往")],
+        [("赠送任意角色5次礼物", "0/5", "前往")],
         extra=[_h("购买", 1020, 273)],
     )
     runner, device, events = _make_runner([bad_log])
     status = run_pipeline(
         runner,
-        {"op": "locate", "mission": CRAFT_TASK},
+        {"op": "locate", "mission": WEEKLY_GIFT},
         registry=_REGISTRY,
         pipeline_dir=pipeline_dir,
     )
@@ -592,7 +550,7 @@ def test_locate_rejects_completed_mission(pipeline_dir):
             runner,
             {
                 "op": "locate",
-                "mission": {"tab": "week", "name": "累计合成5次道具", "progress": "5/5"},
+                "mission": {"tab": "week", "name": "赠送任意角色5次礼物", "progress": "5/5"},
             },
             registry=_REGISTRY,
             pipeline_dir=pipeline_dir,
@@ -618,12 +576,12 @@ def test_locate_handles_gift_locked_safely(pipeline_dir):
 
 
 def test_locate_times_out_without_second_tap(pipeline_dir):
-    log = _warrant_log_view("week", [("累计合成5次道具", "0/5", "前往")])
+    log = _warrant_log_view("week", [("赠送任意角色5次礼物", "0/5", "前往")])
     loading = View(BASE, [_h("加载中", 640, 360)])
     runner, device, events = _make_runner([log, log, log, loading])
     status = run_pipeline(
         runner,
-        {"op": "locate", "mission": CRAFT_TASK},
+        {"op": "locate", "mission": WEEKLY_GIFT},
         registry=_REGISTRY,
         pipeline_dir=pipeline_dir,
     )
@@ -766,174 +724,8 @@ def test_activity_review_check_estate_delegates(pipeline_dir, tmp_path, monkeypa
 
 
 # ---------------------------------------------------------------------------
-# 6. Activity_Start (craft preview/execute/check, coffee REPLAY, gift guard)
+# 6. Activity_Start (coffee REPLAY, gift guard)
 # ---------------------------------------------------------------------------
-
-
-def test_activity_craft_preview_execute_and_reconcile(pipeline_dir, tmp_path):
-    before_view = _craft_view(stock=6, owned=0)
-    # Preview: observe scene (craft) + 2 stable frames
-    runner, device, _ = _make_runner([before_view, before_view, before_view], serial="emu-1")
-    status = run_pipeline(
-        runner,
-        {
-            "op": "activity",
-            "serial": "emu-1",
-            "mode": "preview",
-            "mission": CRAFT_TASK,
-            "activityOptions": {"reserve": 3},
-        },
-        root=tmp_path,
-        registry=_REGISTRY,
-        pipeline_dir=pipeline_dir,
-    )
-    assert status == "done"
-    assert device.taps == []
-    book = Ledger("emu-1", lambda *a, **kw: None, tmp_path)
-    preview_row = book.latest("craft")
-    assert preview_row["state"] == "preview"
-    token = preview_row["id"]
-
-    # Wrong token is rejected before any tap.
-    bad_runner, bad_device, bad_events = _make_runner([before_view], serial="emu-1")
-    assert (
-        run_pipeline(
-            bad_runner,
-            {
-                "op": "activity",
-                "serial": "emu-1",
-                "mode": "execute",
-                "mission": CRAFT_TASK,
-                "token": "wrong-token",
-            },
-            root=tmp_path,
-            registry=_REGISTRY,
-            pipeline_dir=pipeline_dir,
-        )
-        == "manual"
-    )
-    assert bad_device.taps == []
-    assert bad_events[-1] == ("error", {"message": "没有匹配的有效预览，不能再次提交"})
-
-    # Execute with valid preview token:
-    # 1-2: stable craft before tap; 3: until(materials_craft); 4-5: stable craft after;
-    # 6: review observe(craft); 7-8: stable close; 9: until(warrant_log); 10: open_warrant/scan_tab
-    after_view = _craft_view(stock=3, owned=1)
-    updated_log = _warrant_log_view("week", [("累计合成5次道具", "1/5", "前往")])
-    exec_runner, exec_device, _ = _make_runner(
-        [
-            before_view,
-            before_view,
-            after_view,
-            after_view,
-            after_view,
-            after_view,
-            after_view,
-            after_view,
-            updated_log,
-            updated_log,
-            updated_log,
-        ],
-        serial="emu-1",
-    )
-    exec_status = run_pipeline(
-        exec_runner,
-        {
-            "op": "activity",
-            "serial": "emu-1",
-            "mode": "execute",
-            "mission": CRAFT_TASK,
-            "token": token,
-        },
-        root=tmp_path,
-        registry=_REGISTRY,
-        pipeline_dir=pipeline_dir,
-    )
-    assert exec_status == "done"
-    # Tapped "合成" once at (887, 663) and close once at (1185, 42).
-    assert exec_device.taps == [(887, 663), (1185, 42)]
-    final_row = book.latest("craft")
-    assert final_row["state"] == "complete"
-    assert final_row["progress"] == "1/5"
-
-
-def test_activity_craft_check_resumes_pending_without_retapping_craft(
-    pipeline_dir, tmp_path
-):
-    book = Ledger("emu-1", lambda *a, **kw: None, tmp_path)
-    plan = book.preview(
-        "craft",
-        CRAFT_TASK,
-        {"item": "英雄的心得", "have": 6, "cost": 3, "owned": 0, "money": 882170},
-        "preview",
-        {"reserve": 3},
-    )
-    pending = book.save(plan, "pending", "waiting")
-
-    after_view = _craft_view(stock=3, owned=1)
-    updated_log = _warrant_log_view("week", [("累计合成5次道具", "1/5", "前往")])
-    runner, device, _ = _make_runner(
-        [
-            after_view,  # initial observe in check
-            after_view,  # verify_craft until
-            after_view,  # verify_craft stable 1
-            after_view,  # verify_craft stable 2
-            after_view,  # review observe
-            after_view,  # review close stable 1
-            after_view,  # review close stable 2
-            updated_log,  # until warrant
-            updated_log,
-            updated_log,
-        ],
-        serial="emu-1",
-    )
-    status = run_pipeline(
-        runner,
-        {
-            "op": "activity",
-            "serial": "emu-1",
-            "mode": "check",
-            "mission": CRAFT_TASK,
-            "token": pending["id"],
-        },
-        root=tmp_path,
-        registry=_REGISTRY,
-        pipeline_dir=pipeline_dir,
-    )
-    assert status == "done"
-    # Only closed craft page; never tapped "合成" (887, 663).
-    assert (887, 663) not in device.taps
-    assert device.taps == [(1185, 42)]
-    assert book.latest("craft")["state"] == "complete"
-
-
-def test_activity_craft_rejects_expired_preview_token(pipeline_dir, tmp_path):
-    book = Ledger("emu-1", lambda *a, **kw: None, tmp_path)
-    row = book.preview("craft", CRAFT_TASK, {"have": 6}, "preview", {})
-    # Age preview past 180s expiry.
-    book.path.write_text(
-        book.path.read_text(encoding="utf-8").replace(
-            row["at"], (datetime.now() - timedelta(minutes=4)).isoformat(timespec="seconds")
-        ),
-        encoding="utf-8",
-    )
-    runner, device, events = _make_runner([_craft_view()], serial="emu-1")
-    status = run_pipeline(
-        runner,
-        {
-            "op": "activity",
-            "serial": "emu-1",
-            "mode": "execute",
-            "mission": CRAFT_TASK,
-            "token": row["id"],
-        },
-        root=tmp_path,
-        registry=_REGISTRY,
-        pipeline_dir=pipeline_dir,
-    )
-    assert status == "manual"
-    assert device.taps == []
-    assert events[-1] == ("error", {"message": "预览已过期，请重新核对资源"})
 
 
 def test_activity_coffee_replay_preview_execute_and_check(
@@ -1102,31 +894,6 @@ def _single_activity(pipeline_dir, root, frames, task, options):
     return outcome, device.taps, Ledger(runner.serial, runner.emit, root)
 
 
-def test_direct_craft_no_warrant_or_second_request(pipeline_dir, tmp_path):
-    task = {"tab": "craft", "name": "合成", "progress": ""}
-    before = _craft_view()
-    after = _craft_view(stock=3, owned=1)
-    outcome, taps, book = _single_activity(
-        pipeline_dir, tmp_path, [before] * 2 + [after] * 3, task, {"reserve": 3}
-    )
-    assert outcome == "done" and taps == [(887, 663)]
-    assert book.latest("craft")["state"] == "complete"
-
-
-def test_direct_craft_respects_reserve_and_closes_interruption(pipeline_dir, tmp_path):
-    task = {"tab": "craft", "name": "合成", "progress": ""}
-    frame = _craft_view()
-    outcome, taps, book = _single_activity(pipeline_dir, tmp_path, [frame], task, {"reserve": 4})
-    assert outcome != "done" and taps == []
-    outcome, taps, book = _single_activity(pipeline_dir, tmp_path, [frame], task, {})
-    assert outcome != "done" and taps == [(887, 663)]
-    assert book.latest("craft")["state"] == "failed"
-    outcome, taps, book = _single_activity(
-        pipeline_dir, tmp_path, [frame, frame, _craft_view(stock=3, owned=1)], task, {}
-    )
-    assert outcome == "done" and taps == [(887, 663)]
-
-
 def test_direct_gift_uses_selected_recipient_once(pipeline_dir, tmp_path):
     task = {"tab": "gift", "name": "赠礼", "progress": ""}
     before = _gift_selected_view()
@@ -1195,18 +962,3 @@ def test_queued_coffee_under_reserve_is_skipped_without_opening_round(tmp_path):
     )
     assert outcome == "done" and device.taps == []
     assert any(k == "task" and e["task"] == "coffee" and e["status"] == "skip" for k, e in events)
-
-
-def test_queued_craft_once(tmp_path):
-    runner, device, _ = _make_runner([_craft_view()])
-    def tap(x, y):
-        device.taps.append((x, y))
-        if (x, y) == (887, 663):
-            device.frames = [_craft_view(stock=3, owned=1)]
-    device.tap = tap
-    outcome = run_pipeline(
-        runner, {"op": "run", "tasks": ["enter", "craft"], "activities": {"craft": {"reserve": 3}}},
-        root=tmp_path,
-    )
-    assert outcome == "done" and device.taps == [(887, 663)]
-    assert Ledger(runner.serial, runner.emit, tmp_path).latest("craft")["state"] == "complete"
