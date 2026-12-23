@@ -21,8 +21,11 @@ public sealed record FarmPlan(Guid Revision, [property: JsonRequired] bool Enabl
     [property: JsonRequired] bool Daily, DateTime Since, FarmGoal[] Goals, bool AllowWeekly=false);
 
 public sealed class FarmLine(FarmGoal goal, int verified, int marked, int index, int count,
-    Action<int> changeLimit)
+    Action<int> changeLimit, bool isPc = false)
 {
+    // A successful map lookup alone does not verify combat and settlement.
+    public static bool VerifiedRoute(string name, bool isPc) =>
+        name is "实战锻炼" or "燃烧实验" || isPc && name == "凶手的执意";
     public FarmGoal Goal => goal;
     public int Index => index;
     public bool CanUp => index>0;
@@ -40,7 +43,7 @@ public sealed class FarmLine(FarmGoal goal, int verified, int marked, int index,
     public string Counter => $"{Done} / {goal.Limit}";
     public double Percent => Math.Min(100,100.0*Done/goal.Limit);
     public string Status => Left==0 ? "已达标" : Weekly ? "周本" : verified>0 ? "已结算" :
-        goal.Name is "实战锻炼" or "燃烧实验" ? "自动" : "试跑";
+        VerifiedRoute(goal.Name, isPc) ? "自动" : "试跑";
     public string Color => Left==0 ? "#167557" : Weekly ? "#885700" : "#285781";
     public string Fill => Left==0 ? "#E3F5EE" : Weekly ? "#FFF0CD" : "#E6F0FB";
     public string Hint => $"{goal.Category} · {goal.Name}\n自动结算 {verified} 局，手动记录 {marked} 局，剩余 {Left} 局。"+
@@ -111,7 +114,7 @@ public sealed partial class Workspace
             farmLines=goals.Select((g,i)=>new FarmLine(g,
                 clearedDrills.GetValueOrDefault((FarmSerial,g.Name))?.Count(at=>at>=since) ?? 0,
                 g.Marks.Count(at=>at>=since),i,goals.Length,
-                n=>ChangeFarm(g,"limit",n))).ToArray();
+                n=>ChangeFarm(g,"limit",n),IsPc)).ToArray();
             farmCache=snapshot;
             return farmLines;
         }
