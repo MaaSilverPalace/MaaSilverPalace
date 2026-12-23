@@ -384,10 +384,21 @@ def watch_pc_stop():
     pressed = ctypes.WinDLL("user32").GetAsyncKeyState
     pressed.argtypes = [ctypes.c_int]
     pressed.restype = ctypes.c_short
-    while not cancel.wait(0.035):
-        if pressed(0x79) & 0x8000:  # F10 while the game has keyboard focus
+    _watch_f10(pressed)
+
+
+def _watch_f10(pressed):
+    # Ignore stale presses before this request, but honor an already held key.
+    # The recent-press bit is best effort: a short tap can fall between polls
+    # and another reader can consume it. Keep checking the down bit as well.
+    mask = 0x8000
+    while not cancel.is_set():
+        if pressed(0x79) & mask:
             cancel.set()
             request_stop()
+            return
+        mask = 0x8001
+        if cancel.wait(0.015):
             return
 
 

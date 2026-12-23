@@ -241,9 +241,10 @@ def test_foreground_geometry_and_covered_point_guards(monkeypatch):
     desktop.u.GetForegroundWindow.return_value = 33
     with pytest.raises(FocusLost):
         desktop.guard(READY)
-    desktop.u.GetAsyncKeyState.return_value = -32768
-    with pytest.raises(DeviceError, match="F10"):
-        desktop.guard(READY)
+    for state in (-32768, 1):
+        desktop.u.GetAsyncKeyState.return_value = state
+        with pytest.raises(DeviceError, match="F10"):
+            desktop.guard(READY)
 
 
 def test_pc_screen_maps_menu_taps_scroll_and_combat_separately():
@@ -454,6 +455,23 @@ def test_preview_counts_only_calibrated_template_matches(monkeypatch):
     engine.preview(image, pc=True)
     assert send.call_args.kwargs["icons"] == ["mail_context"]
     assert len(send.call_args.kwargs["boxes"]) == 4
+
+
+@pytest.mark.parametrize("states", [[-32768], [0, -32768], [1, 0, 1], [0, 1]])
+def test_pc_f10_stops_on_a_hold_or_new_tap_and_ignores_old_presses(monkeypatch, states):
+    import threading
+
+    from msa import __main__ as engine
+
+    key = Mock(side_effect=states)
+    stop = Mock()
+    monkeypatch.setattr(engine, "cancel", threading.Event())
+    monkeypatch.setattr(engine, "request_stop", stop)
+    engine._watch_f10(key)
+    assert key.call_count == len(states)
+    assert all(call.args == (0x79,) for call in key.call_args_list)
+    assert engine.cancel.is_set()
+    stop.assert_called_once_with()
 
 
 def test_pc_probe_rejects_android(monkeypatch):

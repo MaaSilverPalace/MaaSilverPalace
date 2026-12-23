@@ -234,7 +234,9 @@ class Desktop:
 
     def guard(self, window, point=None):
         self._ensure_thread_dpi()
-        if self.u.GetAsyncKeyState(0x79) & 0x8000:
+        # Reading the state also consumes the short-tap bit. Stop here if the
+        # input guard sees it before the worker's F10 watcher.
+        if self.u.GetAsyncKeyState(0x79) & 0x8001:
             raise DeviceError("已按 F10，停止 PC 输入")
         if not self.focused(window):
             current = self.read(window.hwnd)
