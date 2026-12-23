@@ -748,6 +748,8 @@ internal static class Program
         var oldPhase=vm.Phase;
         if(Named<Button>("PcLessonButton").Visibility!=Visibility.Collapsed)
             throw new InvalidOperationException("PC lesson visible for an Android device.");
+        if(vm.TemplateDirectory!=Path.Combine(Worker.UserFolder,"templates") || !vm.CaptureHint.Contains("模拟器"))
+            throw new InvalidOperationException("Android calibration must use the emulator template folder.");
         vm.Online=false;
         vm.SaveStartup(initialBoot with {Platform=1});
         vm.SetPC(@"D:\Program Files\SilverPalaceLauncherCN\Launcher.exe");
@@ -764,6 +766,9 @@ internal static class Program
         Save("settings-pc",874,523);
         if(!vm.GrowthEmpty.Contains("PC 国服") || !vm.ResourceEmpty.Contains("PC 国服"))
             throw new InvalidOperationException("Offline PC guidance must refer to the selected client.");
+        if(vm.TemplateDirectory!=Path.Combine(Worker.UserFolder,"templates-pc") ||
+           !vm.CaptureHint.Contains("PC") || vm.CaptureHint.Contains("模拟器"))
+            throw new InvalidOperationException("PC calibration must use its own folder and capture hint.");
         Named<RadioButton>("AutomationTab").IsChecked=true;
         Named<Expander>("AdvancedTiming").IsExpanded=true;
         Save("settings-pc-advanced",874,523);

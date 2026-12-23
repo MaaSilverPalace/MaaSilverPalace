@@ -411,6 +411,31 @@ def test_pc_probe_detects_window_and_never_enters_game(monkeypatch, tmp_path):
     device.close_focus_reader.assert_called_once()
 
 
+@pytest.mark.parametrize("failure", [None, "prepare", "screenshot", "preview"])
+def test_pc_preview_releases_the_window_even_on_interruption(monkeypatch, tmp_path, failure):
+    from msa import __main__ as engine
+
+    device = Mock(is_pc=True)
+    device.info.return_value = {"version": "PC"}
+    preview = Mock()
+    if failure is not None:
+        step = preview if failure == "preview" else getattr(device, failure)
+        step.side_effect = FocusLost("interrupted")
+    monkeypatch.setattr(pc, "PCDevice", lambda *_: device)
+    monkeypatch.setattr(engine, "preview", preview)
+    monkeypatch.setattr(engine, "emit", Mock())
+    monkeypatch.setattr(engine, "USER", tmp_path)
+    request = {"serial": "pc-cn-test", "op": "preview", "pc": True}
+    if failure is None:
+        assert engine.handle(request) == "done"
+        preview.assert_called_once_with(device.screenshot.return_value, pc=True)
+    else:
+        with pytest.raises(FocusLost, match="interrupted"):
+            engine.handle(request)
+    device.prepare.assert_called_once_with(None, False)
+    device.close_focus_reader.assert_called_once()
+
+
 def test_pc_probe_rejects_android(monkeypatch):
     from msa import __main__ as engine
 

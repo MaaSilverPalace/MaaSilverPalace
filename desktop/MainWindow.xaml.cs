@@ -995,7 +995,9 @@ public partial class MainWindow : Window
         if (device == null || !vm.MatchesDevice(device.Serial)) { Fail("未连接所选设备，可导入本地图片。"); return; }
         Scene.Text = "正在截取游戏画面并识别…";
         var serial = device.Serial;
-        var status = await Perform(Scene.Text, ct => worker.Request(new { op = "preview", serial, pc=vm.IsPc, fastCapture=vm.FastCapture }, Handle, ct));
+        var status = await Perform(Scene.Text,
+            ct => worker.Request(new { op = "preview", serial, pc=vm.IsPc, fastCapture=vm.FastCapture }, Handle, ct),
+            foregroundGame: vm.IsPc);
         if (status == "stopped") Scene.Text = "已停止";
     }
 
@@ -1066,7 +1068,7 @@ public partial class MainWindow : Window
     {
         try
         {
-            var folder = Directory.CreateDirectory(Path.Combine(Worker.UserFolder, "templates"));
+            var folder = Directory.CreateDirectory(vm.TemplateDirectory);
             Process.Start(new ProcessStartInfo { FileName = folder.FullName, UseShellExecute = true });
         }
         catch (Exception ex) { Fail(ex.Message); }

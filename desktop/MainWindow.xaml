@@ -541,7 +541,7 @@
         <StackPanel x:Name="ImageHint" HorizontalAlignment="Center" VerticalAlignment="Center">
          <TextBlock Style="{StaticResource Symbol}" Text="&#xE722;" FontSize="30" Foreground="#98B2CC" Margin="0,0,0,10"/>
          <TextBlock Text="截取游戏画面，或导入本地图片" Foreground="#E8EFF8" HorizontalAlignment="Center"/>
-         <TextBlock Text="截图时请将游戏切到模拟器前台" Foreground="#98B2CC" HorizontalAlignment="Center" Margin="0,5,0,0" FontSize="13"/>
+         <TextBlock Text="{Binding CaptureHint}" Foreground="#98B2CC" HorizontalAlignment="Center" Margin="0,5,0,0" FontSize="13"/>
         </StackPanel>
         <Viewbox Stretch="Uniform">
          <Canvas x:Name="ImageCanvas" Cursor="Cross" Background="Transparent" Width="1280" Height="720"
@@ -580,7 +580,7 @@
         <ComboBoxItem Tag="start">标题页 · 进入游戏</ComboBoxItem>
        </ComboBox>
        <Button x:Name="SaveCropButton" Style="{StaticResource SecondaryButton}" Content="保存选区" Click="SaveCrop" Margin="10,0,0,0" Height="34" IsEnabled="False"/>
-       <Button Style="{StaticResource SecondaryButton}" Content="模板目录" Click="OpenTemplates" Margin="8,0,0,0" Height="34"/>
+       <Button Style="{StaticResource SecondaryButton}" Content="模板目录" Click="OpenTemplates" ToolTip="{Binding TemplateDirectory}" Margin="8,0,0,0" Height="34"/>
        <TextBlock x:Name="CropSize" HorizontalAlignment="Right" Style="{StaticResource Sub}" Typography.NumeralAlignment="Tabular"/>
       </DockPanel>
       <TextBlock Grid.Row="4" Style="{StaticResource Sub}" Text="拖动框选一个图标或按钮。只保存选区，后续点击会参考此模板。"/>

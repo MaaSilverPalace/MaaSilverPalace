@@ -326,8 +326,11 @@ def handle(data):
     if command == "preview":
         if pc:
             with control(USER, data["serial"]):
-                device.prepare(None, False)
-                preview(device.screenshot(), pc=True)
+                try:
+                    device.prepare(None, False)
+                    preview(device.screenshot(), pc=True)
+                finally:
+                    device.close_focus_reader()
         else:
             if data.get("fastCapture", True) is True:
                 device.prefer_mumu()
