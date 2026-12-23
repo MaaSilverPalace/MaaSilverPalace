@@ -208,31 +208,43 @@ def test_weekly_confirm_requires_current_weekly_submission(tmp_path, claim, revi
 
 
 @pytest.mark.parametrize("one_button", [False, True])
-def test_weekly_f_to_one_submit_and_both_counters(tmp_path, monkeypatch, one_button):
+@pytest.mark.parametrize("name,tier,quota,entry,have,remaining", [
+    ("永恒与瞬息", "三阶", 3, 96, 97, 37),
+    ("告别与焚毁", "一阶", 1, 60, 60, 0),
+    ("告别与焚毁", "一阶", 1, 60, 60, 1),
+])
+def test_weekly_f_to_one_submit_and_both_counters(
+    tmp_path, monkeypatch, one_button, name, tier, quota, entry, have, remaining,
+):
+    def difficulty(energy, left):
+        view = stage(energy, weekly=True, left=left)
+        view.hits[:2] = [hit(name, 113, 43), hit(f"{name}·{tier}", 1035, 80)]
+        return view
+
     win = case_receipt() if one_button else page(
         ("历练成功", 639, 159), ("获得", 639, 189), ("退出历练", 469, 658), ("再来一次", 809, 657)
     )
-    balance = stage(37, weekly=True, left=2)
+    balance = difficulty(remaining, quota - 1)
     prompt, image = arena(prompt=True), card()
-    stale = stage(97, weekly=True, left=3)
+    stale = difficulty(have, quota)
     r, taps = replay(prompt, prompt, image, image, image, prompt, arena(), win, win,
-                     stale, stale, stage(37, weekly=True, left=3), balance, balance)
-    r.vision.read = lambda value: offer() if value is image else value
-    r.battle_name, r.battle_tier, r.task = "永恒与瞬息", "三阶", "battle"
+                     stale, stale, difficulty(remaining, quota), balance, balance)
+    r.vision.read = lambda value: offer(have) if value is image else value
+    r.battle_name, r.battle_tier, r.task = name, tier, "battle"
     r.weekly_arena, r.allow_weekly, r.same_next = True, True, False
-    r.battle_total, r.weekly_left = 1, 3
+    r.battle_total, r.weekly_left = 1, quota
     book = Ledger(r.serial, r.emit, tmp_path)
     row = book.save({
-        "kind": "battle", "id": "one", "task": screens.battle_task(r.battle_tier, r.battle_name),
-        "before": {"weekly": 3, "cost": 60, "have": "96/240"}, "options": {},
+        "kind": "battle", "id": "one", "task": screens.battle_task(tier, name),
+        "before": {"weekly": quota, "cost": 60, "have": f"{entry}/240"}, "options": {},
     }, "pending", "进场")
     monkeypatch.setattr(combat, "fight", lambda *_: {"普攻": 41})
     settings = Practice(reward="weekly")
-    assert combat.finish_round(r, book, row, settings)[1] == "37/240"
+    assert combat.finish_round(r, book, row, settings)[1] == f"{remaining}/240"
     saved = book.latest("battle")
     assert saved["matched"] and saved["state"] == "complete" and saved["claim"] == "weekly"
-    assert saved["before"]["have"] == "97/240" and saved["entry"] == "96/240"
-    assert saved["after"] == {"have": "37/240", "weekly": 2}
+    assert saved["before"]["have"] == f"{have}/240" and saved["entry"] == f"{entry}/240"
+    assert saved["after"] == {"have": f"{remaining}/240", "weekly": quota - 1}
     with pytest.raises(Manual):
         combat.finish_round(r, book, row, settings)
     assert taps == ["F", (753, 506), (640 if one_button else 469, 658)]

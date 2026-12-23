@@ -532,6 +532,58 @@ def test_pc_peak_partial_claim_changes_one_portion_and_checks_balance(tmp_path):
         coffee.claim_reward(r, book, row)
 
 
+@pytest.mark.parametrize("regen,wrong_balance", [(0, False), (1, False), (0, True)])
+def test_pc_peak_queue_rechecks_receipts_before_starting_another_round(
+    tmp_path, monkeypatch, regen, wrong_balance
+):
+    from msa.pipeline import handlers_activity
+    from msa.pipeline.context import PipelineSession
+
+    def peak(have):
+        view = menu(True)
+        view.hits = [h for h in view.hits if h.icon != "schedule"]
+        view.hits.append(hit(f"{have}/300", 1118, 39, "schedule"))
+        return view
+
+    def receipt(cost):
+        return page(
+            ("营业完成", 639, 132), ("获得道具", 640, 275), (str(cost * 1000), 640, 403),
+            ("重新挑战", 809, 658), ("退出", 469, 658),
+        )
+
+    # Replace the timed orders only. Let both rounds read the menu, commit once,
+    # check the receipt and balance, and close the ledger before the next start.
+    scores = iter([6156, 4908])
+
+    def play(runner, book, pending, **_):
+        row = book.save(pending, "pending", "score", score=next(scores))
+        coffee.claim_reward(runner, book, row)
+
+    monkeypatch.setattr(coffee, "prepare", Mock())
+    monkeypatch.setattr(coffee, "play", play)
+    balance = 11 + regen
+    frames = [peak(35)] * 2 + [pc_result(24, "12/12", have=35 + regen)] * 2
+    frames += [receipt(24)] * 3 + [peak(balance + int(wrong_balance))] * 3
+    frames += [peak(balance)] * 2
+    for portions in range(balance // 2, balance // 2 - 3, -1):
+        frames += [pc_result(portions * 2, f"{portions}/9", have=balance)] * 2
+    cost = 6 + 2 * regen
+    frames += [receipt(cost)] * 3 + [peak(balance - cost)] * 3
+    runner, taps = replay(*frames)
+    session = PipelineSession(runner, {"op": "run"}, root=tmp_path)
+    options = {"stage": "peak", "autoPeak": True, "reserve": 4, "claimReward": True}
+    first = [(1107, 636), (865, 657), (469, 658)]
+    if wrong_balance:
+        with pytest.raises(Manual, match="行程变化"):
+            handlers_activity._run_selection(session, "coffee", coffee.REPLAY, options)
+        assert taps == first
+        return
+    message = handlers_activity._run_selection(session, "coffee", coffee.REPLAY, options)
+    assert "2 局" in message and f"+{24 + cost},000" in message and f"剩余 {balance - cost}" in message
+    assert taps == first + [(1107, 636), (530, 350), (530, 350), (865, 657), (469, 658)]
+    assert Ledger(runner.serial, runner.emit, tmp_path).latest("coffee")["state"] == "complete"
+
+
 @pytest.mark.parametrize("reserve,portions", [(37, 2), (0, 20)])
 def test_pc_next_peak_round_starts_at_affordable_quantity(tmp_path, reserve, portions):
     # After the first full 100-point redemption the client shows 20/50,
