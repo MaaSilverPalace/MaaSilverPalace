@@ -484,7 +484,7 @@ def _battle_nav_inspect(
         if exited:
             view = exited
         session.scratch["battle_nav.view"] = view
-        if getattr(runner, "repeat_stage", False):
+        if combat_nav.repeat_at_gate(runner, view):
             return f"{platform}_Battle_Nav_LocalStage"
         return _pick_nav_next(
             view,
@@ -779,14 +779,7 @@ def _practice_locate_start(
     ):
         raise Manual("请先选择实战策略")
 
-    queue = farming.read_plan(
-        Ledger(runner.serial, runner.emit, session.root), runner.farm_revision
-    )
-    runner.battle_name = next(iter(queue)) if queue else s.DRILL
-    runner.repeat_stage = False
-    if queue:
-        settings = queue[runner.battle_name].apply(settings)
-    session.scratch["practice.locate_tier"] = settings.tier
+    session.scratch["practice.locate_tier"] = combat.location_tier(runner, settings, session.root)
     return True
 
 

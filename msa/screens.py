@@ -571,13 +571,12 @@ def weekly_left(view):
     return int(text[-3]) if text else None
 
 
-def squad_button(view):
+def _squad_controls(view):
     if (
         view.guard
+        or view.transition
         or overlay(view)
         or (not view.pc and not view.single("close"))
-        # PC OCR may include the crest left of the title during the squad fade.
-        or not at(view, "搭档", 80 if view.pc else 143, 44, 18, 10, 0.93)
         or any(
             re.search("花费|精力|消耗|道具|晶体|购买", h.text)
             for h in view.hits
@@ -595,6 +594,21 @@ def squad_button(view):
         return None
     if at(view, "快速编队", 795, 663, 21, 10, 0.93):
         return at(view, "开始战斗", 1076, 663, 16, 10, 0.95)
+
+
+def squad_button(view):
+    # The PC title can merge with its crest while the characters fade in.
+    if at(view, "搭档", 80 if view.pc else 143, 44, 18, 10, .93):
+        return _squad_controls(view)
+
+
+def pc_squad_loading(view):
+    """The character animation can cover the title. Allow waiting, never a tap."""
+    return bool(
+        view.pc and _squad_controls(view)
+        and at(view, "调整反应釜", 84, 660, 22, 10, .90)
+        and view.single("close")
+    )
 
 
 def enemies(view):

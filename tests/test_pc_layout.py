@@ -62,6 +62,69 @@ def test_indoor_pc_hud_needs_full_set_of_legends_and_no_dialog(grab_y, look_y):
     assert identify(view).key == "home"
 
 
+@pytest.mark.parametrize("second", ["缓行", "", "其他"])
+def test_pc_cafe_recovers_joined_walk_key_only_with_matching_crops(second):
+    view = page(("Enter", 81, 687), ("Alt", 1225, 68), ("功能轮盘Tab", 1201, 689),
+                ("抓取", 1223, 606), ("观察", 1223, 635), ("缓行Crl", 1213, 662))
+    assert not pc_hud.world_anchor(view)
+    crops = {(1181, 653): "缓行", (1183, 655): second}
+    pc_ui.enrich(view, Image.new("RGB", view.size), lambda roi, *_: crops.get(roi[:2], ""))
+    assert bool(pc_hud.world_anchor(view)) == (second == "缓行")
+
+
+def test_pc_sunlit_gate_after_weekly_return_needs_complete_world_prompt():
+    view = page(("Alt", 1225, 68), ("功能轮盘Tab", 1201, 690),
+                ("召唤马匹V", 1212, 578), ("冲刺Shift", 1212, 634),
+                ("F", 630, 375), ("开启历练", 730, 374))
+    assert pc_hud.world_anchor(view)
+    for i in range(len(view.hits)):
+        assert not pc_hud.world_anchor(replace(view, hits=view.hits[:i] + view.hits[i + 1:]))
+    for extra in [hit("F", 629, 371), hit("确认", 640, 365), hit("消耗x60", 620, 350),
+                  hit("00:12.24", 620, 105), hit("领取奖励", 730, 374)]:
+        assert not pc_hud.world_anchor(replace(view, hits=[*view.hits, extra]))
+    faded = replace(view, hits=[*view.hits[:2], *view.hits[4:], hit("Enter", 84, 687),
+                                replace(hit("冲刺Shift", 1213, 634), score=.876),
+                                replace(hit("缓行Ctrl", 1214, 662), score=.82)])
+    assert pc_hud.world_anchor(faded)
+    for i in range(len(faded.hits)):
+        assert not pc_hud.world_anchor(replace(faded, hits=faded.hits[:i] + faded.hits[i+1:]))
+    pc_hud.enrich(view)
+    assert identify(view).key == "home"
+    assert pc_hud.interaction(view, "开启历练")
+
+
+def test_reflective_floor_requires_independent_outdoor_legends():
+    # Only keyboard keycaps survived the whole-frame read on a bright rooftop.
+    base = page(("Alt", 1225, 68), ("Enter", 81, 687), ("Shift", 1225, 634),
+                ("爱行Ctrl", 1215, 662), ("召净马匹", 1202, 578))
+    crops = {
+        (1160, 683): "功能轮盘", (1158, 681): "功能轮盘",
+        (1185, 655): "缓行", (1183, 653): "缓行",
+        (1202, 544): "观察", (1200, 542): "观察",
+        (1178, 572): "召唤马匹", (1179, 573): "召唤马匹",
+        (1177, 595): "跳跃", (1182, 600): "跳跃",
+    }
+
+    def recover(view, readings):
+        view = replace(view, hits=view.hits.copy())
+        pc_ui.enrich(view, Image.new("RGB", view.size),
+                     lambda roi, *_: readings.get(roi[:2], ""))
+        pc_hud.enrich(view)
+        return identify(view).key == "home"
+
+    assert not pc_hud.world_anchor(base)
+    assert recover(base, crops)
+    for missing in ((1202, 544), (1200, 542), (1179, 573), (1177, 595)):
+        assert not recover(base, {**crops, missing: ""})
+    for invalid in (
+        replace(base, pc=False), replace(base, transition=True),
+        replace(base, hits=base.hits[1:]), replace(base, hits=base.hits[:2]),
+        replace(base, hits=base.hits + [hit("支付", 640, 350)]),
+        replace(base, hits=base.hits + [hit("击败所有敌人：0/1", 155, 228)]),
+    ):
+        assert not recover(invalid, crops)
+
+
 def test_indoor_lobby_recovers_faded_chat_and_look_but_never_guesses_grab():
     def lobby():
         view = page(("Alt", 1225, 68), ("功能轮盘", 1189, 690),

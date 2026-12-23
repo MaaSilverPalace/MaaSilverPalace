@@ -64,6 +64,10 @@ def stable_tap(runner, first, which, label, *, settling=None):
         return which(view)
 
     a = checked(first)
+    if which is s.squad_button and first.pc and a and settling is None:
+        # The title can vanish between the initial panel and the final lineup.
+        # A missing title invalidates the pair, even when both buttons stay put.
+        settling = s.pc_squad_loading
     if which is open_gate and first.pc and a and settling is None:
         # When the player stops, the F key can fade for one frame before
         # settling. Keep observing only this prompt on the same world HUD.
@@ -244,6 +248,25 @@ def approach(runner):
     raise Manual("沙漏位置未按预期变化，已停止移动")
 
 
+def repeat_at_gate(runner, view):
+    """Keep the local gate unless the PC post-battle check opened the catalogue."""
+    if not getattr(runner, "repeat_stage", False):
+        return False
+    if (
+        view.pc and getattr(runner.device, "is_pc", False) is True
+        and runner.round_number > 1 and runner.task == "battle"
+        and getattr(runner, "expected_name", None) == runner.battle_name
+        and view.scene == "training" and not view.guard and not view.transition
+        and not s.overlay(view) and s.energy(view)
+    ):
+        # The gate can be behind the camera after a win. Reuse the directory
+        # we just read instead of leaving it to walk towards an invisible gate.
+        # The normal route checks the named card, cost, travel action and tier.
+        runner.log(f"同关连刷 · 从核账后的历练目录重新定位「{runner.battle_name}」")
+        return False
+    return True
+
+
 def local_stage(runner, view, target):
     """Stay at the last cleared gate. Never dispatch a repeat to the map."""
     from .route import seek_gate
@@ -310,7 +333,7 @@ def locate(runner, tier=0, *, settings=None):
     exited = other_pc_stage(runner, view, target)
     if exited:
         view = exited
-    if getattr(runner, "repeat_stage", False):
+    if repeat_at_gate(runner, view):
         view = local_stage(runner, view, target)
     if (
         view.scene == "home"
@@ -649,7 +672,7 @@ class RewardTurn:
         self.rechecking = False
         self.recovered = False
 
-    def adjust(self, x, y, *, tolerance=9, image=None):
+    def adjust(self, x, y, *, tolerance=9, image=None, max_turns=8):
         """None requests another stable pair without moving. Zero stops steering."""
         error = x - s.BASE[0] // 2
         background = _turn_background(image)
@@ -681,7 +704,7 @@ class RewardTurn:
                 # The direction arrow is still pinned to a side, but its
                 # vertical movement confirms that the last turn registered.
                 self.gain = min(0.34, self.gain * 1.15)
-        if self.turns >= 8 or self.reversals >= 3:
+        if self.turns >= max_turns or self.reversals >= 3:
             return 0
         amount = max(18, min(124, round(abs(error) * self.gain)))
         if recovery:
@@ -692,6 +715,18 @@ class RewardTurn:
         self.previous = error, y, shift
         self.turns += 1
         return shift
+
+    def pc_amount(self, x, y, shift):
+        # Off-screen pins move along the HUD ellipse. On the far side their
+        # horizontal error first grows even when turning in the right direction.
+        # Use the side-pin step until the marker leaves that arc. Keep small
+        # corrections after a reversal or a nearly stationary pair.
+        radius_squared = ((x - 640) / 468) ** 2 + ((y - 320) / 202) ** 2
+        on_arc = abs(x - 640) >= 150 and .94 <= radius_squared <= 1.06
+        if (not self.recovered and not self.reversals
+                and (abs(x - 640) > 330 or on_arc)):
+            return 4200
+        return min(3200, abs(shift) * 36)
 
 
 def _same_waypoint(first, second, tolerance=9):
@@ -811,7 +846,10 @@ def follow(runner):
         if kind == "pin" and abs(x - aim) > (88 if pc else 180):
             previous_step = None
             stalls = 0
-            shift = turn.adjust(x + 640 - aim, y, tolerance=3 if pc else 9, image=img)
+            shift = turn.adjust(
+                x + 640 - aim, y, tolerance=3 if pc else 9, image=img,
+                max_turns=12 if pc else 8,
+            )
             if shift is None:
                 runner.log(f"奖励标记 ({x}, {y}) · 位置变化较小，停步复核两帧")
                 continue
@@ -819,10 +857,8 @@ def follow(runner):
                 _stop_follow(f"无法对准奖励标记 ({x}, {y})")
             runner.report(State("battle_turn", "转向奖励标记", "wait"))
             if pc:
-                # Relative mouse units differ from a finger drag. The side pin
-                # stays clamped until the target enters the field of view.
-                amount = 4200 if abs(x - 640) > 330 and not turn.recovered else min(3200, abs(shift) * 36)
-                runner.log(f"奖励标记 ({x}, {y}) · 鼠标转向")
+                amount = turn.pc_amount(x, y, shift)
+                runner.log(f"奖励标记 ({x}, {y}) · 鼠标转向 {amount if shift > 0 else -amount:+d}")
                 runner.device.turn(amount if shift > 0 else -amount, 0, 560)
             else:
                 runner.log(f"奖励标记 ({x}, {y}) · 视角横移 {shift:+d} 像素")

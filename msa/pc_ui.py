@@ -124,22 +124,54 @@ def _office_legends(view, read):
     )
 
 
+def _outdoor_legends(view, read):
+    """Recover the outdoor control strip when a reflective floor hides the text."""
+    from . import pc_hud
+    from .vision import Hit
+
+    if not (
+        screens.at(view, pc_hud.CHAT, 84, 687, 27, 13, .90)
+        and screens.at(view, "(?i)alt", 1225, 68, 22, 12, .90)
+        and (screens.at(view, "(?i).{0,2}shift", 1212, 634, 32, 10, .92)
+             or screens.at(view, "(?i).{0,2}ctrl", 1213, 662, 32, 10, .92)
+             or screens.at(view, "开启历练", 732, 375, 15, 8, .95))
+        and not view.in_menu and not view.find("battle_exit")
+        and not pc_hud.world_anchor(view)
+    ):
+        return
+    # Key names alone never authorize movement. Re-read the actual captions,
+    # leaving the usual multi-legend and overlay checks in world_anchor intact.
+    for text, suffix, box, alternate in (
+        ("功能轮盘", "(?:Tab)?", (1160, 683, 47, 15), (1158, 681, 51, 19)),
+        ("缓行", "(?:Ctrl)?", (1185, 655, 29, 15), (1183, 653, 33, 19)),
+        ("观察", "", (1202, 544, 29, 15), (1200, 542, 33, 19)),
+        ("召唤马匹", "V?", (1178, 572, 49, 15), (1179, 573, 47, 13)),
+        ("跳跃", "(?:Space)?", (1177, 595, 37, 23), (1182, 600, 27, 13)),
+        ("冲刺", "(?:Shift)?", (1179, 625, 33, 19), (1182, 628, 27, 13)),
+    ):
+        if screens.at(view, "(?i)" + text + suffix, 1210, box[1] + box[3] // 2, 40, 11, .88):
+            continue
+        if read(box) == text and read(alternate) == text:
+            view.hits.append(Hit(text, box, .94))
+
+
 def _world_fields(view, read):
     """Read small legends only with an independently visible world HUD."""
+    from . import pc_hud
     from .vision import Hit
 
     if view.guard or view.transition or screens.overlay(view):
         return
+    _outdoor_legends(view, read)
     wheel = screens.at(view, r"(?i)功能轮盘(?:tab)?", 1201, 690, 38, 11, .88)
     walk = screens.at(view, r"(?i)(?:缓行|奔跑)(?:ctrl)?", 1214, 662, 38, 11, .88)
     lobby = _office_legends(view, read)
-    # In the office these two small captions overlap the floor or furniture.
+    # In the office and café the keyboard text can merge with the caption.
     # Require the surrounding legends and two independent readings of each gap.
     if not (wheel and walk) and (
         lobby or screens.at(view, "(?i)enter", 84, 687, 27, 13, .88)
         and screens.at(view, "(?i)alt", 1225, 68, 22, 12, .88)
-        and screens.at(view, "抓取", 1223, 578, 22, 10, .92)
-        and screens.at(view, "观察", 1223, 606, 22, 10, .92)
+        and pc_hud.indoor_mouse(view)
     ):
         if not wheel and read((1161, 683, 51, 17)) == read((1162, 684, 48, 15)) == "功能轮盘":
             wheel = Hit("功能轮盘", (1161, 683, 51, 17), .94)
@@ -223,7 +255,9 @@ def enrich(view, image, read=None):
         view.pc
         and view.size == screens.BASE
         and not view.guard
-        and not any(h.text.upper() == "F" for h in view.hits)
+        # Weak guesses (including scenery to the left of the prompt) are
+        # ignored by pc_hud.prompt and must not suppress pixel verification.
+        and not any(h.text.upper() == "F" and h.score >= .88 for h in view.hits)
         and screens.at(view, "开启历练|领取奖励|解锁训练|咖啡工坊|对话", 732, 375, 15, 8, 0.95)
     ):
         key = image.crop((619, 365, 641, 386)).convert("L")

@@ -1171,6 +1171,27 @@ def test_reward_pin_pc_steers_by_shoulder_and_uses_interact_once(monkeypatch):
     ]
 
 
+def test_pc_turn_tracks_pin_around_the_top_arc_then_slows_down(monkeypatch):
+    field = replace(panel(("菜单", 1188, 47, "menu")), pc=True)
+    end = replace(panel(("菜单", 1188, 47, "menu"), ("F", 682, 374), ("领取奖励", 733, 374)), pc=True)
+    # PC positions from the rooftop: projected error grows until the camera
+    # passes the edge of the map, then the pin starts moving inwards again.
+    points = [(705, 120), (808, 132), (887, 151), (933, 166), (956, 174),
+              (969, 180), (980, 186), (1009, 202), (997, 194), (938, 168),
+              (825, 149), (701, 161), (602, 165), (596, 119)]
+    pins = iter(p for p in points for _ in range(2))
+    monkeypatch.setattr(combat_nav, "marker", lambda *a: next(pins))
+    replay = Replay(*([field] * (2 * len(points))), end, end, offer())
+    replay.is_pc = True
+    replay.turn = lambda *args: replay.actions.append(("turn", *args))
+    replay.walk = lambda *args: replay.actions.append(("walk", *args))
+    replay.interact = lambda: replay.actions.append(("F",))
+    combat_nav.follow(replay.runner())
+    assert replay.actions[1:10] == [("turn", 4200, 0, 560)] * 9
+    assert all(0 < a[1] <= 3200 for a in replay.actions[10:12])
+    assert [a[0] for a in replay.actions[12:]] == ["walk", "walk", "F"]
+
+
 def test_reward_marker_never_steers_through_menu_gate_or_popup(monkeypatch):
     monkeypatch.setattr(combat_nav, "marker", lambda *a: (279, 194))
     for other in [

@@ -16,6 +16,15 @@ def indoor_sprint(view):
     )
 
 
+def indoor_mouse(view):
+    """Paired mouse captions, shifted one row down when sprint is hidden."""
+    return any(
+        screens.at(view, "抓取", 1223, grab_y, 22, 10, .92)
+        and screens.at(view, "观察", 1223, look_y, 22, 10, .92)
+        for grab_y, look_y in ((578, 606), (606, 635))
+    )
+
+
 def hotkeys(view):
     return {
         h.text.upper()
@@ -65,6 +74,20 @@ def world_anchor(view):
     if (wheel or walk) and moves >= 3 and (chat or bar):
         return wheel or walk
 
+    # Leaving a case returns to the previous outdoor gate. On sunlit stone
+    # the mouse and jump captions can disappear together. Require the exact
+    # gate interaction, sprint and either mounted travel or both lower keys.
+    if (
+        wheel and screens.at(view, "(?i)alt", 1225, 68, 22, 12, .90)
+        and screens.at(view, "(?i)冲刺shift", 1212, 634, 32, 10, .85)
+        and (screens.at(view, "召唤马匹[Vv]", 1210, 578, 40, 10, .88)
+             or chat and screens.at(view, "(?i)缓行ctrl", 1214, 662, 38, 11, .80))
+        and screens.at(view, "F", 630, 375, 12, 8, .88)
+        and screens.at(view, "开启历练", 732, 375, 15, 8, .95)
+        and prompt(view, "开启历练")
+    ):
+        return wheel
+
     # Indoors the horse and jump actions disappear. In the café sprint is
     # hidden too. Require an intact pair of controls in the same layout.
     if wheel and walk and chat and bar:
@@ -72,11 +95,8 @@ def world_anchor(view):
         # Shift and Ctrl captions next to 观察 identify this layout instead.
         if indoor_sprint(view) and screens.at(view, "观察", 1223, 606, 22, 10, .92):
             return wheel
-        for grab_y, look_y in ((578, 606), (606, 635)):
-            if screens.at(view, "抓取", 1223, grab_y, 22, 10, 0.92) and screens.at(
-                view, "观察", 1223, look_y, 22, 10, 0.92
-            ):
-                return wheel
+        if indoor_mouse(view):
+            return wheel
 
     # In the field the game may show the expanded shortcut and skill bars.
     if not {"E", "Q"} <= hotkeys(view):

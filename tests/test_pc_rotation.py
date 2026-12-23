@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from msa import combat, party, pc, pc_ui
+from msa import combat, party, pc, pc_hud, pc_ui
 from msa import combat_hud as hud
 from msa.combat_hud import CINDER, CYNTHIA, DETECTIVE, Controls
 from msa.practice import Practice
@@ -251,3 +251,11 @@ def test_f_key_requires_caption_and_keycap():
     assert sum(h.text == "F" for h in view.hits) == 1
     pc_ui.enrich(view, image)
     assert sum(h.text == "F" for h in view.hits) == 1
+    # Weak OCR guesses in the scene and on the real keycap after a weekly run.
+    guesses = [view.hits[0], Hit("F", (557, 381, 16, 18), .587), Hit("F", (624, 369, 12, 10), .85)]
+    view = View(image.size, guesses, pc=True)
+    assert not pc_hud.prompt(view, "开启历练")
+    pc_ui.enrich(view, image)
+    assert pc_hud.prompt(view, "开启历练")
+    pc_ui.enrich(view, image)
+    assert sum(h.text == "F" and h.score >= .88 for h in view.hits) == 1
