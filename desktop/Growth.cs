@@ -57,7 +57,8 @@ public sealed partial class Workspace
     private string cachedFilter = "";
     private GrowthSnapshot? cachedTarget;
     private MaterialSource[] cachedRows = [];
-    public string GrowthEmpty => SourceRows.Length != 0 ? "" : !Online ? "连接安卓设备后可读取培养目标" :
+    public string GrowthEmpty => SourceRows.Length != 0 ? "" :
+        !Online ? (IsPc ? "连接 PC 国服后可读取培养目标" : "连接安卓设备后可读取培养目标") :
         Target == null ? "在游戏中打开「待办事项 → 历练 → 培养目标」，再点右上角读取" : "本次清单没有此类来源";
     public string GrowthNote => !ReadingGrowth && GoalChanged ? $"当前角色是{CurrentTarget}，请重新读取培养目标" :
         noteSerial == DeviceAddress && readingNote.Length > 0 ? readingNote :

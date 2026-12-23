@@ -463,7 +463,8 @@ public partial class MainWindow : Window
                 {
                     "failed" => "error", "available" or "skip" => "warning", "running" => "info", _ => "ok"
                 };
-                vm.Log(state == "running" ? msg : $"{row.Label} · {msg}", kind);
+                var prefix = row.Label + " · ";
+                vm.Log(state=="running" || msg.StartsWith(prefix, StringComparison.Ordinal) ? msg : prefix + msg, kind);
                 if (state == "failed") lastError = msg;
                 vm.Phase = msg;
                 break;

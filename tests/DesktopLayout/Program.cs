@@ -762,6 +762,8 @@ internal static class Program
         vm.Online=false;
         vm.DeviceAddress="Windows";
         Save("settings-pc",874,523);
+        if(!vm.GrowthEmpty.Contains("PC 国服") || !vm.ResourceEmpty.Contains("PC 国服"))
+            throw new InvalidOperationException("Offline PC guidance must refer to the selected client.");
         Named<RadioButton>("AutomationTab").IsChecked=true;
         Named<Expander>("AdvancedTiming").IsExpanded=true;
         Save("settings-pc-advanced",874,523);
@@ -1304,6 +1306,22 @@ internal static class Program
         vm.ApplyActivity(reward);
         vm.SaveRecord("已完成",["mail"],vm.Options,"免费日常");
         if(vm.RecentRun?.ActionIds is not ["item"]) throw new InvalidOperationException("Missing direct item receipt.");
+        var roamReceipt=reward with {Id="activity20", Task=new("roam_gift_20","城中漫游",""), Drops=[20,5,5,600],
+            Before=JsonSerializer.SerializeToElement(new {item="城中漫游"}), Icon=null};
+        File.AppendAllText(ledger,JsonSerializer.Serialize(roamReceipt)+Environment.NewLine);
+        vm.BeginRecord();
+        vm.ApplyActivity(roamReceipt);
+        vm.ApplyActivity(roamReceipt with {Id="old", Task=new("previous","上次奖励","")});
+        vm.ApplyActivity(roamReceipt with {Id="other", Serial="other"});
+        vm.ApplyActivity(roamReceipt with {Id="unknown", Task=new("roam_gift_999","未知","")});
+        vm.SaveRecord("已完成",["roam"],vm.Options,"运行队列");
+        if(vm.RecentRun is not { ActionIds:["activity20"] } cityRun || !vm.FilterRun(cityRun) ||
+           vm.VisibleResources.Length!=4 || vm.VisibleResources.Any(r=>r.Source!="漫游"))
+            throw new InvalidOperationException("Stroll rewards must be attached to exactly their own run.");
+        vm.ResourceSource=Array.IndexOf(vm.ResourceSources,"漫游");
+        if(vm.ResourceSource==0 || vm.VisibleResources.Length!=4)
+            throw new InvalidOperationException("Missing city stroll filter.");
+        vm.ClearRunFilter();
         File.WriteAllBytes(ledger,baseLedger);
         vm.RefreshActivities();
         var measured = new ActivityEntry("battle","trial",vm.DeviceAddress,DateTime.Now.AddSeconds(2),"complete",
