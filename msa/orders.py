@@ -101,9 +101,9 @@ def snow_top(source, x, y, template):
     )
 
 
-def ingredients(im, y, is_mix, slots=(284, 368, 452)):
+def ingredients(im, y, is_mix, slots=(284, 368, 452), reference=None):
     source = np.asarray(im.crop((0, 0, 480, y + 30)), np.int16) if not is_mix else np.asarray(im, np.int16)
-    templates = choices(im, 411)
+    templates = choices(im if reference is None else reference, 411)
     if is_mix:
         templates = np.concatenate((choices(im, 222), templates))
         cream = choices(im, 600)[0]

@@ -258,6 +258,36 @@ def test_pc_cup_does_not_match_the_blank_after_a_syrup(monkeypatch):
     assert [call.args[1] for call in pc_orders.select.call_args_list] == [1, 5, None, 3]
 
 
+def test_pc_medium_cup_obscured_by_hover_uses_original_ticket(monkeypatch):
+    # On ticket 83 the cursor was still highlighting the middle cup.
+    # The ticket then slid from y=371 to y=231 while selecting wood beans.
+    first = Image.new("RGB", (1280, 720))
+    bean = first.copy()
+    bean.paste("white", (860, 360, 1240, 450))
+    mix = first.copy()
+    calls = []
+
+    def scores(_, centers, templates, lo, hi):
+        if centers == (199, 201):
+            distances = np.full((hi - lo + 1, 3), 100)
+            distances[231 - lo, 2] = 12
+            return distances
+        if len(templates) == 3:
+            calls.append((centers, lo, hi))
+            return np.array([[30.56, 11.75, 54.15] if templates.mean() > 200 else [29.78, 27.48, 48.4]])
+        return np.full((1, 6), 100)
+
+    monkeypatch.setattr(orders, "find_icons", scores)
+    monkeypatch.setattr(orders, "snow_top", lambda *_: False)
+    monkeypatch.setattr(pc_orders, "select", Mock(side_effect=[(bean, bean), (bean, bean), (mix, mix)]))
+    monkeypatch.setattr(pc_orders, "confirm", Mock())
+    runner, taps = replay()
+    assert pc_orders.prepare_ticket(runner, first, (371, 2)) == ("木香型、中杯", False)
+    assert calls == [((283, 285), 366, 376)] * 2
+    assert [call.args[1] for call in pc_orders.select.call_args_list] == [2, 4, None]
+    assert not taps
+
+
 def test_pc_confirm_requires_both_lit_edges_and_caption_without_space_hint():
     img = Image.new("RGB", (1280, 720))
     img.paste("white", (1060, 644, 1094, 672))

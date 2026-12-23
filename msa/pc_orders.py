@@ -209,8 +209,13 @@ def prepare_ticket(runner, icons, ticket):
     # toppings or empty. A tinted large-cup template can make the empty end
     # of the ticket resemble a second, small cup.
     cups = orders.ingredients(icons, y, False, (284,))
+    _, selected = select(runner, bean, "coffee_beans")
+    if not cups:
+        # Selecting a bean moves the cursor off the cups. Retry an ambiguous
+        # match with those untinted references, keeping the original ticket
+        # pixels because the queue may already have moved up a row.
+        cups = orders.ingredients(icons, y, False, (284,), selected)
     cup = cups[0] if cups else 0
-    select(runner, bean, "coffee_beans")
     image, icons = select(runner, cup + 3, "coffee_beans")
     confirm(runner, image, icons, "coffee_beans", [bean, cup + 3])
     image, icons = select(runner, None, "coffee_mix")
