@@ -266,6 +266,9 @@ def anchors(view):
                  else (516 < h.point[0] < 810 and 221 < h.point[1] < 546))
             and 3 <= len(h.text) <= 42
             and re.search(r"[\u4e00-\u9fff]{2}", h.text)
+            # Unconfirmed PC story fragments share a single progress bar.
+            # A later scroll may show the complete title, never count halves.
+            and not (view.pc and re.fullmatch(r"完成任务[一—–－-]{0,2}|[一—–－-]?重案追踪.*", h.text))
             and not re.search(r"UID|\d{9,}|账号|手机号|验证码", h.text, re.IGNORECASE)
         ],
         key=lambda p: p[1],

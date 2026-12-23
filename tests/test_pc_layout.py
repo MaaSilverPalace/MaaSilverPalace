@@ -736,13 +736,15 @@ def test_pc_clipped_meter_ignores_noise_without_normalizing_progress(text, score
     assert warrant.meters(view, 498) == expected
 
 
-def test_pc_story_split_on_dash_needs_full_line_confirmation():
+@pytest.mark.parametrize("left,right", [("完成任务", "一"), ("完成任务一", "-")])
+def test_pc_story_split_on_dash_needs_full_line_confirmation(left, right):
     title = "重案追踪第四幕：到暗处去"
-    view = page(("完成任务", 345, 422), ("一" + title, 396, 422), ("1/1", 366, 462))
+    view = page((left, 347, 422), (right + title, 396, 422), ("1/1", 366, 462))
     reads = ["完成任务——" + title, "完成任务—一" + title]
     original = list(view.hits)
     pc_warrant.read_story(view, Mock(side_effect=[reads[0], "完成任务——其他章节"]))
     assert view.hits == original
+    assert warrant.anchors(view) == []
     pc_warrant.read_story(view, Mock(side_effect=reads))
     assert warrant.anchors(view) == [("完成任务 · " + title, 423)]
 

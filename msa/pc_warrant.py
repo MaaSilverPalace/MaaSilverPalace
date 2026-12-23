@@ -153,8 +153,9 @@ def read_story(view, recognize):
         return re.sub(r"^完成任务[一—–－-]{1,3}", "完成任务 · ", text)
 
     starts = [
-        h for h in view.hits if not h.icon and h.text == "完成任务" and h.score >= .9
-        and 337 <= h.point[0] <= 353 and 254 < h.point[1] < 523
+        h for h in view.hits
+        if not h.icon and re.fullmatch(r"完成任务[一—–－-]{0,2}", h.text) and h.score >= .9
+        and 337 <= h.point[0] <= 356 and 254 < h.point[1] < 523
     ]
     for start in starts:
         y = start.point[1]
