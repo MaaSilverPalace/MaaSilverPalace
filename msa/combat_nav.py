@@ -174,11 +174,13 @@ def travel_to(runner, view, name):
 
     stable_tap(runner, view, same, name + " · 快速移动", settling=settling)
     runner.report(State("battle_travel", "等待到达" + name, "wait"))
-    wait_for(runner, {"home"}, 55)
+    arrival = wait_for(runner, {"home"}, 55)
     if name == s.DRILL:
         return approach(runner)
-    from .route import seek_gate
+    from .route import reveal_clock, seek_gate
 
+    if view.pc and GROUP_BY_NAME[name] == "equipment":
+        reveal_clock(runner, arrival, name)
     return seek_gate(runner, name)
 
 

@@ -9,6 +9,7 @@ from time import monotonic, sleep
 
 from . import entry, pc_ui, screens, warrant
 from .adb import DeviceError, FocusLost
+from .dungeons import GROUPS
 from .probes import home_visible, menu_visible, wait_for_arrival
 from .states import State, identify, inactive
 from .vision import EVENT_NAMES, Hit, View, Vision
@@ -480,6 +481,20 @@ class Runner:
                 if attempt == 12:
                     raise Manual("未能连续确认 PC 开始提示，未点击")
                 self.wait(.18)
+                view, target = fresh, verify
+                fresh = self.observe()
+                verify = button(fresh)
+        if key in GROUPS and view.pc and view.scene == "training":
+            # The lower tabs can still slide upwards after F2 opens the
+            # catalogue. Wait on the same page only, before the first tap.
+            origin = identify(view).key
+            for attempt in range(4):
+                if (not fresh.pc or fresh.scene != "training" or identify(fresh).key != origin
+                        or screens.overlay(fresh) or not verify or self.last_state.mode != "ready"):
+                    raise Manual(f"{label}位置或页面已变化，未点击")
+                if stable(view, target, fresh, verify) or attempt == 3:
+                    break
+                self.wait(.25)
                 view, target = fresh, verify
                 fresh = self.observe()
                 verify = button(fresh)
