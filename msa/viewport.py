@@ -88,7 +88,7 @@ class Viewport:
 class ScreenDevice:
     """All runner input uses the exact transform of the most recent capture."""
 
-    _PASS_THROUGH_INPUTS = frozenset({"interact", "combat_action", "walk", "turn"})
+    _PASS_THROUGH_INPUTS = frozenset({"interact", "next_interaction", "combat_action", "walk", "turn"})
 
     def __init__(self, device):
         self.raw = device
@@ -119,7 +119,7 @@ class ScreenDevice:
             return wrapped
         return value
 
-    def screenshot(self):
+    def screenshot(self, *, fast_pc=False):
         self.invalidate()
         self.current = None
         image = self.raw.screenshot()
@@ -131,6 +131,15 @@ class ScreenDevice:
             raise DeviceError("运行中分辨率发生变化，已停止输入。请重新运行。")
         if self.current:
             self.bound = self.current
+            if fast_pc and image.size == (1920, 1080) and getattr(self.raw, "is_pc", False) is True:
+                # The fast OCR backend has OpenCV loaded. Keep the same crop
+                # and point transform for the timed PC café controls.
+                import cv2
+                import numpy as np
+
+                result = Image.fromarray(cv2.resize(np.asarray(image), BASE, interpolation=cv2.INTER_AREA))
+                result.info["msa_content_height"] = self.current.height
+                return result
             return self.current.image(image)
         return image
 
@@ -162,6 +171,11 @@ class ScreenDevice:
         self.invalidate()
         self.raw.shortcut(name)
 
+    def coffee_space(self, ms=65):
+        self.point(0, 0)
+        self.invalidate()
+        self.raw.coffee_space(ms)
+
     def gesture(self, x, y, xx, yy, ms):
         start = self.point(x, y)
         end = self.point(xx, yy)
@@ -172,8 +186,11 @@ class ScreenDevice:
         if getattr(self.raw, "is_pc", False) is True:
             # A wheel message can succeed without moving the PC list. Drag the
             # empty centre of the card, keeping at least one overlapping row.
-            top = 393 if compact else 350
-            self.gesture(735, 517 if up else top, 735, top if up else 517, 400)
+            top = 426 if compact else 350
+            start = self.point(735, 502 if up else top)
+            end = self.point(735, top if up else 502)
+            self.invalidate()
+            self.raw.drag_list(*start, *end)
             return
         end = (409 if compact else 335) if up else 532
         self.gesture(756, 526 if up else 317, 756, end, 680)

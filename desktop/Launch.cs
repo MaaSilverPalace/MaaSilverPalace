@@ -10,7 +10,7 @@ namespace MSA;
 
 public partial class MainWindow
 {
-    private Task<string> Scan(string address="", bool opening=false, bool applyPc=false)
+    private Task<string> Scan(string address="", bool opening=false)
     {
         worker.PlayerPath=vm.Startup.ConsolePath;
         if(vm.IsAdb) return ScanAdb(address);
@@ -29,8 +29,8 @@ public partial class MainWindow
             {
                 vm.Log(vm.Phase);
                 worker.PcLauncher=vm.LauncherPath;
-                var display=await ReadPcDisplay(ct,applyPc);
-                if(opening && vm.Startup.PcOnOpen && vm.HasLauncher && !Environment.GetCommandLineArgs().Contains("--pc-probe")) LaunchPC(ct);
+                var display=await ReadPcDisplay(ct);
+                if(display=="done" && opening && vm.Startup.PcOnOpen && vm.HasLauncher && !Environment.GetCommandLineArgs().Contains("--pc-probe")) LaunchPC(ct);
                 return display;
             }
             if(vm.PlayerChoice is not { } target)
@@ -163,8 +163,8 @@ public partial class MainWindow
         await Scan();
     }
 
-    private Task<string> ReadPcDisplay(CancellationToken ct,bool apply) =>
-        worker.Request(new {op="pc_display",apply}, e=>
+    private Task<string> ReadPcDisplay(CancellationToken ct) =>
+        worker.Request(new {op="pc_display"}, e=>
         {
             if(e.Text("event")!="pc_status") { Handle(e); return; }
             var serial=e.Text("serial");
@@ -248,11 +248,6 @@ public partial class MainWindow
     {
         return Perform("正在检测 PC 国服窗口和画面…",ct=>worker.Request(
             new {op="pc_probe",serial=vm.DeviceAddress},Handle,ct),185);
-    }
-
-    private async void ApplyPcDisplay(object sender,RoutedEventArgs e)
-    {
-        if(vm.IsPc && !vm.Busy) await Scan(applyPc:true);
     }
 
     private static bool IsLauncher(string path) => Path.IsPathFullyQualified(path) &&

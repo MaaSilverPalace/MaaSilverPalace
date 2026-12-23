@@ -119,8 +119,11 @@ def _pc_profile(view, read):
     title = screens.value(view, r"[\u4e00-\u9fff·]{1,10}", 128, 52, 55, 10, .94)
     if not title:
         return
-    body = screens.at(view, re.escape(title), 265, 214, 82, 13, .78)
-    if body and body.score < .92:
+    # The full-frame reader sometimes renders 栗 as 慄 over the animated
+    # portrait. Only correct it when the title and both crops match exactly.
+    pattern = "厄什[栗慄]" if title == "厄什栗" else re.escape(title)
+    body = screens.at(view, pattern, 265, 214, 82, 13, .78)
+    if body and (body.score < .92 or body.text != title):
         width = 27 * len(title)
         if (read((192, 198, width + 14, 36)) == title
                 and read((193, 197, width + 11, 37), threshold=.90) == title):

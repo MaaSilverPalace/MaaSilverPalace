@@ -321,6 +321,31 @@ def refill_cancel(view):
         return at(view, "取消", *refill_layout(view).cancel, 16, 9, .95)
 
 
+def pc_stabilizer_exchange(view):
+    """One stabilizer for 60 energy. Never use the amount selector or a paid offer."""
+    if not getattr(view, "pc", False) or view.guard or view.transition or view.dark:
+        return None
+    lines = [h.text for h in view.hits if not h.icon and h.score >= .52]
+    if (lines.count("确认") != 1 or lines.count("取消") != 1
+            or lines.count("稳定剂") != 1 or sum("兑换次数" in t for t in lines) != 1
+            or any(re.search("晶体|购买|支付|充值|不足|消耗|付费|溢出|额外|是否|重试|上限", t) for t in lines)):
+        return None
+    ratio = value(view, r"1/[1-9]\d{0,3}", 574, 335, 14, 9, .95)
+    have = value(view, r"(?:0|[1-9]\d{0,2})/240", 1208, 40, 22, 10, .92)
+    confirm = at(view, "确认", 754, 479, 14, 8, .96)
+    cancel = at(view, "取消", 525, 479, 14, 8, .96)
+    if not (ratio and have and confirm and cancel
+            and at(view, "精力补充", 426, 224, 19, 11, .94)
+            and at(view, "稳定剂", 560, 359, 12, 9, .95)
+            and at(view, "精力", 718, 359, 14, 9, .95)
+            and at(view, "60", 740, 335, 12, 8, .95)
+            and at(view, r"兑换次数[：:]1", 640, 395, 15, 9, .95)
+            and at(view, "1", 450, 428, 10, 8, .94)
+            and at(view, ratio[2:], 764, 428, 12, 8, .94)):
+        return None
+    return int(ratio[2:]), have, confirm.point, cancel.point
+
+
 def refill_detail(view):
     layout = refill_layout(view)
     line = value(
@@ -385,8 +410,32 @@ def reward_prompt(view):
     )
 
 
+def pc_weekly_layout(view):
+    """Recognize the single 60-energy row before reading the separate balance."""
+    if not view.pc or view.guard or view.dark or view.transition:
+        return None
+    lines = [h.text for h in view.hits if not h.icon and h.score >= .52]
+    if (lines.count("领取奖励") != 2 or lines.count("放弃奖励") != 1
+            or sum("消耗" in t and bool(re.search(r"\d", t)) for t in lines) != 1
+            or any(re.search("补充|购买|支付|充值|不足|双倍|2倍|晶体|稳定剂|重试|再来|道具|额外|次数|取消", t)
+                   for t in lines)
+            or not at(view, "领取奖励", 364, 192, 16, 9, .95)
+            or not at(view, "可消耗精力领取对应奖励[，,]请确认是否领取", 513, 249, 28, 10, .94)
+            or not at(view, "消耗[x×X]60获取奖励", 534, 318, 16, 9, .95)
+            or not at(view, "放弃奖励", 525, 507, 16, 9, .95)):
+        return None
+    return claim_button(view)
+
+
+def pc_weekly_offer(view):
+    """PC field offer. The remaining weekly quota is on the stage page only."""
+    return pc_weekly_layout(view) if energy(view).endswith("/240") else None
+
+
 def weekly_offer(view):
     # Never route the single/double dialog through the weekly button.
+    if view.pc and (button := pc_weekly_offer(view)):
+        return button
     title = (364, 192) if view.pc else (295, 151)
     cancel = (525, 507) if view.pc else (496, 544)
     if (
@@ -527,7 +576,8 @@ def squad_button(view):
         view.guard
         or overlay(view)
         or (not view.pc and not view.single("close"))
-        or not at(view, "搭档", 89 if view.pc else 143, 44, 18, 10, 0.93)
+        # PC OCR may include the crest left of the title during the squad fade.
+        or not at(view, "搭档", 80 if view.pc else 143, 44, 18, 10, 0.93)
         or any(
             re.search("花费|精力|消耗|道具|晶体|购买", h.text)
             for h in view.hits

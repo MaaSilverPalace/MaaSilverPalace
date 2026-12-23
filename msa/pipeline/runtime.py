@@ -273,7 +273,7 @@ def run_pipeline(
         return _report_schedule(session, _finalize_outcome(session, succeeded))
 
     # For `run`, execute the full compiled queue in a single top-level task,
-    # resuming only on eligible Android single-shot crash recovery or _daily_handoff.
+    # resuming on eligible single-shot crash recovery or after a failed task.
     runner.level_reviewed = False
     current_entry = entry
     while True:
@@ -345,23 +345,34 @@ def run_pipeline(
             current_entry = TASK_ENTRY_NODES[task]
             continue
 
-        # Safe daily handoff on Manual error when no claim has started.
+        # Safe handoff to the next task on Manual error when no claim has started.
+        next_index = (
+            session.queue.index(task) + 1
+            if task in session.queue
+            else session.current_index + 1
+        )
         if (
             isinstance(exc, Manual)
-            and session.checking_daily
-            and session.current_index + 1 < len(session.queue)
+            and task != "enter"
+            and not session.scratch.pop(f"{task}.handoff_failed", False)
+            and next_index < len(session.queue)
         ):
+            runner.task = task
             runner.emit("task", task=task, status="manual", message=str(exc))
             if runner._daily_handoff():
                 session.record_task(task, "manual", str(exc))
-                session.overall_result = "manual"
-                next_task = session.queue[session.current_index + 1]
+                if session.overall_result == "done":
+                    session.overall_result = "manual"
+                session.in_warrant = False
+                session.cache.invalidate()
+                next_task = session.queue[next_index]
                 runner.log(
                     f"{NAMES[task]}失败 · 已返回，继续{NAMES[next_task]}"
                 )
                 session.clear_error()
                 current_entry = TASK_ENTRY_NODES[next_task]
                 continue
+            session.record_task(task, "manual", str(exc))
             return "manual"
 
         return _finalize_outcome(session)

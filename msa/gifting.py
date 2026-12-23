@@ -328,9 +328,7 @@ def prepare(runner, target="", slot=0):
         def office_ready(f):
             # The home HUD can appear before the visitor's actions.
             if f.pc and f.scene == "home":
-                from .pc_hud import interaction
-
-                return bool(not screens.overlay(f) and interaction(f, "对话"))
+                return bool(pc_gift.office_action(f))
             return f.scene != "home" or (
                 not f.in_menu
                 and not screens.overlay(f)
@@ -347,18 +345,14 @@ def prepare(runner, target="", slot=0):
         if first.scene == "home":
 
             def dialogue(f):
-                if f.scene != "home" or not office_ready(f):
+                if f.pc or f.scene != "home" or not office_ready(f):
                     raise Manual("请走到对应访客旁，打开「对话」")
-                if f.pc:
-                    from .pc_hud import interaction
-
-                    return "F", interaction(f, "对话").point
                 return "对话", button(f, "对话", 741, 410)
 
-            action, pt = stable(runner, dialogue)
-            if action == "F":
-                runner.device.interact()
+            if first.pc:
+                pc_gift.open_dialogue(runner)
             else:
+                _, pt = stable(runner, dialogue)
                 runner.device.tap(*pt)
             first = runner.until({"gift_talk", "gift_bag"}, 18, "未确认访客赠礼菜单")
     if first.scene == "gift_talk":
@@ -427,7 +421,17 @@ def verify(runner, book, row):
     from .flow import Manual
 
     before = row["before"]
-    f = runner.until({"gift_talk", "gift_bag"}, 15, "未识别到赠礼结果，不会再次赠送")
+    pc = getattr(runner.device, "is_pc", False) is True
+    pages = {"gift_talk", "gift_bag"}
+    hint = "未识别到赠礼结果，不会再次赠送"
+    f = runner.until(pages | {"item_received"} if pc else pages, 30 if pc else 15, hint)
+    if f.scene == "item_received":
+        # A trust level-up can cover the inventory after the voice line.
+        # The free popup proves no debit. Still require both updated quotas.
+        if not f.pc or row["state"] != "pending" or row["kind"] != "gift":
+            raise Manual(hint)
+        runner.dismiss_award(f, "赠礼后获得物品", "gift", book=book)
+        f = runner.until(pages, 18, hint)
     if person(f) != before["person"]:
         raise Manual("角色已变化，未再次赠送")
 

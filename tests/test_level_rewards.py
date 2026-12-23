@@ -81,7 +81,8 @@ class RailDevice(Replay):
             assert self.inputs.count(rail.CLAIM) == 1
             self.frames = [reward(self.pair)]
         elif (x, y) == (779, 654):
-            assert self.book.latest("level")["state"] == "verified"
+            row = self.book.latest("level")
+            assert row["state"] == ("complete" if row.get("submitted") else "verified")
             self.frames = [book_view(False)]
         elif self.pair and (x, y) in [(580, 297), (684, 639), (1047, 117)]:
             self.frames = [
@@ -107,18 +108,72 @@ def test_collect_once_without_inventory_or_repeat(tmp_path, pair):
     d = RailDevice(tmp_path, pair)
     assert warrant.run_warrant(runner(d, False), tmp_path)[0] == "done"
     assert not d.inputs and not d.book.latest("level")
-    assert warrant.run_warrant(runner(d), tmp_path)[0] == "claimed"
+    assert warrant.run_warrant(runner(d), tmp_path)[0] == "clicked"
     row = d.book.latest("level")
-    assert (
-        row["state"] == "complete" and row["receipt"] and row["before"] == row["after"]
-    )
-    assert row["drops"] == ([1, 6] if pair else [6])
-    assert all(len(s) == 6400 for s in row["icons"])
-    assert "owned" not in row
+    assert row["state"] == "complete" and row["submitted"]
+    assert not {"drops", "receipt", "icons", "after", "owned"}.intersection(row)
     status, message = warrant.run_warrant(runner(d), tmp_path)
     assert status == "empty" and "暂无等级奖励" in message
     assert d.inputs == [rail.CLAIM, (779, 654)]
     assert d.book.latest("level") == row
+
+
+@pytest.mark.parametrize("pc", [False, True])
+def test_level_only_click_without_header_or_popup_does_not_recheck(tmp_path, pc):
+    from msa import pc_warrant
+
+    if pc:
+        page = View(BASE, [
+            hit("侦探行令", 97, 32), hit("行录", 100, 52),
+            icon("warrant_log", 592, 42), hit("等级购买", 919, 181),
+            hit("一键收取", 942, 658),
+        ], pc=True)
+        image = Image.new("RGB", BASE, "white")
+        drawer = ImageDraw.Draw(image)
+        drawer.ellipse((542, 19, 551, 28), fill="red")
+        drawer.rectangle((855, 642, 1020, 677), fill="black")
+        rail.enrich(page, image, lambda box: "一键收取")
+    else:
+        page = book_view()
+        del page.hits[2:5]
+    assert rail.inspect(page) is None
+    assert rail.inspect(page, require_stats=False).ready
+
+    class NoReceipt(Replay):
+        after_click = 0
+
+        def screenshot(self):
+            if self.inputs:
+                self.after_click += 1
+                assert self.after_click == 1, "only look for a dismissible popup"
+            return page
+
+    device = NoReceipt(page)
+    device.is_pc = pc
+    run = configured(device, {"claim_levels": True})
+    assert run.options.warrant_tabs == ()
+    run.serial, run.task = "test", "warrant"
+    assert warrant.run_warrant(run, tmp_path)[0] == "clicked"
+    assert device.inputs == [pc_warrant.COLLECT if pc else rail.CLAIM]
+    assert device.after_click == 1
+    assert not any(k in {"warrant", "free_receipt"} for k, _ in device.events)
+    row = Ledger("test", None, tmp_path).latest("level")
+    assert row["submitted"] and "after" not in row and "receipt" not in row
+    with pytest.raises(Manual, match="不重复提交"):
+        rail.click_once(run, "等级奖励", device.inputs[0])
+    assert len(device.inputs) == 1
+
+
+def test_popup_that_changes_to_paid_prompt_is_never_clicked():
+    popup = reward()
+    changed = replace(popup, hits=[*popup.hits, hit("是否支付", 640, 336)])
+    device = Replay(popup, changed)
+    run = runner(device)
+    try:
+        rail.click_once(run, "等级奖励", rail.CLAIM)
+    except Manual:
+        pass  # A manual intervention status must never turn into a confirmation.
+    assert device.inputs == [rail.CLAIM]
 
 
 def test_strict_claim_opt_in_and_button_proof(tmp_path):
@@ -303,20 +358,29 @@ def test_restart_at_receipt_recovers_previous_submission_without_resending(tmp_p
 
 
 def test_chronicle_level_up_is_claimed_in_the_same_pass(tmp_path):
-    from tests.test_chronicle import MovingList
+    from tests.test_chronicle import log_page
 
-    class Combined(MovingList):
+    def xp_view(done):
+        page = log_page([0, 1] if done else [])
+        page.hits.extend([icon("warrant_close", 1185, 42), icon("warrant_book", 100, 126)])
+        if not done:
+            page.hits.append(hit("一键收取", 818, 664))
+        return page
+
+    class Combined(Replay):
         def __init__(self):
-            super().__init__()
+            super().__init__(xp_view(False))
             self.pair = False
+            self.bulk_clicked = False
             self.book = Ledger("test", lambda *_a, **_k: None, tmp_path)
 
         def tap(self, x, y):
-            if x == 1054:
-                super().tap(x, y)
-                self.frames[0].hits.append(icon("warrant_book", 100, 126))
+            if (x, y) == (818, 664):
+                self.inputs.append((x, y))
+                self.bulk_clicked = True
+                self.frames = [xp_view(True)]
                 return
-            assert self.claimed == [0, 1]
+            assert self.bulk_clicked
             if (x, y) == (100, 126):
                 self.inputs.append((x, y))
                 self.frames = [book_view()]
@@ -330,12 +394,13 @@ def test_chronicle_level_up_is_claimed_in_the_same_pass(tmp_path):
                 ]
 
     d = Combined()
+    # Even when warrant_tabs only names ["day"], warrant uses one-click collect_all.
     r = configured(
         d, {"warrant_tabs": ["day"], "claim_warrant": True, "claim_levels": True}
     )
     r.serial, r.task = "test", "warrant"
-    assert warrant.run_warrant(r, tmp_path)[0] == "claimed"
-    assert d.claimed == [0, 1]
+    assert warrant.run_warrant(r, tmp_path)[0] == "clicked"
+    assert d.bulk_clicked
     assert d.inputs.count(rail.CLAIM) == 1
     assert d.book.latest("level")["state"] == "complete"
 
@@ -495,9 +560,8 @@ def test_bulk_chronicle_then_first_tab_plain_drop_no_scroll(tmp_path):
         },
     )
     r.serial, r.task = "test", "warrant"
-    assert warrant.run_warrant(r, tmp_path)[0] == "claimed"
+    assert warrant.run_warrant(r, tmp_path)[0] == "clicked"
     assert d.inputs == [(818, 664), (100, 126), rail.CLAIM, (640, 664)]
     row = Ledger("test", None, tmp_path).latest("level")
-    assert row["state"] == "complete" and row["drops"] == [6]
-    report = next(data for kind, data in d.events if kind == "warrant")
-    assert report["tabs"] == ["day"]
+    assert row["state"] == "complete" and row["submitted"] and "drops" not in row
+    assert not any(kind == "warrant" for kind, _ in d.events)

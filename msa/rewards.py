@@ -66,9 +66,14 @@ def inspect(runner):
                 choice, have, s.claim_button(view).point
             )
         if attempt < 2:
-            runner.log("领奖档位或余额仍在刷新，重新读取，不点击")
+            detail = "精力余额" if not have else "选中档位" if not choice else "截图"
+            runner.log(f"领奖页{detail}仍在刷新，重新读取，不点击")
             runner.wait(0.24)
-    raise Manual("未核实精力余额或选中档位，未提交")
+    if not have:
+        raise Manual("未读清领奖页右上角的精力余额，未提交")
+    if not choice:
+        raise Manual("未确认领奖页选中的是单倍还是双倍，未提交")
+    raise Manual("领奖画面读取超时，未提交")
 
 
 def stable(runner, settings):
@@ -133,13 +138,28 @@ def weekly_result(runner, row, settings):
         raise Manual("未确认周本预算和剩余次数，未提交")
 
     def verify():
-        view = runner.vision.read(runner.device.screenshot())
+        image = runner.device.screenshot()
+        view = runner.vision.read(image)
         state = identify(view)
         runner.report(state)
         if state.key == "battle_success" and s.victory(view):
             return Offer("weekly", row["before"]["have"], None)
         button = s.weekly_offer(view)
         have = s.energy(view)
+        if s.pc_weekly_offer(view):
+            # The PC offer omits the weekly quota. Bind it to the exact
+            # ledger entry whose stage count and field F prompt we verified.
+            verified_count = (
+                row.get("id")
+                and getattr(runner, "weekly_offer_id", None) == row["id"]
+                and getattr(runner, "weekly_left", None) == left
+                and row["task"] == s.battle_task(runner.battle_tier, runner.battle_name)
+                and selected(image, pc=True) == "single"
+            )
+        else:
+            verified_count = s.at(
+                view, rf"本周可收取奖励次数[：:]{left}/3", 640, 332, 275, 140, 0.94
+            )
         if (
             state.key != "weekly_claim"
             or not button
@@ -147,9 +167,7 @@ def weekly_result(runner, row, settings):
             or not settings.reserve + 60 <= int(have.split("/")[0]) <= 240
             or (view.pc and have != row["before"]["have"]
                 and not energy.gained_one(row["before"]["have"], have))
-            or not s.at(
-                view, rf"本周可收取奖励次数[：:]{left}/3", 640, 332, 275, 140, 0.94
-            )
+            or not verified_count
         ):
             raise Manual("未核对周奖励、60 精力和本周次数，未点击领取")
         return Offer("weekly", have, button.point)
@@ -157,6 +175,11 @@ def weekly_result(runner, row, settings):
     first = verify()
     runner.wait(0.25)
     offer = verify()
+    if (offer.point and first.point == offer.point
+            and energy.gained_one(first.energy, offer.energy)):
+        first = offer
+        runner.wait(.25)
+        offer = verify()
     if offer != first:
         raise Manual("周本结算画面发生变化，未提交")
     return offer
@@ -303,18 +326,44 @@ def finish(runner, book, pending, *, review=False):
     ):
         raise Manual("没有待核对的领奖记录")
     previous = None
-    deadline = runner.clock() + 22
+    counters = None
+    started = runner.clock()
+    deadline = started + 22
     while runner.clock() < deadline:
         runner.wait(0.48)
         image = runner.device.screenshot()
         view = runner.vision.read(image)
         state = identify(view)
         runner.report(state)
-        button = s.victory(view)
-        if state.key != "battle_success" or not button:
+        button = s.victory(view) if state.key == "battle_success" else None
+        if view.pc and pending["claim"] == "weekly" and not review:
+            from . import pc_weekly
+
+            # Only this submitted weekly transaction may accept a result
+            # without a replay button, or a return to the same difficulty page.
+            if state.key == "battle_stage":
+                current = pc_weekly.returned_balance(view, pending)
+                if current and counters == current:
+                    return book.save(
+                        pending, "verified", "已核实周奖励次数与精力扣减",
+                        loot={}, receipt=True, evidence="weekly_counters",
+                    )
+                counters = current
+                previous = None
+                continue
+            counters = None
+            button = button or pc_weekly.result_exit(view)
+        if not button:
             if review:
                 raise Manual("核对时结算画面发生变化，未退出历练")
             previous = None
+            # The PC world HUD briefly fades back in between claiming at
+            # the marker and the victory panel. Wait without sending input.
+            arena = pending["claim"] == "weekly" and state.key in {"weekly_arrived", "weekly_complete"}
+            if (view.pc and (state.key == "home" or arena) and not view.in_menu
+                    and not view.guard and not s.overlay(view)
+                    and runner.clock() - started <= 4):
+                continue
             if state.key not in (
                 "unknown",
                 "black",

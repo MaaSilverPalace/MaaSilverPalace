@@ -5,6 +5,45 @@ import re
 from . import screens
 
 
+def office_action(view):
+    """F acts on the highlighted row, which can initially be 互动."""
+    from .pc_hud import interaction
+
+    if not view.pc or view.scene != "home" or view.in_menu or screens.overlay(view):
+        return None
+    keys = [h for h in view.hits if h.text.upper() == "F" and h.score >= .88
+            and 595 <= h.point[0] <= 655 and 320 <= h.point[1] <= 425]
+    if len(keys) != 1:
+        return None
+    if talk := interaction(view, "对话"):
+        return "F", talk.point
+    if (interaction(view, "互动")
+            and screens.at(view, "互动", 721, 350, 20, 7, .95)
+            and screens.at(view, "对话", 721, 400, 20, 7, .95)):
+        return "wheel", keys[0].point
+
+
+def open_dialogue(runner):
+    from .flow import Manual
+    from .jobs import stable
+
+    def read(view):
+        action = office_action(view)
+        if not action:
+            raise Manual("未核实事务所的对话按键，未操作")
+        return action
+
+    action, _ = stable(runner, read)
+    if action == "wheel":
+        runner.log("赠礼 · 用滚轮切换到对话")
+        runner.device.next_interaction()
+        runner.wait(.45)
+        action, _ = stable(runner, read)
+    if action != "F":
+        raise Manual("未确认 F 已切换到对话，未按键")
+    runner.device.interact()
+
+
 def talk_options(view):
     options = [
         screens.at(view, text, 961, 430, 230, 146, 0.94)
@@ -50,6 +89,30 @@ def send_button(view):
     return screens.at(view, "赠送", 1127, 657, 99, 26, 0.95)
 
 
+def verify_name(view, read):
+    """Verify a faint visitor name against two reads of the compact title."""
+    from .gift_profile import PORTRAITS
+    from .vision import Hit
+
+    if (not view.pc or view.guard or screens.overlay(view)
+            or not screens.at(view, "默契等级", 1191, 109, 14, 9, .94)):
+        return
+    names = [
+        h for h in view.hits if not h.icon and h.score >= .78
+        and h.text in PORTRAITS and 820 <= h.point[0] <= 1220
+        and 92 <= h.point[1] <= 285
+    ]
+    if len(names) != 1 or names[0].score >= .94:
+        return
+    label = names[0]
+    x, y, w, _ = label.box
+    width = 24 * len(label.text)
+    if abs(x - 1002) > 5 or abs(y - 138) > 5 or abs(w - width) > 9 or width > 216:
+        return
+    if read((999, 139, width + 6, 31)) == read((1000, 141, width + 4, 28)) == label.text:
+        view.hits[view.hits.index(label)] = Hit(label.text, label.box, .94)
+
+
 def person(view):
     from .gift_profile import PORTRAITS
 
@@ -73,8 +136,8 @@ def recipient(view):
 
 
 def daily(view):
-    hit = screens.at(view, r"今日可赠送[:：]\d{1,2}", 1119, 513, 130, 64, 0.93)
-    return hit.text[6:] if hit else ""
+    hit = screens.at(view, r"[！!]?今日可赠送[:：]\d{1,2}", 1119, 513, 130, 64, 0.93)
+    return re.split("[:：]", hit.text)[-1] if hit else ""
 
 
 def item_name(view):
@@ -85,11 +148,45 @@ def item_name(view):
     return screens.value(view, r"[\u4e00-\u9fff·]{2,14}", x, y - 35, 106, 17, 0.93)
 
 
+def _compact_cards(screen):
+    """Find the short PC inventory by its coloured bases and grey upper rims.
+
+    The background is translucent and the item often intersects the frame.
+    Only a continuous row starting at the first visible slot can be numbered.
+    """
+    import numpy as np
+
+    strip = np.asarray(screen.crop((0, 567, 1280, 622)).convert("RGB"), dtype=int)
+    bottom = strip[51:53]
+    vivid = (bottom.max(axis=2) > 190) & (np.ptp(bottom, axis=2) > 75)
+    xs = np.flatnonzero(vivid.all(axis=0))
+    if not xs.size:
+        return []
+    cards = []
+    # A white slash in the selected count obscures two pixels of the base.
+    for group in np.split(xs, np.flatnonzero(np.diff(xs) > 3) + 1):
+        if len(group) < 44:
+            continue
+        if not 46 <= group[-1] - group[0] + 1 <= 53:
+            return []
+        cx = round(73 + 63.2 * len(cards))
+        if abs(cx - (int(group[0]) + int(group[-1])) / 2) > 2:
+            return []
+        rim = strip[:, cx - 20 : cx + 20]
+        if (np.median(rim[1]) - np.median(rim[2]) < 15
+                or np.median(rim[53].max(axis=1)) > 110):
+            return []
+        cards.append((cx, 594, 54))
+    return cards if len(cards) >= 3 else []
+
+
 def _cards(screen):
     """Require a contiguous row of square frames with a common pitch and baseline."""
     import cv2
     import numpy as np
 
+    if cards := _compact_cards(screen):
+        return cards
     roi = np.asarray(screen.crop((0, 500, 1280, 651)).convert("L"))
     edges = cv2.Canny(roi, 30, 80)
     edges = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
@@ -133,6 +230,36 @@ def _cards(screen):
     ]
 
 
+def _trust(view, read):
+    from .vision import Hit
+
+    fraction = r"\d{1,4}/[1-9]\d{0,3}"
+    bonus = r"\+[1-9]\d{0,3}"
+    trust = screens.at(view, fraction, 1137, 222, 115, 88, .93)
+    if trust:
+        x, y = trust.point
+        gain = screens.at(view, bonus, x - 58, y, 45, 10, .93)
+        if gain or view.scene != "gift_selected":
+            return trust, gain
+    # The full-frame pass sometimes joins the two small counters, e.g.
+    # +400780/1800. Read both fields from the compact panel independently.
+    if (view.scene != "gift_selected" or not screens.at(view, "默契等级", 1191, 109, 14, 9)
+            or not recipient(view)):
+        return trust, None
+    left, right = (1127, 185, 36, 20), (1163, 185, 56, 20)
+    a, b = read(left), read(right)
+    if (not re.fullmatch(bonus, a) or not re.fullmatch(fraction, b)
+            or read((1129, 187, 34, 16)) != a or read((1164, 187, 55, 16)) != b):
+        return trust, None
+    labels = [
+        h.text for h in view.hits if not h.icon and h.score >= .87
+        and 1126 < h.point[0] < 1220 and 184 < h.point[1] < 206
+    ]
+    if sorted(labels) != sorted([a, b]) and labels != [a + b]:
+        return trust, None
+    return Hit(b, right), Hit(a, left)
+
+
 def add_fields(view, screen, read):
     """Take quantities from the right-hand panel and the *detected* inventory card."""
     from .vision import Hit
@@ -145,7 +272,15 @@ def add_fields(view, screen, read):
     if label:
         x, y = label.point
         limit = screens.at(view, "[0-3]", x, y + 27, 49, 13, 0.94)
-        if not limit:
+        if abs(x - 1187) <= 16 and abs(y - 481) <= 6:
+            # The compact layout shows remaining / 3 and a separate (+0).
+            # The denominator or the preview delta must never become the quota.
+            value = read((1157, 492, 48, 32))
+            if re.fullmatch("[0-3]/3", value) and read((1156, 491, 22, 34)) == value[0]:
+                limit = Hit(value[0], (1156, 491, 22, 34))
+            else:
+                limit = None
+        elif not limit:
             # The single digit is frequently absent from full-frame OCR.
             for dx in (0, -9):
                 rect = (x + dx - 11, y + 12, 22, 31)
@@ -156,11 +291,10 @@ def add_fields(view, screen, read):
                     limit = Hit(value, rect)
                     break
         add("gift_limit", limit)
-    trust = screens.at(view, r"\d{1,4}/[1-9]\d{0,3}", 1137, 222, 115, 88, 0.93)
+    trust, gain = _trust(view, read)
     if trust and int(trust.text.split("/")[0]) <= int(trust.text.split("/")[1]):
         add("trust", trust)
-        x, y = trust.point
-        add("gain", screens.at(view, r"\+\d{1,4}", x - 58, y, 45, 10, 0.93))
+        add("gain", gain)
 
     cards = _cards(screen)
     if not cards:

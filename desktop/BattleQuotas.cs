@@ -46,7 +46,7 @@ public sealed class FarmLine(FarmGoal goal, int verified, int marked, int index,
     public string Hint => $"{goal.Category} · {goal.Name}\n自动结算 {verified} 局，手动记录 {marked} 局，剩余 {Left} 局。"+
         (Custom ? "\n本副本单独设置了"+Options+"。" : "\n难度和策略跟随战斗设置。")+
         (Status=="试跑" ? "\n自动尝试进本和战斗。整条路线尚未验证，建议先用「仅定位难度页」。" : "")+
-        (Weekly ? "\n每局消耗 60 精力和 1 次周奖励。已实测战败退出，胜利结算待验证。" :
+        (Weekly ? "\n领取一次消耗 60 精力和 1 次周奖励。开启周奖励后才会挑战，战败不重试。" :
            "\n未开放快速移动时，请在沙漏旁或难度页启动。各难度共用上限，双倍算一局。");
     public int Limit
     {

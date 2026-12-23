@@ -265,12 +265,15 @@ def anchors(view):
 
 
 def meters(view, y):
+    # PC clips the fourth progress strip at y=541. A partial "03/5" may
+    # otherwise conflict with the intact "3/5" on the next scroll.
     return [
         ratio(t.text)
         for t in view.hits
         if (320 < t.point[0] < 425 if view.pc else 520 < t.point[0] < 660)
         and abs(t.point[1] - y - (40 if view.pc else 48)) < 14
-        and t.score >= 0.72
+        and t.score >= (0.90 if view.pc and y + 49 > 541 else 0.72)
+        and not (view.pc and re.match(r"0\d", t.text))
         and ratio(t.text)
     ]
 
@@ -356,7 +359,7 @@ def walk_tab(runner, view, tab, *, compact=False):
             runner.device.scroll_warrant(up)
         # The gesture has completed. Use two fresh crops to detect inertia;
         # only a full read of the latest frame can supply rows or authorize input.
-        image = settled_list_frame(runner, _list_still, 1.45)
+        image = settled_list_frame(runner, _list_still, .65 if view.pc else 1.45)
         if image is not None:
             return verify(runner.observe(image=image))
         # Original two-read check for animations and unsupported resolutions.
@@ -380,19 +383,30 @@ def walk_tab(runner, view, tab, *, compact=False):
         ):
             yield v
             return
-    for _ in range(6):
+    for _ in range(9 if v.pc else 6):
         prev = v
         v = swipe(False)
         if unchanged(v, prev):
-            break
+            if not v.pc or abs(anchors(v)[0][1] - 270) <= 6:
+                break
+            # PC can miss an entire drag. Do not accept a clipped top card
+            # as the beginning of the list on a single unchanged gesture.
+            again = swipe(False)
+            if unchanged(v, again):
+                break
+            v = again
     else:
         raise Manual("未确认纪事列表顶部")
 
-    for _ in range(8):
+    for _ in range(12 if v.pc else 8):
         yield v
         following = swipe(True)
         if unchanged(v, following):
-            return
+            if not v.pc or abs(anchors(following)[-1][1] - 476) <= 6:
+                return
+            following = swipe(True)
+            if unchanged(v, following):
+                return
         v = following
     raise Manual("未能确认纪事列表末尾")
 
@@ -442,21 +456,29 @@ def scan_tab(runner, view, tab, *, expected=(), compact=False):
     return list(found.values())
 
 
-def open_warrant(runner, tabs, *, scope=""):
-    def switch_to_book(view):
-        return view.scene == "warrant_preview" or (
-            not tabs and view.scene == "warrant_log"
-        )
+def switch_to_book(view, tabs):
+    return view.scene == "warrant_preview" or (tabs == [] and view.scene == "warrant_log")
 
-    def ready(view):
-        if switch_to_book(view):
-            return view.single("warrant_book")
+
+def page_ready(view, tabs, *, quick=False):
+    if switch_to_book(view, tabs):
+        return bool(view.single("warrant_book"))
+    if not quick:
         info = metadata(view)
         if not all(info[k] for k in ("level", "xp", "weekly")):
             return False
-        if tabs and view.scene == "warrant_book":
-            return view.single("warrant_log")
-        return not tabs or view.active_warrant in TABS
+    if tabs and view.scene == "warrant_book":
+        return bool(view.single("warrant_log"))
+    # The aggregate button covers every category. An unreadable highlighted
+    # category or XP bar must not force a visit to each individual tab.
+    if quick:
+        return bool(exit_button(view))
+    return not tabs or view.active_warrant in TABS
+
+
+def open_warrant(runner, tabs, *, scope="", quick=False):
+    def ready(view):
+        return page_ready(view, tabs, quick=quick)
 
     def wait_for(kind, check):
         return runner.until(
@@ -470,13 +492,13 @@ def open_warrant(runner, tabs, *, scope=""):
     view = runner.open_page("warrant", "侦探行令", set(PAGES), ready=ready)
     if not ready(view):
         view = wait_for(view.scene, ready)
-    if switch_to_book(view):
+    if switch_to_book(view, tabs):
         runner.press(view, "warrant_book", "行录", scope=scope)
         view = wait_for("warrant_book", ready)
     info = metadata(view)
     if tabs and view.scene == "warrant_book":
         runner.press(view, "warrant_log", "行录纪事")
-        view = wait_for("warrant_log", lambda f: f.active_warrant in TABS)
+        view = wait_for("warrant_log", ready if quick else lambda f: f.active_warrant in TABS)
     return view, info
 
 
@@ -522,6 +544,44 @@ class Inspection:
     bulk: bool = False
 
 
+def collect_all(runner, view) -> Inspection:
+    """Submit the game's aggregate action once, without a post-claim row scan."""
+    from . import screens, warrant_rewards
+    from .flow import Manual, stable
+
+    if runner.task != "warrant" or not runner.serial or runner.options.claim_warrant is not True:
+        raise Manual("本次未授权全部纪事收取")
+
+    def button(page):
+        if (page.scene != "warrant_log" or not exit_button(page) or screens.overlay(page)
+                or page.pc != view.pc):
+            raise Manual("未确认纪事页面，未领取")
+        pos = (937, 658) if page.pc else (818, 664)
+        return screens.at(page, "一键收取", *pos, 18, 12, .92)
+
+    target = button(view)
+    runner.wait(.35)
+    fresh = runner.observe()
+    other = button(fresh)
+    if not target and other:
+        view, target = fresh, other
+        runner.wait(.25)
+        fresh = runner.observe()
+        other = button(fresh)
+    if runner.last_state.mode != "ready" or (target or other) and not (
+        target and stable(view, target, fresh, other)
+    ):
+        raise Manual("纪事一键收取位置已变化，未点击")
+    # The normal queue only wants the click. A daily drill still uses its
+    # already visible goals. Never change tabs to reconstruct an XP receipt.
+    rows = missions(fresh) if runner.daily_stage else []
+    if other:
+        warrant_rewards.click_once(runner, "纪事", other.point)
+    else:
+        runner.log("纪事 · 未显示一键收取")
+    return Inspection(metadata(fresh), rows, int(bool(other)), False, bulk=True)
+
+
 def inspect(runner, tabs, *, claim=False, root=None) -> Inspection:
     from . import game_day
     from .flow import Manual
@@ -537,67 +597,12 @@ def inspect(runner, tabs, *, claim=False, root=None) -> Inspection:
             # Verify a late receipt before considering any new claims.
             order.remove(pending)
             order.insert(0, pending)
-    view, info = open_warrant(runner, tabs)
+    bulk = claim and not pending and set(tabs) == set(TABS)
+    view, info = open_warrant(runner, tabs, quick=bulk or (not tabs and runner.options.claim_levels))
     found = []
     claimed = 0
-    if claim and not view.pc and not pending and set(tabs) == set(TABS):
-        from . import screens
-        from .flow import stable
-
-        def bulk(v):
-            if v.scene == "warrant_log" and exit_button(v) and not screens.overlay(v):
-                return screens.at(v, "一键收取", 818, 664, 24, 12, 0.90)
-
-        # An all-tabs claim uses the game's own aggregate action. A read-only
-        # scan, a restricted selection or a pending receipt still needs rows.
-        button = bulk(view)
-        if not button:
-            runner.wait(0.4)
-            view = runner.observe()
-            if (
-                view.scene != "warrant_log"
-                or not exit_button(view)
-                or screens.overlay(view)
-            ):
-                raise Manual("未确认纪事页面，未领取")
-            button = bulk(view)
-        if button:
-            runner.wait(0.35)
-            fresh = runner.observe()
-            if not stable(view, button, fresh, bulk(fresh)):
-                raise Manual("行令一键收取位置已变化")
-            runner.claim_started = True
-            runner.device.tap(*button.point)
-            runner.log("侦探行令 · 已点击纪事一键收取")
-            runner.wait(2.3)
-            view = runner.until(
-                {"warrant_log", "item_received"}, 15, "未确认行令一键收取结果"
-            )
-            if view.scene == "item_received":
-                runner.dismiss_award(view, "行令一键收取", "chronicle")
-                view = runner.until({"warrant_log"}, 12, "未返回纪事")
-            if bulk(view):
-                raise Manual("行令一键收取结果未确认，未重复提交")
-            runner.claim_started = False
-            claimed = 1
-
-        # Record only the rows actually visible. Full progress is needed for
-        # the daily verdict, but not for collecting free level rewards.
-        from .daily import progress
-
-        info = metadata(view)
-        visible = missions(view)
-        if not any(row.status == "可领取" for row in visible):
-            if runner.daily_stage and not progress(visible):
-                view = open_tab(runner, view, "day")
-                visible = scan_tab(runner, view, "day")
-            if day != game_day.start():
-                raise Manual("行令已换日，请重新检查")
-            runner.log("纪事一键收取完成" if claimed else "纪事暂无一键收取奖励")
-            return Inspection(info, visible, claimed, False, bulk=True)
-        if claimed:
-            raise Manual("纪事仍显示可领取，未重复提交")
-        runner.log("纪事有可领取项，但一键收取未识别，核对任务明细")
+    if bulk:
+        return collect_all(runner, view)
     for tab in order:
         view = open_tab(runner, view, tab)
         current = metadata(view)
@@ -630,54 +635,97 @@ def inspect(runner, tabs, *, claim=False, root=None) -> Inspection:
     return Inspection(info, found, claimed, pending is not None and pending in order)
 
 
+def outcome(
+    runner,
+    info: dict[str, str | bool],
+    found: list[Mission],
+    *,
+    claimed: int,
+    bulk: bool,
+    reconciled: bool,
+    level_done: bool,
+    resumed: bool,
+    claim: bool,
+    claim_levels: bool,
+) -> tuple[str, str]:
+    tail = f" · 已核对领取 {claimed} 项" if claimed else ""
+    if bulk:
+        tail = " · 已点击纪事一键收取" if claimed else " · 纪事未显示一键收取"
+    if reconciled:
+        tail += " · 已核对上次纪事领取"
+    if claim_levels:
+        tail += (
+            " · 已点击等级奖励一键收取"
+            if level_done
+            else " · 已核对上次等级奖励"
+            if resumed
+            else " · 暂无等级奖励"
+        )
+    if bulk or (not found and claim_levels):
+        summary = "侦探行令"
+    else:
+        summary = f"行录 {info['level']} 级 · 本周 {info['weekly']} · 已检查 {len(found)} 项纪事"
+    if runner.daily_stage:
+        from .daily import verdict
+
+        result, note = verdict(found)
+        if result == "manual":
+            msg = note + tail
+            return result, msg
+        summary = note + f" · 行录 {info['level']} 级"
+
+    ready = sum(m.status == "可领取" for m in found)
+    if ready and not bulk:
+        status, msg = "available", f"{summary}{tail} · {ready} 项纪事待领取"
+    elif level_done or (bulk and claimed):
+        status, msg = "clicked", summary + tail
+    elif claimed:
+        status, msg = "claimed", summary + tail
+    elif resumed or reconciled:
+        status, msg = "reconciled", summary + tail
+    elif claim or claim_levels:
+        status, msg = (
+            "empty",
+            summary + (" · 暂无可领取纪事" if claim and not bulk else "") + tail,
+        )
+    else:
+        status, msg = "done", summary + " · 仅检查，未领奖"
+    return status, msg
+
+
 def run_warrant(runner, root=None):
-    tabs = runner.options.warrant_tabs
-    claim = runner.options.claim_warrant
+    claim = runner.options.claim_warrant is True
     resumed = False
     if runner.options.claim_levels:
         from . import warrant_rewards
 
         resumed = warrant_rewards.resume(runner, root) or runner.level_reviewed
         runner.level_reviewed = False
-    report = inspect(runner, tabs, claim=claim, root=root)
-    info, found, claimed = report.info, report.rows, report.claimed
-    observed = [tab for tab in tabs if any(row.tab == tab for row in found)]
-    runner.emit("warrant", **info, tabs=observed, items=[asdict(t) for t in found])
+    if claim:
+        tabs = list(TABS)
+    elif runner.options.claim_levels:
+        tabs = []
+    elif runner.daily_stage:
+        tabs = ["day"]
+    else:
+        tabs = None
+    quick = bool(claim or (tabs == [] and runner.options.claim_levels))
+    view, info = open_warrant(runner, tabs, quick=quick)
+    if claim:
+        report = collect_all(runner, view)
+        info, found, claimed, bulk = report.info, report.rows, report.claimed, True
+    else:
+        found = missions(view) if runner.daily_stage else []
+        claimed, bulk = 0, False
+        if not runner.options.claim_levels and all(
+            info[k] for k in ("level", "xp", "weekly")
+        ):
+            observed = ["day"] if found else []
+            runner.emit("warrant", **info, tabs=observed, items=[asdict(t) for t in found])
     # Claim Chronicle XP first. A level earned in this run can then be collected.
-    level_done = False
-    tail = f" · 已核对领取 {claimed} 项" if claimed else ""
-    if report.bulk:
-        tail = " · 纪事已一键收取" if claimed else " · 纪事暂无可收取奖励"
-    if report.reconciled:
-        tail += " · 已核对上次纪事领取"
-    if runner.options.claim_levels:
-        level_done = warrant_rewards.run(runner, info, root=root)
-        tail += (
-            " · 已领等级奖励"
-            if level_done
-            else " · 已核对上次等级奖励"
-            if resumed
-            else " · 暂无等级奖励"
-        )
-    summary = f"行录 {info['level']} 级 · 本周 {info['weekly']}"
-    if not report.bulk:
-        summary += f" · 已检查 {len(found)} 项纪事"
-    if runner.daily_stage:
-        from .daily import verdict
-
-        result, note = verdict(found)
-        if result == "manual":
-            return result, note + tail
-        summary = note + f" · 行录 {info['level']} 级"
-    ready = sum(m.status == "可领取" for m in found)
-    if ready:
-        return "available", f"{summary}{tail} · {ready} 项纪事待领取"
-    if claimed or level_done:
-        return "claimed", summary + tail
-    if resumed or report.reconciled:
-        return "reconciled", summary + tail
-    if claim or runner.options.claim_levels:
-        return "empty", summary + (
-            " · 暂无可领取纪事" if claim and not report.bulk else ""
-        ) + tail
-    return "done", summary + " · 仅检查，未领奖"
+    level_done = warrant_rewards.run(runner, root=root) if runner.options.claim_levels else False
+    return outcome(
+        runner, info, found, claimed=claimed, bulk=bulk,
+        reconciled=False, level_done=level_done, resumed=resumed,
+        claim=claim, claim_levels=runner.options.claim_levels,
+    )

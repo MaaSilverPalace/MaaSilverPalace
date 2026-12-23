@@ -99,20 +99,82 @@ def title_start(view):
     return logo
 
 
+def _office_legends(view, read):
+    from . import pc_hud
+    from .vision import Hit
+
+    if not screens.at(view, "(?i)alt", 1225, 68, 22, 12, .88):
+        return False
+    if not pc_hud.indoor_sprint(view) and not (
+        screens.at(view, "抓取", 1223, 578, 22, 10, .92)
+        and screens.at(view, "观察", 1223, 606, 22, 10, .92)
+        and screens.at(view, "互动", 721, 350, 20, 7, .95)
+        and screens.at(view, "对话", 721, 400, 20, 7, .95)
+    ):
+        return False
+    if (not screens.at(view, pc_hud.CHAT, 84, 687, 27, 13, .88)
+            and read((67, 680, 40, 15)) == read((70, 681, 35, 14)) == "Enter"):
+        view.hits.append(Hit("Enter", (67, 680, 40, 15), .94))
+    if (not screens.at(view, "观察", 1223, 606, 22, 10, .92)
+            and read((1201, 598, 31, 17)) == read((1203, 600, 27, 13)) == "观察"):
+        view.hits.append(Hit("观察", (1201, 598, 31, 17), .94))
+    return bool(
+        screens.at(view, pc_hud.CHAT, 84, 687, 27, 13, .88)
+        and screens.at(view, "观察", 1223, 606, 22, 10, .92)
+    )
+
+
 def _world_fields(view, read):
     """Read small legends only with an independently visible world HUD."""
     from .vision import Hit
 
-    if (
-        view.guard or view.transition or screens.overlay(view)
-        or not screens.at(view, r"(?i)功能轮盘(?:tab)?", 1201, 690, 38, 11, .88)
-        or not screens.at(view, r"(?i)(?:缓行|奔跑)(?:ctrl)?", 1214, 662, 38, 11, .88)
+    if view.guard or view.transition or screens.overlay(view):
+        return
+    wheel = screens.at(view, r"(?i)功能轮盘(?:tab)?", 1201, 690, 38, 11, .88)
+    walk = screens.at(view, r"(?i)(?:缓行|奔跑)(?:ctrl)?", 1214, 662, 38, 11, .88)
+    lobby = _office_legends(view, read)
+    # In the office these two small captions overlap the floor or furniture.
+    # Require the surrounding legends and two independent readings of each gap.
+    if not (wheel and walk) and (
+        lobby or screens.at(view, "(?i)enter", 84, 687, 27, 13, .88)
+        and screens.at(view, "(?i)alt", 1225, 68, 22, 12, .88)
+        and screens.at(view, "抓取", 1223, 578, 22, 10, .92)
+        and screens.at(view, "观察", 1223, 606, 22, 10, .92)
     ):
+        if not wheel and read((1161, 683, 51, 17)) == read((1162, 684, 48, 15)) == "功能轮盘":
+            wheel = Hit("功能轮盘", (1161, 683, 51, 17), .94)
+            view.hits.append(wheel)
+        if not walk and read((1181, 653, 32, 19)) == read((1183, 655, 27, 15)) == "缓行":
+            walk = Hit("缓行", (1181, 653, 32, 19), .94)
+            view.hits.append(walk)
+    if not wheel or not walk:
         return
     if not screens.at(view, r"(?i)alt|esc", 1225, 68, 22, 12, .78):
         box = (1211, 61, 28, 16)
         if read(box) == read((1210, 62, 31, 15)) == "Alt":
             view.hits.append(Hit("Alt", box, .94))
+    # The selected line's icon can be merged with its caption by OCR.
+    # The centre then moves left by 16 px, while both row heights stay fixed.
+    if screens.at(view, "互动", 721, 350, 20, 7, .95):
+        if (not screens.at(view, "对话", 721, 400, 20, 7, .95)
+                and read((704, 390, 36, 22)) == read((705, 392, 33, 18)) == "对话"):
+            view.hits.append(Hit("对话", (705, 392, 33, 18), .95))
+        if not screens.at(view, "对话", 721, 400, 20, 7, .95):
+            return
+        if (screens.at(view, "观察", 1223, 606, 22, 10, .92)
+                and not screens.at(view, "抓取", 1223, 578, 22, 10, .92)
+                and read((1201, 570, 31, 17)) == read((1203, 572, 27, 13)) == "抓取"):
+            view.hits.append(Hit("抓取", (1201, 570, 31, 17), .94))
+        elif (screens.at(view, "抓取", 1223, 578, 22, 10, .92)
+                and not screens.at(view, "观察", 1223, 606, 22, 10, .92)
+                and read((1201, 598, 31, 17)) == read((1203, 600, 27, 13)) == "观察"):
+            view.hits.append(Hit("观察", (1201, 598, 31, 17), .94))
+        if not any(h.text.upper() == "F" and h.score >= .88 for h in view.hits):
+            keys = [(623, y, 15, 16) for y in (343, 393)
+                    if read((623, y, 15, 16)) == read((622, y, 16, 16)) == "F"]
+            if len(keys) == 1:
+                view.hits.append(Hit("F", keys[0], .94))
+        return
     labels = ("咖啡工坊", "开启历练", "领取奖励", "解锁训练", "对话")
     present = [h for h in view.hits if not h.icon and h.text in labels
                and abs(h.point[0] - 732) <= 30 and abs(h.point[1] - 375) <= 12]
@@ -129,6 +191,23 @@ def _world_fields(view, read):
             view.hits.append(Hit("F", key, .94))
 
 
+def refill_fields(view, read):
+    """The title can merge with the background lettering on the quantity step."""
+    from .vision import Hit
+
+    if (view.guard or view.transition
+            or not screens.at(view, "稳定剂", 560, 359, 12, 9, .95)
+            or not screens.at(view, "精力", 718, 359, 14, 9, .95)
+            or not screens.at(view, r"兑换次数[：:]1", 640, 395, 15, 9, .95)):
+        return
+    if (not screens.at(view, "精力补充", 426, 224, 19, 11, .94)
+            and read((382, 209, 89, 31)) == read((384, 211, 86, 28)) == "精力补充"):
+        view.hits.append(Hit("精力补充", (382, 209, 89, 31), .94))
+    if (not screens.at(view, r"\d+", 450, 428, 10, 8, .60)
+            and read((440, 416, 19, 23)) == read((442, 418, 15, 19)) == "1"):
+        view.hits.append(Hit("1", (440, 416, 19, 23), .94))
+
+
 def enrich(view, image, read=None):
     from .vision import Hit
 
@@ -136,6 +215,8 @@ def enrich(view, image, read=None):
         view.hits.append(Hit("邮箱", (930, 208, 28, 19), 1, "mail"))
     if view.pc and view.size == screens.BASE and read:
         _world_fields(view, read)
+        if any(h.text == "稳定剂" for h in view.hits):
+            refill_fields(view, read)
     # The 18 px F key is frequently missed by full-frame OCR. Verify the
     # box, stem, both horizontal strokes and their dark negative space.
     if (

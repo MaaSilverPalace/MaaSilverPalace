@@ -285,6 +285,18 @@ def local_stage(runner, view, target):
     return view
 
 
+def other_pc_stage(runner, view, target):
+    """A previous run may leave its difficulty page open across queues."""
+    if (view.pc and view.scene == "battle_stage" and not s.overlay(view)
+            and getattr(runner, "expected_name", None) == target
+            and not getattr(runner, "repeat_stage", False)
+            and target in GROUP_BY_NAME and (name := s.stage_name(view))
+            and name != target and s.entrance(view, s.tier(view), name)):
+        runner.log(f"从「{name}」难度页退出，按计划定位「{target}」")
+        return close_difficulty(runner, name, s.tier(view))
+    return None
+
+
 def locate(runner, tier=0, *, settings=None):
     if getattr(runner, "pipeline_navigation", None) is not None:
         from .pipeline.handlers_battle import _run_nav_locate
@@ -295,6 +307,9 @@ def locate(runner, tier=0, *, settings=None):
 
     target = runner.battle_name
     view = read(runner)
+    exited = other_pc_stage(runner, view, target)
+    if exited:
+        view = exited
     if getattr(runner, "repeat_stage", False):
         view = local_stage(runner, view, target)
     if (
@@ -306,7 +321,7 @@ def locate(runner, tier=0, *, settings=None):
     ):
         runner.log(f"已在「{target}」入口附近，直接靠近沙漏")
         view = seek_gate(runner, target)
-    if view.scene == "home" and open_gate(view):
+    if not exited and view.scene == "home" and open_gate(view):
         stable_tap(runner, view, open_gate, "开启历练")
         view = wait_for(runner, {"battle_stage"})
         if s.stage_name(view) and s.stage_name(view) != target:

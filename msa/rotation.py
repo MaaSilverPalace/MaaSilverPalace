@@ -80,7 +80,7 @@ class Rotation:
             reason = "当前生命偏低" if urgent else "轮换存活候补"
             swap = (
                 Move("切换角色", reason, slot=switch)
-                if switch in (1, 2, 3)
+                if switch in (1, 2, 3, 4)
                 else Move("切换角色", reason, (1143, switch))
             )
             if urgent:

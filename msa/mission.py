@@ -58,7 +58,7 @@ def peak_portions(view):
     counts = [
         (int(m[1]), int(m[2]))
         for h in view.hits
-        if h.score >= .92 and inside(h, (640, 415), 30, 15)
+        if not h.icon and h.score >= .92 and inside(h, (640, 400 if view.pc else 415), 30, 15)
         and (m := re.fullmatch(r"([1-9]\d?)/([1-9]\d?)", h.text.replace(" ", "")))
     ]
     if len(counts) == 1 and counts[0][0] <= counts[0][1] <= 50:
@@ -103,6 +103,10 @@ def coffee_result(view):
 
 
 def coffee_failed(view):
+    if view.pc:
+        from .pc_coffee import failure_exit
+
+        return bool(failure_exit(view))
     return view.size == (1280, 720) and not view.dark and all(
         sum(h.text == label and h.score > .9 and inside(h, (x, y), 24, 14)
             for h in view.hits) == 1
@@ -114,6 +118,10 @@ def coffee_failed(view):
 
 
 def coffee_clear(view):
+    if view.pc:
+        from .pc_coffee import clear_exit
+
+        return bool(clear_exit(view))
     if (
         view.size != (1280, 720)
         or view.dark

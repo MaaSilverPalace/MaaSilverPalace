@@ -6,7 +6,7 @@ import re
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 
-from . import energy, farming, game_day, rewards
+from . import energy, farming, game_day, pc_hud, pc_weekly, rewards
 from . import screens as s
 from .combat_hud import CINDER, Controls, mascot_attack, read_controls
 from .dungeons import GROUPS, energy_cost
@@ -404,6 +404,10 @@ def cancel_assist(runner, view):
 
 def same_encounter(vision, image, view, progress, total, remaining, gap):
     """Evidence for waiting only. Never use this read to issue an input."""
+    if view.pc:
+        return pc_hud.same_encounter(
+            vision, image, view, progress, total, remaining, gap
+        )
     if (
         view.scene not in {"battle_hud", "battle_goal"}
         or s.overlay(view)
@@ -456,6 +460,8 @@ def fight(runner, settings):
     last_confirmed = None
     loading = 0
     runner.battle_total = 0
+    runner.weekly_arena = False
+    runner.weekly_offer_id = None
     weekly = s.GROUP_BY_NAME.get(runner.battle_name) == "cases"
     remaining = 601 if weekly else 301
     cancelled = False
@@ -521,7 +527,7 @@ def fight(runner, settings):
         # A long animation can outlast the normal 10 s timeout. Only
         # recent, independent proof of this same fight allows more waiting.
         grace = last_confirmed is not None and now - last_confirmed <= 4
-        if gap > (42 if prev < 0 else 18 if grace else 10):
+        if gap > (42 if prev < 0 or (pc and weekly) else 18 if grace else 10):
             detail = f" · 上次击败 {prev}/{runner.battle_total}" if prev >= 0 else ""
             raise Manual(f"战斗标志持续消失{detail}，已停止操作，不重新进本")
         if (
@@ -548,6 +554,12 @@ def fight(runner, settings):
                 fr = runner.vision.read(image)
                 state = identify(fr)
                 last_full = runner.clock()
+                if (pc and prev < 0 and state.key == "item_received"
+                        and getattr(runner, "refill_result_pending", False) is True):
+                    runner.report(state)
+                    energy.dismiss_refill_result(runner, fr)
+                    last_seen = runner.clock()
+                    continue
                 if prev < 0 and state.key == "world_loading" and state.progress:
                     # A slow transfer can last longer than the normal HUD
                     # timeout. Only advancing, positively recognised loading
@@ -557,6 +569,19 @@ def fight(runner, settings):
                         loading = percent
                         last_seen = runner.clock()
                     runner.report(state)
+                    continue
+                if (
+                    weekly
+                    and pc
+                    and prev >= 0
+                    and runner.battle_total == 1
+                    and pc_hud.completed_trial(fr)
+                ):
+                    runner.wait(.25)
+                    if pc_hud.completed_trial(read(runner)):
+                        runner.weekly_arena = True
+                        runner.report(State("weekly_complete", "历练完成，正在定位周奖励", "wait"))
+                        return counts
                     continue
                 if (
                     weekly
@@ -805,6 +830,8 @@ def fight(runner, settings):
             detail = f" {duration} 毫秒" if move.hold else ""
             runner.log(f"{controls.role} · {move.reason} · 已发送{name}{detail}")
         counts[name] = counts.get(name, 0) + 1
+        if pc and name == "普攻" and (counts[name] == 1 or counts[name] % 20 == 0):
+            runner.log(f"本局已发送普攻 {counts[name]} 次 · 击败 {prev}/{hud.total}")
         # Leave time for the charged skill to resolve before a tap or swap.
         recovery = 0.7 if name == "技能长按" else 0.06
         interval = settings.interval_ms / 1000
@@ -883,9 +910,9 @@ def reconcile(runner, book, row, first=None):
     runner.wait(0.28)
     later = check()
     if (
-        weekly is None
+        (weekly is None or getattr(runner.device, "is_pc", False) is True)
         and row.get("receipt")
-        and row.get("claim")
+        and claimed
         and after
         and later[0]
     ):
@@ -893,7 +920,8 @@ def reconcile(runner, book, row, first=None):
         # render. Observe only. Never return to the prompt or resubmit here.
         stale = energy.balance(before)
         for _ in range(4):
-            if (after, left) == later and energy.balance(after) < stale:
+            if ((after, left) == later and energy.balance(after) < stale
+                    and (weekly is None or weekly == left + 1)):
                 break
             if energy.balance(later[0]) > stale + 1:
                 break
@@ -957,8 +985,10 @@ def reconcile(runner, book, row, first=None):
 def once(runner, settings, root):
     from .combat_nav import locate
 
+    runner.refill_result_pending = False
     if getattr(runner.vision, "pc", False) is True:
-        if not runner.serial or "battle_prize" not in runner.vision.templates:
+        orb_stage = getattr(runner, "expected_name", None) in pc_weekly.ORB_STAGES
+        if not runner.serial or (not orb_stage and "battle_prize" not in runner.vision.templates):
             raise Manual("请先在 PC 识别调试中校准历练奖励标记")
     elif not runner.serial or not all(
         k in runner.vision.templates for k in (*BUTTONS, "battle_prize")
@@ -1100,6 +1130,8 @@ def finish_round(runner, book, row, settings):
     )
     if selected != "weekly":
         follow(runner)
+    elif getattr(runner, "weekly_arena", False) and pc_weekly.approach(runner):
+        runner.weekly_offer_id = row["id"]
     pending = rewards.submit(runner, book, row, settings)
     receipt = rewards.finish(runner, book, pending)
     cost = pending["before"]["cost"]
@@ -1138,6 +1170,15 @@ def return_to_balance(runner, book, receipt, *, same_stage=False):
         return reconcile(runner, book, receipt, view)
     # The results screen does not show the remaining energy. For a repeat,
     # read it on the local difficulty page and leave that page open.
+    if same_stage and view.pc:
+        # The city HUD appears before the F legend on the first few frames.
+        for _ in range(4):
+            if view.scene != "home" or open_gate(view) or s.overlay(view):
+                break
+            runner.wait(.32)
+            view = read(runner)
+        if view.guard or s.overlay(view):
+            raise Manual("返回沙漏时出现弹窗，未继续挑战")
     if same_stage and open_gate(view):
         stable_tap(runner, view, open_gate, "原地开启历练")
         view = wait_for(runner, {"battle_stage"}, 15)

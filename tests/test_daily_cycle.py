@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from msa import combat, daily, free_rewards, rewards, warrant_claim
+from msa import combat, free_rewards, rewards, warrant_claim
 from msa.ledger import Ledger
 from tests.test_chronicle import log_page
 from tests.test_combat import board, earning, hit, panel
@@ -63,14 +63,17 @@ class Schedule(DailyGame):
             self.steps = [((1185, 42), self.menu), *self.free, ((1060, 314), state)]
         else:
             self.frames = [self.menu]
+            ready_log = earned(0)
+            if collect:
+                ready_log.hits.append(hit("一键收取", 818, 664))
             self.steps = [
                 *self.free,
                 ((1060, 314), preflight),
                 *self.steps[:-2],  # Reuse the stage and single-payout sequence.
-                ((1060, 314), earned(0)),
+                ((1060, 314), ready_log),
             ]
             if collect:
-                self.steps += [((1054, 273), earned(i)) for i in range(1, 5)]
+                self.steps.append(((818, 664), earned(4)))
 
     def free_steps(self, repeat):
         empty = inbox("邮件", "暂无可领取附件", "删除已读")
@@ -148,7 +151,7 @@ def test_full_daily_then_restart_has_no_duplicate_claims(
     initial = Schedule(collect=collect, repeat=False)
     assert initial.execute(tmp_path, collect) == [
         *["done"] * 5,
-        "claimed" if collect else "available",
+        "clicked" if collect else "available",
     ]
     path = tmp_path / "actions.jsonl"
     saved = path.read_bytes()
@@ -160,13 +163,10 @@ def test_full_daily_then_restart_has_no_duplicate_claims(
         "free",
         "estate",
         "battle",
-        *(["warrant"] * 4 if collect else []),
     ]
     assert [r["drops"] for r in done[:3]] == [[10], [3], [1]]
     assert done[4]["settlement"] == "result" and done[4]["receipt"] and done[4]["claim"] == "single"
     assert done[4]["before"]["cost"] == 30
-    if collect:
-        assert [r["task"]["name"] for r in done[5:]] == list(daily.GOALS)
     repeat = Schedule(collect=collect, repeat=True)
     assert repeat.execute(tmp_path, collect) == [
         "done",

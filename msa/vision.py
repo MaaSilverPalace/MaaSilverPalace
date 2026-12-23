@@ -741,9 +741,50 @@ def resampled_edges(icon, height):
     return icon_edges(scaled.resize(icon.size, Image.Resampling.LANCZOS))
 
 
+def verify_pc_reward_energy(view, read):
+    """On PC the energy icon and circular plus often merge with the digits."""
+    if (not view.pc or view.size != screens.BASE or view.dark or view.transition
+            or view.guard or screens.energy(view)
+            or not (screens.reward_prompt(view) or screens.pc_weekly_layout(view))):
+        return
+    _verify_pc_energy(view, read, left=1163)
+
+
+def _verify_pc_energy(view, read, *, left):
+    """The entrance and reward panels place the same balance at different offsets."""
+    hints = [
+        h for h in view.hits if not h.icon and 955 <= h.point[0] <= 1245
+        and 25 <= h.point[1] <= 55 and "/" in h.text
+    ]
+    if len(hints) > 1:
+        return
+    # Read only the current frame. Never carry a balance over from the gate
+    # or a previous frame, and never override a contradictory numeric hint.
+    box = (left, 29, 61, 24)
+    value = read(box, .96)
+    if (not re.fullmatch(r"(?:0|[1-9]\d{0,2})/240", value)
+            or int(value.split("/")[0]) > 240
+            or read((left + 2, 30, 58, 22), .96) != value):
+        return
+    if hints:
+        hint = hints[0]
+        if not left - 3 <= hint.point[0] <= left + 57 or not re.fullmatch(
+            re.escape(value) + r"[+＋(（]?", hint.text
+        ):
+            return
+        view.hits[view.hits.index(hint)] = Hit(value, box, .96)
+    else:
+        view.hits.append(Hit(value, box, .96))
+
+
 def verify_stage_energy(view, read):
     """Corroborate a weak entrance balance obscured by the adjacent plus icon."""
     if view.size != screens.BASE or screens.energy(view):
+        return
+    if view.pc:
+        if (not view.dark and not view.transition
+                and screens.entrance(view, screens.tier(view), screens.stage_name(view))):
+            _verify_pc_energy(view, read, left=1090)
         return
     labels = [
         h
@@ -1227,7 +1268,7 @@ class Vision:
         texts = self.recognize(JRecognitionType.OCR, JOCR(threshold=0.5), data)
         hits = [Hit(re.sub(r"\s+", "", t.text), raw(t.box), t.score) for t in texts]
         view = View(image.size, hits, pc=getattr(self, "pc", False))
-        if image.size == screens.BASE and (hint := screens.reward_energy_hint(view)):
+        if not view.pc and image.size == screens.BASE and (hint := screens.reward_energy_hint(view)):
             box = (1106, 26, 72, 30)
             lines = self.recognize(
                 JRecognitionType.OCR, JOCR(roi=box, only_rec=True, threshold=0.96), data
@@ -1356,6 +1397,8 @@ class Vision:
 
                 pc_ui.enrich(result, screen, read_field)
                 enrich(result)
+                if any(h.text == "领取奖励" for h in hits):
+                    verify_pc_reward_energy(result, read_field)
             # On PC the gold crest obscures the final glyph after the fade.
             if (
                 result.pc and not result.guard
@@ -1411,6 +1454,10 @@ class Vision:
                 mark_chests(result, screen)
             if result.pc:
                 pc_ui.estate_fields(result, read_field)
+                if result.scene in ("gift_talk", "gift_bag", "gift_selected"):
+                    from . import pc_gift
+
+                    pc_gift.verify_name(result, read_field)
             else:
                 estate_fields(result, read_field)
             if any(h.text in ("侧写", "选择角色", "角色身份", "角色列表") for h in result.hits):

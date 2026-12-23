@@ -312,13 +312,16 @@ def _queue_activity(session, _context, _argv, params):
     except Manual as exc:
         from .context import is_stopped
 
-        if (not session.is_pc or is_stopped(exc) or runner.claim_started
-                or session.current_index + 1 >= len(session.queue)):
-            raise
         runner.task = kind
+        if (is_stopped(exc) or runner.claim_started
+                or session.current_index + 1 >= len(session.queue)):
+            session.scratch[f"{kind}.handoff_failed"] = True
+            raise
         if not runner._daily_handoff():
+            session.scratch[f"{kind}.handoff_failed"] = True
             raise
         runner.log(f"{_STANDALONE[kind]['name']} · {exc}，已安全返回，继续下一项")
+        session.in_warrant = False
         session.cache.invalidate()
         finish_task(session, kind, "failed", str(exc))
         return True

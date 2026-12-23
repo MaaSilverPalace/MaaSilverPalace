@@ -1275,16 +1275,14 @@ def test_warrant_read_only_with_rewards_and_links_visible():
     replay = Replay(warrant_frame())
     r = configured(replay, {"warrant_tabs": ["day"]})
     assert r.run(["warrant"]) == "done"
-    assert replay.inputs == [("swipe", False), ("swipe", True)]
+    assert not replay.inputs
     (result,) = [data for kind, data in replay.events if kind == "warrant"]
-    assert result["tabs"] == ["day"] and result["offer"]
-    assert [m["status"] for m in result["items"]] == ["可领取", "进行中", "已领取"]
-    assert [m["progress"] for m in result["items"]] == ["1/1", "0/5", "1/1"]
+    assert result["tabs"] == [] and result["items"] == [] and result["offer"]
     assert r.last_state.label == "侦探行令 · 当日纪事"
     for key in ("sign_take", "mail_all", "start", "dismiss", "purchase", "close"):
         with pytest.raises(Manual):
             r.press(warrant_frame(), key, key)
-    assert len(replay.inputs) == 2
+    assert not replay.inputs
 
 
 def test_warrant_closes_when_verified_templates_alternate():
@@ -1348,11 +1346,22 @@ def test_warrant_guards_and_local_recognition():
     assert not warrant.ratio("2/1") and not warrant.ratio("0/0")
 
 
-def test_warrant_stops_if_page_changes_before_scroll():
-    f = warrant_frame()
-    replay = Replay(f, f, f, warrant_frame("week"))
-    assert configured(replay, {"warrant_tabs": ["day"]}).run(["warrant"]) == "manual"
-    assert not replay.inputs and not any(k == "warrant" for k, data in replay.events)
+def test_warrant_stops_if_bulk_button_moves_before_click():
+    first = warrant_frame()
+    first.hits.extend([
+        Hit("侦探行令 · 关闭", (1179, 36, 12, 12), 0.99, "warrant_close"),
+        hit("一键收取", 818, 664),
+    ])
+    moved = warrant_frame()
+    moved.hits.extend([
+        Hit("侦探行令 · 关闭", (1179, 36, 12, 12), 0.99, "warrant_close"),
+        hit("一键收取", 845, 664),
+    ])
+    replay = Replay(first, first, moved)
+    r = configured(replay, {"warrant_tabs": ["day"], "claim_warrant": True})
+    r.serial = "test"
+    assert r.run(["warrant"]) == "manual"
+    assert not replay.inputs and not any(k == "warrant" for k, _ in replay.events)
 
 
 LEISURE_REQUEST = {"name": "累计消耗5点空闲行程", "tab": "week", "progress": "0/5"}

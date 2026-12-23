@@ -975,8 +975,15 @@ internal static class Program
         vm.Records[0]=dailyRecord with {Steps=[.. dailyRecord.Steps[..^1],
             new("warrant","侦探行令",vm.WarrantTask.State,vm.WarrantTask.Detail,vm.WarrantTask.Status)]};
         vm.UpdateTodayRows();
-        if(vm.WarrantTask.State!="暂无可领" || vm.WarrantTask.PlanState!="暂无可领")
+        if(vm.WarrantTask.State!="暂无可领" || vm.WarrantTask.PlanState!="暂无可领" || vm.PassState!="暂无可领")
             throw new InvalidOperationException("A completed collect with no rewards was presented as check only.");
+        vm.WarrantTask.Set("clicked","侦探行令 · 已点击纪事一键收取");
+        vm.Records[0]=dailyRecord with {Steps=[.. dailyRecord.Steps[..^1],
+            new("warrant","侦探行令",vm.WarrantTask.State,vm.WarrantTask.Detail,vm.WarrantTask.Status,vm.WarrantTask.FinishedAt)]};
+        vm.UpdateTodayRows();
+        if(vm.WarrantTask.State!="已点击" || vm.WarrantTask.PlanState!="已点击" || vm.PassState!="已点击" ||
+            vm.BriefClaimed!="—" || vm.PassExtra!="" || vm.Warrant!=report || vm.Records[0].Steps[^1].Pending)
+            throw new InvalidOperationException("An aggregate click must not count an old snapshot as a new receipt.");
         vm.WarrantTask.Set("");
         vm.Records[0]=dailyRecord;
         vm.UpdateTodayRows();

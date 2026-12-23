@@ -623,8 +623,8 @@
           </StackPanel>
          </Border>
          <DockPanel Margin="15,10,15,4">
-          <Button DockPanel.Dock="Right" Style="{StaticResource SecondaryButton}" Click="ApplyPcDisplay" Content="应用 1080p" Height="34" Width="114" Margin="8,0,0,0"
-                  ToolTip="游戏关闭时备份并设置为 1920 × 1080 窗口，运行中尝试调整窗口并核实尺寸。"/>
+          <Button DockPanel.Dock="Right" Style="{StaticResource SecondaryButton}" Click="Refresh" Content="检测分辨率" Height="34" Width="114" Margin="8,0,0,0"
+                  ToolTip="只检测当前游戏画面尺寸。请在游戏设置中自行选择 1920 × 1080（1080p）。"/>
           <TextBlock Text="游戏窗口" Width="88" Style="{StaticResource Sub}"/>
           <TextBlock Text="{Binding PcDisplay}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
          </DockPanel>
@@ -633,7 +633,7 @@
          <DockPanel Margin="15,0,15,4">
           <Button DockPanel.Dock="Right" Style="{StaticResource InlineLink}" Content="以管理员身份重启" Click="ElevatePc" Height="28"
                   Visibility="{Binding CanElevatePc,Converter={StaticResource VisibleWhenTrue}}" Margin="8,0,0,0"/>
-          <TextBlock Style="{StaticResource Sub}" FontSize="12.5" Text="任务开始时自动切到游戏，按 F10 停止。" TextWrapping="Wrap"/>
+          <TextBlock Style="{StaticResource Sub}" FontSize="12.5" Text="请先在游戏内设为 1920 × 1080（1080p）。运行时按 F10 停止。" TextWrapping="Wrap"/>
          </DockPanel>
         </StackPanel>
         <StackPanel Visibility="{Binding IsAdb,Converter={StaticResource VisibleWhenTrue}}" IsEnabled="{Binding Idle}">

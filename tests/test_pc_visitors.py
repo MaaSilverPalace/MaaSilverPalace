@@ -5,13 +5,115 @@ from dataclasses import replace
 import pytest
 from PIL import Image, ImageDraw
 
-from msa import entry, gifting, pc_gift, pc_hud
+from msa import entry, gift_profile, gifting, pc_gift, pc_hud, pc_ui
 from msa.flow import Manual
-from msa.ledger import Ledger
+from msa.ledger import Ledger, exclusive
+from msa.vision import Hit
 from tests.test_pc_adaptation import replay
 from tests.test_pc_layout import city, hit, page
 
 WHO = "厄什栗"
+
+
+@pytest.mark.parametrize(
+    "subtitle,second,verified",
+    [("厄什慄", WHO, True), ("厄什慄", "厄什慄", False), ("尔阁", WHO, False)],
+)
+def test_profile_variant_requires_matching_title_and_both_crops(subtitle, second, verified):
+    view = page(
+        ("默契等级", 455, 182), ("侧写", 85, 31), ("赠礼", 557, 162),
+        (WHO, 97, 50), (subtitle, 236, 214),
+    )
+    reads = {(192, 198, 95, 36): WHO, (193, 197, 92, 37): second}
+    gift_profile._pc_profile(view, lambda box, **_: reads.get(box, ""))
+    assert bool(gift_profile.matching_body(view, WHO)) is verified
+
+
+@pytest.mark.parametrize("change", ["", "mismatch", "duplicate", "shifted", "dialog"])
+def test_faint_name_needs_unobscured_unique_visitor_and_two_matching_reads(change):
+    view = page(("默契等级", 1191, 109))
+    view.hits.append(Hit(WHO, (958 if change == "shifted" else 1002, 138, 72, 30), .89))
+    if change == "duplicate":
+        view.hits.append(Hit(WHO, (1001, 139, 72, 30), .91))
+    if change == "dialog":
+        view.hits.append(hit("确认", 754, 426))
+    reads = {(999, 139, 78, 31): WHO, (1000, 141, 76, 28): "尔阁" if change == "mismatch" else WHO}
+    pc_gift.verify_name(view, lambda box: reads.get(box, ""))
+    assert pc_gift.person(view) == ("" if change else WHO)
+
+
+def office(y):
+    home = city()
+    pc_hud.enrich(home)
+    home.hits.extend([hit("互动", 721, 350), hit("对话", 721, 400), hit("F", 630, y)])
+    return home
+
+
+@pytest.mark.parametrize("after", ["ok", "unchanged", "moved", "extra", "overlay"])
+def test_office_follows_the_f_legend_once(after):
+    top, bottom = office(350), office(400)
+    last = bottom
+    if after == "unchanged":
+        bottom = last = top
+    elif after == "moved":
+        last = top
+    elif after == "extra":
+        last = replace(last, hits=last.hits + [hit("F", 630, 350)])
+    elif after == "overlay":
+        last = replace(last, hits=last.hits + [hit("确认", 754, 426)])
+    runner, taps = replay(top, top, bottom, *[last] * 8)
+    runner.device.next_interaction = lambda: taps.append("down")
+    if after == "ok":
+        pc_gift.open_dialogue(runner)
+        assert taps == ["down", "F"]
+    else:
+        with pytest.raises(Manual):
+            pc_gift.open_dialogue(runner)
+        assert taps == ["down"]
+
+
+def test_office_legends_need_the_correct_line_and_agreeing_crops():
+    def room():
+        return page(("Enter", 84, 687), ("Alt", 1225, 68),
+                    ("抓取", 1223, 578), ("观察", 1223, 606),
+                    ("互动", 720, 350), ("回对话", 705, 399))
+
+    crops = {
+        (1161, 683): "功能轮盘", (1162, 684): "功能轮盘",
+        (1181, 653): "缓行", (1183, 655): "缓行",
+        (704, 390): "对话", (705, 392): "对话",
+        (623, 393): "F", (622, 393): "F",
+    }
+    for missing in [None, *crops]:
+        view = room()
+        pc_ui.enrich(view, Image.new("RGB", view.size),
+                     lambda roi, omitted=missing: "" if roi[:2] == omitted else crops.get(roi[:2], ""))
+        pc_hud.enrich(view)
+        if missing is None:
+            assert pc_gift.office_action(view) == ("F", (721, 401))
+        else:
+            assert not pc_gift.office_action(view)
+
+
+@pytest.mark.parametrize("key_y,action", [(343, "wheel"), (393, "F")])
+def test_office_dialogue_when_ocr_joins_caption_with_icon(key_y, action):
+    def read(box, *args):
+        if box[:2] in ((67, 680), (70, 681)):
+            return "Enter"
+        return "F" if box[:2] in ((622, key_y), (623, key_y)) else ""
+
+    for x, y in [(705, 350), (695, 350), (705, 331)]:
+        view = page(
+            ("功能轮盘Tab", 1203, 689), ("缓行", 1199, 661),
+            ("观察", 1217, 605), ("抓取", 1223, 578), ("Alt", 1225, 69),
+            ("互动", x, y), ("对话", 718, 400),
+        )
+        pc_ui.enrich(view, Image.new("RGB", view.size), read)
+        pc_hud.enrich(view)
+        if (x, y) == (705, 350):
+            assert pc_gift.office_action(view)[0] == action
+        else:
+            assert not pc_gift.office_action(view)
 
 
 def inventory(*, selected=False, today=8, quota=2):
@@ -115,6 +217,30 @@ def test_pc_gifting_from_visitor_to_verified_change(tmp_path):
     assert book.latest("gift")["after"]["today"] == 7
 
 
+@pytest.mark.parametrize("change", ["", "unsafe", "quota", "account"])
+def test_gift_level_up_only_closes_a_free_receipt_then_checks_both_limits(tmp_path, change):
+    award = page(("已获得", 640, 156), ("10000", 640, 437), ("点击空白区域关闭", 640, 660))
+    fresh = replace(award, hits=award.hits + [hit("购买", 640, 512)]) if change == "unsafe" else award
+    after = inventory(today=10 if change == "account" else 9, quota=1 if change == "quota" else 0)
+    runner, taps = replay(award, fresh, after, after)
+    book = Ledger(runner.serial, runner.emit, tmp_path)
+    row = {
+        "kind": "gift", "id": "last", "task": {"tab": "gift"}, "replay": True,
+        "before": {"person": WHO, "today": 10, "limit": 1}, "state": "pending",
+    }
+    with exclusive(tmp_path):
+        if change:
+            with pytest.raises(Manual):
+                gifting.verify(runner, book, row)
+            assert book.latest("gift") is None
+        else:
+            gifting.verify(runner, book, row)
+            assert book.latest("gift")["after"]["limit"] == 0
+            assert book.latest("gift")["after"]["today"] == 9
+            assert book.latest("free")["drops"] == [10000]
+    assert taps == ([] if change == "unsafe" else [(640, 660)])
+
+
 @pytest.mark.parametrize(
     "change", ["role", "limit", "quantity", "cost", "overlap", "multiple"]
 )
@@ -148,3 +274,43 @@ def test_pc_scene_cache_is_not_shared_with_android():
     assert view.scene != "gift_bag"
     view.pc = True
     assert view.scene == "gift_bag"
+
+
+@pytest.mark.parametrize("change", ["ok", "missing", "gray", "quota", "gain", "stock"])
+def test_compact_inventory_requires_slot_quota_and_both_counter_crops(change):
+    view = page(
+        ("赠送礼物", 99, 42), ("默契等级", 1191, 109), (WHO, 1037, 154),
+        (WHO + "今日可接受", 1186, 481), ("！今日可赠送：12", 1194, 535),
+        ("+400780/1800", 1174, 193), ("永生花束", 157, 445),
+        ("可作为礼物赠送，提升与赠礼角色的默契", 236, 466),
+        ("清空选择", 992, 657), ("赠送", 1167, 658),
+    )
+    image = Image.new("RGB", view.size)
+    draw = ImageDraw.Draw(image)
+    for x in (73, 136, 199, 263):
+        if change == "missing" and x == 136:
+            continue
+        draw.line((x - 23, 568, x + 23, 568), fill=(54, 54, 52))
+        shade = (83, 73, 44) if change == "gray" and x == 73 else (255, 210, 96)
+        draw.rectangle((x - 24, 618, x + 24, 619), fill=shade)
+    draw.rectangle((82, 565, 106, 589), fill="white")
+    draw.line((89, 577, 99, 577), fill="black")
+    draw.line((82, 618, 83, 618), fill="white")
+    crops = {
+        (1157, 492): "3/3", (1156, 491): "2" if change == "quota" else "3",
+        (1127, 185): "+400", (1129, 187): "+200" if change == "gain" else "+400",
+        (1163, 185): "780/1800", (1164, 187): "780/1800",
+        (68, 598): "1/8", (67, 597): "1/3" if change == "stock" else "1/8",
+    }
+    gifting.add_fields(view, image, lambda rect: crops.get(rect[:2], ""))
+    if change != "ok":
+        with pytest.raises(Manual):
+            gifting.selected(view, 1)
+        return
+    before, point = gifting.selected(view, 1)
+    assert point == (1167, 658)
+    assert (before["slot"], before["item"], before["have"]) == (73, "永生花束", 8)
+    assert (before["limit"], before["today"], before["trust"]) == (3, 12, "780/1800")
+    assert gifting.icon(view, "gain") == "+400"
+    with pytest.raises(Manual):
+        gifting.selected(view, 0)  # A gold item cannot substitute for preferred purple.

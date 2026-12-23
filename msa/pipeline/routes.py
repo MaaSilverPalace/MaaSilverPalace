@@ -369,19 +369,19 @@ def _apply_check_mode_pruning(
             if "Sign_CheckOnly" in graph
             else {}
         )
+    if (
+        not opts.claim_warrant
+        and not opts.claim_levels
+        and "Warrant_Ready" in graph
+        and "Warrant_NoClaim" in graph
+    ):
+        override.setdefault("Warrant_Ready", {}).update({"next": ["Warrant_NoClaim"]})
     if not opts.claim_estate and "Estate_Ready" in graph:
         override.setdefault("Estate_Ready", {}).update(
             {"next": ["Estate_Blocked", "Estate_CheckOnly"]}
             if "Estate_CheckOnly" in graph
             else {}
         )
-    if (
-        not opts.claim_warrant
-        and not opts.claim_levels
-        and "Warrant_Ready" in graph
-        and "Warrant_CheckOnly" in graph
-    ):
-        override.setdefault("Warrant_Ready", {}).update({"next": ["Warrant_CheckOnly"]})
 
 
 def _inject_timing(

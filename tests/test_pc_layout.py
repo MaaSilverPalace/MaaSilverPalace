@@ -62,6 +62,33 @@ def test_indoor_pc_hud_needs_full_set_of_legends_and_no_dialog(grab_y, look_y):
     assert identify(view).key == "home"
 
 
+def test_indoor_lobby_recovers_faded_chat_and_look_but_never_guesses_grab():
+    def lobby():
+        view = page(("Alt", 1225, 68), ("功能轮盘", 1189, 690),
+                    ("冲刺Shift", 1213, 634), ("缓行Ctrl", 1213, 662),
+                    ("凯取", 1223, 578))
+        view.hits.extend([replace(hit("…Enter", 69, 687), score=.871),
+                          replace(hit("观察", 1218, 606), score=.895)])
+        return view
+
+    crops = {
+        (67, 680): "Enter", (70, 681): "Enter",
+        (1201, 598): "观察", (1203, 600): "观察",
+    }
+    for missing in [None, *crops]:
+        view = lobby()
+        assert not pc_hud.world_anchor(view)
+        pc_ui.enrich(view, Image.new("RGB", view.size),
+                     lambda roi, *_, omitted=missing: "" if roi[:2] == omitted else crops.get(roi[:2], ""))
+        assert bool(pc_hud.world_anchor(view)) == (missing is None)
+        assert not any(h.text == "抓取" for h in view.hits)
+        if missing is None:
+            for i in range(4):
+                assert not pc_hud.world_anchor(replace(view, hits=view.hits[:i] + view.hits[i+1:]))
+            for label in ("确认", "支付", "击败所有敌人：1/10", "00:14.01"):
+                assert not pc_hud.world_anchor(replace(view, hits=[*view.hits, hit(label, 640, 285)]))
+
+
 def test_pc_title_logo_needs_the_complete_sidebar_and_unobstructed_title():
     title = page(
         ("白银之城", 632, 329),
@@ -351,6 +378,72 @@ def test_pc_combat_crops_both_layouts_and_confirms_health(monkeypatch, shift):
     assert not pc_hud.scan(vision, image, 10)
 
 
+def pc_combat_readings(shift=0):
+    return {
+        (1186 + shift, 386): "化解",
+        (1167 + shift, 412): "闪避",
+        (50, 167): "击败所有敌人：0/1.",
+        (51, 168): "击败所有敌人：0/1",
+        (619, 108): "02:54.741",
+        (621, 110): "02:54.74",
+        (604, 662): "18238/8657",
+        (605, 663): "18238/8657",
+        (606, 663): "18238/8657",
+        (602, 665, 677, 675): "8238/8657",
+        (604, 665, 679, 676): "8238|8657",
+    }
+
+
+@pytest.mark.parametrize("shift", [0, 40])
+def test_pc_rechecks_flickering_labels_clock_and_hp_on_current_frame(monkeypatch, shift):
+    vision = Mock()
+    vision.read.return_value = page()
+    image = Image.new("RGB", screens.BASE)
+    data = pc_combat_readings(shift)
+    monkeypatch.setattr(combat, "line", lambda v, im, box, **kw: data.get(box, data.get(box[:2], "")))
+    assert pc_hud.scan(vision, image, 1) == combat.Hud(0, 174, (640, 360), "8238/8657", 1)
+    assert not pc_hud.scan(vision, image, 2)
+    assert not pc_hud.scan(vision, image, 1, weekly=True, stage="告别与焚毁")
+    for key in ((1186 + shift, 386), (1167 + shift, 412), (51, 168), (621, 110),
+                (602, 665, 677, 675), (604, 665, 679, 676)):
+        saved = data.pop(key)
+        assert pc_hud.scan(vision, image, 1) is None
+        data[key] = saved
+    data[(1167 + 40 - shift, 412)] = data.pop((1167 + shift, 412))
+    assert not pc_hud.scan(vision, image, 1)
+
+
+@pytest.mark.parametrize("second", ["", "0/8657", "18238/8657", "8238/3657",
+                                    "8238/8651", "8237/8657", "823818657"])
+def test_pc_hp_never_infers_a_digit_or_uses_a_lone_read(monkeypatch, second):
+    data = pc_combat_readings()
+    data[(604, 665, 679, 676)] = second
+    monkeypatch.setattr(combat, "line", lambda v, im, box, **kw: data.get(box, data.get(box[:2], "")))
+    assert not pc_hud._health(None, None)
+
+
+def test_pc_wait_checks_esc_and_the_same_live_encounter_without_sending_input(monkeypatch):
+    frame = page(("Esc", 46, 60))
+    image = Image.new("RGB", screens.BASE)
+    data = pc_combat_readings()
+    data.pop((1167, 412))
+    monkeypatch.setattr(combat, "line", lambda v, im, box, **kw: data.get(box, data.get(box[:2], "")))
+    vision = Mock()
+    vision.read.return_value = frame
+    assert not pc_hud.scan(vision, image, 1)
+    check = combat.same_encounter
+    assert check(vision, image, frame, 0, 1, 178, 5)
+    for other in (page(), page(("Esc", 1235, 68)), page(("Esc", 46, 60), ("确认", 640, 450)),
+                  replace(frame, transition=True), replace(frame, dark=True)):
+        assert not check(vision, image, other, 0, 1, 178, 5)
+    for progress, total, remaining in ((0, 7, 178), (1, 1, 178), (0, 1, 122), (0, 1, 190)):
+        assert not check(vision, image, frame, progress, total, remaining, 5)
+    for key in ((51, 168), (621, 110), (604, 665, 679, 676)):
+        value = data.pop(key)
+        assert not check(vision, image, frame, 0, 1, 178, 5)
+        data[key] = value
+
+
 def test_pc_payout_needs_both_prices_and_exactly_one_selection():
     view = page(
         ("领取奖励", 364, 192),
@@ -397,6 +490,52 @@ def test_pc_warrant_xp_recovers_only_matching_fractions(first, second, expected)
     conflict = page(("200/1000", 107, 174), ("300/1000", 108, 175))
     pc_warrant.read_xp(conflict, Mock(side_effect=AssertionError))
     assert not warrant.metadata(conflict)["xp"]
+
+
+@pytest.mark.parametrize("label", ["当日纪事", "当目纪事"])
+def test_pc_day_tab_needs_both_crops_and_unique_neighbors(label):
+    def tabs():
+        view = page((label, 131, 300), ("本周纪事", 130, 364), ("本期纪事", 130, 428))
+        view.hits[0] = replace(view.hits[0], score=.89956)
+        return view
+
+    view = tabs()
+    assert not view.single("warrant_day")
+    pc_warrant.read_day(view, Mock(side_effect=["当日纪事", "当目纪事"]))
+    assert not view.single("warrant_day")
+    pc_warrant.read_day(view, Mock(return_value="当日纪事"))
+    assert view.single("warrant_day").point == (131, 300)
+    for change in ("missing", "duplicate", "other"):
+        view = tabs()
+        if change == "missing":
+            view.hits.pop()
+        elif change == "duplicate":
+            view.hits.append(view.hits[0])
+        else:
+            view.hits[0] = replace(view.hits[0], text="其他纪事")
+        pc_warrant.read_day(view, Mock(side_effect=AssertionError))
+        assert not view.single("warrant_day")
+
+
+@pytest.mark.parametrize("text,score,expected", [
+    ("03/5", .99, []), ("3/5", .81, []), ("0/5", .99, ["0/5"]),
+    ("2000/2000", .923, ["2000/2000"]),
+])
+def test_pc_clipped_meter_ignores_noise_without_normalizing_progress(text, score, expected):
+    view = page((text, 365, 536))
+    view.hits[0] = replace(view.hits[0], score=score)
+    assert warrant.meters(view, 498) == expected
+
+
+def test_pc_story_split_on_dash_needs_full_line_confirmation():
+    title = "重案追踪第四幕：到暗处去"
+    view = page(("完成任务", 345, 422), ("一" + title, 396, 422), ("1/1", 366, 462))
+    reads = ["完成任务——" + title, "完成任务—一" + title]
+    original = list(view.hits)
+    pc_warrant.read_story(view, Mock(side_effect=[reads[0], "完成任务——其他章节"]))
+    assert view.hits == original
+    pc_warrant.read_story(view, Mock(side_effect=reads))
+    assert warrant.anchors(view) == [("完成任务 · " + title, 423)]
 
 
 def test_pc_double_rewards_require_the_two_rows_and_all_five_badges():

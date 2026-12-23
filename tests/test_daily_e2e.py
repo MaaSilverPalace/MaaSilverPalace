@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from msa import combat, daily, jobs, rewards, screens, warrant_claim
+from msa import combat, jobs, rewards, screens, warrant_claim
 from msa.flow import Manual
 from msa.ledger import Ledger
 from tests.test_combat import hit, offer, panel
@@ -61,7 +61,9 @@ class DailyGame(Replay):
             reward = offer()
             reward.hits[-1] = hit("120/240+", 1151, 39)
             after = page(False)
-            after.hits[16] = hit("领取", 1054, 368)
+            after.hits.extend([hit(*CLOSE), hit("一键收取", 818, 664)])
+            settled_after = page(False)
+            settled_after.hits.append(hit(*CLOSE))
             self.steps.extend(
                 [
                     ((1038, 663), panel(CITY, ("领取奖励", 757, 379))),
@@ -87,7 +89,7 @@ class DailyGame(Replay):
             ]
         )
         if energy >= 30:
-            self.steps.append(((1054, 368), page(False)))
+            self.steps.append(((818, 664), settled_after))
 
     def tap(self, x, y):
         target, dest = self.steps.pop(0)
@@ -125,10 +127,9 @@ def test_automatic_daily_from_preflight_to_postcheck(monkeypatch, tmp_path, ener
     saved = path.read_bytes()
     actions = [json.loads(line) for line in saved.splitlines()]
     settled = [r for r in actions if r["state"] == "complete"]
-    assert [r["kind"] for r in settled] == ["battle", "warrant"]
+    assert [r["kind"] for r in settled] == ["battle"]
     assert settled[0]["progress"] == "7/7" and settled[0]["settlement"] == "result" and settled[0]["receipt"]
     assert settled[0]["claim"] == "single" and settled[0]["before"]["cost"] == 30
-    assert settled[1]["task"]["name"] == daily.ENERGY
     assert game.process() == "done" and path.read_bytes() == saved
     assert any(e.get("status") == "satisfied" for _, e in game.events)
 

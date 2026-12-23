@@ -156,11 +156,12 @@ def track(device, data):
         vision = load_vision()
         if (pc and data["op"] == "run" and "battle" in data.get("tasks", ())
                 and "battle_prize" not in vision.templates):
-            data = pc_request(data, options, emit, ready=False)
-            if data is None:
+            planned = pc_request(data, options, emit, ready=False)
+            if planned is None:
                 reason = "任务已跳过"
                 return "skip"
-            partial = True
+            partial = partial or planned is not data
+            data = planned
         if vision.backend == "fast":
             emit("log", message="图像识别 · DirectML 快速模式")
         elif vision.fallback:
@@ -264,7 +265,8 @@ def handle(data):
     if command == "pc_display":
         from msa.pc import scan
 
-        return scan(emit, wait, apply=data.get("apply") is True)
+        # Older desktops may still send apply=true. Detection is read-only.
+        return scan(emit, wait)
     if command in ("players", "boot"):
         from msa import startup
 

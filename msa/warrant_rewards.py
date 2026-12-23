@@ -76,7 +76,7 @@ class Rail:
         }
 
 
-def inspect(view):
+def inspect(view, *, require_stats=True):
     if (
         view.scene != "warrant_book"
         or view.size != screens.BASE
@@ -98,15 +98,14 @@ def inspect(view):
         return None
     meta = warrant.metadata(view)
     flags = [h for h in view.hits if h.icon in ("rail_collect", "rail_empty")]
-    if len(flags) != 1 or not all(meta[k] for k in ("level", "xp", "weekly")):
+    if len(flags) != 1 or (require_stats and not all(meta[k] for k in ("level", "xp", "weekly"))):
         return None
     mark = flags[0]
     ready = mark.icon == "rail_collect"
     if view.pc:
-        from .pc_warrant import BADGE
+        from .pc_warrant import BADGE, collect_position
 
-        x, y = mark.point
-        if ready and (mark.text != "一键收取" or not (540 < x < 937 and abs(y-658) < 10)):
+        if ready and not collect_position(mark):
             return None
         if not ready and mark.box != BADGE:
             return None
@@ -132,7 +131,7 @@ def stable(runner):
     raise Manual("等级、行录红点或一键收取按钮不明确，未点击")
 
 
-def submit(runner, book, state):
+def submit(runner, book, state, *, quick=False):
     """Called with the resource lock held. Persist before the only collection input."""
     if (
         runner.options.claim_levels is not True
@@ -147,11 +146,13 @@ def submit(runner, book, state):
         "level",
         TASK,
         before,
-        f"行录 {state.level} 级 · 已确认一键收取",
+        "等级奖励 · 已确认一键收取" if quick else f"行录 {state.level} 级 · 已确认一键收取",
         {"claim_levels": True},
         replay=True,
     )
-    if inspect(runner.observe()) != state or runner.last_state.mode != "ready":
+    fresh = inspect(runner.observe(), require_stats=not quick)
+    if (not fresh or not fresh.ready or fresh.point != state.point
+            or (not quick and fresh != state) or runner.last_state.mode != "ready"):
         book.save(entry, "cancelled", "行录状态已变化，未提交")
         raise Manual("行录状态已变化，未提交")
     runner.wait(0)
@@ -505,7 +506,41 @@ def resume(runner, root=None):
     return False
 
 
-def run(runner, info, *, root=None):
+def _reserve_click(runner, name):
+    token = ("warrant", runner.round_number, name, "collect_all")
+    if runner.sent[token]:
+        raise Manual(name + "一键收取已点击过，不重复提交")
+    runner.wait(0)
+    runner.sent[token] += 1
+    runner.claim_started = True
+
+
+def _dismiss_if_present(runner):
+    """Only close a recognised free award. Do not wait for or verify a payout."""
+    from .flow import stable as same_button
+
+    runner.wait(1.1)
+    view = runner.observe()
+    button = level_popup(view)
+    if not button:
+        return
+    runner.wait(.2)
+    fresh = runner.observe()
+    if (runner.last_state.mode != "ready" or fresh.pc != view.pc
+            or not same_button(view, button, fresh, level_popup(fresh))):
+        return
+    runner.device.tap(*button.point)
+    runner.wait(runner.timing.post_tap_ms / 1000)
+
+
+def click_once(runner, name, point):
+    _reserve_click(runner, name)
+    runner.device.tap(*point)
+    runner.log(f"侦探行令 · 已点击{name}一键收取")
+    _dismiss_if_present(runner)
+
+
+def run(runner, *, root=None):
     if (
         not runner.serial
         or runner.task != "warrant"
@@ -518,15 +553,20 @@ def run(runner, info, *, root=None):
         previous = book.latest("level")
         if previous and previous["state"] in ("pending", "verified"):
             return review(runner, book, previous)
-        warrant.open_warrant(runner, [])
-        state = stable(runner)
-        if any(
-            info.get(key) != getattr(state, key) for key in ("level", "xp", "weekly")
-        ):
-            raise Manual("行录等级或经验发生变化，请重新核对")
+        view, _ = warrant.open_warrant(runner, [], quick=True)
+        state = inspect(view, require_stats=False)
+        if not state:
+            runner.wait(.4)
+            state = inspect(runner.observe(), require_stats=False)
+        if not state or runner.last_state.mode != "ready":
+            raise Manual("未识别行录一键收取区域，未点击")
         if not state.ready:
             runner.log("行录 · 暂无可领取的等级奖励")
             return False
-        entry = submit(runner, book, state)
-        runner.wait(0.85)
-        return verify_popup(runner, book, entry)
+        runner.wait(.25)
+        _reserve_click(runner, "等级奖励")
+        entry = submit(runner, book, state, quick=True)
+        book.save(entry, "complete", "行录 · 已点击等级奖励一键收取", submitted=True)
+    runner.log("行录 · 已点击等级奖励一键收取")
+    _dismiss_if_present(runner)
+    return True

@@ -1,6 +1,6 @@
 # MaaSilverPalace 从 GitHub 检测和下载更新
 
-**已实现后台检查、手动检查和新版提醒。** [桌面端](../desktop/UpdateChecker.cs)读取 [MaaSilverPalace/MaaSilverPalace 的最新正式版](https://github.com/MaaSilverPalace/MaaSilverPalace/releases/latest)，用户从浏览器下载完整包。已发布的 `v0.2.1` 不含检查功能。当前用法见[检查助手更新](usage.md#检查助手更新)。
+**已实现后台检查、手动检查和新版提醒。** [桌面端](../../desktop/UpdateChecker.cs)读取 [MaaSilverPalace/MaaSilverPalace 的最新正式版](https://github.com/MaaSilverPalace/MaaSilverPalace/releases/latest)，用户从浏览器下载完整包。已发布的 `v0.2.1` 不含检查功能。当前用法见[检查助手更新](../usage.md#检查更新与数据迁移)。
 
 以下为后续自动下载、签名校验和重启安装的设计方案，尚未实现。下文的 `{owner}/{repo}` 指 `MaaSilverPalace/MaaSilverPalace`。更新范围包括桌面端、执行器、识别资源及随包文档，游戏客户端仍由官方启动器管理。
 
@@ -18,7 +18,7 @@
 
 ## 维护者如何发布
 
-[现有构建脚本](../build.ps1) 输出到 `out/MaaSilverPalace`，同目录可能已有真实的 `user` 数据。实测当前本机 `MaaSilverPalace.exe` 约 135 MiB，`engine` 约 365 MiB，均为压缩前大小。**采用完整包，让桌面端、Python 执行器和模板版本保持一致。** 下载前显示实际包大小，安装前核对缓存和目标磁盘的可用空间。
+[现有构建脚本](../../build.ps1) 输出到 `out/MaaSilverPalace`，同目录可能已有真实的 `user` 数据。实测当前本机 `MaaSilverPalace.exe` 约 135 MiB，`engine` 约 365 MiB，均为压缩前大小。**采用完整包，让桌面端、Python 执行器和模板版本保持一致。** 下载前显示实际包大小，安装前核对缓存和目标磁盘的可用空间。
 
 - **生成发布包**　拟新增 `tools/package-release.ps1` 和 `.github/workflows/release.yml`。从干净工作区构建，在空目录按清单收集文件。禁用 `-IncludeLocalData`，拒绝 `user`、本机模板、日志、令牌和任意未列出的文件。对最终 ZIP 做启动与独立加载检查。
 - **统一版本**　以项目版本为准。标签、清单和打包后的应用版本必须一致，正式版使用 `v主.次.修订`。发布时先建草稿，上传并验证全部资产，再公开为稳定版并标记 Latest。建议启用 [GitHub 不可变发布](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)，修复时发布新版本。
@@ -60,12 +60,12 @@ MaaSilverPalace/
 ### 安装前
 
 - 对照[.NET 压缩包处理建议](https://learn.microsoft.com/en-us/dotnet/standard/io/zip-tar-best-practices)，在目标卷受控的新目录内解压。只接受预期版本的相对路径与规定文件，拒绝越界、链接、重解析点、重复路径、异常文件数和超量解压。逐项核对签名清单中的哈希。版本记录只允许规范版本号，禁止从外部元数据直接取可执行路径、命令或参数。
-- [Worker.cs](../desktop/Worker.cs) 目前从执行器所在目录推导默认用户目录。改为优先沿用显式的 `MSA_DATA`，否则固定为安装根目录下的 `user`。WPF、Python 和 [PC 管理员重启](../desktop/Launch.cs) 必须解析到同一绝对路径。开发环境保留现有源码路径，关闭自动安装。
+- [Worker.cs](../../desktop/Worker.cs) 目前从执行器所在目录推导默认用户目录。改为优先沿用显式的 `MSA_DATA`，否则固定为安装根目录下的 `user`。WPF、Python 和 [PC 管理员重启](../../desktop/Launch.cs) 必须解析到同一绝对路径。开发环境保留现有源码路径，关闭自动安装。
 - 使用普通权限下载与解压。PC 模式可能以管理员身份运行，应由普通权限启动器协调更新，保留原有用户授权流程。安装目录只读或信任校验失败时退回手动安装，禁止以管理员权限直接执行缓存中的程序。
 
 ### 切换与回退
 
-- **取得空闲状态**　安装锁按安装根目录区分。多个窗口共同登记运行状态，任一窗口有排队中的启动、活跃任务、战斗或核账时延后安装。其他窗口仍打开时提示关闭，不强杀。进入切换前暂停接收新任务和[定时触发](../desktop/TimerPlan.cs)，关闭只读监测，保存设置并等待本版本的 Worker 和主窗口正常退出。
+- **取得空闲状态**　安装锁按安装根目录区分。多个窗口共同登记运行状态，任一窗口有排队中的启动、活跃任务、战斗或核账时延后安装。其他窗口仍打开时提示关闭，不强杀。进入切换前暂停接收新任务和[定时触发](../../desktop/TimerPlan.cs)，关闭只读监测，保存设置并等待本版本的 Worker 和主窗口正常退出。
 - **验证新版本**　启动器复核候选目录和签名，用临时文件替换版本记录，保留上一有效记录。候选程序以更新自检模式启动，能加载主窗口、读取用户数据、完成执行器离线握手和必要资源检查才算通过。此时禁用设备输入、自动启动游戏、定时、再次更新和不可逆的数据迁移。
 - **确认或恢复**　自检成功后提交当前版本并恢复正常运行，沿用原定时去重记录，不补跑中断的任务。若候选启动失败、响应超时或断电后发现切换未完成，启动器恢复上一个已验证版本。旧版无法读取的数据格式变更应阻止自动安装，交由有明确迁移说明的完整包处理。
 - **保护用户数据**　自动清理只覆盖更新器自己创建的临时文件及更早的失效版本，保留当前版和上一可用版。升级与回退均不得覆盖 `schedule.json`、`battle-plans.json`、`actions.jsonl`、设备设置和两端模板，待核对的消耗记录继续保留。

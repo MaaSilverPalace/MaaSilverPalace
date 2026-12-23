@@ -1,16 +1,170 @@
 """PC-only battle guards and ledger reconciliation on recorded inputs."""
 
+from dataclasses import replace
 from datetime import datetime
+from unittest.mock import Mock
 
 import pytest
 from PIL import Image
 
-from msa import combat, pc_hud, rewards, screens
+from msa import combat, energy, pc_hud, rewards, screens, vision
 from msa.flow import Manual
 from msa.ledger import Ledger
 from msa.practice import Practice
 from tests.test_pc_adaptation import replay, stage
-from tests.test_pc_layout import hit, page
+from tests.test_pc_layout import city, hit, page
+
+
+def pc_offer(*, weekly=False):
+    view = page(
+        ("领取奖励", 365, 192),
+        ("可消耗精力领取对应奖励，请确认是否领取", 513, 249),
+        ("消耗x60获取奖励" if weekly else "消耗x30获取奖励", 534, 318),
+        ("放弃奖励", 525, 507),
+        ("领取奖励", 753, 507),
+    )
+    if not weekly:
+        view.hits.append(hit("消耗x60获取2倍奖励", 547, 408))
+    return view
+
+
+@pytest.mark.parametrize("weekly", [False, True])
+@pytest.mark.parametrize("hint", ["", "49/240+", "49/240（"])
+def test_pc_stage_balance_uses_the_entrance_position(weekly, hint):
+    view = stage(have=49, weekly=weekly)
+    view.hits.pop(6)
+    if hint:
+        view.hits.append(replace(hit(hint, 1118, 39), score=.885))
+    assert not screens.energy(view)
+    read = Mock(return_value="49/240")
+    vision.verify_stage_energy(view, read)
+    assert screens.energy(view) == "49/240"
+    assert [c.args for c in read.call_args_list] == [
+        ((1090, 29, 61, 24), .96), ((1092, 30, 58, 22), .96)
+    ]
+
+
+@pytest.mark.parametrize("case", ["different", "conflict", "price", "duplicate", "confirm",
+                                  "moved", "fading", "bad_total", "missing_weekly_count"])
+def test_pc_stage_balance_does_not_override_conflicts_or_invalid_entrances(case):
+    view = stage(have=49, weekly=case == "missing_weekly_count")
+    view.hits[6] = replace(view.hits[6], score=.885)
+    if case == "conflict":
+        view.hits[6] = replace(view.hits[6], text="45/240+")
+    elif case == "price":
+        view.hits.pop(5)
+    elif case == "duplicate":
+        view.hits.append(replace(view.hits[6], text="48/240+"))
+    elif case == "confirm":
+        view.hits.append(hit("确认", 670, 510))
+    elif case == "moved":
+        view.hits[6] = replace(hit("49/240+", 1193, 39), score=.885)
+    elif case == "fading":
+        view.transition = True
+    elif case == "missing_weekly_count":
+        view.hits.pop()
+    first = "49/200" if case == "bad_total" else "49/240"
+    read = Mock(side_effect=[first, "50/240" if case == "different" else first])
+    vision.verify_stage_energy(view, read)
+    assert not screens.energy(view)
+
+
+@pytest.mark.parametrize("hint", ["", "43/240+", "43/240（", "43/240("])
+@pytest.mark.parametrize("weekly", [True, False])
+def test_pc_offer_recovers_current_balance_without_the_icon_or_plus(hint, weekly):
+    view = pc_offer(weekly=weekly)
+    if hint:
+        view.hits.append(replace(hit(hint, 1193, 38), score=.81))
+    assert not screens.energy(view)
+    read = Mock(return_value="43/240")
+    vision.verify_pc_reward_energy(view, read)
+    assert screens.energy(view) == "43/240"
+    assert bool(screens.weekly_offer(view)) == weekly
+    assert bool(screens.reward_prompt(view)) != weekly
+    assert [c.args for c in read.call_args_list] == [
+        ((1163, 29, 61, 24), .96), ((1165, 30, 58, 22), .96)
+    ]
+
+
+@pytest.mark.parametrize("case", ["android", "conflict", "partial", "pay", "extra", "changed",
+                                  "invalid", "bad_total", "wrong_area", "fading", "unknown"])
+def test_pc_reward_energy_fails_closed_on_other_or_inconsistent_frames(case):
+    view = pc_offer()
+    if case == "android":
+        view.pc = False
+    if case == "partial":
+        view.hits.pop()
+    if case == "pay":
+        view.hits.append(hit("购买", 650, 380))
+    if case == "extra":
+        view.hits.extend([hit("43/240+", 1193, 39), hit("44/240+", 1210, 39)])
+    if case == "fading":
+        view.transition = True
+    if case in ("conflict", "wrong_area"):
+        view.hits.append(replace(hit("42/240+" if case == "conflict" else "43/240+",
+                                     1193 if case == "conflict" else 1040, 40), score=.82))
+    if case == "unknown":
+        view = page(("领取奖励", 733, 374), ("F", 632, 373))
+    first = {"invalid": "241/240", "bad_total": "43/200"}.get(case, "43/240")
+    read = Mock(side_effect=[first, "44/240" if case == "changed" else first])
+    vision.verify_pc_reward_energy(view, read)
+    assert not screens.energy(view)
+
+
+def test_pc_payout_still_requires_selection_and_two_matching_live_frames():
+    image = Image.new("RGB", screens.BASE)
+    image.paste((240, 215, 106), (870, 312, 882, 324))
+    runner, taps = replay(*[image] * 4)
+    balances = iter(["43/240", "43/240", "43/240", "40/240"])
+
+    def read(_):
+        view, value = pc_offer(), next(balances)
+        vision.verify_pc_reward_energy(view, lambda *_: value)
+        return view
+
+    runner.vision.read = read
+    assert rewards.stable(runner, Practice()).energy == "43/240"
+    with pytest.raises(Manual, match="正在变化"):
+        rewards.stable(runner, Practice())
+    assert not taps
+
+
+@pytest.mark.parametrize("change", ["", "unrelated", "amount", "multiple", "cost"])
+def test_refill_receipt_during_loading_is_single_use(change):
+    def result(n="60"):
+        return page(("已获得", 640, 156), (n, 640, 438), ("点击空白区域关闭", 640, 660))
+
+    fresh = result("600" if change == "amount" else "60")
+    if change == "multiple":
+        fresh.hits.append(hit("1", 736, 438))
+    if change == "cost":
+        fresh.hits.append(hit("购买", 640, 385))
+    r, taps = replay(fresh, result())
+    r.refill_result_pending = change != "unrelated"
+    if change:
+        with pytest.raises(Manual):
+            energy.dismiss_refill_result(r, result())
+        assert not taps
+    else:
+        energy.dismiss_refill_result(r, result())
+        with pytest.raises(Manual):
+            energy.dismiss_refill_result(r, result())
+        assert taps == [(640, 660)]
+
+
+def test_fading_world_hud_between_claim_and_success_never_repeats_claim(tmp_path):
+    world = city()
+    pc_hud.enrich(world)
+    win = page(("历练成功", 639, 159), ("获得", 639, 189),
+               ("退出历练", 469, 658), ("再来一次", 809, 657))
+    r, taps = replay(world, world, win, win)
+    book = Ledger(r.serial, r.emit, tmp_path)
+    pending = book.save({
+        "kind": "battle", "id": "result", "task": screens.battle_task("四阶", "凶手的执意"),
+        "before": {"cost": 30, "have": "94/240"},
+    }, "pending", "单倍领奖", claim="single")
+    assert rewards.finish(r, book, pending)["receipt"]
+    assert taps == [(469, 658)]
 
 
 def test_weekly_requires_budget_two_consistent_frames_and_no_paid_revival():

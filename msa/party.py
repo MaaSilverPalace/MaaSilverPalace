@@ -39,16 +39,23 @@ def pc_reserves(image):
         (1, 132, 536, 123, 553, ((6, 3), (6, 6), (7, 8), (7, 10))),
         (2, 81, 609, 72, 625, ((7, 4), (6, 6), (5, 8), (6, 10))),
         (3, 150, 657, 141, 675, ((8, 3), (7, 5), (9, 7), (8, 9))),
+        (4, 198, 588, 189, 606, ((7, 3), (7, 5), (8, 6), (5, 9), (8, 10))),
     ):
         portrait = np.asarray(image.crop((x - 15, y - 15, x + 15, y + 15)))
         cap = np.asarray(
             image.crop((key_x - 7, key_y - 7, key_x + 8, key_y + 7)).convert("L")
         )
+        # The right portrait can be mostly dark hair. Verify the negative
+        # space around the 4 as well, so the active portrait cannot match.
+        if slot == 4:
+            background = ((4, 3), (9, 4), (3, 7), (11, 9), (6, 11), (10, 6))
+            if sum(cap[j, i] < 90 for i, j in background) < 5:
+                continue
         if (
-            (portrait.max(2) - portrait.min(2)).mean() > 20
+            (portrait.max(2) - portrait.min(2)).mean() > (13 if slot == 4 else 20)
             and (portrait.min(2) > 180).sum() > 15
             and (cap < 82).sum() > 82
-            and sum(cap[j, i] > 115 for i, j in strokes) >= 3
+            and sum(cap[j, i] > 115 for i, j in strokes) >= len(strokes) - 1
         ):
             result.append(slot)
     return tuple(result)
@@ -126,8 +133,8 @@ class Party:
         return self.next_slot if self.next_slot in stable else stable[0]
 
     def sent(self, y, elapsed):
-        if y in (1, 2, 3):  # PC uses permanent team numbers, including the lead.
-            self.next_slot = y % 3 + 1
+        if y in (1, 2, 3, 4):  # Three- and four-member PC teams use fixed slots.
+            self.next_slot = y % (4 if y == 4 or 4 in self.seen else 3) + 1
         else:
             self.next_slot = 237 if y == 157 else 157
         self.requested = self.last_switch = elapsed

@@ -8,7 +8,7 @@
 
 ## 全部入口如何接入
 
-[Worker](../desktop/Worker.cs) 继续负责启动、停止和接收 JSONL。[执行器入口](../msa/__main__.py) 继续解析请求、取得设备控制锁、准备前台和创建运行上下文。在 `track()` 内把下表的分发统一改成 `run_pipeline(runner, data)`。单项、预设和定时任务走相同入口，沿用现有设置和授权范围。
+[Worker](../../desktop/Worker.cs) 继续负责启动、停止和接收 JSONL。[执行器入口](../../msa/__main__.py) 继续解析请求、取得设备控制锁、准备前台和创建运行上下文。在 `track()` 内把下表的分发统一改成 `run_pipeline(runner, data)`。单项、预设和定时任务走相同入口，沿用现有设置和授权范围。
 
 | 请求 | Pipeline 负责的路径 | 必须保留的约束 |
 | --- | --- | --- |
@@ -18,7 +18,7 @@
 | `run / battle` | 日常清体力与常规刷本共用计划，指定单局独立选择目标 | 两种意图各自校验，只有原计划允许的局数、倍率、补充和周奖励可用 |
 | `practice` | 练习课 `lesson`、难度页定位 `locate`、补充预览 `refill` | 沿用原支持平台和模式。定位止于目标页，预览不使用稳定剂 |
 | `growth`、`locate` | 滚动读取培养来源、从纪事定位指定入口 | 只读或导航，到达后结束，不能自动转入执行 |
-| `activity` | 赠礼、咖啡工坊的预览、执行、复核，以及地产、补充、历练、纪事、行录的记录处理 | 按 [jobs.py](../msa/jobs.py) 限制任务与模式组合。执行复核预览令牌、目标和库存，仅开放原有归档路径，不接入定时队列 |
+| `activity` | 赠礼、咖啡工坊的预览、执行、复核，以及地产、补充、历练、纪事、行录的记录处理 | 按 [jobs.py](../../msa/jobs.py) 限制任务与模式组合。执行复核预览令牌、目标和库存，仅开放原有归档路径，不接入定时队列 |
 
 设备发现、实例管理、显示检测、截图预览、标定、`pc_probe` 和只读监测 `watch` 仍走服务接口。探测允许按原配置启动客户端，到识别首屏为止。迁移不改游戏分辨率、用户模板、定时设置或桌面交互。
 
@@ -33,7 +33,7 @@ Worker 请求 → 参数与权限校验 → 选择 PC 或 Android 路径 → 构
          → 汇总业务结果 → 释放按键和设备 → Worker 输出 end
 ```
 
-**队列顺序由 [`flow.plan()`](../msa/flow.py) 确定。** `run` 固定按 `enter → mail → sign → estate → battle → warrant` 排列，只连接选中项和必需的进入步骤。每个任务有独立的入口、完成出口和异常出口。Python 只在发起请求时编译连接关系，运行中由 Pipeline 根据画面和业务结果选择路径。
+**队列顺序由 [`flow.plan()`](../../msa/flow.py) 确定。** `run` 固定按 `enter → mail → sign → estate → battle → warrant` 排列，只连接选中项和必需的进入步骤。每个任务有独立的入口、完成出口和异常出口。Python 只在发起请求时编译连接关系，运行中由 Pipeline 根据画面和业务结果选择路径。
 
 按 [MaaFramework 6.0.0 任务流水线协议](https://github.com/MaaXYZ/MaaFramework/blob/v6.0.0/docs/zh_cn/3.1-任务流水线协议.md)，`next` 按顺序寻找匹配分支。把整条任务队列放进同一个 `next` 会跳过未命中的任务。例如只勾选邮件和行令，生成 `Enter_Done → Mail_Start`、`Mail_Done → Warrant_Start`、`Warrant_Done → Run_End` 三条连接。邮件页内才用多个候选节点区分阻断、空邮箱和可领取。
 
@@ -47,28 +47,28 @@ Worker 请求 → 参数与权限校验 → 选择 PC 或 Android 路径 → 构
 
 | 环节 | PC 国服 | 安卓模拟器 |
 | --- | --- | --- |
-| 截图与模板 | 复用 [PCDevice](../msa/pc.py) 和 `templates-pc`，保留 PC 专用 HUD 与页面识别 | 复用 [Android](../msa/adb.py) 和 `templates`，沿用 MuMu 快速截图及 ADB 回退 |
+| 截图与模板 | 复用 [PCDevice](../../msa/pc.py) 和 `templates-pc`，保留 PC 专用 HUD 与页面识别 | 复用 [Android](../../msa/adb.py) 和 `templates`，沿用 MuMu 快速截图及 ADB 回退 |
 | 主城入口 | 识别稳定主城后，F1 打开活动、F2 打开待办、L 打开行令。邮件和地产通过 Esc 菜单定位 | 检查菜单状态，按安卓图标和页签定位，使用触控和返回键 |
 | 输入与恢复 | 启动时沿用前台准备，执行中失焦立即停发输入。快捷键按一次后等目标页，禁止套用安卓坐标 | 仅按现有恢复条件处理已确认的闪退。确认回到安卓桌面、允许自动启动、尚无提交且处于可恢复步骤时，每轮最多恢复一次 |
 
-[ScreenDevice](../msa/viewport.py) 统一产出 1280 × 720 画面，输入时按当前有效视口映射一次。保留原图尺寸等元数据，禁止二次缩放。视口变化即作废旧坐标，重新确认前不操作。两端已有实测范围见[功能验收清单](capability-audit.md)。
+[ScreenDevice](../../msa/viewport.py) 统一产出 1280 × 720 画面，输入时按当前有效视口映射一次。保留原图尺寸等元数据，禁止二次缩放。视口变化即作废旧坐标，重新确认前不操作。两端已有实测范围见[功能验收清单](capability-audit.md)。
 
 ## 战斗与结算的边界
 
-**Pipeline 决定前往哪里、是否还能开下一局。Python 在同一把资源锁内完成一局。** 将 [`combat.run_battles`](../msa/combat.py) 的循环拆成 `Battle_Plan → Battle_Round → Battle_Check`。计划节点生成本次目标序列，检查节点根据本局回执、实际消耗、剩余预算、预留精力和目标上限选择下一局或结束。
+**Pipeline 决定前往哪里、是否还能开下一局。Python 在同一把资源锁内完成一局。** 将 [`combat.run_battles`](../../msa/combat.py) 的循环拆成 `Battle_Plan → Battle_Round → Battle_Check`。计划节点生成本次目标序列，检查节点根据本局回执、实际消耗、剩余预算、预留精力和目标上限选择下一局或结束。
 
 | 意图 | 进入战斗的条件 |
 | --- | --- |
 | 单次挑战 `stage_single` | 只接受进入游戏和战斗两项，独立核对指定副本上限。无需检查精力纪事，限普通本单倍一局、30 精力，禁止补充和周本 |
 | 日常清体力与计划刷本 `fight_*` | 校验 `farmRevision`、`farmTargets`、策略和顺序。保留 30 / 60 精力标价、倍率、预留、预算及稳定剂使用限制。周本另验 `allowWeekly` 和剩余次数 |
 
-`Battle_Round` 调用自定义动作 `MSA_BattleRound`，由 [`combat.once`](../msa/combat.py) 持有 [`exclusive(root)`](../msa/ledger.py)。子流程共用本局上下文，不能再次申请同一把锁。锁覆盖以下完整过程。
+`Battle_Round` 调用自定义动作 `MSA_BattleRound`，由 [`combat.once`](../../msa/combat.py) 持有 [`exclusive(root)`](../../msa/ledger.py)。子流程共用本局上下文，不能再次申请同一把锁。锁覆盖以下完整过程。
 
 - **准入和导航**　锁内重读未结记录、计划、当局目标及权限。将选目录、选关、快速移动、沙漏交互和难度页验证交给同步子图。连续核对入场位置和余额，补充后重验。保留原有自然恢复判定。
 - **进场和战斗**　沿用 `Ledger.preview` 和 `boundary`，先将 `pending` 持久化，再发送一次入场输入。`fight` 独占实时控制，保留 HUD、技能策略、普攻和 E 长按、1–3 换人及 0.8 秒旧帧保护。此时外层图等待返回，禁止并发截图或按键。
 - **结算和退出**　击败目标后写入 `verified`。按关卡类型定位奖励，沿用 `rewards.submit/finish`、余额复读和 `reconcile`。战败按原逻辑退出并核账，终止后续战斗。奖励标记消失、消耗不符或回执缺失时转人工复核，禁止重进或重领。
 
-`needs_review` 还要识别带有领取记录且 `matched=false` 的历史 `complete`。关掉程序、换引擎或切换版本都不能清除待复核状态。免费领取沿用 `sent`、`claim_started` 和 [免费回执](../msa/free_rewards.py)，地产、行令和资源操作各自保留原有提交与核账规则。
+`needs_review` 还要识别带有领取记录且 `matched=false` 的历史 `complete`。关掉程序、换引擎或切换版本都不能清除待复核状态。免费领取沿用 `sent`、`claim_started` 和 [免费回执](../../msa/free_rewards.py)，地产、行令和资源操作各自保留原有提交与核账规则。
 
 ## 代码改动落点
 
@@ -77,9 +77,9 @@ Worker 请求 → 参数与权限校验 → 选择 PC 或 Android 路径 → 构
 | `assets/pipeline/` | 按入口、邮件、签到、地产、行令、历练、练习、培养、纪事和资源操作拆分 JSON。共用节点与 `PC_`、`Android_` 节点命名唯一，所有入口随同一包加载 |
 | `msa/pipeline/context.py`、`runtime.py`、`routes.py` | 新建会话与 `FrameCache`、编排专用 `Resource`、`Tasker`（关闭原始/绘制缓存防内存累积）和只读 `CaptureController`（开启 `set_screenshot_use_raw_size(True)`，保留原始 `PIL.Image` 及 `msa_content_height`/`msa_bgr` 元数据，向框架返回 C 连续 BGR 帧）。统一捕获 `screencap/analyze/run` 全部异常，通过加锁的 `post_stop()` 桥接取消线程，外层驱动处理安卓单次闪退恢复与 `_daily_handoff` |
 | `msa/pipeline/recognition.py`、`actions.py`、`handlers_*.py` | 按业务域拆分 `register()` 回调并由 `msa/pipeline` 静态导入，复用 `msa.vision.ASSETS` 保证打包路径一致。`ScreenDevice` 每次重新截图或输入立即失效 `FrameCache`。所有输入经原有设备保护和业务校验，资源文件禁用直接点击、按键、内置 OCR/模板节点和外部命令 |
-| [vision.py](../msa/vision.py) | 现有 `ReadOnly` 控制器要求传入图片，保留其独立的 `post_recognition`、OCR 模型和 DirectML 回退。编排实例只加载任务图，避免重复加载模型 |
-| [flow.py](../msa/flow.py)、[combat_nav.py](../msa/combat_nav.py)、各业务模块 | 移出任务分发、页面分支和等待循环，复用观察、输入复核、业务计算和记账函数。移除 `Runner.run/practice` 旧调度路径，禁止将整个旧流程包进一个回调 |
-| [build.ps1](../build.ps1) 和测试目录 | 沿用现有 `assets` 打包规则，静态导入回调模块。对打包后的引擎验证资源路径、回调解析、两端入口和停止行为 |
+| [vision.py](../../msa/vision.py) | 现有 `ReadOnly` 控制器要求传入图片，保留其独立的 `post_recognition`、OCR 模型和 DirectML 回退。编排实例只加载任务图，避免重复加载模型 |
+| [flow.py](../../msa/flow.py)、[combat_nav.py](../../msa/combat_nav.py)、各业务模块 | 移出任务分发、页面分支和等待循环，复用观察、输入复核、业务计算和记账函数。移除 `Runner.run/practice` 旧调度路径，禁止将整个旧流程包进一个回调 |
+| [build.ps1](../../build.ps1) 和测试目录 | 沿用现有 `assets` 打包规则，静态导入回调模块。对打包后的引擎验证资源路径、回调解析、两端入口和停止行为 |
 
 在动作回调内需要调用子图时，使用当前 `Context.run_task()` 同步执行，检查子任务状态和业务终态（子图命中 `on_error` 仍会返回成功，必须以会话终态为准）。禁止在同一执行器的回调里排队等待另一个顶层 `post_task()`，也禁止在持有非重入文件锁 `exclusive(root)` 期间再次申请该锁或发出会触发 `notify()` 抢锁的 `free_receipt`/`warrant` 事件。每个回调捕获异常并写入本次上下文，保留原始失败原因，避免异常穿过原生回调边界。
 

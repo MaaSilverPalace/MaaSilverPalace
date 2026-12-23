@@ -80,21 +80,21 @@
   "Warrant_Ready": {
     "recognition": { "type": "DirectHit" },
     "action": { "type": "DoNothing" },
-    "next": ["Warrant_CheckOnly", "Warrant_InspectAndClaim"],
+    "next": ["Warrant_NoClaim", "Warrant_InspectAndClaim"],
     "pre_delay": 0,
     "post_delay": 0
   },
-  "Warrant_CheckOnly": {
+  "Warrant_NoClaim": {
     "recognition": {
       "type": "Custom",
       "param": {
         "custom_recognition": "Warrant_ModeCheck",
-        "custom_recognition_param": { "mode": "check_only" }
+        "custom_recognition_param": { "mode": "no_claim" }
       }
     },
     "action": {
       "type": "Custom",
-      "param": { "custom_action": "Warrant_CheckOnly" }
+      "param": { "custom_action": "Warrant_NoClaim" }
     },
     "next": ["Warrant_Done"],
     "pre_delay": 0,
@@ -112,7 +112,7 @@
       "type": "Custom",
       "param": { "custom_action": "Warrant_InitInspect" }
     },
-    "next": ["Warrant_BulkClaim", "Warrant_TabLoop"],
+    "next": ["Warrant_BulkClaim", "Warrant_EmitReport"],
     "pre_delay": 0,
     "post_delay": 0
   },
@@ -131,45 +131,7 @@
       "type": "Custom",
       "param": { "custom_action": "Warrant_BulkClaim" }
     },
-    "next": ["Warrant_TabLoop", "Warrant_EmitReport"],
-    "pre_delay": 0,
-    "post_delay": 0
-  },
-  "Warrant_TabLoop": {
-    "recognition": {
-      "type": "Custom",
-      "param": {
-        "custom_recognition": "MSA_ScratchMatch",
-        "custom_recognition_param": {
-          "key": "warrant.bulk_done",
-          "falsy": true
-        }
-      }
-    },
-    "action": {
-      "type": "Custom",
-      "param": { "custom_action": "Warrant_CheckTabLoop" }
-    },
-    "next": ["Warrant_ProcessTab", "Warrant_EmitReport"],
-    "pre_delay": 0,
-    "post_delay": 0
-  },
-  "Warrant_ProcessTab": {
-    "recognition": {
-      "type": "Custom",
-      "param": {
-        "custom_recognition": "MSA_ScratchMatch",
-        "custom_recognition_param": {
-          "key": "warrant.has_more_tabs",
-          "truthy": true
-        }
-      }
-    },
-    "action": {
-      "type": "Custom",
-      "param": { "custom_action": "Warrant_ProcessTab" }
-    },
-    "next": ["Warrant_TabLoop"],
+    "next": ["Warrant_EmitReport"],
     "pre_delay": 0,
     "post_delay": 0
   },

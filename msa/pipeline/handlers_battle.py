@@ -480,6 +480,9 @@ def _battle_nav_inspect(
 
     def step() -> str:
         view = combat.read(runner)
+        exited = combat_nav.other_pc_stage(runner, view, target) if platform == "PC" else None
+        if exited:
+            view = exited
         session.scratch["battle_nav.view"] = view
         if getattr(runner, "repeat_stage", False):
             return f"{platform}_Battle_Nav_LocalStage"
@@ -488,7 +491,7 @@ def _battle_nav_inspect(
             target,
             platform,
             allow_landmark=True,
-            allow_open_gate=True,
+            allow_open_gate=not exited,
             allow_training=True,
             allow_map=True,
         )

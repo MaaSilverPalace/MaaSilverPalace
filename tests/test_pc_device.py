@@ -4,6 +4,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import numpy as np
 import pytest
 from PIL import Image
 
@@ -16,6 +17,40 @@ from msa.viewport import ScreenDevice
 from msa.vision import Hit, View
 
 READY = Window(12, 50, (200, 100), (1920, 1080), True)
+
+
+@pytest.mark.parametrize("channels", [3, 4])
+def test_frame_pool_preserves_bgr_colour_and_validates_the_window(channels):
+    channel = Channel.__new__(Channel)
+    channel.window = replace(READY, size=(5, 4))
+    channel.guard = Mock()
+    channel.io = Mock()
+    job = channel.io.post_screencap.return_value
+    pixels = np.zeros((4, 5, channels), dtype=np.uint8)
+    pixels[2, 3, :3] = (20, 33, 109)
+    job.get.return_value = pixels
+    assert channel.image().getpixel((3, 2)) == (109, 33, 20)
+    assert channel.guard.call_count == 2
+    job.get.return_value = pixels[:2]
+    with pytest.raises(DeviceError):
+        channel.image()
+
+
+def test_fast_cafe_frame_keeps_control_transform_and_invalidation():
+    pytest.importorskip("cv2")
+    raw = Mock(is_pc=True)
+    raw.screenshot.return_value = Image.new("RGB", (1920, 1080), (30, 87, 147))
+    device = ScreenDevice(raw)
+    invalidated = Mock()
+    device.set_invalidator(invalidated)
+    view = device.screenshot(fast_pc=True)
+    assert view.size == (1280, 720) and view.getpixel((400, 210)) == (30, 87, 147)
+    device.tap(1004, 178)
+    raw.tap.assert_called_once_with(1506, 267)
+    assert invalidated.call_count == 2
+    raw.screenshot.return_value = Image.new("RGB", (1280, 720))
+    with pytest.raises(DeviceError):
+        device.screenshot(fast_pc=True)
 
 
 class FakeDesktop:
@@ -42,33 +77,26 @@ class FakeDesktop:
         if not self.focused(window):
             raise FocusLost("失焦")
 
-    def resize(self, window):
-        self.actions.append("resize")
-        self.window = READY
 
-
-def test_real_client_size_has_to_match_after_activation():
-    desktop = FakeDesktop(replace(READY, size=(1600, 900)))
-    assert pc.prepare_window(desktop, desktop.window, lambda t: None) == READY
-    assert desktop.actions == ["activate", "resize"]
-    desktop.window = replace(READY, size=(1280, 720))
-    desktop.resize = lambda window: None
-    with pytest.raises(DeviceError, match="客户区"):
+@pytest.mark.parametrize("framed", [True, False])
+@pytest.mark.parametrize("size", [(1600, 1000), (1280, 720), (2560, 1440), (1920, 1040)])
+def test_wrong_size_is_reported_before_activation_or_input(monkeypatch, framed, size):
+    desktop = FakeDesktop(replace(READY, size=size, framed=framed))
+    channel = Mock()
+    monkeypatch.setattr(pc, "Channel", channel)
+    with pytest.raises(DeviceError, match=rf"{size[0]} × {size[1]}.*游戏设置.*1920 × 1080.*重试"):
         pc.prepare_window(desktop, desktop.window, lambda t: None)
+    assert desktop.window.size == size and not desktop.actions and not channel.called
 
 
-def test_fullscreen_once_then_measure_actual_result(monkeypatch):
-    desktop = FakeDesktop(replace(READY, framed=False))
-    toggle = Mock()
-    toggle.hold.side_effect = lambda *args: setattr(desktop, "window", READY)
-    monkeypatch.setattr(pc, "Channel", lambda *args: toggle)
-    assert pc.prepare_window(desktop, desktop.window, lambda t: None) == READY
-    toggle.hold.assert_called_once_with([18, 13], 70)
-    desktop.window = replace(READY, framed=False)
-    toggle.hold.side_effect = None
-    with pytest.raises(DeviceError, match="窗口模式"):
-        pc.prepare_window(desktop, desktop.window, lambda t: None)
-    assert toggle.hold.call_count == 2
+@pytest.mark.parametrize("framed", [True, False])
+def test_accepts_1080p_without_switching_mode(monkeypatch, framed):
+    desktop = FakeDesktop(replace(READY, framed=framed))
+    channel = Mock()
+    monkeypatch.setattr(pc, "Channel", channel)
+    assert pc.prepare_window(desktop, desktop.window, lambda t: None) == desktop.window
+    assert desktop.window.framed == framed and desktop.actions == ["activate"]
+    channel.assert_not_called()
 
 
 def test_window_pid_change_and_privilege_mismatch_cancel_before_activation():
@@ -84,6 +112,8 @@ def test_window_pid_change_and_privilege_mismatch_cancel_before_activation():
 
 def test_activation_retries_restores_then_stops_after_focus():
     desktop = FakeDesktop(replace(READY, size=(0, 0)))
+    assert pc.status(desktop.window) == ("窗口已最小化", "恢复后核实")
+    assert pc.status(None) == ("未启动", "待启动核实")
     desktop.focused = lambda window: window == READY
 
     def wake(window):
@@ -118,23 +148,41 @@ def test_minimized_window_is_restored_asynchronously():
     desktop.u.SetForegroundWindow.assert_called_once_with(READY.hwnd)
 
 
-def test_never_touch_ini_when_verified_game_present(tmp_path, monkeypatch):
+def test_maximized_window_stays_maximized():
+    desktop = Desktop.__new__(Desktop)
+    desktop.u = Mock()
+    desktop.u.IsIconic.return_value = False
+    desktop.u.IsZoomed.return_value = True
+    desktop.activate(READY)
+    desktop.u.ShowWindowAsync.assert_not_called()
+    desktop.u.SetForegroundWindow.assert_called_once_with(READY.hwnd)
+
+
+def test_scan_never_writes_ini_or_resizes_even_for_legacy_requests(tmp_path, monkeypatch):
+    from msa import __main__ as worker
+
     desktop = FakeDesktop()
-    monkeypatch.setattr(pc, "install", lambda: (tmp_path, tmp_path / "game.ini"))
+    ini = tmp_path / "game.ini"
+    ini.write_bytes(b"ResolutionSizeX=1600")
+    monkeypatch.setattr(pc, "install", lambda: (tmp_path, ini))
     monkeypatch.setattr(pc, "Desktop", lambda: desktop)
     monkeypatch.setattr(pc, "USER", tmp_path)
-    update = Mock(return_value=({}, None))
-    monkeypatch.setattr(pc, "update", update)
+    monkeypatch.delenv("MSA_PC_LAUNCHER", raising=False)
     emit = Mock()
-    pc.scan(emit, lambda t: None, apply=True)
+    monkeypatch.setattr(worker, "emit", emit)
+    req = {"op": "pc_display", "apply": True}
+    assert worker.handle(req) == "done"
     assert emit.call_args.kwargs["size"] == "1920x1080"
-    assert not update.called and not desktop.actions
+    desktop.window = replace(READY, size=(1600, 1000))
+    with pytest.raises(DeviceError, match="1600 × 1000.*1920 × 1080"):
+        worker.handle(req)
+    assert emit.call_args.kwargs["size"] == "1600x1000"
+    assert "游戏设置" in emit.call_args.kwargs["message"]
     desktop.window = None
-    pc.scan(emit, lambda t: None)
+    assert worker.handle(req) == "done"
     assert emit.call_args.kwargs["size"] == "待启动核实"
-    update.assert_not_called()
-    pc.scan(emit, lambda t: None, apply=True)
-    assert update.call_args.args[1] == pc.WINDOWED_1080P
+    assert ini.read_bytes() == b"ResolutionSizeX=1600"
+    assert not (tmp_path / "pc-resolution").exists() and not desktop.actions
     with pytest.raises(DeviceError, match="安装目录"):
         pc.PCDevice(pc.identity(tmp_path / "other"), lambda t: None, emit)
 
@@ -175,7 +223,7 @@ def test_pc_screen_maps_menu_taps_scroll_and_combat_separately():
     screen.tap(200, 320)
     raw.channel.click.assert_called_once_with(300, 480)
     screen.scroll_warrant(True)
-    raw.channel.drag.assert_called_once_with(1102, 776, 1102, 525, 400)
+    raw.channel.drag.assert_called_once_with(1102, 753, 1102, 525, 160, stepped=True)
     raw.channel.hold.assert_not_called()
     world_motion(screen, 225, 570, 225, 430, 400)
     raw.channel.hold.assert_called_once_with([ord("W")], 400)
@@ -210,6 +258,43 @@ def test_key_and_mouse_released_on_cancellation():
     with pytest.raises(FocusLost):
         io.attack(60)
     io.io.post_touch_up.assert_called_once()
+
+
+def test_office_wheel_checks_the_real_cursor_before_scrolling():
+    channel = Channel.__new__(Channel)
+    channel.desktop = Mock()
+    channel.desktop.cursor.return_value = (734, 524)
+    channel.window = READY
+    channel.guard = Mock()
+    channel.io = Mock()
+    channel.next_interaction()
+    channel.guard.assert_called_once_with((734, 524))
+    channel.io.post_scroll.assert_called_once_with(0, -120)
+    channel.guard.side_effect = FocusLost("遮挡")
+    with pytest.raises(FocusLost):
+        channel.next_interaction()
+    channel.io.post_scroll.assert_called_once()
+
+
+def test_list_drag_hovers_first_and_releases_on_cancel():
+    channel = Channel.__new__(Channel)
+    channel.desktop = Mock()
+    channel.window = READY
+    channel.guard = Mock()
+    channel.wait = Mock()
+    channel.io = Mock()
+    channel.desktop.cursor.return_value = (100, 200)
+    with pytest.raises(FocusLost):
+        channel.drag(1102, 753, 1102, 525, 160, stepped=True)
+    channel.io.post_touch_down.assert_not_called()
+    channel.desktop.cursor.return_value = (1101, 752)
+    channel.pause = Mock(side_effect=[None, None, FocusLost("stop")])
+    with pytest.raises(FocusLost):
+        channel.drag(1102, 753, 1102, 525, 160, stepped=True)
+    assert [c.args for c in channel.io.post_touch_move.call_args_list[-3:]] == [
+        (1102, 753), (1102, 639), (1102, 525)
+    ]
+    channel.io.post_touch_up.assert_called_once()
 
 
 def label(text, x, y):

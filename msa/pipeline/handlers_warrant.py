@@ -9,16 +9,12 @@ from maa.context import Context
 from maa.custom_action import CustomAction
 from maa.custom_recognition import CustomRecognition
 
-from .. import daily, game_day, roam, screens, warrant, warrant_claim, warrant_rewards
+from .. import daily, game_day, roam, screens, warrant, warrant_rewards
 from ..combat_nav import stable_tap
 from ..flow import GUIDE_PAGES, Manual, stable
 from ..vision import USER
 from .actions import CallbackRegistry, begin_task, finish_task, run_subgraph
 from .context import PipelineSession
-
-
-def _claim_root(session: PipelineSession):
-    return session.root if session.root != USER else warrant_claim.USER
 
 
 def _rewards_root(session: PipelineSession):
@@ -28,23 +24,6 @@ def _rewards_root(session: PipelineSession):
 # ---------------------------------------------------------------------------
 # Pure helper functions
 # ---------------------------------------------------------------------------
-
-
-def _switch_to_book(view, tabs: list[str] | tuple[str, ...]) -> bool:
-    return view.scene == "warrant_preview" or (
-        not tabs and view.scene == "warrant_log"
-    )
-
-
-def _warrant_page_ready(view, tabs: list[str] | tuple[str, ...]) -> bool:
-    if _switch_to_book(view, tabs):
-        return bool(view.single("warrant_book"))
-    info = warrant.metadata(view)
-    if not all(info[k] for k in ("level", "xp", "weekly")):
-        return False
-    if tabs and view.scene == "warrant_book":
-        return bool(view.single("warrant_log"))
-    return not tabs or view.active_warrant in warrant.TABS
 
 
 def _wait_for_warrant(runner, kind: str, check):
@@ -66,7 +45,10 @@ def _open_warrant_entry(
     if session.is_pc != expect_pc:
         raise Manual("平台与侦探行令入口不匹配，已停止操作")
     runner = session.runner
-    ready = lambda v: _warrant_page_ready(v, tabs)
+
+    def ready(v):
+        return warrant.page_ready(v, tabs, quick=session.scratch.get("warrant.quick", False))
+
     view = None
     if session.cache.snapshot is not None:
         cached_view, cached_state = session.cache.observe(runner, raise_manual=True)
@@ -91,15 +73,19 @@ def _switch_warrant_view(
     scope: str = "",
 ):
     runner = session.runner
-    ready = lambda v: _warrant_page_ready(v, tabs)
-    if _switch_to_book(view, tabs):
+    quick = session.scratch.get("warrant.quick", False)
+
+    def ready(v):
+        return warrant.page_ready(v, tabs, quick=quick)
+
+    if warrant.switch_to_book(view, tabs):
         runner.press(view, "warrant_book", "行录", scope=scope)
         view = _wait_for_warrant(runner, "warrant_book", ready)
     info = warrant.metadata(view)
     if tabs and view.scene == "warrant_book":
         runner.press(view, "warrant_log", "行录纪事")
         view = _wait_for_warrant(
-            runner, "warrant_log", lambda f: f.active_warrant in warrant.TABS
+            runner, "warrant_log", ready if quick else lambda f: f.active_warrant in warrant.TABS
         )
     session.cache.invalidate()
     return view, info
@@ -114,59 +100,6 @@ def _merge_metadata(info: dict[str, Any], current: dict[str, Any]) -> None:
         info[field] = info[field] or current[field]
 
 
-def _pick_warrant_outcome(
-    runner,
-    info: dict[str, Any],
-    found: list[warrant.Mission],
-    *,
-    claimed: int,
-    bulk: bool,
-    reconciled: bool,
-    level_done: bool,
-    resumed: bool,
-    claim: bool,
-    claim_levels: bool,
-) -> tuple[str, str]:
-    tail = f" · 已核对领取 {claimed} 项" if claimed else ""
-    if bulk:
-        tail = " · 纪事已一键收取" if claimed else " · 纪事暂无可收取奖励"
-    if reconciled:
-        tail += " · 已核对上次纪事领取"
-    if claim_levels:
-        tail += (
-            " · 已领等级奖励"
-            if level_done
-            else " · 已核对上次等级奖励"
-            if resumed
-            else " · 暂无等级奖励"
-        )
-    summary = f"行录 {info['level']} 级 · 本周 {info['weekly']}"
-    if not bulk:
-        summary += f" · 已检查 {len(found)} 项纪事"
-    if runner.daily_stage:
-        result, note = daily.verdict(found)
-        if result == "manual":
-            msg = note + tail
-            return result, msg
-        summary = note + f" · 行录 {info['level']} 级"
-
-    ready = sum(m.status == "可领取" for m in found)
-    if ready:
-        status, msg = "available", f"{summary}{tail} · {ready} 项纪事待领取"
-    elif claimed or level_done:
-        status, msg = "claimed", summary + tail
-    elif resumed or reconciled:
-        status, msg = "reconciled", summary + tail
-    elif claim or claim_levels:
-        status, msg = (
-            "empty",
-            summary + (" · 暂无可领取纪事" if claim and not bulk else "") + tail,
-        )
-    else:
-        status, msg = "done", summary + " · 仅检查，未领奖"
-    return status, msg
-
-
 # ---------------------------------------------------------------------------
 # Read-only CustomRecognition handlers
 # ---------------------------------------------------------------------------
@@ -179,12 +112,12 @@ def _warrant_mode_check(
     params: dict[str, Any],
 ) -> Any:
     opts = session.runner.options
-    check_only = (not opts.claim_warrant) and (not opts.claim_levels)
+    no_claim = (not opts.claim_warrant) and (not opts.claim_levels)
     mode = params.get("mode")
-    if mode == "check_only":
-        return True if check_only else None
+    if mode == "no_claim":
+        return True if no_claim else None
     if mode == "active":
-        return True if not check_only else None
+        return True if not no_claim else None
     return None
 
 
@@ -423,20 +356,22 @@ def _warrant_prepare(
         runner.level_reviewed = False
     session.scratch["warrant.resumed"] = resumed
 
-    tabs = list(runner.options.warrant_tabs)
+    # The queue only presses the game's aggregate 「一键收取」. It never walks
+    # the individual Chronicle tabs, whatever subset an older timer saved.
     claim = runner.options.claim_warrant is True
+    if claim:
+        tabs: list[str] | None = list(warrant.TABS)
+    elif runner.options.claim_levels:
+        tabs = []
+    elif runner.daily_stage:
+        tabs = ["day"]
+    else:
+        tabs = None
     session.scratch["warrant.day"] = game_day.start()
     session.scratch["warrant.tabs"] = tabs
-    order = list(tabs)
-    pending = None
-    if claim:
-        pending = warrant_claim.pending_tab(runner, _claim_root(session))
-        if pending in order:
-            # Verify a late receipt before considering any new claims.
-            order.remove(pending)
-            order.insert(0, pending)
-    session.scratch["warrant.pending"] = pending
-    session.scratch["warrant.order"] = order
+    session.scratch["warrant.quick"] = bool(
+        claim or (tabs == [] and runner.options.claim_levels)
+    )
     return True
 
 
@@ -494,7 +429,7 @@ def _android_warrant_switch_view(
     return True
 
 
-def _warrant_check_only(
+def _warrant_no_claim(
     session: PipelineSession,
     _context: Context,
     _argv: CustomAction.RunArg,
@@ -502,39 +437,14 @@ def _warrant_check_only(
 ) -> bool:
     runner = session.runner
     if runner.options.claim_warrant or runner.options.claim_levels:
-        raise Manual("非仅检查模式不能进入只读检查分支")
-
-    tabs = session.scratch["warrant.tabs"]
-    day = session.scratch["warrant.day"]
+        raise Manual("已开启领取模式，不能进入免领分支")
     view = session.scratch["warrant.view"]
     info = session.scratch["warrant.info"]
-    found: list[warrant.Mission] = []
-
-    for idx, tab in enumerate(tabs):
-        session.cache.invalidate()
-        view = warrant.open_tab(runner, view, tab)
-        _merge_metadata(info, warrant.metadata(view))
-        rows = warrant.scan_tab(runner, view, tab)
-        if "day" in tabs and day != game_day.start():
-            raise Manual("行令在检查期间换日，旧进度不计入今天，请重新检查")
-        found.extend(rows)
-        runner.log(
-            f"{warrant.TABS[tab]} · 识别 {len(rows)} 项，已领取 {sum(r.status == '已领取' for r in rows)} 项"
-        )
-        if idx + 1 < len(tabs):
-            session.cache.invalidate()
-            view = runner.observe()
-            if view.scene != "warrant_log" or view.active_warrant != tab:
-                raise Manual("行令页签已变化，请重新检查")
-
-    if "day" in tabs and day != game_day.start():
-        raise Manual("行令在检查期间换日，旧进度不计入今天，请重新检查")
-
-    observed = [tab for tab in tabs if any(row.tab == tab for row in found)]
-    # Emit "warrant" strictly outside exclusive(root).
-    runner.emit("warrant", **info, tabs=observed, items=[asdict(t) for t in found])
-
-    status, message = _pick_warrant_outcome(
+    found = warrant.missions(view) if runner.daily_stage else []
+    if all(info[k] for k in ("level", "xp", "weekly")):
+        observed = ["day"] if found else []
+        runner.emit("warrant", **info, tabs=observed, items=[asdict(t) for t in found])
+    status, message = warrant.outcome(
         runner,
         info,
         found,
@@ -558,23 +468,13 @@ def _warrant_init_inspect(
 ) -> bool:
     runner = session.runner
     if not runner.options.claim_warrant and not runner.options.claim_levels:
-        raise Manual("仅检查模式禁止进入领取分支")
-    view = session.scratch["warrant.view"]
-    tabs = session.scratch["warrant.tabs"]
-    pending = session.scratch["warrant.pending"]
-    claim = runner.options.claim_warrant is True
-
+        raise Manual("未开启行令领取")
     session.scratch["warrant.found"] = []
     session.scratch["warrant.claimed"] = 0
     session.scratch["warrant.bulk"] = False
     session.scratch["warrant.reconciled"] = False
-    session.scratch["warrant.tab_index"] = 0
-    session.scratch["warrant.has_more_tabs"] = False
-    session.scratch["warrant.bulk_done"] = False
     session.scratch["warrant.level_done"] = False
-    session.scratch["warrant.try_bulk"] = bool(
-        claim and not view.pc and not pending and set(tabs) == set(warrant.TABS)
-    )
+    session.scratch["warrant.try_bulk"] = runner.options.claim_warrant is True
     return True
 
 
@@ -586,152 +486,14 @@ def _warrant_bulk_claim(
 ) -> bool:
     runner = session.runner
     view = session.scratch["warrant.view"]
-    day = session.scratch["warrant.day"]
-    claimed = 0
-
-    def bulk(v):
-        if (
-            v.scene == "warrant_log"
-            and warrant.exit_button(v)
-            and not screens.overlay(v)
-        ):
-            return screens.at(v, "一键收取", 818, 664, 24, 12, 0.90)
-        return None
-
-    button = bulk(view)
-    if not button:
-        runner.wait(0.4)
-        session.cache.invalidate()
-        view = runner.observe()
-        if (
-            view.scene != "warrant_log"
-            or not warrant.exit_button(view)
-            or screens.overlay(view)
-        ):
-            raise Manual("未确认纪事页面，未领取")
-        button = bulk(view)
-    if button:
-        runner.wait(0.35)
-        session.cache.invalidate()
-        fresh = runner.observe()
-        if not stable(view, button, fresh, bulk(fresh)):
-            raise Manual("行令一键收取位置已变化")
-        runner.claim_started = True
-        runner.device.tap(*button.point)
-        session.cache.invalidate()
-        runner.log("侦探行令 · 已点击纪事一键收取")
-        runner.wait(2.3)
-        view = runner.until(
-            {"warrant_log", "item_received"}, 15, "未确认行令一键收取结果"
-        )
-        if view.scene == "item_received":
-            # Emit "free_receipt" strictly outside exclusive(root).
-            runner.dismiss_award(view, "行令一键收取", "chronicle")
-            session.cache.invalidate()
-            view = runner.until({"warrant_log"}, 12, "未返回纪事")
-        if bulk(view):
-            raise Manual("行令一键收取结果未确认，未重复提交")
-        runner.claim_started = False
-        claimed = 1
-
-    info = warrant.metadata(view)
-    visible = warrant.missions(view)
-    if not any(row.status == "可领取" for row in visible):
-        if runner.daily_stage and not daily.progress(visible):
-            session.cache.invalidate()
-            view = warrant.open_tab(runner, view, "day")
-            visible = warrant.scan_tab(runner, view, "day")
-        if day != game_day.start():
-            raise Manual("行令已换日，请重新检查")
-        runner.log("纪事一键收取完成" if claimed else "纪事暂无一键收取奖励")
-        session.scratch["warrant.view"] = view
-        session.scratch["warrant.info"] = info
-        session.scratch["warrant.found"] = visible
-        session.scratch["warrant.claimed"] = claimed
-        session.scratch["warrant.bulk"] = True
-        session.scratch["warrant.reconciled"] = False
-        session.scratch["warrant.bulk_done"] = True
-        session.cache.invalidate()
-        return True
-
-    if claimed:
-        raise Manual("纪事仍显示可领取，未重复提交")
-    runner.log("纪事有可领取项，但一键收取未识别，核对任务明细")
-    session.scratch["warrant.view"] = view
-    session.scratch["warrant.bulk_done"] = False
+    if not session.scratch["warrant.try_bulk"]:
+        raise Manual("本次未授权全部纪事收取")
     session.cache.invalidate()
-    return True
-
-
-def _warrant_check_tab_loop(
-    session: PipelineSession,
-    _context: Context,
-    _argv: CustomAction.RunArg,
-    _params: dict[str, Any],
-) -> bool:
-    order = session.scratch["warrant.order"]
-    tabs = session.scratch["warrant.tabs"]
-    tab_index = int(session.scratch.get("warrant.tab_index", 0))
-    if tab_index < len(order):
-        session.scratch["warrant.has_more_tabs"] = True
-        return True
-
-    session.scratch["warrant.has_more_tabs"] = False
-    day = session.scratch["warrant.day"]
-    if "day" in tabs and day != game_day.start():
-        raise Manual("行令在检查期间换日，旧进度不计入今天，请重新检查")
-    found = session.scratch["warrant.found"]
-    if order != list(tabs):
-        found.sort(key=lambda r: tabs.index(r.tab))
-    pending = session.scratch["warrant.pending"]
-    session.scratch["warrant.reconciled"] = bool(
-        pending is not None and pending in order
-    )
-    return True
-
-
-def _warrant_process_tab(
-    session: PipelineSession,
-    _context: Context,
-    _argv: CustomAction.RunArg,
-    _params: dict[str, Any],
-) -> bool:
-    runner = session.runner
-    order = session.scratch["warrant.order"]
-    tabs = session.scratch["warrant.tabs"]
-    tab_index = int(session.scratch["warrant.tab_index"])
-    tab = order[tab_index]
-    view = session.scratch["warrant.view"]
-    info = session.scratch["warrant.info"]
-    day = session.scratch["warrant.day"]
-    pending = session.scratch["warrant.pending"]
-    claim = runner.options.claim_warrant is True
-
-    session.cache.invalidate()
-    view = warrant.open_tab(runner, view, tab)
-    _merge_metadata(info, warrant.metadata(view))
-    rows = warrant.scan_tab(runner, view, tab)
-    if "day" in tabs and day != game_day.start():
-        raise Manual("行令在检查期间换日，旧进度不计入今天，请重新检查")
-    if claim and (tab == pending or any(row.status == "可领取" for row in rows)):
-        rows, info, count = warrant_claim.collect(
-            runner, rows, info, root=_claim_root(session)
-        )
-        session.scratch["warrant.claimed"] = (
-            int(session.scratch.get("warrant.claimed", 0)) + count
-        )
-    session.scratch["warrant.found"].extend(rows)
-    runner.log(
-        f"{warrant.TABS[tab]} · 识别 {len(rows)} 项，已领取 {sum(r.status == '已领取' for r in rows)} 项"
-    )
-    if tab_index + 1 < len(order):
-        session.cache.invalidate()
-        view = runner.observe()
-        if view.scene != "warrant_log" or view.active_warrant != tab:
-            raise Manual("行令页签已变化，请重新检查")
-    session.scratch["warrant.view"] = view
-    session.scratch["warrant.info"] = info
-    session.scratch["warrant.tab_index"] = tab_index + 1
+    report = warrant.collect_all(runner, view)
+    session.scratch["warrant.info"] = report.info
+    session.scratch["warrant.found"] = report.rows
+    session.scratch["warrant.claimed"] = report.claimed
+    session.scratch["warrant.bulk"] = True
     session.cache.invalidate()
     return True
 
@@ -743,13 +505,14 @@ def _warrant_emit_report(
     _params: dict[str, Any],
 ) -> bool:
     runner = session.runner
-    tabs = session.scratch["warrant.tabs"]
+    tabs = session.scratch["warrant.tabs"] or []
     info = session.scratch["warrant.info"]
     found = session.scratch["warrant.found"]
     observed = [tab for tab in tabs if any(row.tab == tab for row in found)]
-    # CRITICAL: emit "warrant" strictly OUTSIDE exclusive(session.root) so
-    # __main__.py:notify can acquire exclusive(USER) without deadlock.
-    runner.emit("warrant", **info, tabs=observed, items=[asdict(t) for t in found])
+    # A one-click run has no updated list. Do not overwrite a real snapshot
+    # with pre-click progress or an empty set of rows.
+    if not session.scratch["warrant.bulk"] and found:
+        runner.emit("warrant", **info, tabs=observed, items=[asdict(t) for t in found])
     session.scratch["warrant.want_levels"] = bool(
         runner.options.claim_levels is True
     )
@@ -763,10 +526,8 @@ def _warrant_level_rewards(
     _params: dict[str, Any],
 ) -> bool:
     runner = session.runner
-    info = session.scratch["warrant.info"]
     session.cache.invalidate()
-    # Collect the reward and close its popup without opening item details.
-    level_done = warrant_rewards.run(runner, info, root=_rewards_root(session))
+    level_done = warrant_rewards.run(runner, root=_rewards_root(session))
     session.scratch["warrant.level_done"] = bool(level_done)
     session.cache.invalidate()
     return True
@@ -779,7 +540,7 @@ def _warrant_finalize(
     _params: dict[str, Any],
 ) -> bool:
     runner = session.runner
-    status, message = _pick_warrant_outcome(
+    status, message = warrant.outcome(
         runner,
         session.scratch["warrant.info"],
         session.scratch.get("warrant.found", []),
@@ -911,11 +672,9 @@ def register(registry: CallbackRegistry) -> None:
     registry.register_action("Warrant_PC_SwitchView", _pc_warrant_switch_view)
     registry.register_action("Warrant_Android_Open", _android_warrant_open)
     registry.register_action("Warrant_Android_SwitchView", _android_warrant_switch_view)
-    registry.register_action("Warrant_CheckOnly", _warrant_check_only)
+    registry.register_action("Warrant_NoClaim", _warrant_no_claim)
     registry.register_action("Warrant_InitInspect", _warrant_init_inspect)
     registry.register_action("Warrant_BulkClaim", _warrant_bulk_claim)
-    registry.register_action("Warrant_CheckTabLoop", _warrant_check_tab_loop)
-    registry.register_action("Warrant_ProcessTab", _warrant_process_tab)
     registry.register_action("Warrant_EmitReport", _warrant_emit_report)
     registry.register_action("Warrant_LevelRewards", _warrant_level_rewards)
     registry.register_action("Warrant_Finalize", _warrant_finalize)

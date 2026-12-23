@@ -444,7 +444,11 @@ def test_enter_title_to_home_android_and_pc(tmp_path):
     }
 
     # PC: title -> tap start -> pc city home
-    pc_title = View((1280, 720), [_hit("进入游戏", 640, 540)], pc=True)
+    pc_title = View((1280, 720), [
+        _hit("公告", 1237, 180), _hit("设置", 1237, 247),
+        _hit("登出", 1237, 313), _hit("修复", 1237, 381),
+        _hit("退出", 1237, 663), _hit("CLICKTOSTART", 640, 509, .95, "start"),
+    ], pc=True)
     pc_runner, pc_dev, pc_events = _make_runner(
         [pc_title, pc_title, _pc_city()], is_pc=True
     )
@@ -452,11 +456,22 @@ def test_enter_title_to_home_android_and_pc(tmp_path):
         pc_runner, {"op": "run", "tasks": ["enter"]}, registry=reg, pipeline_dir=pdir
     )
     assert status == "done"
-    assert pc_dev.taps == [(640, 540)]
+    assert pc_dev.taps == [(640, 509)]
     assert any(
         k == "task" and d["status"] == "done" and d["message"] == "已确认游戏画面"
         for k, d in pc_events
     )
+
+
+def test_pc_start_text_without_title_controls_never_dispatches(tmp_path):
+    isolated = View((1280, 720), [_hit("进入游戏", 640, 540)], pc=True)
+    runner, device, events = _make_runner([isolated, isolated, _pc_city()], is_pc=True)
+    status = run_pipeline(
+        runner, {"op": "run", "tasks": ["enter"]},
+        registry=_registry(), pipeline_dir=_pipeline_dir(tmp_path),
+    )
+    assert status == "manual" and not device.taps
+    assert any("标题页" in event.get("message", "") for kind, event in events if kind == "task")
 
 
 def test_enter_auto_launch_and_foreground_guards(tmp_path):

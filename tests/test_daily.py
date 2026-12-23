@@ -250,7 +250,7 @@ def test_no_stale_chronicle_report_when_reset_occurs_during_inspection(monkeypat
     times = iter([now, now + timedelta(days=1)])
     monkeypatch.setattr(game_day, "start", lambda: next(times))
     with pytest.raises(Manual, match="换日"):
-        warrant.run_warrant(r)
+        warrant.inspect(r, ["day"])
     assert not r.device.inputs and not any(
         kind == "warrant" for kind, _ in r.device.events
     )

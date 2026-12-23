@@ -7,8 +7,18 @@ from . import screens
 from .warrant import unique
 
 
+def heat_target(view):
+    if (view.pc and not view.transition and not screens.overlay(view)
+            and screens.at(view, "火候控制", 1151, 675, 22, 12, .9)):
+        target = screens.at(view, "精确火候", 924, 359, 22, 170, .90)
+        if target:
+            return target.point[1]
+
+
 def scene(view):
     at = screens.at
+    if heat_target(view):
+        return "coffee_heat"
     if (
         not view.guard and not screens.overlay(view)
         and at(view, "经营评分", 639, 326, 25, 11)
@@ -89,6 +99,82 @@ def result_button(view, label):
     return screens.at(view, label, 640, 652, 462, 32, 0.94)
 
 
+def clear_exit(view, *, peak_amount=None):
+    """Return the PC receipt's exit only after the reward choice is gone."""
+    if not view.pc or view.guard or view.transition or any(
+        re.search("购买|支付|充值|领取|补充|消耗|取消|是否|跳过|营业失败|兑换|确认", h.text)
+        for h in view.hits if not h.icon and h.score >= .6
+    ):
+        return None
+    if not (
+        screens.at(view, "营业完成", 640, 132, 24, 10)
+        and screens.at(view, "获得道具", 640, 276, 22, 18)
+        and screens.at(view, "重新挑战", 809, 658, 24, 10, .94)
+        and screens.at(view, "退出", 469, 658, 24, 10, .95)
+    ):
+        return None
+    rating = screens.at(view, "经营评分", 573, 181, 24, 25, .92)
+    coins = screens.at(view, r"\d{4,6}", 640, 406, 16, 14, .92)
+    peak = (coins and 2000 <= int(coins.text) <= 100000 and int(coins.text) % 2000 == 0)
+    if peak_amount is not None:
+        if not peak or rating or int(coins.text) != peak_amount:
+            return None
+    elif not rating and not peak:
+        return None
+    return result_button(view, "退出")
+
+
+def failure_exit(view):
+    """Recognize the PC failure receipt before the generic 获得道具 popup."""
+    if not view.pc or view.guard or view.transition or any(
+        re.search("购买|支付|充值|领取|补充|消耗|取消|是否|跳过|营业完成", h.text)
+        for h in view.hits if not h.icon and h.score >= .6
+    ):
+        return None
+    if (
+        screens.at(view, "营业失败", 640, 132, 24, 10)
+        and screens.at(view, "营业失败[，,]确认后退出", 640, 441, 22, 11, .94)
+        and screens.at(view, "获得道具", 640, 281, 20, 12)
+        and screens.at(view, "重新挑战", 809, 658, 24, 10, .94)
+        and screens.at(view, "退出", 469, 658, 24, 10, .95)
+    ):
+        return result_button(view, "退出")
+
+
+def dismiss_failure(runner, view):
+    """Close only a confirmed zero-cost failure, never the retry control."""
+    from .flow import Manual
+    from .jobs import stable
+
+    def step(f):
+        if f.pc and f.scene == "coffee_failed":
+            if leave := failure_exit(f):
+                return "exit", leave.point
+            if not screens.overlay(f) and scene(f) == "coffee_failed":
+                return "continue", screens.at(f, "点击空白处继续", 640, 668, 20, 6, .94).point
+        raise Manual("未确认 PC 营业失败退出按钮，未操作")
+
+    action, point = stable(runner, step)
+    if action != step(view)[0]:
+        raise Manual("营业失败页面已变化，未操作")
+    runner.wait(0)
+    runner.device.tap(*point)
+    menus = {"coffee_menu", "coffee_peak"}
+    if action == "continue":
+        view = runner.until(
+            menus | {"coffee_failed"}, 16, "请核对营业失败页面",
+            check=lambda f: f.scene in menus or failure_exit(f),
+        )
+        if view.scene in menus:
+            return
+        action, point = stable(runner, step)
+        if action != "exit":
+            raise Manual("未确认营业失败退出按钮")
+        runner.wait(0)
+        runner.device.tap(*point)
+    runner.until(menus, 30, "请返回咖啡工坊关卡页")
+
+
 def result_layout(view):
     if not screens.at(view, "营业完成", 640, 150, 39, 55, 0.93) or view.guard:
         return ""
@@ -111,16 +197,74 @@ def result_layout(view):
         and (abs(again.point[0] - 640) > 40 or abs(again.point[1] - left.point[1]) > 7)
     ):
         return ""
-    if screens.at(view, "经营评分", 560, 203, 119, 54, 0.92):
-        return "exit" if leave else "skip"
     from .mission import peak_portions
 
+    if screens.at(view, "经营评分", 560, 203, 119, 54, 0.92):
+        if peak_portions(view) not in (None, (1, 1)):
+            return ""
+        return "exit" if leave else "skip"
     if leave and screens.at(view, "获得道具", 640, 253, 35, 52) and peak_portions(view):
         return "peak"
     return ""
 
 
-def fields(view, read, stages):
+def _unlocked(view, screen, stage):
+    """The compact PC layout keeps the grey prerequisite caption even after clearing."""
+    from PIL import ImageStat
+
+    label = row(view, stage)
+    start = view.single("coffee_start")
+    if (
+        screen is None or screen.size != screens.BASE or not label or not start
+        or start.text != "开始制作" or not screens.at(view, "营业目标", 407, 275, 22, 12)
+        or not screens.at(view, "历史最高营收额", 431, 211, 26, 12)
+        or abs(start.point[0] - 1111) > 16 or abs(start.point[1] - 620) > 10
+    ):
+        return None
+    # Unlocked entries have a cream card and the start caption is lit.
+    # Sample right of the name, inside the card, away from its border.
+    y = label.point[1]
+    r, g, b = ImageStat.Stat(screen.crop((225, y, 290, y + 26))).mean[:3]
+    lit = screen.crop((1073, 607, 1151, 633)).convert("L").histogram()
+    if r > 180 and g > 150 and r - b > 24 and sum(lit[180:]) >= 80:
+        return label
+
+
+def _result_cost(view, read, claim):
+    """OCR can join the ticket icon and the price to the 消耗 caption."""
+    from .vision import Hit
+
+    x, y = claim.point
+    labels = [
+        (h, m[1]) for h in view.hits
+        if not h.icon and h.score >= .85 and abs(h.point[0] - x) <= 94
+        and abs(h.point[1] - y + 42) <= 24
+        and (m := re.fullmatch(r"(?:消耗[:：]?)?(\d{1,3})", h.text))
+    ]
+    if len(labels) > 1:
+        return None
+    if labels:
+        price, text = labels[0]
+        left, top, w, h = price.box
+        if price.text == text and price.score >= .94 and read((left - 2, top - 2, w + 4, h + 4)) == text:
+            return price
+    # In the compact layout the digits are right of the centre of the
+    # button, immediately following a ticket. Never infer them from the goal.
+    if abs(y - 658) > 5 or min(abs(x - 865), abs(x - 809)) > 12:
+        return None
+    # The baseline of the cost is fixed at 623 even as the button caption
+    # below it moves by a pixel. Keep both crops clear of the ticket icon.
+    box, check = (x + 23, 613, 32, 21), (x + 19, 614, 29, 21)
+    if labels and labels[0][1] == "100":
+        box, check = (x + 17, 613, 38, 21), (x + 18, 614, 35, 21)
+    value = read(box)
+    if (value and re.fullmatch(r"[1-9]\d?|100", value)
+            and read(check) == value
+            and all(text == value for _, text in labels)):
+        return Hit(value, box, .87)
+
+
+def fields(view, read, stages, screen=None):
     from .vision import Hit
 
     def add(key, h):
@@ -133,10 +277,14 @@ def fields(view, read, stages):
         view.hits.append(Hit(balance.text.rstrip("+＋"), balance.box, balance.score, "schedule"))
     if view.scene == "coffee_result":
         claim = result_button(view, "领取奖励")
-        if not claim:
-            return
-        x, y = claim.point
-        price = screens.at(view, r"\d{1,3}", x, y - 42, 94, 24, 0.94)
+        if claim:
+            add("coffee_cost", _result_cost(view, read, claim))
+        # The enabled minus has a bright bar with dark pixels above and below.
+        if (screen is not None and screen.size == screens.BASE and result_layout(view) == "peak"
+                and all(min(screen.getpixel((x, 350))[:3]) > 150 for x in (525, 530, 535))
+                and all(max(screen.getpixel((530, y))[:3]) < 105 for y in (342, 358))):
+            view.hits.append(Hit("减少份数", (515, 335, 30, 30), 1, "peak_minus"))
+        return
     elif view.scene in ("coffee_menu", "coffee_peak") and (
         stage := selected(view, stages)
     ):
@@ -175,6 +323,8 @@ def fields(view, read, stages):
                 return
         else:
             x, y = current.point
+            if label := _unlocked(view, screen, stage):
+                view.hits.append(Hit(stage.id, label.box, label.score, "coffee_unlocked"))
             price = screens.at(view, r"\d{1,2}", x + 144, y, 105, 22, 0.94)
     else:
         return
@@ -206,7 +356,10 @@ def info(view, stage, allow_first):
 
     narrative = _peak_description(view) if stage.id == "peak" else ()
     ensure(replace(view, hits=[h for h in view.hits if h not in narrative]))
-    if any(re.search("需要通关|未解锁|尚未开启", h.text) for h in view.hits):
+    active = view.single("coffee_unlocked")
+    active = active and active.text == stage.id and stage.id != "peak"
+    caption = active and screens.at(view, "需要通关前置关卡", 440, 241, 16, 8, .94)
+    if any(h is not caption and re.search("需要通关|未解锁|尚未开启", h.text) for h in view.hits):
         raise ActivityLocked("咖啡工坊关卡未解锁")
 
     def field(name):
@@ -228,12 +381,13 @@ def info(view, stage, allow_first):
         raise Manual("未核实 PC 营业按钮、历史营收、行程或标价")
     score = None if best == "暂无记录" else int(best[:-2])
     if stage.id != "peak":
-        if start.text != "开始制作" or not screens.at(
-            view, f"达到(?:{stage.goal}|{stage.goal:,})营收", 657, 384, 234, 76, 0.93
-        ):
+        goal = f"达到(?:{stage.goal}|{stage.goal:,})营收"
+        compact = screens.at(view, "营业目标", 407, 275, 22, 12)
+        area = (426, 309, 22, 9) if compact else (657, 384, 234, 76)
+        if start.text != "开始制作" or not screens.at(view, goal, *area, 0.93):
             raise Manual("未核实所选关卡营业目标")
         if (score is None or score < stage.goal) and (
-            not allow_first or not row(view, stage)
+            not allow_first or not row(view, stage) or (compact and not active)
         ):
             raise Manual("未确认首通授权和关卡列表")
     return {

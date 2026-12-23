@@ -21,6 +21,7 @@ from msa import (
     gift_profile,
     leisure,
     pc,
+    pc_ui,
     screens,
     warrant_rewards,
 )
@@ -127,6 +128,66 @@ def refill(have=20, held=6, crystals=620):
         ),
         stabilizer_selected=True,
     )
+
+
+def quantity(have=20, held=6):
+    return page(
+        ("精力补充", 426, 224), ("稳定剂", 560, 359), ("精力", 718, 359),
+        (f"1/{held}", 574, 335), ("60", 740, 335), ("兑换次数：1", 640, 395),
+        ("1", 450, 428), (str(held), 764, 428), (f"{have}/240", 1208, 40),
+        ("取消", 525, 479), ("确认", 754, 479),
+    )
+
+
+def test_quantity_exchange_requires_all_fields_and_no_other_cost():
+    view = quantity(33, 24)
+    assert identify(view).key == "energy_exchange"
+    assert screens.pc_stabilizer_exchange(view) == (24, "33/240", (754, 479), (525, 479))
+    for pos in range(len(view.hits)):
+        assert not screens.pc_stabilizer_exchange(replace(view, hits=view.hits[:pos] + view.hits[pos+1:]))
+    for label in ("反应釜晶体", "不足", "确认", "兑换次数：2", "额外购买", "是否付费"):
+        assert not screens.pc_stabilizer_exchange(replace(view, hits=view.hits + [hit(label, 640, 300)]))
+    assert not screens.pc_stabilizer_exchange(replace(view, pc=False))
+
+
+def test_compact_exchange_rereads_missing_title_and_quantity_only_if_crops_agree():
+    crops = {(382, 209): "精力补充", (384, 211): "精力补充", (440, 416): "1", (442, 418): "1"}
+    for omitted in [None, *crops]:
+        view = quantity(33, 24)
+        view.hits = [h for h in view.hits if h.text not in ("1", "精力补充")]
+        view.hits.append(hit("精力补充SUH", 483, 225))
+        pc_ui.refill_fields(view, lambda box, skip=omitted: "" if box[:2] == skip else crops.get(box[:2], ""))
+        assert bool(screens.pc_stabilizer_exchange(view)) == (omitted is None)
+
+
+@pytest.mark.parametrize("case", ["ok", "tick", "price", "stock", "quantity", "wallet", "stale"])
+def test_pc_two_step_refill_records_one_exchange_and_checks_actual_return_page(tmp_path, case):
+    before = quantity()
+    fresh = quantity()
+    if case == "price":
+        fresh.hits.append(hit("反应釜晶体", 530, 350))
+    if case == "stock":
+        fresh = quantity(20, 5)
+    if case == "quantity":
+        fresh.hits = [hit("2/6", *h.point) if h.text == "1/6" else h for h in fresh.hits]
+    have = 81 if case == "tick" else 80
+    result = refill(have, 6 if case == "stale" else 5, 560 if case == "wallet" else 620)
+    r, taps = replay(stage(), refill(), refill(), before, fresh, result, result, *[stage(have)] * 3)
+    r.battle_name, r.battle_tier, r.battle_budget, r.stabilizer_used = "实战锻炼", "三阶", 100, 0
+    book = Ledger(r.serial, Mock(), tmp_path)
+    settings = Practice(refill=True, mode="party")
+    if case in ("ok", "tick"):
+        assert energy.restore(r, book, "20/240", settings) == f"{have}/240"
+        row = book.latest("refill")
+        assert row["state"] == "complete" and row["matched"] and row["exchangeSent"]
+        assert row["after"] == {"have": f"{have}/240", "held": 5, "crystals": 620}
+        assert r.stabilizer_used == 1 and r.stabilizer_stock == 5
+        assert taps == [(1159, 41), (754, 507), (754, 479), (525, 508)]
+    else:
+        with pytest.raises(Manual):
+            energy.restore(r, book, "20/240", settings)
+        assert book.latest("refill")["state"] == "pending"
+        assert taps == [(1159, 41), (754, 507)] + ([(754, 479)] if case in ("wallet", "stale") else [])
 
 
 def test_pc_switch_does_not_change_original_queue_or_use_android_templates(tmp_path):

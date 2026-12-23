@@ -67,7 +67,7 @@ def selected(view):
 
 def add_fields(view, read, screen=None):
     if view.pc:
-        return pc_coffee.fields(view, read, STAGES)
+        return pc_coffee.fields(view, read, STAGES, screen)
     stage = selected(view)
     if view.scene == "coffee_peak":
         fields = [
@@ -657,6 +657,12 @@ def peak_score(view):
     return int(score), button(view, "点击空白处继续", 640, 668 if view.pc else 675, 18, 12)
 
 
+def peak_summary(view):
+    score, point = peak_score(view)
+    count = screens.at(view, r"\d{1,3}", 482, 463, 18, 12, .92) if view.pc else None
+    return (score, int(count.text) if count else None), point
+
+
 def play(runner, book, pending, *, inspect_items=True):
     from .jobs import stable
     from .orders import serve
@@ -695,14 +701,25 @@ def play(runner, book, pending, *, inspect_items=True):
     if result.scene == "coffee_score":
         if pending["options"].get("stage") != "peak":
             raise Manual("当前成绩页与所选营业模式不一致")
-        score, point = stable(runner, peak_score)
-        pending = book.save(pending, "pending", f"峰值营业 · 经营评分 {score}", score=score)
+        (score, completed), point = stable(runner, peak_summary)
+        summary = f"峰值营业 · 经营评分 {score}"
+        fields = {"score": score}
+        if completed is not None and completed <= served:
+            summary += f" · 完成 {completed} 单"
+            fields["completedOrders"] = completed
+        pending = book.save(pending, "pending", summary, **fields)
         runner.wait(0)
         runner.device.tap(*point)
         result = runner.until({"coffee_result", "coffee_failed"}, 15, "未确认峰值营业领奖页面")
     if result.scene == "coffee_failed":
         book.save(pending, "failed", "营业未达标，未消耗行程")
+        if result.pc:
+            pc_coffee.dismiss_failure(runner, result)
         raise Manual("营业未达标，未领取奖励，不自动重开")
+    if result.pc:
+        # The PC receipt slides up after the buttons first become legible.
+        # Never use the moving frame for a price or a click.
+        runner.wait(.55)
     if pending["options"].get("peakLimit") and pending.get("score", 0) < pending["options"]["peakLimit"] * 250:
         if "score" not in pending:
             raise Manual("未确认峰值营业评分，未领取奖励")
@@ -722,7 +739,7 @@ def settlement(view, price=4, *, claim=False, score=None, portions=None):
     ):
         raise Manual("未核对到营业结算与行程提示")
     layout = coffee_buttons(view)
-    if (layout == "peak") != (price == STAGES["peak"].reward):
+    if not layout or (layout == "peak") != (price == STAGES["peak"].reward):
         raise Manual("营业模式与结算布局不符，未领取奖励")
     if layout == "peak":
         selected_count, available = peak_portions(view)
@@ -776,7 +793,7 @@ def _peak_selection(runner, row):
             if expected == target:
                 return end, point
             minus = view.single("peak_minus")
-            if not minus or not inside(minus, (503, 352), 4, 4):
+            if not minus or not inside(minus, (530, 350) if view.pc else (503, 352), 4, 4):
                 raise Manual("未识别到峰值营业减少份数按钮")
             return end, minus.point
 
@@ -844,6 +861,11 @@ def finish_claim(runner, book, row):
 
         def exit_receipt(f, expected=result.scene):
             if f.scene == expected == "coffee_clear":
+                if f.pc:
+                    amount = total * 1000 if stage.id == "peak" else None
+                    if close := pc_coffee.clear_exit(f, peak_amount=amount):
+                        return f.scene, close.point
+                    raise Manual("未核实 PC 营业奖励回执，未重复提交")
                 if stage.id == "peak" and not any(
                     h.text == str(total * 1000) and h.score >= .92
                     and inside(h, (640, 415), 16, 12) for h in f.hits
@@ -858,18 +880,32 @@ def finish_claim(runner, book, row):
         runner.device.tap(*pt)
         runner.wait(0.6)
 
-    def balance(f):
-        value = unique(h.text for h in f.hits if h.icon == "schedule")
-        if f.scene not in menus or not value or not re.fullmatch(r"\d{1,3}/300", value):
-            raise Manual("未读到领奖后的行程，未重复领奖")
-        return int(value.split("/")[0]), (0, 0)
-
-    have, _ = stable(runner, balance)
+    have, _ = stable(runner, _menu_balance)
     if have != end["have"] - total:
         raise Manual("行程变化与营业标价不一致，已提交一次，未重复领取")
     reward = f"古董币 +{total * 1000:,}" if stage.id == "peak" else "已领取营业奖励"
-    book.save(row, "verified", f"{stage.name} · {reward} · 行程 {end['have']} → {have}",
+    book.save(row, "verified", f"{stage.name}{_completed(row)} · {reward} · 行程 {end['have']} → {have}",
               after={**end, "have": have}, rewardClaimed=True)
+
+
+def _menu_balance(view):
+    value = unique(h.text for h in view.hits if h.icon == "schedule")
+    if (view.scene not in {"coffee_menu", "coffee_peak"} or not re.fullmatch(r"\d{1,3}/300", value)
+            or int(value.split("/")[0]) > 300):
+        raise Manual("未读到结算后的行程，未重复操作")
+    return int(value.split("/")[0]), (0, 0)
+
+
+def _completed(row):
+    if "completedOrders" in row:
+        return f" · 完成 {row['completedOrders']} 单 · {row['score']:,} PT"
+    return ""
+
+
+def _pc_clear(view):
+    if view.scene == "coffee_clear" and (close := pc_coffee.clear_exit(view)):
+        return view.scene, close.point
+    raise Manual("未核实 PC 首通回执，已停止操作")
 
 
 def leave(runner, book, row, *, inspect_items=True):
@@ -886,24 +922,32 @@ def leave(runner, book, row, *, inspect_items=True):
     if below:
         message = (f"峰值营业 {row['score']:,} PT · 未到 {row['options']['peakLimit'] * 250:,} PT"
                    f" · 已跳过领奖 · 空闲行程 {end['have']}/300")
-    row = book.save(
-        row,
-        "verified",
-        message,
-        rewardClaimed=False,
-        after=end,
-    )
+    pc = getattr(runner.device, "is_pc", False) is True
+    if not pc:
+        row = book.save(row, "verified", message, rewardClaimed=False, after=end)
+    runner.wait(0)
     runner.device.tap(*pt)
     screen = runner.until(
         {"coffee_menu", "coffee_peak", "home", "coffee_clear"}, 35, "请手动返回关卡列表"
     )
     if screen.scene == "coffee_clear":
-        if inspect_items:
+        if pc:
+            _, exit_point = stable(runner, _pc_clear)
+            runner.device.tap(*exit_point)
+            runner.until({"coffee_menu", "coffee_peak"}, 30, "未能返回工坊")
+        elif inspect_items:
             inspect_clear(runner, book, row)
         else:
             _, exit_point = stable(runner, clear_cards)
             runner.device.tap(*exit_point)
             runner.until({"coffee_menu", "home"}, 30, "未能返回工坊")
+    if pc:
+        have, _ = stable(runner, _menu_balance)
+        if have < end["have"] or end["have"] < row["before"]["have"]:
+            raise Manual("跳过营业奖励后行程减少，请核对")
+        if not below:
+            message = f"营业完成{_completed(row)} · 空闲行程 {row['before']['have']} → {have} · 已跳过奖励"
+        book.save(row, "verified", message, rewardClaimed=False, after={**end, "have": have})
 
 
 def finish_replay(runner, book, row):

@@ -124,23 +124,24 @@ def test_claimed_list_cannot_silently_drop_an_earlier_card(monkeypatch):
 def test_claim_eligibility_and_reorder(tmp_path):
     device = MovingList()
     r = runner(device)
-    status, message = warrant.run_warrant(r, tmp_path)
-    assert status == "claimed" and "核对领取 2 项" in message
+    rows = warrant.missions(device.frames[0])
+    rows, info, count = warrant_claim.collect(
+        r, rows, warrant.metadata(device.frames[0]), root=tmp_path
+    )
+    assert count == 2
     assert device.clicks == [(1054, 273), (1054, 273)]
-    event = device.events[-1][1]
-    assert (event["level"], event["xp"], event["weekly"]) == (
+    assert (info["level"], info["xp"], info["weekly"]) == (
         "6",
         "0/1000",
         "4000/12000",
     )
-    assert sum(m["status"] == "已领取" for m in event["items"]) == 3
+    assert sum(m.status == "已领取" for m in rows) == 3
     ledger = [
         json.loads(line)
         for line in (tmp_path / "actions.jsonl").read_text("utf8").splitlines()
     ]
     assert [e["state"] for e in ledger] == ["preview", "pending", "complete"] * 2
     assert ledger[-1]["after"]["level"] == "6" and ledger[-1]["before"]["level"] == "5"
-    assert warrant.run_warrant(r, tmp_path)[0] == "empty" and len(device.clicks) == 2
 
 
 @pytest.mark.parametrize("label", ["当日纪事", "当目纪事", ""])
@@ -168,21 +169,26 @@ def test_small_screen_tab_and_last_meter_require_corroboration(label, detail):
 
 def test_readable_late_receipt_is_closed_even_when_nothing_remains(tmp_path):
     device = MovingList(False)
+    r = runner(device)
     with pytest.raises(Manual, match="不重复"):
-        warrant.run_warrant(runner(device), tmp_path)
+        warrant_claim.collect(
+            r, warrant.missions(device.frames[0]), warrant.metadata(device.frames[0]), root=tmp_path
+        )
     book = Ledger("test", None, tmp_path)
     assert book.latest("warrant")["state"] == "pending"
     device.frames = [log_page([0, 1])]
     assert warrant.run_warrant(runner(device, False), tmp_path)[0] == "done"
     assert book.latest("warrant")["state"] == "pending"
-    assert warrant.run_warrant(runner(device), tmp_path)[0] == "reconciled"
+    warrant_claim.collect(
+        runner(device), warrant.missions(device.frames[0]), warrant.metadata(device.frames[0]), root=tmp_path
+    )
     assert book.latest("warrant")["state"] == "complete"
     assert len(device.clicks) == 1
 
 
 def test_check_only_and_non_boolean_options(tmp_path):
     device = MovingList()
-    assert warrant.run_warrant(runner(device, False), tmp_path)[0] == "available"
+    assert warrant.run_warrant(runner(device, False), tmp_path)[0] == "done"
     assert not (tmp_path / "actions.jsonl").exists() and not device.clicks
     assert not TaskOptions.parse({}).claim_warrant
     for opts in (
@@ -198,13 +204,17 @@ def test_no_credit_prevents_retry_and_allows_read_only_review(tmp_path):
     device = MovingList(False)
     r = runner(device)
     with pytest.raises(Manual, match="不重复"):
-        warrant.run_warrant(r, tmp_path)
+        warrant_claim.collect(
+            r, warrant.missions(device.frames[0]), warrant.metadata(device.frames[0]), root=tmp_path
+        )
     assert len(device.clicks) == 1 and r.claim_started
     book = Ledger("test", r.emit, tmp_path)
     pending = book.latest("warrant")
     assert pending["state"] == "pending"
     with pytest.raises(Manual):
-        warrant.run_warrant(runner(device), tmp_path)
+        warrant_claim.collect(
+            runner(device), warrant.missions(device.frames[0]), warrant.metadata(device.frames[0]), root=tmp_path
+        )
     assert len(device.clicks) == 1
     device.frames = [log_page([0], [1, 2, 3, 0])]
     request = {"mode": "check", "serial": "test", "mission": pending["task"]}
@@ -311,8 +321,11 @@ def test_claim_waits_for_new_row_and_level_in_same_snapshot(tmp_path, lag):
             self.frames = [original] * lag + [updating, settled]
 
     device = Delayed()
-    status, _ = warrant.run_warrant(runner(device), tmp_path)
-    assert status == "claimed" and device.claimed == [0, 1]
+    r = runner(device)
+    _, _, count = warrant_claim.collect(
+        r, warrant.missions(device.frames[0]), warrant.metadata(device.frames[0]), root=tmp_path
+    )
+    assert count == 2 and device.claimed == [0, 1]
     assert device.clicks == [(1054, 273)] * 2
     assert Ledger("test", None, tmp_path).latest("warrant")["after"] == {
         "level": "6",
@@ -328,7 +341,10 @@ def test_persistent_conflict_does_not_guess_level_or_send_next_claim(tmp_path):
             self.frames[0].hits.append(hit("9", 191, 126))
 
     device = Conflict()
+    r = runner(device)
     with pytest.raises(Manual, match="经验"):
-        warrant.run_warrant(runner(device), tmp_path)
+        warrant_claim.collect(
+            r, warrant.missions(device.frames[0]), warrant.metadata(device.frames[0]), root=tmp_path
+        )
     assert device.clicks == [(1054, 273)]
     assert Ledger("test", None, tmp_path).latest("warrant")["state"] == "pending"

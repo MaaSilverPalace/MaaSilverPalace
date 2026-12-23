@@ -161,7 +161,7 @@ def _verify_pc_stock(runner, page, before):
     return {"held": expected[0], "crystals": expected[1]}
 
 
-def reconcile(runner, book, row):
+def reconcile(runner, book, row, *, receipt=None):
     from .combat import read
 
     def inspect():
@@ -183,7 +183,14 @@ def reconcile(runner, book, row):
         raise Manual("未确认精力增加 60 点，已暂停后续操作。请检查道具与精力")
     after = {"have": have}
     if second.pc:
-        after.update(_verify_pc_stock(runner, second, before))
+        if receipt is None:
+            after.update(_verify_pc_stock(runner, second, before))
+        else:
+            held, crystals, shown = receipt
+            if ((held, crystals) != (before["held"] - 1, before["crystals"])
+                    or (shown != have and not gained_one(shown, have))):
+                raise Manual("未确认稳定剂减少 1 支且晶体不变，停止后续操作")
+            after.update(held=held, crystals=crystals)
     book.save(
         row,
         "complete",
@@ -192,6 +199,75 @@ def reconcile(runner, book, row):
         matched=True,
     )
     return have
+
+
+def _confirm_pc_exchange(runner, book, row, page):
+    """Only continue the active choice, never a quantity dialog found on startup."""
+    from .combat import read
+
+    before = row["before"]
+    first = s.pc_stabilizer_exchange(page)
+    if (not first or row["kind"] != "refill" or row["state"] != "pending"
+            or row.get("exchangeSent") or before["item"] != "稳定剂" or before["cost"] != 1
+            or first[0] != before["held"] or balance(first[1]) > 180
+            or (first[1] != before["have"] and not gained_one(before["have"], first[1]))):
+        raise Manual("稳定剂数量、库存或精力不符，未确认兑换")
+    runner.wait(.25)
+    second = s.pc_stabilizer_exchange(read(runner))
+    if first != second or book.latest("refill") != row:
+        raise Manual("稳定剂兑换画面或记录已变化，未确认")
+    runner.wait(0)
+    pending = book.save(row, "pending", "已核对兑换 1 支稳定剂 · 补充 60 精力",
+                        exchangeSent=True, before={**before, "have": second[1]})
+    runner.wait(0)
+    runner.device.tap(*second[2])
+    return pending
+
+
+def _leave_pc_refill(runner, page, before):
+    """The PC quantity dialog returns to the selector after a successful exchange."""
+    from .combat import read
+
+    runner.wait(.25)
+    fresh = read(runner)
+    cancel = s.refill_cancel(fresh)
+    stock = inventory(fresh)
+    have = s.energy(fresh)
+    if (not page.pc or not fresh.pc or not cancel or not s.refill_cancel(page)
+            or cancel.point != s.refill_cancel(page).point or not stock
+            or stock != inventory(page) or stock != (before["held"] - 1, before["crystals"])
+            or have != s.energy(page) or balance(have) - balance(before["have"]) not in (60, 61)):
+        raise Manual("未核实补充后精力、稳定剂余量或晶体不变，不重复兑换")
+    runner.wait(0)
+    runner.device.tap(*cancel.point)
+    return (*stock, have)
+
+
+def dismiss_refill_result(runner, view):
+    """A PC energy receipt may only appear when loading into the fight."""
+    from .combat import read
+    from .flow import stable
+    from .free_rewards import close_button
+
+    def close(frame):
+        if (frame.pc and not frame.guard and not frame.transition
+                and s.at(frame, "60", 640, 439, 12, 11, .95)
+                and sum(h.text.isdecimal() for h in frame.hits if not h.icon) == 1):
+            return close_button(frame)
+
+    button = close(view)
+    if getattr(runner, "refill_result_pending", False) is not True or not button:
+        raise Manual("未确认本局的 60 精力回执，未点击")
+    runner.wait(.25)
+    fresh = read(runner)
+    target = close(fresh)
+    if not target or not stable(view, button, fresh, target):
+        raise Manual("精力回执已变化，未点击")
+    runner.refill_result_pending = False
+    runner.wait(0)
+    runner.device.tap(*target.point)
+    runner.log("已关闭补充 60 精力的物品结果")
+    runner.wait(.65)
 
 
 def restore(runner, book, have, settings):
@@ -253,8 +329,23 @@ def restore(runner, book, have, settings):
     runner.stabilizer_used += 1
     pending = book.boundary(row, runner, second.button, "正在使用 1 支稳定剂")
     runner.wait(1.25)
-    wait_for(runner, {"battle_stage"}, 10)
-    after = reconcile(runner, book, pending)
+    next_page = wait_for(runner, {"battle_stage", "energy_exchange"} if page.pc else {"battle_stage"}, 10)
+    receipt = None
+    if page.pc and runner.last_state.key == "energy_exchange":
+        pending = _confirm_pc_exchange(runner, book, pending, next_page)
+        runner.refill_result_pending = True
+        runner.wait(1)
+        result = wait_for(runner, {"battle_stage", "energy_refill", "item_received"}, 10)
+        if result.scene == "item_received":
+            dismiss_refill_result(runner, result)
+            result = wait_for(runner, {"battle_stage", "energy_refill"}, 10)
+        if result.scene == "energy_refill":
+            receipt = _leave_pc_refill(runner, result, pending["before"])
+            result = wait_for(runner, {"battle_stage", "item_received"}, 10)
+            if result.scene == "item_received":
+                dismiss_refill_result(runner, result)
+                wait_for(runner, {"battle_stage"}, 10)
+    after = reconcile(runner, book, pending, receipt=receipt)
     runner.stabilizer_stock = second.held - 1
     label = "核实剩余" if page.pc else "预计剩余"
     runner.log(f"已用稳定剂 {runner.stabilizer_used} 支 · {label} {runner.stabilizer_stock} 支")

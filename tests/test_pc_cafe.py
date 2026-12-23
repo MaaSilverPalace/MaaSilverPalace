@@ -1,13 +1,19 @@
 """Replay PC shop text anchors with no real inputs or account changes."""
 
 from dataclasses import replace
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
 from PIL import Image
 
-from msa import coffee, orders, pc_coffee, pc_orders
+from msa import coffee, mission, orders, pc, pc_coffee, pc_orders
+from msa.adb import DeviceError
 from msa.flow import Manual
+from msa.ledger import Ledger
+from msa.states import State
+from msa.viewport import ScreenDevice
 from tests.test_pc_adaptation import replay
 from tests.test_pc_layout import hit, page
 
@@ -120,6 +126,44 @@ def test_pc_compact_peak_rejects_conflicting_prices_or_partial_story():
             coffee.info(v, "peak")
 
 
+def compact_daily(*extra, lit=True, unlocked=True, record="1788PT"):
+    frame = Image.new("RGB", (1280, 720))
+    if unlocked:
+        frame.paste((225, 203, 174), (225, 580, 290, 606))
+    if lit:
+        frame.paste("white", (1080, 612, 1140, 627))
+    v = page(
+        ("咖啡工坊", 105, 42), ("日常营业", 118, 81), ("峰值营业", 280, 81),
+        ("理论与实践", 95, 580), ("理论与实践", 442, 169),
+        ("历史最高营收额", 431, 211), (record, 679, 212),
+        ("需要通关前置关卡", 440, 241), ("营业目标", 407, 275),
+        ("达到1,000营收", 428, 309), ("营业奖励", 407, 390),
+        ("20", 556, 170), ("开始制作", 1111, 620), ("202/300+", 1126, 39),
+        *extra,
+    )
+    coffee.add_fields(v, lambda _: "20", frame)
+    return v
+
+
+def test_pc_cleared_daily_has_a_static_grey_prerequisite_caption():
+    before, point = coffee.info(compact_daily(), "theory")
+    assert before == {"item": "理论与实践", "have": 202, "score": 1788, "goal": 1000, "cost": 20}
+    assert point == (1111, 620)
+    first = compact_daily(record="暂无记录")
+    with pytest.raises(Manual, match="首通"):
+        coffee.info(first, "theory")
+    assert coffee.info(first, "theory", True)[0]["score"] is None
+    for view in (
+        compact_daily(lit=False), compact_daily(unlocked=False),
+        compact_daily(("需要通关前置关卡", 640, 360)),
+        compact_daily(("未解锁", 1110, 614)),
+        compact_daily(("购买", 640, 360)),
+        compact_daily(("确认", 640, 360)),
+    ):
+        with pytest.raises(Manual):
+            coffee.info(view, "theory", True)
+
+
 def test_pc_order_panels_match_synthetic_ticket_at_native_scale():
     frame = Image.new("RGB", (1280, 720))
     assert pc_orders.board(frame.resize((1024, 576))) is None
@@ -136,3 +180,288 @@ def test_pc_order_panels_match_synthetic_ticket_at_native_scale():
     y, bean = orders.ticket(icons)
     assert abs(y - 221) <= 2 and bean == 1
     assert orders.ingredients(icons, y, False) == [1]
+
+
+def test_pc_confirm_requires_both_lit_edges_and_caption_without_space_hint():
+    img = Image.new("RGB", (1280, 720))
+    img.paste("white", (1060, 644, 1094, 672))
+    assert not pc_orders.ready(img)
+    img.paste("#dfa251", (1018, 640, 1182, 641))
+    img.paste("#dfa251", (1018, 677, 1182, 678))
+    assert not pc_orders.ready(img)
+    img.paste("#f6aa58", (1102, 654, 1129, 657))
+    assert pc_orders.ready(img)
+    img.paste("black", (1018, 640, 1182, 641))
+    assert not pc_orders.ready(img)
+
+
+def test_pc_hover_does_not_change_the_template_or_mask_the_check():
+    img = Image.new("RGB", (1280, 720), "#1e1e1e")
+    img.paste("#464646", (891, 373, 975, 452))
+    img.paste("#649bfa", (935, 400, 940, 421))
+    img.paste("white", (965, 371, 977, 382))
+    pc_orders.normalize_hover(img)
+    assert img.getpixel((937, 411)) == (60, 115, 210)
+    assert img.getpixel((1057, 411)) == (30, 30, 30)
+    assert orders.checked(img, 3)
+
+
+def test_pc_heat_uses_space_only_on_unique_controls():
+    runner, taps = replay()
+    runner.device.coffee_space = taps.append
+    view = page(("精确火候", 924, 298), ("火候控制", 1151, 675))
+    assert view.scene == "coffee_heat"
+    assert pc_orders.heat_control(runner, view)
+    assert taps == [859]
+    for extra in (("精确火候", 924, 261), ("确认", 640, 360), ("火候控制", 1151, 675)):
+        assert not pc_orders.heat_control(runner, replace(view, hits=[*view.hits, hit(*extra)]))
+    assert not pc_orders.heat_control(runner, replace(view, pc=False))
+    assert taps == [859]
+
+
+def test_pc_space_requires_current_viewport_and_bounded_duration():
+    device = pc.PCDevice.__new__(pc.PCDevice)
+    device.channel = Mock()
+    device.screenshot = lambda: Image.new("RGB", (1920, 1080))
+    screen = ScreenDevice(device)
+    with pytest.raises(DeviceError):
+        screen.coffee_space()
+    screen.screenshot()
+    for invalid in (0, True, 1231, 75.5):
+        with pytest.raises(DeviceError):
+            screen.coffee_space(invalid)
+    device.channel.hold.assert_not_called()
+    screen.coffee_space(859)
+    device.channel.hold.assert_called_once_with([32], 859)
+
+
+@pytest.mark.parametrize("readings,expected", [
+    (["0:45", "0:45"], 45), (["0:45", "0:46"], None), (["0:4543s"], None),
+    (["0:61"], None), (["0:00", "0:00"], None),
+])
+def test_pc_peak_separates_clock_and_order_bonus(readings, expected):
+    im = Image.new("RGB", (1280, 720))
+    view = page(("咖啡豆", 984, 109), ("杯型", 976, 259), ("果香型", 1004, 228),
+                ("木香型", 1197, 229), ("大杯", 1198, 379), ("0:4543s", 640, 33))
+    values = iter(readings)
+    vision = SimpleNamespace(recognize=lambda *_: [SimpleNamespace(text=next(values))])
+    assert pc_orders.peak_seconds(view, im, vision) == expected
+
+
+def test_pc_waiting_for_settlement_shows_the_live_game_countdown():
+    view = page(("咖啡豆", 984, 109), ("杯型", 976, 259), ("果香型", 1004, 228),
+                ("木香型", 1197, 229), ("大杯", 1198, 379), ("1:02", 640, 33))
+    runner, taps = replay(view, view)
+    runner.report(State("coffee_wait", "等待结算", "wait", amount="营收 258 PT"))
+    runner.observe()
+    assert runner.last_state.summary == "等待结算 · 倒计时 1:02 · 营收 258 PT"
+    view.hits[-1] = hit("0:59", 640, 33)
+    runner.observe()
+    assert runner.last_state.summary == "等待结算 · 倒计时 0:59 · 营收 258 PT"
+    assert not taps
+
+
+@pytest.mark.parametrize("previous,readings,expected", [
+    (0, ["120", "120"], 120), (800, ["1030", "1030"], 1030),
+    (9660, ["10020", "10020"], 10020), (24870, ["25230", "25230"], 25230),
+    (24870, ["25230", "25280"], None), (24870, ["5230"], None),
+])
+def test_pc_revenue_is_read_at_the_right_edge(previous, readings, expected):
+    im = Image.new("RGB", (1280, 720))
+    answers = iter(readings)
+
+    def read(_, params, data):
+        x, y, w, _ = params.roi
+        assert 1246 <= x + w <= 1248 and 24 <= y <= 27
+        return [SimpleNamespace(text=next(answers))]
+    vision = SimpleNamespace(pc=True, recognize=read)
+    assert orders.revenue(im, vision, previous) == expected
+
+
+def test_pc_peak_continues_with_sales_and_stops_at_reward_cap(monkeypatch):
+    im = Image.new("RGB", (1280, 720))
+    runner, _ = replay()
+    runner.device.coffee_space = Mock()
+    runner.observe = lambda **_: SimpleNamespace(scene="coffee_beans", hits=[hit("0:45", 640, 33)])
+    sales = []
+    monkeypatch.setattr(pc_orders, "read", lambda _: (im, im, "coffee_beans"))
+    monkeypatch.setattr(pc_orders, "select", lambda *_: (im, im))
+    monkeypatch.setattr(pc_orders, "confirm", lambda *_: None)
+    monkeypatch.setattr(orders, "ticket", lambda _: (220, 0))
+    monkeypatch.setattr(orders, "ingredients", lambda *_: [])
+    monkeypatch.setattr(orders, "find_icons", lambda *_: np.zeros((300, 3)))
+    monkeypatch.setattr(orders, "revenue", lambda *a, **kw: 300 * (len(sales) + 1))
+
+    def after(runner, **kwargs):
+        runner.wait(3)
+        return im, im, "coffee_beans"
+
+    monkeypatch.setattr(pc_orders, "after_submit", after)
+    assert orders.serve(runner, lambda *args: sales.append(args), 0, seconds=45) == 84
+    assert sales[-1][2] == 25200
+    assert runner.device.coffee_space.call_count == 84
+
+
+@pytest.mark.parametrize("retry", ["settled", "moved", "different_panel", "ambiguous"])
+def test_pc_ticket_retry_reads_without_resubmitting(monkeypatch, retry):
+    im = Image.new("RGB", (1280, 720))
+    runner, _ = replay()
+    runner.device.coffee_space = Mock()
+    taps = []
+
+    def choose(_, index, panel):
+        taps.append((index, panel))
+        return im, im
+
+    monkeypatch.setattr(pc_orders, "select", choose)
+    monkeypatch.setattr(pc_orders, "confirm", Mock())
+    monkeypatch.setattr(orders, "ingredients", lambda *_: [])
+    distances = np.full((300, 3), 100)
+    if retry == "settled":
+        distances[42, 0] = 10
+    elif retry == "moved":
+        distances[130, 0] = 10  # Same bean on the next ticket, never follow it down.
+    monkeypatch.setattr(orders, "find_icons", Mock(side_effect=[np.full((300, 3), 100), distances]))
+    panel = "coffee_beans" if retry == "different_panel" else "coffee_mix"
+    reread = Mock(return_value=(im, im, panel))
+    monkeypatch.setattr(pc_orders, "read", reread)
+    if retry == "settled":
+        assert pc_orders.prepare_ticket(runner, im, (220, 0)) == (orders.BEANS[0] + "、" + orders.CUPS[0], False)
+    else:
+        with pytest.raises(Manual):
+            pc_orders.prepare_ticket(runner, im, (220, 0))
+    assert taps == [(0, "coffee_beans"), (3, "coffee_beans"), (None, "coffee_mix")]
+    reread.assert_called_once_with(runner)
+    runner.device.coffee_space.assert_not_called()
+
+
+@pytest.mark.parametrize("hover", [0, 38])
+def test_pc_foam_needs_pitcher_arrow_and_gold_band(hover):
+    image = Image.new("RGB", (1280, 720))
+    for x, y, r in ((1100, 585, 226), (1141, 619, 69), (1183, 592, 217),
+                    (1163, 614, 67), (1140, 548, 212), (922, 512, 11), (915, 539, 227)):
+        image.paste((min(255, r + (hover if x > 1000 else 0)), 0, 0), (x, y, x+7, y+7))
+    image.paste("#efc76d", (848, 230, 864, 300))
+    assert pc_orders.foam_offset(image) is None
+    image.paste("white", (840, 278, 846, 282))
+    assert pc_orders.foam_offset(image) == 15
+    image.paste("white", (840, 344, 846, 349))
+    assert pc_orders.foam_offset(image) is None
+
+
+def pc_result(amount=26, portions="13/13", *, rating=False, extra=(), read=None):
+    view = page(
+        ("营业完成", 639, 132), ("获得道具", 640, 270),
+        ("跳过并退出", 412, 658), ("重新挑战", 639, 658), ("领取奖励", 865, 657),
+        (portions, 639, 400), ("有营业奖励需要耗费空闲行程领取，可能获得", 639, 429),
+        (f"消耗：{amount}", 865, 623), ("206/300+", 1200, 40), *extra,
+    )
+    if rating:
+        view.hits.append(hit("经营评分", 573, 166))
+    image = Image.new("RGB", (1280, 720))
+    image.paste("white", (524, 349, 537, 352))
+    coffee.add_fields(view, read or (lambda _: str(amount)), image)
+    return view
+
+
+def test_pc_peak_reads_separate_score_and_completed_count():
+    view = page(
+        ("营业完成", 639, 132), ("经营评分", 638, 326), ("6905", 639, 355),
+        ("完成订单数量", 482, 433), ("31", 481, 463), ("完成时间", 789, 433),
+        ("1:58", 791, 464), ("点击空白处继续", 639, 668),
+    )
+    assert coffee.peak_summary(view) == ((6905, 31), (639, 668))
+
+
+def test_pc_peak_control_and_cost_must_agree_with_the_displayed_count():
+    view = pc_result()
+    assert mission.peak_portions(view) == (13, 13)
+    assert view.single("peak_minus").point == (530, 350)
+    assert coffee.settlement(view, 2, score=6905) == ({"have": 206, "rewardCost": 26}, (412, 658))
+    assert coffee.settlement(view, 2, claim=True, score=6905)[1] == (865, 657)
+    for bad in (
+        pc_result(24), pc_result(26, "12/13"), pc_result(26, "13/14"),
+        pc_result(extra=(("26", 889, 623),)), pc_result(read=lambda _: "6"),
+        pc_result(extra=(("确认", 640, 411),)), pc_result(rating=True),
+        pc_result(extra=(("领取奖励", 864, 658),)),
+    ):
+        with pytest.raises(Manual):
+            coffee.settlement(bad, 2, claim=True, score=6905)
+
+
+def test_pc_failed_receipt_closes_once_without_retry():
+    view = page(
+        ("营业失败", 639, 132), ("获得道具", 640, 281), ("营业失败，确认后退出", 639, 441),
+        ("重新挑战", 809, 658), ("退出", 469, 658),
+    )
+    assert view.scene == "coffee_failed"
+    r, taps = replay(view, view, menu())
+    pc_coffee.dismiss_failure(r, view)
+    assert taps == [(469, 658)]
+    view.hits.append(hit("领取奖励", 865, 657))
+    assert not pc_coffee.failure_exit(view)
+
+
+def test_pc_peak_partial_claim_changes_one_portion_and_checks_balance(tmp_path):
+    view = pc_result()
+    reduced = pc_result(24, "12/13")
+    receipt = page(
+        ("营业完成", 639, 132), ("获得道具", 640, 275), ("24000", 640, 403),
+        ("重新挑战", 809, 658), ("退出", 469, 658),
+    )
+    assert receipt.scene == "coffee_clear"
+    assert not pc_coffee.clear_exit(receipt, peak_amount=26000)
+    back = menu(True)
+    back.hits = [h for h in back.hits if h.icon != "schedule"] + [hit("182/300", 1200, 40, "schedule")]
+    r, taps = replay(view, view, reduced, reduced, receipt, receipt, receipt, back, back, back)
+    book = Ledger(r.serial, r.emit, tmp_path)
+    row = book.preview("coffee", coffee.REPLAY, {"item": "峰值营业", "cost": 2, "have": 206},
+                       "preview", {"stage": "peak", "autoPeak": True, "reserve": 182, "claimReward": True},
+                       replay=True)
+    row = book.save(row, "pending", "run", score=6905)
+    coffee.claim_reward(r, book, row)
+    assert taps == [(530, 350), (865, 657), (469, 658)]
+    assert book.latest("coffee")["after"]["have"] == 182
+    with pytest.raises(Manual):
+        coffee.claim_reward(r, book, row)
+
+
+def test_pc_daily_claim_verifies_the_real_menu_debit_once(tmp_path):
+    view = pc_result(4, "1/1", rating=True)
+    receipt = page(("营业完成", 639, 132), ("经营评分", 573, 165), ("获得道具", 640, 281),
+                   ("4000", 639, 398), ("重新挑战", 809, 658), ("退出", 469, 658))
+    back = menu()
+    back.hits = [h for h in back.hits if h.icon != "schedule"] + [hit("202/300", 1124, 40, "schedule")]
+    r, taps = replay(view, view, receipt, receipt, receipt, back, back, back)
+    book = Ledger(r.serial, r.emit, tmp_path)
+    row = book.preview("coffee", coffee.REPLAY, {"item": "入门指南", "cost": 4, "have": 206},
+                       "preview", {"stage": "intro", "claimReward": True}, replay=True)
+    row = book.save(row, "pending", "run")
+    coffee.claim_reward(r, book, row)
+    assert taps == [(865, 657), (469, 658)]
+    saved = book.latest("coffee")
+    assert saved["claimSent"] and saved["rewardClaimed"] and saved["claimCost"] == 4
+    assert saved["after"]["have"] == 202
+    with pytest.raises(Manual):
+        coffee.finish_claim(r, book, saved)
+
+
+@pytest.mark.parametrize("have", [202, 206, 207])
+def test_pc_skip_only_verifies_after_returning_with_no_debit(have, tmp_path):
+    view = pc_result(4, "1/1", rating=True)
+    back = menu()
+    back.hits = [h for h in back.hits if h.icon != "schedule"] + [hit(f"{have}/300", 1124, 40, "schedule")]
+    r, taps = replay(view, view, back, back, back)
+    book = Ledger(r.serial, r.emit, tmp_path)
+    row = book.preview("coffee", coffee.REPLAY, {"item": "入门指南", "cost": 4, "have": 206},
+                       "preview", {"stage": "intro", "claimReward": False}, replay=True)
+    row = book.save(row, "pending", "run")
+    if have < 206:
+        with pytest.raises(Manual, match="行程减少"):
+            coffee.leave(r, book, row)
+        assert book.latest("coffee")["state"] == "pending"
+    else:
+        coffee.leave(r, book, row)
+        assert book.latest("coffee")["state"] == "verified"
+        assert book.latest("coffee")["rewardClaimed"] is False
+    assert taps == [(412, 658)]

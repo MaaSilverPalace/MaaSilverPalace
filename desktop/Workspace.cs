@@ -193,6 +193,7 @@ public sealed class TaskRow(string id, string label, string description) : Binda
     public string Caption => !Enabled || string.IsNullOrWhiteSpace(Detail) ? Description : StepResult.FormatDetail(Id, Detail);
     public string State => Status switch
     {
+        "clicked"=>"已点击",
         "available"=>"待领取", "claimed"=>"已领取", "reconciled"=>"已核实", "satisfied"=>"已达标", "done" when Id=="warrant"=>"已检查",
         "empty" when Id=="estate"=>"冷却中",
         "empty" when Id=="warrant"=>"暂无可领",
@@ -201,7 +202,7 @@ public sealed class TaskRow(string id, string label, string description) : Binda
     };
     public string Color => Status switch
     {
-        "done" or "empty" or "claimed" or "reconciled" or "satisfied" => "#147659", "available" => "#AA691B", "failed" => "#B34B3D",
+        "done" or "empty" or "claimed" or "clicked" or "reconciled" or "satisfied" => "#147659", "available" => "#AA691B", "failed" => "#B34B3D",
         "running" => "#365D9A", _ => "#647286"
     };
     public void Set(string state, string detail = "")

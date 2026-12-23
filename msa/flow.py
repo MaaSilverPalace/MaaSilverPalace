@@ -111,7 +111,8 @@ class TaskOptions:
                 raise TypeError("领取设置无效。")
 
         def subset(key, choices, *, allow_empty=False):
-            entries = values.get(key, list(choices))
+            default = [] if key == "warrant_tabs" and values.get("claim_levels") else list(choices)
+            entries = values.get(key, default)
             if (
                 not isinstance(entries, list)
                 or (not entries and not allow_empty)
@@ -247,6 +248,12 @@ class Runner:
             and state.key in ("coffee_beans", "coffee_mix")
         ):
             state = self.last_state
+            if view.pc:
+                from .coffee import round_seconds
+
+                remaining = round_seconds(view, minimum=1)
+                progress = f"倒计时 {remaining // 60}:{remaining % 60:02d}" if remaining else ""
+                state = replace(state, progress=progress)
         if (
             state.key in accepted_entrances
             and self.task == "enter"
@@ -458,6 +465,24 @@ class Runner:
         ):
             raise Manual("行令页面正在变化，未点击")
         verify = button(fresh)
+        if key == "start" and view.pc:
+            # The moving background can obscure the logo or spaced English
+            # caption for a frame. Never reuse a point from before that gap.
+            expected = target.text, target.icon
+            if not view.on_title or screens.overlay(view):
+                raise Manual("未确认 PC 标题页，未点击" + label)
+            for attempt in range(13):
+                if (not fresh.pc or not fresh.on_title or fresh.scene not in ("title", "title_loading")
+                        or screens.overlay(fresh) or (verify and (verify.text, verify.icon) != expected)):
+                    raise Manual("PC 标题页已变化，未点击" + label)
+                if target and stable(view, target, fresh, verify):
+                    break
+                if attempt == 12:
+                    raise Manual("未能连续确认 PC 开始提示，未点击")
+                self.wait(.18)
+                view, target = fresh, verify
+                fresh = self.observe()
+                verify = button(fresh)
         if (key in {"events", "guide", "estate", "mail", "warrant"}
                 and view.in_menu and fresh.in_menu and view.scene == fresh.scene == "home"
                 and not stable(view, target, fresh, verify)):
@@ -797,8 +822,8 @@ class Runner:
             )
         return screen
 
-    def dismiss_award(self, view, name, scope):
-        from .free_rewards import close_button, confirmed_counts, confirmed_icon
+    def dismiss_award(self, view, name, scope, *, book=None):
+        from .free_rewards import close_button, confirmed_counts, confirmed_icon, record
 
         if not close_button(view):
             raise Manual("未确认物品结果和空白关闭区，不点击")
@@ -820,13 +845,18 @@ class Runner:
             + " · 已关闭物品结果"
             + (" · 数量 " + "、".join(map(str, counts)) if counts else "")
         )
-        self.emit(
-            "free_receipt",
-            name=name,
-            counts=counts,
-            scope=scope,
-            **({"icon": icon} if icon else {}),
-        )
+        if book is not None:
+            # Activities already hold the ledger lock. The normal event
+            # handler would try to acquire it a second time.
+            record(book, name, counts, scope, icon)
+        else:
+            self.emit(
+                "free_receipt",
+                name=name,
+                counts=counts,
+                scope=scope,
+                **({"icon": icon} if icon else {}),
+            )
         self.wait(self.timing.post_tap_ms / 1000)
 
     def claim(self, view, key, label, empty_key):
@@ -1305,11 +1335,18 @@ class Runner:
 
     def _daily_handoff(self):
         """Continue from two stable, known screens with no unresolved claim."""
+        def mode_ok():
+            return self.last_state is not None and (
+                self.last_state.mode == "ready"
+                or (self.task == "battle" and self.last_state.key == "battle_stage")
+            )
+
         if (
             self.claim_started
-            or not self.last_state
-            or self.last_state.mode != "ready"
-            or self.task not in ("mail", "sign", "estate", "gift", "coffee")
+            or not mode_ok()
+            or self.task not in (
+                "mail", "sign", "estate", "warrant", "roam", "battle", "gift", "coffee"
+            )
         ):
             return False
 
@@ -1321,6 +1358,10 @@ class Runner:
                     for key in ("mail", "events", "warrant", "estate", "guide"):
                         if hit := view.single(key):
                             return hit
+                    if view.pc and pc_ui.menu(view):
+                        return screens.at(
+                            view, "城中大事|待办事项|侦探行令|地产", 640, 359, 500, 60
+                        )
                 return view.single("menu")
             if view.scene not in TASK_PAGES[self.task]:
                 return None
@@ -1328,12 +1369,37 @@ class Runner:
                 if not screens.income(view):
                     return None
                 return screens.at(view, "城市地产", 103 if view.pc else 161, 43)
-            if view.pc:
-                if view.scene in entry.PC_BACK:
+            if view.scene in warrant.PAGES:
+                return warrant.exit_button(view)
+            if view.scene == "battle_stage":
+                name, tier = screens.stage_name(view), screens.tier(view)
+                start = screens.entrance(view, tier, name) if name else None
+                if not start:
+                    return None
+                if view.pc:
+                    return start
+                close = view.single("close")
+                if close and warrant.inside(close, (1185, 42), 12, 10):
+                    return close
+                return None
+            if view.scene in ("coffee_menu", "coffee_peak"):
+                if view.pc:
+                    return screens.at(view, "日常营业", 130, 92, 95, 36)
+                close = view.single("close")
+                if close and warrant.inside(close, (1185, 42), 12, 10):
+                    return close
+                return None
+            if view.scene in entry.LAYERS:
+                if view.pc and view.scene in entry.PC_BACK:
                     # Never hand off from a bag, a pending selection or a dialog.
                     return next((h for h in view.hits if not h.icon and h.score >= .92
                                  and h.text in {"侧写", "角色身份", "角色列表", "选择角色", "万能事务",
                                                 "相关活动地点", "内幕交换"}), None)
+                point = entry.exit_point(view)
+                if isinstance(point, tuple):
+                    return Hit("exit", (point[0] - 4, point[1] - 4, 8, 8), 1, "exit")
+                return None
+            if view.pc:
                 return pc_ui.exit_anchor(view)
             close = view.single("close")
             if close and warrant.inside(close, (1185, 42)):
@@ -1343,19 +1409,30 @@ class Runner:
         try:
             first = self.observe()
             hit = anchor(first)
-            if not hit or self.last_state.mode != "ready":
+            if not hit or not mode_ok():
                 return False
             self.wait(0.4)
             fresh = self.observe()
             if (
-                self.last_state.mode != "ready"
+                not mode_ok()
                 or first.pc != fresh.pc
                 or not stable(first, hit, fresh, anchor(fresh))
                 or bool(first.in_menu) != bool(fresh.in_menu)
             ):
                 return False
-            if fresh.scene != "home":
-                self.return_home(fresh)
+            previous = self.task
+            try:
+                self.task = f"handoff:{previous}"
+                if fresh.scene == "battle_stage":
+                    from . import combat_nav
+
+                    fresh = combat_nav.close_difficulty(
+                        self, screens.stage_name(fresh), screens.tier(fresh)
+                    )
+                if fresh.scene != "home":
+                    self.return_home(fresh)
+            finally:
+                self.task = previous
             return True
         except (Manual, DeviceError) as exc:
             from .pipeline.context import is_stopped

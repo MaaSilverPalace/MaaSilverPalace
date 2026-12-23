@@ -1,6 +1,7 @@
 """PC Warrant uses a top tab bar and compact rows, unlike the touch layout."""
 
 import re
+from dataclasses import replace
 
 from . import screens
 
@@ -15,6 +16,13 @@ BUTTONS = {
 }
 
 BADGE = (536, 12, 31, 29)
+COLLECT = (937, 658)
+
+
+def collect_position(hit):
+    x, y = hit.point
+    return (hit.text == "一键收取" and hit.score >= .94
+            and abs(x - COLLECT[0]) <= 12 and abs(y - COLLECT[1]) < 10)
 
 
 def rail(view, image, read):
@@ -45,13 +53,11 @@ def rail(view, image, read):
     if not 18 <= dots <= 160 or len(labels) != 1:
         return
     hit = labels[0]
-    x, y = hit.point
-    if (
-        hit.text != "一键收取"
-        or hit.score < 0.94
-        or not (540 < x < 937 and abs(y - 658) < 10)
-    ):
+    if not collect_position(hit):
         return
+    # The horizontal stroke of 一 can be outside the OCR bounding box.
+    # Anchor both fresh reads and the two black edges to the button centre.
+    x, y = COLLECT
     if read((x - 41, y - 15, 82, 30)) == read(
         (x - 36, y - 12, 72, 24)
     ) == "一键收取" and all(
@@ -61,7 +67,7 @@ def rail(view, image, read):
         > 0.88
         for edge in (x - 65, x + 49)
     ):
-        view.hits.append(Hit(hit.text, hit.box, hit.score, "rail_collect"))
+        view.hits.append(Hit(hit.text, (x - 41, y - 15, 82, 30), hit.score, "rail_collect"))
 
 
 def read_xp(view, recognize):
@@ -82,6 +88,67 @@ def read_xp(view, recognize):
         and text == recognize((85, 168, 75, 18))
     ):
         view.hits.append(Hit(text, box, .87))
+
+
+def read_day(view, recognize):
+    """The unselected 日 can blend into the dark ornament behind this tab."""
+    from .warrant import inside
+
+    if view.single("warrant_day") or not (
+        view.single("warrant_week") and view.single("warrant_season")
+    ):
+        return
+    labels = [
+        (i, h) for i, h in enumerate(view.hits)
+        if not h.icon and inside(h, BUTTONS["warrant_day"])
+    ]
+    if len(labels) != 1:
+        return
+    index, hit = labels[0]
+    if hit.text in ("当日纪事", "当目纪事") and (
+        recognize((93, 286, 78, 29)) == recognize((96, 290, 70, 22)) == "当日纪事"
+    ):
+        view.hits[index] = replace(hit, text="当日纪事", score=1)
+
+
+def read_story(view, recognize):
+    """A long dash can split a single season objective into two OCR boxes."""
+    from .vision import Hit
+
+    def title(text):
+        return re.sub(r"^完成任务[一—–－-]{1,3}", "完成任务 · ", text)
+
+    starts = [
+        h for h in view.hits if not h.icon and h.text == "完成任务" and h.score >= .9
+        and 337 <= h.point[0] <= 353 and 254 < h.point[1] < 523
+    ]
+    for start in starts:
+        y = start.point[1]
+        right = [
+            h for h in view.hits if not h.icon and h.score >= .82
+            and 382 <= h.box[0] <= 396 and abs(h.point[1] - y) <= 4
+        ]
+        if len(right) != 1 or not re.fullmatch(r"[一—–－-]?重案追踪.+", right[0].text):
+            continue
+        suffix = right[0].text.lstrip("一—–－-")
+        box = (312, y - 11, 240, 24)
+        text = title(recognize(box))
+        if text == "完成任务 · " + suffix == title(recognize((314, y - 9, 235, 21))):
+            view.hits.remove(start)
+            view.hits.remove(right[0])
+            view.hits.append(Hit(text, box))
+
+
+def read_gift_title(view, recognize):
+    """Confirm the exact title and count before joining repeated list rows."""
+    for i, hit in enumerate(view.hits):
+        x, y = hit.point
+        short = re.fullmatch(r"赠送任意色?(\d+)次礼物", hit.text)
+        if hit.icon or not short or not (350 < x < 410 and 260 <= y < 520):
+            continue
+        text = recognize((312, y - 10, 137, 22))
+        if text == f"赠送任意角色{short[1]}次礼物" == recognize((314, y - 9, 133, 19)):
+            view.hits[i] = replace(hit, text=text)
 
 
 def enrich(view, image, recognize):
@@ -117,9 +184,10 @@ def enrich(view, image, recognize):
         view.hits.append(Hit(level, rect, 1, "warrant_level"))
         read_xp(view, recognize)
 
-    if view.scene != "warrant_log" or not all(
-        view.single("warrant_" + k) for k in TABS
-    ):
+    if view.scene != "warrant_log":
+        return
+    read_day(view, recognize)
+    if not all(view.single("warrant_" + k) for k in TABS):
         return
     shades = [
         np.asarray(image.crop((190, top, 250, top + 15)).convert("L")).mean()
@@ -128,6 +196,10 @@ def enrich(view, image, recognize):
     if sum(n > 160 for n in shades) != 1 or sum(n < 105 for n in shades) != 2:
         return
     view.active_warrant = list(TABS)[shades.index(max(shades))]
+    if view.active_warrant == "season":
+        read_story(view, recognize)
+    elif view.active_warrant == "week":
+        read_gift_title(view, recognize)
     for _, row in anchors(view):
         if row + 49 > 541:
             continue

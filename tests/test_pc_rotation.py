@@ -149,6 +149,70 @@ def test_pc_wheel_recognizes_lead_and_rotates_past_unknown_roles(monkeypatch):
         device.combat_action(Move("切换角色", point=(1143, 157)), 65)
 
 
+def test_pc_fourth_member_needs_a_living_portrait_and_a_stable_keycap():
+    a = np.zeros((720, 1280, 3), dtype=np.uint8)
+    for x, y in ((7, 3), (7, 5), (8, 6), (5, 9), (8, 10)):
+        a[599 + y, 182 + x] = 198
+    # No portrait, then a defeated portrait, then a lit dark-haired reserve.
+    assert not party.pc_reserves(Image.fromarray(a))
+    a[573:595, 183:213] = 216
+    assert not party.pc_reserves(Image.fromarray(a))
+    a[573:591, 183:213] = [60, 75, 87]
+    image = Image.fromarray(a)
+    assert party.pc_reserves(image) == (4,)
+    team = party.Party(maximum=7969, seen=(3, 4))
+    team.sent(3, 1)
+    assert team.next_slot == 4
+    team.observe("7500/7969", 3)
+    assert team.candidate(image, "7500/7969", 13, pc=True) is None
+    assert team.candidate(image, "7500/7969", 13.4, pc=True) == 4
+    move = play(Rotation("party"), Controls(), 13.4, switch=4)
+    assert move.slot == 4 and move.point is None
+    device = pc.PCDevice.__new__(pc.PCDevice)
+    device.channel = Mock()
+    device.combat_action(move, 65)
+    device.channel.hold.assert_called_once_with([ord("4")], 65)
+    team.sent(4, 13.4)
+    assert team.next_slot == 1
+    with pytest.raises(pc.DeviceError):
+        device.combat_action(replace(move, slot=5), 65)
+    # An active portrait covering the keycap does not authorize a swap.
+    a[602:604, 185:193] = 200
+    assert not party.pc_reserves(Image.fromarray(a))
+
+
+def test_pc_long_interruption_rechecks_two_live_frames_before_basic_attack(monkeypatch):
+    now = [0.0]
+    r = Mock(battle_name="凶手的执意", battle_tier="四阶")
+    r.clock = lambda: now[0]
+    r.wait = lambda n=0: now.__setitem__(0, now[0] + n)
+    r.device.is_pc = True
+    r.vision.read.return_value = View((1280, 720), [Hit("Esc", (36, 53, 20, 14))], pc=True)
+    active = combat.Hud(0, 174, (640, 360), "8238/8657", 1)
+    restored = replace(active, seconds=163, hp="7400/8657")
+    finished = combat.Hud(1, total=1)
+    frames = [active] + [None] * 133 + [restored, restored, finished, finished]
+    seen = []
+
+    def scan(*args, **kw):
+        seen.append(r.device.combat_action.call_count)
+        return frames.pop(0)
+
+    data = {
+        (50, 167): "击败所有敌人：0/1",
+        (619, 108): "02:43.72",
+        (602, 665, 677, 675): "7400/8657",
+        (604, 665, 679, 676): "7400|8657",
+    }
+    monkeypatch.setattr(combat, "scan", scan)
+    monkeypatch.setattr(combat, "line", lambda v, im, box, **kw: data.get(box, data.get(box[:2], "")))
+    counts = combat.fight(r, Practice(mode="basic"))
+    assert not frames and counts["普攻"] == 2
+    assert seen[0] == 0 and set(seen[1:-2]) == {1} and seen[-2:] == [2, 2]
+    assert any("本局已发送普攻 1 次" in c.args[0] for c in r.log.call_args_list)
+    assert any("本局已恢复" in c.args[0] for c in r.log.call_args_list)
+
+
 def test_no_input_when_pc_timer_fades_on_confirmed_last_kill(monkeypatch):
     now = [0.0]
     r = Mock(battle_name="实战锻炼", battle_tier="三阶")

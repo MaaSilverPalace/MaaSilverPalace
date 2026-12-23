@@ -8,17 +8,11 @@ import subprocess
 import time
 from pathlib import Path
 
-from tools.pc_resolution import (
-    WINDOWED_1080P,
-    ClientRunning,
-    check_stopped,
-    find_settings,
-    update,
-)
+from tools.pc_resolution import ClientRunning, check_stopped, find_settings
 
 from .adb import DeviceError, FocusLost
 from .ledger import control
-from .pc_window import TARGET, Channel, Desktop, checked
+from .pc_window import TARGET, Channel, Desktop, checked, resolution_message
 from .vision import USER
 
 PREFIX = "pc-cn-"
@@ -45,21 +39,22 @@ def status(window):
     if not window:
         return "未启动", "待启动核实"
     width, height = window.size
+    if (width, height) == (0, 0):
+        return "窗口已最小化", "恢复后核实"
     return ("窗口模式" if window.framed else "全屏模式"), f"{width}x{height}"
 
 
 def require_input(desktop, window, label):
     if desktop.elevated(window.pid) and desktop.elevated(os.getpid()) is False:
         raise DeviceError(
-            label + "以管理员身份运行，当前助手不能发送输入。请手动进入游戏，"
-            "或以相同权限重新打开 MaaSilverPalace。"
+            label + "以管理员身份运行，当前助手不能发送输入。请以相同权限重新打开 MaaSilverPalace。"
         )
 
 
-def scan(emit, wait, *, apply=False):
+def scan(emit, wait):
     from .capabilities import pc_status
 
-    root, ini = install()
+    root, _ = install()
     serial = identity(root)
     desktop = Desktop()
     with control(USER, serial):
@@ -68,11 +63,6 @@ def scan(emit, wait, *, apply=False):
         warning = ""
         if window is None:
             note = "游戏未启动，启动后核对窗口尺寸"
-            if apply:
-                _, backup = update(ini, WINDOWED_1080P, backups=USER / "pc-resolution")
-                if backup:
-                    emit("log", message="已备份游戏设置 · " + str(backup))
-                note = "已保存 1920 × 1080 窗口模式，启动后核对实际尺寸"
             launcher = os.getenv("MSA_PC_LAUNCHER")
             if launcher:
                 current = desktop.locate(Path(launcher), launcher=True)
@@ -81,16 +71,15 @@ def scan(emit, wait, *, apply=False):
                     and desktop.elevated(current.pid)
                     and desktop.elevated(os.getpid()) is False
                 ):
-                    warning = "启动器权限较高，请手动进入游戏后运行任务"
+                    warning = "启动器权限较高，请以相同权限运行助手"
         else:
             if desktop.elevated(window.pid) and desktop.elevated(os.getpid()) is False:
                 warning = "游戏权限较高，需以相同权限运行助手"
-            if apply and not window.ready:
-                window = prepare_window(desktop, window, wait, emit)
             note = (
-                "已核实 1920 × 1080 窗口"
-                if window.size == TARGET
-                else "当前窗口不符，运行任务时会重新调整"
+                "游戏进程仍在运行，窗口已最小化。开始任务时会先恢复窗口"
+                if window.size == (0, 0)
+                else "已核实 1920 × 1080 游戏画面" if window.size == TARGET
+                else resolution_message(window.size)
             )
         mode, size = status(window)
         emit(
@@ -103,6 +92,8 @@ def scan(emit, wait, *, apply=False):
             message=note,
             foreground=desktop.focused(window),
         )
+        if window:
+            require_resolution(window)
     return "done"
 
 
@@ -123,47 +114,55 @@ def activate_window(desktop, window, wait, label, emit=None):
     raise FocusLost(f"未能激活{label}，请将其切到前台后重试")
 
 
+def require_resolution(window):
+    # A minimized window has no measurable client area until restored.
+    if window.size not in (TARGET, (0, 0)):
+        raise DeviceError(resolution_message(window.size))
+
+
 def prepare_window(desktop, window, wait, emit=None):
-    hwnd = window.hwnd
+    """Accept an existing 1080p client without changing size or display mode."""
+    require_resolution(window)
     current = activate_window(desktop, window, wait, "PC 国服", emit)
-    if not current.framed:
-        # Toggle once and check the actual frame before trying any resize.
-        Channel(desktop, current, wait).hold([0x12, 0x0D], 70)
-        for _ in range(35):
-            wait(0.1)
-            current = desktop.read(hwnd)
-            if not current or current.pid != window.pid:
-                raise DeviceError("切换显示模式时游戏窗口已变化，请重新检测")
-            if current.framed:
-                break
-        else:
-            raise DeviceError("未切到窗口模式，请在游戏内选择窗口化后重新检测")
-    if current.size != TARGET:
-        desktop.resize(current)
-    for _ in range(25):
-        wait(0.12)
-        current = desktop.read(hwnd)
-        if current and current.pid == window.pid and current.ready:
-            desktop.guard(current)
-            wait(0.22)
-            desktop.guard(current)
-            return current
-    raise DeviceError("未确认 1920 × 1080 游戏客户区，已停止输入")
+    if current.size == (0, 0):
+        raise FocusLost("游戏已最小化，请恢复游戏窗口后重试")
+    require_resolution(current)
+    wait(.25)
+    desktop.guard(current)
+    return current
 
 
-def play_button(view):
+def _launcher_label(view):
     if view.guard or view.dark or view.transition:
         return None
     w, h = view.size
     hits = [
         hit
         for hit in view.hits
-        if not hit.icon and hit.text == "开始游戏"
+        if not hit.icon and hit.text.rstrip(".…") in ("开始游戏", "等待中")
         and hit.score >= 0.94
         and 0.79 * w < hit.point[0] < 0.94 * w
         and 0.73 * h < hit.point[1] < 0.87 * h
     ]
-    return hits[0].point if len(hits) == 1 else None
+    return hits[0] if len(hits) == 1 else None
+
+
+def play_button(view):
+    label = _launcher_label(view)
+    return label.point if label and label.text == "开始游戏" else None
+
+
+def launcher_config_error(view):
+    """The CN launcher's standalone error dialog, never an input target."""
+    labels = {
+        hit.text.replace("異", "异").replace(" ", "")
+        for hit in view.hits if not hit.icon and hit.score >= .9
+    }
+    return (
+        not view.guard and not view.transition
+        and {"获取配置异常", "好的"} <= labels
+        and any("请稍后重试" in t and "联系客服" in t and "(-25)" in t for t in labels)
+    )
 
 
 class PCDevice:
@@ -232,7 +231,28 @@ class PCDevice:
         # replace its splash window or change its geometry during this time.
         if callable(vision):
             vision = vision()
-        self._launch_when_ready(launcher, vision)
+        window = self._launch_when_ready(launcher, vision)
+        if window:
+            return window, vision
+
+    def _check_launcher_dialog(self, window, vision):
+        dialog = self.desktop.foreground_dialog(window)
+        if not dialog:
+            return
+        # Only examine the known small, centred configuration error. Do not
+        # activate, dismiss or log arbitrary dialogs (e.g. account prompts).
+        w, h = dialog.size
+        if not (400 <= w <= 490 and 260 <= h <= 320) or any(
+            abs(2 * (dialog.origin[i] - window.origin[i]) + dialog.size[i] - window.size[i]) > 24
+            for i in (0, 1)
+        ):
+            return
+        try:
+            view = vision.read(Channel(self.desktop, dialog, self.wait).image())
+        except FocusLost:
+            return
+        if launcher_config_error(view) and self.desktop.foreground_dialog(window) == dialog:
+            raise DeviceError("官方启动器获取配置异常（-25），请稍后重试或退出并重开启动器")
 
     def _launch_when_ready(self, launcher, vision):
         """Bind only to the current launcher. Never retry a dispatched click."""
@@ -242,6 +262,7 @@ class PCDevice:
         previous = None
         activated = False
         last_reason = ""
+        waiting = False
         attempts = 0
 
         def note(reason):
@@ -252,6 +273,7 @@ class PCDevice:
 
         while time.monotonic() < deadline and attempts < 80:
             attempts += 1
+            waiting = False
             self.wait(0.4)
             if self.desktop.locate(self.game):
                 return
@@ -261,6 +283,7 @@ class PCDevice:
                 note("正在等待国服启动器主窗口")
                 continue
             if not activated:
+                self._check_launcher_dialog(window, vision)
                 try:
                     window = activate_window(
                         self.desktop, window, self.wait, "国服启动器", self.emit
@@ -295,11 +318,16 @@ class PCDevice:
                 bound = io = previous = None
                 note("识别期间国服启动器位置或焦点变化，已丢弃旧画面")
                 continue
-            button = play_button(view)
-            if not button:
+            label = _launcher_label(view)
+            if not label or label.text != "开始游戏":
                 previous = None
-                note("国服启动器 · " + (view.guard or "等待「开始游戏」，请检查更新或登录提示"))
+                if label and label.text.startswith("等待中"):
+                    waiting = True
+                    note("国服启动器显示「等待中」，正在检测客户端，未点击")
+                else:
+                    note("国服启动器 · " + (view.guard or "等待「开始游戏」，请检查更新或登录提示"))
                 continue
+            button = label.point
             if not previous or max(abs(a - b) for a, b in zip(button, previous)) > 4:
                 previous = button
                 continue
@@ -321,36 +349,59 @@ class PCDevice:
             except FocusLost as exc:
                 raise FocusLost("未能确认国服启动器在前台且按钮无遮挡，已停止启动") from exc
             self.emit("log", message="已点击开始游戏，等待 PC 客户端")
-            return
+            return bound
+        if waiting:
+            try:
+                check_stopped()
+            except ClientRunning:
+                return
+            raise DeviceError("启动器一直显示「等待中」，未检测到游戏进程，请退出并重开官方启动器后重试")
         raise DeviceError(f"启动等待超时，未点击开始游戏 · {last_reason}")
+
+    def _wait_for_client(self, launch):
+        started = time.monotonic()
+        next_status = 12
+        while time.monotonic() - started < 90:
+            self.wait(0.6)
+            window = self.desktop.locate(self.game)
+            if window:
+                self.wait(1.2)
+                if window == self.desktop.locate(self.game):
+                    return window
+                continue
+            if launch:
+                self._check_launcher_dialog(*launch)
+            elapsed = int(time.monotonic() - started)
+            if elapsed >= next_status:
+                next_status = elapsed + 20
+                try:
+                    check_stopped()
+                except ClientRunning:
+                    status_text = "游戏进程已启动，等待窗口"
+                except (ValueError, OSError, subprocess.TimeoutExpired):
+                    status_text = "等待游戏窗口，请查看官方启动器"
+                else:
+                    status_text = "尚未检测到游戏进程，请查看官方启动器提示"
+                self.emit("log", message=f"{status_text} · 已等待 {elapsed} 秒")
+        raise DeviceError("启动超时，请检查官方启动器提示和运行权限")
 
     def prepare(self, vision, auto_launch):
         window = self.desktop.locate(self.game)
         if not window:
             if not auto_launch:
                 raise DeviceError("未开启自动启动，请先进入 PC 国服")
+            launch = None
             try:
                 check_stopped()
             except ClientRunning:
                 pass  # A running game may still be loading its window.
             else:
-                root, ini = install()
+                root, _ = install()
                 if root != self.root:
                     raise DeviceError("启动前 PC 安装目录已变化，请重新检测")
-                _, backup = update(ini, WINDOWED_1080P, backups=USER / "pc-resolution")
-                if backup:
-                    self.emit("log", message="已备份 PC 显示设置 · " + str(backup))
-                self._start(vision)
-            deadline = time.monotonic() + 90
-            while time.monotonic() < deadline:
-                self.wait(0.6)
-                window = self.desktop.locate(self.game)
-                if window:
-                    self.wait(1.2)
-                    if window == self.desktop.locate(self.game):
-                        break
-            else:
-                raise DeviceError("启动超时，请手动进入游戏并核对运行权限")
+                launch = self._start(vision)
+            window = self._wait_for_client(launch)
+        require_resolution(window)
         # The same delay applies when attaching to an already running game.
         # The factory supplied by the worker caches this model across startup.
         if callable(vision):
@@ -360,14 +411,7 @@ class PCDevice:
             if not current or current.pid != window.pid:
                 raise FocusLost("初始化识别时 PC 客户端已变化，请重新检测")
             window = current
-        if window.size == TARGET and not window.framed:
-            # Some CN clients drop their caption during shader compilation.
-            # Do not send Alt+Enter to an already correctly sized client.
-            window = activate_window(self.desktop, window, self.wait, "PC 国服", self.emit)
-            self.wait(.25)
-            self.desktop.guard(window)
-        if window.size != TARGET or window.framed:
-            window = prepare_window(self.desktop, window, self.wait, self.emit)
+        window = prepare_window(self.desktop, window, self.wait, self.emit)
         self.channel = Channel(self.desktop, window, self.wait)
         self._client = self.desktop.watch_client(window)
         self._startup_until = time.monotonic() + 120
@@ -376,12 +420,15 @@ class PCDevice:
 
     def _startup_frame_changed(self):
         """Rebind once before the first input, only for a verified frame switch."""
-        if not self.channel or time.monotonic() >= getattr(self, "_startup_until", 0):
+        if not self.channel:
             return False
         old = self.channel.window
         current = self.desktop.locate(self.game)
-        if (not current or current.pid != old.pid or current.size != old.size
-                or current.size != TARGET):
+        if not current or current.pid != old.pid:
+            return False
+        require_resolution(current)
+        if (time.monotonic() >= getattr(self, "_startup_until", 0)
+                or current.size != old.size or current.size != TARGET):
             return False
         if current == old and not self.desktop.focused(current):
             self.emit("log", message="尚未操作游戏，等待 PC 国服回到前台，最多 15 秒")
@@ -465,8 +512,7 @@ class PCDevice:
             window = self.desktop.locate(self.game)
             if not window or not self.desktop.focused(window):
                 raise FocusLost("PC 游戏不在前台")
-            if window.size != TARGET:
-                raise DeviceError("未确认 1920 × 1080 窗口，请先应用窗口设置")
+            require_resolution(window)
             self.channel = Channel(self.desktop, window, self.wait)
         try:
             return self.channel.image()
@@ -490,13 +536,22 @@ class PCDevice:
     def interact(self):
         self._input().hold([ord("F")], 85)
 
+    def next_interaction(self):
+        self._input().next_interaction()
+
+    def coffee_space(self, ms=65):
+        """Space submits a café step. Holding it controls the heat gauge."""
+        if type(ms) is not int or not 40 <= ms <= 1230:
+            raise DeviceError("工坊空格键时长超出范围")
+        self._input().hold([0x20], ms)
+
     def short_press(self, x, y, duration_ms):
         self._input().attack(duration_ms)
 
     def combat_action(self, move, ms):
         key = {"技能": "E", "技能长按": "E", "绝技": "Q"}.get(move.name)
         if move.name == "切换角色":
-            if move.slot not in (1, 2, 3):
+            if move.slot not in (1, 2, 3, 4):
                 raise DeviceError("未核实 PC 编队序号，已停止")
             key = str(move.slot)
         if key:
@@ -508,6 +563,9 @@ class PCDevice:
 
     def gesture(self, x, y, xx, yy, ms):
         self._input().drag(x, y, xx, yy, ms)
+
+    def drag_list(self, x, y, xx, yy):
+        self._input().drag(x, y, xx, yy, 160, stepped=True)
 
     def walk(self, dx, dy, ms):
         keys = [ord("W" if dy < 0 else "S")]

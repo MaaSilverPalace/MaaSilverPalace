@@ -27,7 +27,7 @@ from msa.pipeline.handlers_warrant import register as register_warrant
 from msa.pipeline.runtime import build_base_registry
 from msa.screens import BASE
 from msa.vision import Hit, View
-from tests.test_chronicle import MovingList, log_page
+from tests.test_chronicle import log_page
 from tests.test_level_rewards import RGB, RailDevice, book_view, icon, reward
 from tests.test_msa import Replay, hit, warrant_frame
 
@@ -229,8 +229,9 @@ def test_static_validation_and_platform_isolation(tmp_path):
         "PC_Warrant_Open",
         "Android_Warrant_Open",
         "Warrant_Ready",
-        "Warrant_CheckOnly",
+        "Warrant_NoClaim",
         "Warrant_InspectAndClaim",
+        "Warrant_BulkClaim",
         "Warrant_LevelRewards",
         "Warrant_Finalize",
         "Warrant_Done",
@@ -238,6 +239,8 @@ def test_static_validation_and_platform_isolation(tmp_path):
         "Warrant_ScanDay",
     ):
         assert entry in graph
+    for removed in ("Warrant_CheckOnly", "Warrant_TabLoop", "Warrant_ProcessTab"):
+        assert removed not in graph
 
 
 @pytest.mark.parametrize("is_pc,serial", [(False, "127.0.0.1:5555"), (True, "pc-cn-1")])
@@ -266,13 +269,11 @@ def test_check_only_mode_prunes_all_commit_nodes(tmp_path, is_pc, serial):
     reached = reachable_nodes(graph_with_enter, "Warrant_Start", override)
 
     assert "Warrant_Ready" in reached
-    assert "Warrant_CheckOnly" in reached
+    assert "Warrant_NoClaim" in reached
     assert "Warrant_Done" in reached
     for commit_node in (
         "Warrant_InspectAndClaim",
         "Warrant_BulkClaim",
-        "Warrant_TabLoop",
-        "Warrant_ProcessTab",
         "Warrant_EmitReport",
         "Warrant_LevelRewards",
         "Warrant_Finalize",
@@ -330,12 +331,12 @@ def test_android_open_and_check_only_converges_at_warrant_ready(tmp_path):
     assert ok
     assert session.in_warrant is True
     assert device.inputs == [(1192, 46), (1060, 314)]
-    assert session.task_results["warrant"][0] == "available"
-    assert "2 项纪事待领取" in session.task_results["warrant"][1]
+    assert session.task_results["warrant"][0] == "done"
+    assert "仅检查，未领奖" in session.task_results["warrant"][1]
     warrant_events = [data for kind, data in events if kind == "warrant"]
     assert len(warrant_events) == 1
-    assert warrant_events[0]["tabs"] == ["day"]
-    assert len(warrant_events[0]["items"]) == 4
+    assert warrant_events[0]["tabs"] == []
+    assert warrant_events[0]["items"] == []
 
 
 def test_pc_open_with_shortcut_and_check_only_converges_at_warrant_ready(tmp_path):
@@ -388,12 +389,30 @@ def test_pc_open_with_shortcut_and_check_only_converges_at_warrant_ready(tmp_pat
 # ---------------------------------------------------------------------------
 
 
-def test_per_tab_claim_reorder_ledger_and_lock_safe_warrant_emit(tmp_path):
+def test_single_tab_option_still_uses_one_click_bulk_claim_without_tab_scan(tmp_path):
     pdir = _pipeline_dir(tmp_path)
     registry = _build_registry()
     graph = load_pipeline_graph(pdir)
 
-    device = MovingList()
+    page = log_page()
+    page.hits.extend([icon("warrant_close", 1185, 42), hit("一键收取", 818, 664)])
+    after = log_page(claimed=(0, 1))
+    after.hits.append(icon("warrant_close", 1185, 42))
+
+    class OneClickOnlyDevice(Replay):
+        def __init__(self):
+            super().__init__(page)
+            self.is_pc = False
+
+        def tap(self, x, y):
+            super().tap(x, y)
+            assert (x, y) == (818, 664)
+            self.frames = [after]
+
+        def scroll_warrant(self, *a, **kw):
+            pytest.fail("warrant must never scroll or scan tabs one by one")
+
+    device = OneClickOnlyDevice()
     runner, events = _make_runner(
         device,
         serial="test",
@@ -415,23 +434,47 @@ def test_per_tab_claim_reorder_ledger_and_lock_safe_warrant_emit(tmp_path):
     assert session.error is None
     assert ok
     status, message = session.task_results["warrant"]
-    assert status == "claimed"
-    assert "已核对领取 2 项" in message
-    assert device.clicks == [(1054, 273), (1054, 273)]
+    assert status == "clicked"
+    assert "已点击纪事一键收取" in message
+    assert device.inputs == [(818, 664)]
+    assert not any(kind == "warrant" for kind, _ in events)
+    assert not (tmp_path / "actions.jsonl").exists()
 
-    warrant_events = [data for kind, data in events if kind == "warrant"]
-    assert len(warrant_events) == 1
-    assert (
-        warrant_events[0]["level"],
-        warrant_events[0]["xp"],
-        warrant_events[0]["weekly"],
-    ) == ("6", "0/1000", "4000/12000")
 
-    ledger = [
-        json.loads(line)
-        for line in (tmp_path / "actions.jsonl").read_text("utf-8").splitlines()
-    ]
-    assert [e["state"] for e in ledger] == ["preview", "pending", "complete"] * 2
+@pytest.mark.parametrize("pc", [False, True])
+@pytest.mark.parametrize("button", ["present", "missing", "duplicate", "wrong_place"])
+def test_bulk_never_scans_rows_or_resubmits_a_still_visible_button(tmp_path, pc, button):
+    pdir = _pipeline_dir(tmp_path)
+    graph = load_pipeline_graph(pdir)
+    page = _pc_warrant_log() if pc else log_page()
+    if not pc:
+        page.hits.append(icon("warrant_close", 1185, 42))
+    page.active_warrant = ""
+    # The XP header is partially obscured. A row still has a 领取 button.
+    page.hits[:] = [h for h in page.hits if not h.text.startswith("本周经验")]
+    point = (942, 658) if pc else (818, 664)
+    if button != "missing":
+        page.hits.append(hit("一键收取", *(point if button != "wrong_place" else (1144, 656))))
+    if button == "duplicate":
+        page.hits.append(hit("一键收取", *point))
+    device = Replay(page)
+    device.is_pc = pc
+    runner, events = _make_runner(
+        device, serial="pc-cn-test" if pc else "127.0.0.1:5555",
+        options={"warrant_tabs": list(warrant.TABS), "claim_warrant": True},
+        lock_root=tmp_path,
+    )
+    session = PipelineSession(runner=runner, request={"op": "run", "tasks": ["warrant"]}, root=tmp_path)
+    session.queue = ["enter", "warrant"]
+    _, override = compile_request(session, graph)
+    ok, session = execute_graph(
+        session, "Warrant_Start", {k: v for k, v in override.items() if k in graph},
+        _build_registry(), pipeline_dir=pdir,
+    )
+    assert ok and session.error is None
+    assert session.task_results["warrant"][0] == ("clicked" if button == "present" else "empty")
+    assert device.inputs == ([point] if button == "present" else [])
+    assert not any(kind in ("free_receipt", "warrant") for kind, _ in events)
 
 
 def test_android_bulk_claim_shortcut_dismisses_award_outside_lock(tmp_path):
@@ -485,12 +528,12 @@ def test_android_bulk_claim_shortcut_dismisses_award_outside_lock(tmp_path):
     assert session.error is None
     assert ok
     status, message = session.task_results["warrant"]
-    assert status == "claimed"
-    assert "纪事已一键收取" in message
+    assert status == "clicked"
+    assert "已点击纪事一键收取" in message
     assert device.inputs == [(818, 664), (640, 664)]
     kinds = [kind for kind, _ in events]
-    assert "free_receipt" in kinds
-    assert "warrant" in kinds
+    assert "free_receipt" not in kinds
+    assert "warrant" not in kinds
 
 
 # ---------------------------------------------------------------------------
@@ -526,13 +569,12 @@ def test_warrant_level_rewards_end_to_end_and_idempotent(tmp_path, pair):
     assert session.error is None
     assert ok
     status, message = session.task_results["warrant"]
-    assert status == "claimed"
-    assert "已领等级奖励" in message
+    assert status == "clicked"
+    assert "已点击等级奖励一键收取" in message
 
     row = device.book.latest("level")
-    assert row["state"] == "complete" and row["receipt"] and row["before"] == row["after"]
-    assert row["drops"] == ([1, 6] if pair else [6])
-    assert "owned" not in row
+    assert row["state"] == "complete" and row["submitted"]
+    assert not {"receipt", "after", "drops", "owned", "icons"}.intersection(row)
     assert len(device.inputs) == 2 and device.inputs[-1] == (779, 654)
 
     # Second execution sees empty rail and sends zero additional taps.
@@ -605,7 +647,9 @@ def test_android_roam_then_warrant_keeps_separate_results(tmp_path, second_row):
             elif (x, y) == (1185, 42):  # close guide -> return home
                 self.frames = [_android_home(in_menu=True)]
             elif (x, y) == (1060, 314):  # open warrant
-                self.frames = [log_page(claimed=(0, 1))]
+                empty_warrant = log_page(claimed=(0, 1))
+                empty_warrant.hits.append(icon("warrant_close", 1185, 42))
+                self.frames = [empty_warrant]
             else:
                 raise AssertionError(f"unexpected tap: {(x, y)}")
 
@@ -647,7 +691,7 @@ def test_android_roam_then_warrant_keeps_separate_results(tmp_path, second_row):
     assert "城中漫游" not in message
     assert session.task_results["roam"] == ("done", "城中漫游 · 活跃度 80")
     assert any(kind == "free_receipt" for kind, _ in events)
-    assert any(kind == "warrant" for kind, _ in events)
+    assert not any(kind == "warrant" for kind, _ in events)
 
 
 def test_pc_roam_switches_from_training_tab_to_city_roam_and_returns_home(tmp_path):
@@ -929,3 +973,103 @@ def test_warrant_daily_stage_verdict_in_check_only_mode(tmp_path):
     assert "当日达标 3/4" in message
     assert "盎司 400/2000" in message
     assert session.overall_result == "manual"
+
+
+def test_warrant_failure_returns_home_and_continues_to_roam(tmp_path):
+    from msa.pipeline.runtime import run_pipeline
+
+    unstable_a = log_page()
+    unstable_a.hits.extend([icon("warrant_close", 1185, 42), hit("一键收取", 818, 664)])
+    unstable_b = log_page()
+    unstable_b.hits.extend([icon("warrant_close", 1185, 42), hit("一键收取", 848, 664)])
+
+    class WarrantFailThenRoamDevice(Replay):
+        def __init__(self):
+            super().__init__(_android_home(in_menu=True))
+            self.is_pc = False
+
+        def tap(self, x, y):
+            super().tap(x, y)
+            if (x, y) == (1060, 314):
+                # Moving bulk button causes collect_all to raise Manual without clicking;
+                # subsequent _daily_handoff observes stable warrant_close and exits home.
+                self.frames = [unstable_a, unstable_b, unstable_b, unstable_b]
+            elif (x, y) == (1185, 42):
+                self.frames = [_android_home(in_menu=True)]
+            elif (x, y) == (300, 310):
+                self.frames = [_android_roam_view(has_row=False, has_chest=False, score="100")]
+            else:
+                raise AssertionError(f"unexpected tap: {(x, y)}")
+
+    device = WarrantFailThenRoamDevice()
+    runner, events = _make_runner(
+        device,
+        serial="127.0.0.1:5555",
+        options={"warrant_tabs": ["day", "week", "season"], "claim_warrant": True},
+        lock_root=tmp_path,
+    )
+    result = run_pipeline(
+        runner,
+        {"op": "run", "tasks": ["warrant", "roam"]},
+        root=tmp_path,
+    )
+    assert result == "manual"
+    outcomes = [
+        (e["task"], e["status"])
+        for kind, e in events
+        if kind == "task" and e["status"] != "running"
+    ]
+    assert outcomes == [("enter", "done"), ("warrant", "manual"), ("roam", "done")]
+
+
+def test_roam_failure_before_claim_returns_home_and_continues_to_warrant(tmp_path):
+    from msa.pipeline.runtime import run_pipeline
+
+    unstable_roam_a = _android_roam_view(has_row=True, score="60")
+    unstable_roam_b = _android_roam_view(has_row=False, score="60")
+    empty_warrant = log_page(claimed=(0, 1))
+    empty_warrant.hits.append(icon("warrant_close", 1185, 42))
+
+    class RoamFailThenWarrantDevice(Replay):
+        def __init__(self):
+            super().__init__(_android_home(in_menu=True))
+            self.is_pc = False
+
+        def tap(self, x, y):
+            super().tap(x, y)
+            if (x, y) == (300, 310):
+                # Open sees a, check_iteration sees a (button present), then claim_once
+                # re-observes b (button disappeared) -> raises Manual before claim_started!
+                self.frames = [
+                    unstable_roam_a,
+                    unstable_roam_a,
+                    unstable_roam_b,
+                    unstable_roam_b,
+                    unstable_roam_b,
+                ]
+            elif (x, y) == (1185, 42):
+                self.frames = [_android_home(in_menu=True)]
+            elif (x, y) == (1060, 314):
+                self.frames = [empty_warrant]
+            else:
+                raise AssertionError(f"unexpected tap: {(x, y)}")
+
+    device = RoamFailThenWarrantDevice()
+    runner, events = _make_runner(
+        device,
+        serial="127.0.0.1:5555",
+        options={"warrant_tabs": ["day"], "claim_warrant": True},
+        lock_root=tmp_path,
+    )
+    result = run_pipeline(
+        runner,
+        {"op": "run", "tasks": ["roam", "warrant"]},
+        root=tmp_path,
+    )
+    assert result == "manual"
+    outcomes = [
+        (e["task"], e["status"])
+        for kind, e in events
+        if kind == "task" and e["status"] != "running"
+    ]
+    assert outcomes == [("enter", "done"), ("roam", "manual"), ("warrant", "empty")]

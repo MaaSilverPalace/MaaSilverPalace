@@ -64,6 +64,13 @@ def inactive(device) -> State:
 
 def identify(view: View) -> State:
     lines = [h.text for h in view.hits if not h.icon and h.score >= 0.52]
+    if "历练完成" in lines and getattr(view, "pc", False):
+        from .pc_hud import completed_trial
+
+        if completed_trial(view):
+            if screens.world_reward_label(view):
+                return State("weekly_arrived", "已到达周奖励点", "wait", hint="尚未领取")
+            return State("weekly_complete", "历练完成，等待定位奖励点", "wait")
     if "历练成功" in lines and screens.victory(view):
         return State(
             "battle_success",
@@ -89,6 +96,12 @@ def identify(view: View) -> State:
             return State(
                 "battle_arrived", "已到达历练奖励点", "manual", hint="尚未领取"
             )
+    if "稳定剂" in lines and (exchange := screens.pc_stabilizer_exchange(view)):
+        return State(
+            "energy_exchange", "精力补充 · 兑换确认", "manual",
+            amount=f"精力 {exchange[1]} · 稳定剂 1/{exchange[0]} · 补充 60",
+            hint="仅在同一笔已授权的补充流程中确认",
+        )
     if "选择精力补充方式" in lines and view.scene == "energy_refill":
         have = screens.energy(view)
         return State(

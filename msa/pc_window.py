@@ -16,6 +16,13 @@ TARGET = (1920, 1080)
 CAPTION = 0x00C00000
 
 
+def resolution_message(size):
+    return (
+        f"PC 游戏画面为 {size[0]} × {size[1]}，"
+        "请在游戏设置中将分辨率改为 1920 × 1080（1080p）后重试"
+    )
+
+
 @dataclass(frozen=True)
 class Window:
     hwnd: int
@@ -23,10 +30,6 @@ class Window:
     origin: tuple[int, int]
     size: tuple[int, int]
     framed: bool
-
-    @property
-    def ready(self):
-        return self.size == TARGET and self.framed
 
 
 class Desktop:
@@ -76,8 +79,6 @@ class Desktop:
         u.IsWindowVisible.restype = wt.BOOL
         u.GetClientRect.argtypes = [wt.HWND, ct.POINTER(wt.RECT)]
         u.GetClientRect.restype = wt.BOOL
-        u.GetWindowRect.argtypes = [wt.HWND, ct.POINTER(wt.RECT)]
-        u.GetWindowRect.restype = wt.BOOL
         u.ClientToScreen.argtypes = [wt.HWND, ct.POINTER(wt.POINT)]
         u.ClientToScreen.restype = wt.BOOL
         u.GetWindowThreadProcessId.argtypes = [wt.HWND, ct.POINTER(wt.DWORD)]
@@ -86,28 +87,18 @@ class Desktop:
         u.GetWindowLongW.restype = wt.LONG
         u.GetForegroundWindow.argtypes = []
         u.GetForegroundWindow.restype = wt.HWND
-        u.IsIconic.argtypes = u.IsZoomed.argtypes = [wt.HWND]
-        u.IsIconic.restype = u.IsZoomed.restype = wt.BOOL
+        u.IsIconic.argtypes = [wt.HWND]
+        u.IsIconic.restype = wt.BOOL
         u.ShowWindowAsync.argtypes = [wt.HWND, ct.c_int]
         u.ShowWindowAsync.restype = wt.BOOL
         u.SetForegroundWindow.argtypes = [wt.HWND]
         u.SetForegroundWindow.restype = wt.BOOL
         u.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
         u.PostMessageW.restype = wt.BOOL
-        u.SystemParametersInfoW.argtypes = [wt.UINT, wt.UINT, wt.LPVOID, wt.UINT]
-        u.SystemParametersInfoW.restype = wt.BOOL
-        u.SetWindowPos.argtypes = [
-            wt.HWND,
-            wt.HWND,
-            ct.c_int,
-            ct.c_int,
-            ct.c_int,
-            ct.c_int,
-            wt.UINT,
-        ]
-        u.SetWindowPos.restype = wt.BOOL
         u.WindowFromPoint.argtypes = [wt.POINT]
         u.WindowFromPoint.restype = wt.HWND
+        u.GetCursorPos.argtypes = [ct.POINTER(wt.POINT)]
+        u.GetCursorPos.restype = wt.BOOL
         u.GetAncestor.argtypes = [wt.HWND, wt.UINT]
         u.GetAncestor.restype = wt.HWND
         u.GetAsyncKeyState.argtypes = [ct.c_int]
@@ -222,8 +213,20 @@ class Desktop:
             and self.read(window.hwnd) == window
         )
 
+    def foreground_dialog(self, owner):
+        """Return a foreground secondary window of this exact process only."""
+        hwnd = self.u.GetForegroundWindow()
+        if not hwnd or hwnd == owner.hwnd or self.read(owner.hwnd) != owner:
+            return None
+        other = self.read(hwnd)
+        if other and other.pid == owner.pid and self.focused(other):
+            return other
+        return None
+
     def activate(self, window):
-        if self.u.IsIconic(window.hwnd) or self.u.IsZoomed(window.hwnd):
+        # Restore a minimized client only. Restoring a maximized client
+        # would change the user's chosen resolution.
+        if self.u.IsIconic(window.hwnd):
             self.u.ShowWindowAsync(window.hwnd, 9)
         if self.u.GetForegroundWindow() != window.hwnd:
             self.u.SetForegroundWindow(window.hwnd)
@@ -234,7 +237,11 @@ class Desktop:
             raise DeviceError("已按 F10，停止 PC 输入")
         if not self.focused(window):
             current = self.read(window.hwnd)
+            if current and current.pid == window.pid and self.u.IsIconic(current.hwnd):
+                raise FocusLost("游戏已最小化，已停止输入")
             if current and current.pid == window.pid and current.size != window.size:
+                if window.size == TARGET:
+                    raise DeviceError(resolution_message(current.size))
                 before, after = window.size, current.size
                 raise FocusLost(
                     f"游戏客户区从 {before[0]} × {before[1]} 变为 {after[0]} × {after[1]}，已停止输入"
@@ -242,8 +249,6 @@ class Desktop:
             if current and current.pid == window.pid:
                 if current.framed != window.framed:
                     raise FocusLost("游戏切换了全屏或窗口模式，已停止输入")
-                if self.u.IsIconic(current.hwnd):
-                    raise FocusLost("游戏已最小化，已停止输入")
                 if current.origin != window.origin:
                     raise FocusLost("游戏窗口位置已变化，已停止输入")
                 raise FocusLost("游戏已切到后台，已停止输入")
@@ -258,28 +263,17 @@ class Desktop:
             if not target or self.u.GetAncestor(target, 2) != window.hwnd:
                 raise FocusLost("目标被其他窗口遮挡，已停止输入")
 
+    def cursor(self, window):
+        self._ensure_thread_dpi()
+        pt = wt.POINT()
+        if not self.u.GetCursorPos(ct.byref(pt)):
+            raise DeviceError("无法核实鼠标位置，未切换交互选项")
+        return pt.x - window.origin[0], pt.y - window.origin[1]
+
     def request_close(self, window):
         self.guard(window)
         if not self.u.PostMessageW(window.hwnd, 0x0010, 0, 0):  # WM_CLOSE
             raise DeviceError("游戏窗口拒绝了关闭请求，请检查运行权限")
-
-    def resize(self, window):
-        self.guard(window)
-        if not window.framed:
-            raise DeviceError("当前为全屏，请在游戏内选择窗口模式或退出后重新检测")
-        outer = wt.RECT()
-        if not self.u.GetWindowRect(window.hwnd, ct.byref(outer)):
-            raise DeviceError("无法读取游戏窗口边界")
-        # Include the actual frame margins at this window's current DPI.
-        w = TARGET[0] + outer.right - outer.left - window.size[0]
-        h = TARGET[1] + outer.bottom - outer.top - window.size[1]
-        area = wt.RECT()
-        if not self.u.SystemParametersInfoW(48, 0, ct.byref(area), 0):
-            raise DeviceError("无法读取桌面可用区域")
-        x = max(area.left, (area.left + area.right - w) // 2)
-        y = max(area.top, (area.top + area.bottom - h) // 2)
-        if not self.u.SetWindowPos(window.hwnd, 0, x, y, w, h, 0x0014):
-            raise DeviceError("游戏拒绝调整窗口，请检查游戏和助手的运行权限")
 
 
 def checked(job):
@@ -311,16 +305,26 @@ class Channel:
         self.desktop.guard(self.window, point)
 
     def image(self):
+        import numpy as np
+
         self.guard()
         array = checked(self.io.post_screencap()).get()
         self.guard()
-        if array is None or array.shape[:2][::-1] != self.window.size:
+        if (array is None or array.ndim != 3 or array.shape[2] not in (3, 4)
+                or array.shape[:2][::-1] != self.window.size or array.dtype != np.uint8):
             raise DeviceError("PC 截图与游戏客户区尺寸不一致，已停止")
-        return Image.fromarray(array[:, :, 2::-1])
+        # Decode packed pixels directly. Reversing the last axis with a
+        # negative stride forces a per-pixel copy on every 1080p frame.
+        mode = "BGR" if array.shape[2] == 3 else "BGRX"
+        return Image.frombytes("RGB", self.window.size, np.ascontiguousarray(array), "raw", mode)
 
     def click(self, x, y):
         self.guard((x, y))
         checked(self.io.post_click(x, y))
+
+    def next_interaction(self):
+        self.guard(self.desktop.cursor(self.window))
+        checked(self.io.post_scroll(0, -120))
 
     def hold(self, keys, ms):
         down = []
@@ -341,17 +345,30 @@ class Channel:
             self.guard()
             ms -= 40
 
-    def drag(self, x, y, xx, yy, ms):
+    def drag(self, x, y, xx, yy, ms, *, stepped=False):
         self.guard((x, y))
         self.guard((xx, yy))
+        if stepped:
+            # The PC list can ignore the start of a continuous swipe. Hover
+            # over its blank centre before pressing, then move one row at a time.
+            checked(self.io.post_touch_move(x, y))
+            self.pause(120)
+            self.guard((x, y))
+            cx, cy = self.desktop.cursor(self.window)
+            if max(abs(x - cx), abs(y - cy)) > 5:
+                raise FocusLost("鼠标已离开纪事列表，未拖动")
         checked(self.io.post_touch_down(x, y))
         try:
-            steps = max(1, ms // 32)
+            if stepped:
+                self.pause(100)
+            steps = 2 if stepped else max(1, ms // 32)
             for i in range(1, steps + 1):
                 self.wait(ms / steps / 1000)
                 point = round(x + (xx - x) * i / steps), round(y + (yy - y) * i / steps)
                 self.guard(point)
                 checked(self.io.post_touch_move(*point))
+            if stepped:
+                self.pause(220)  # Release after list inertia has stopped.
         finally:
             with suppress(Exception):
                 self.io.post_touch_up().wait()

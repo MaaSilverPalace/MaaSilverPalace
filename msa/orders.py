@@ -154,6 +154,19 @@ def revenue(image, vision, previous=0, *, missed=0):
             return None
         return int(text)
 
+    if getattr(vision, "pc", False) is True:
+        # PC right-aligns the amount against the top-right edge. Read a
+        # wider pair first at each digit boundary to avoid clipping a 1.
+        for minimum, left in ((10000, 1171), (1000, 1184), (0, 1197)):
+            if previous + 500 * (1 + missed) < minimum:
+                continue
+            total = read((left, 25, 1247 - left, 29))
+            if total is not None and total >= minimum and total == read((left - 1, 26, 1249 - left, 28)):
+                return total
+            if previous >= minimum:
+                break
+        return None
+
     # The currency icon moves left when the fourth digit appears. A fixed
     # narrow crop reads 1158 as 158, while a wide crop can include the icon
     # on three-digit totals. Verify each layout with its own pair of crops.
@@ -327,7 +340,7 @@ def serve(runner, submitted, goal=250, current=0, heat=False, *, seconds=None):
     if getattr(runner.device, "is_pc", False) is True:
         from .pc_orders import serve as serve_pc
 
-        return serve_pc(runner, submitted, goal, seconds=seconds)
+        return serve_pc(runner, submitted, goal, heat=heat, seconds=seconds)
 
     start = runner.clock()
     end = start + (seconds or (45 if not goal else 235 if heat else 86))

@@ -43,6 +43,7 @@ public sealed partial class Workspace
         if(step.Pending) return step.Status=="stopped" || step.State=="已停止" ? "已停止" : "失败";
         if(step.Status=="limited") return "精力不足";
         if(step.Available) return "待领取";
+        if(step.Status=="clicked") return "已点击";
         if(step.Status=="claimed") return "已领取";
         if(step.Status=="satisfied") return "已达标";
         if(step.Status=="empty" && key=="estate") return "冷却中";
@@ -65,7 +66,19 @@ public sealed partial class Workspace
     public double TodayPercent => HistorySerial=="" || Tracked.Length==0 ? 0 : 100d*Completed/Tracked.Length;
     public string TodayHint => HistorySerial=="" ? "连接设备后读取今天的记录" : "点击查看今日简报。统计已勾选的任务，不计游戏启停。\n"+
         string.Join("\n",Tracked.Select(t=>t.Label+" · "+(RecentStep(t.Id)?.DisplayDetail ?? "尚未运行")));
-    private WarrantSnapshot? TodayPass => Warrant is { } w && DateTime.TryParse(w.At,out var time) && GameDayStart(time)==day ? w : null;
+    // A one-click collection does not produce a fresh mission list. Keep
+    // the saved snapshot, but do not display pre-click counts as current.
+    private string RecentCollection
+    {
+        get
+        {
+            if (RecentStep("warrant") is not { Status: "clicked" or "empty" } step) return "";
+            if (step.At is { } at && Warrant is { } w && DateTime.TryParse(w.At,out var time) && time>at) return "";
+            return step.Status;
+        }
+    }
+    private WarrantSnapshot? TodayPass => RecentCollection=="" && Warrant is { } w &&
+        DateTime.TryParse(w.At,out var time) && GameDayStart(time)==day ? w : null;
     private WarrantMission[] PassRows(string tab) => TodayPass?.Items.Where(x=>x.Tab==tab).ToArray() ?? [];
     private static int Met(WarrantMission[] items) => items.Count(i=>i.Status is "已完成" or "已领取" or "可领取");
     private static string RatioText(WarrantMission[] rows) => rows.Length==0 ? "—" : $"{Met(rows)} / {rows.Length}";
@@ -75,6 +88,8 @@ public sealed partial class Workspace
     public string PassExtra => TodayPass?.Items.Count(i=>i.Status=="可领取") is >0 and var n ? $"{n} 待领" : "";
     public string PassHint => WarrantCoverage+" · 点击打开领取设置";
     public string PassState => !HasWarrantClaims ? "未开启" :
+        RecentCollection=="clicked" ? "已点击" :
+        RecentCollection=="empty" ? "暂无可领" :
         TodayPass?.Items.Count(i=>i.Status=="已领取") is >0 and var n ? $"已领 {n} 项" : "领取设置";
     public string BriefDate => day.ToUniversalTime().AddHours(8).ToString("MM 月 dd 日") + "   ·   国服 04:00 刷新";
     public string BriefDevice => HistorySerial=="" ? "尚未连接设备" :

@@ -8,17 +8,27 @@ import pytest
 
 from msa import pc
 from msa.adb import DeviceError, FocusLost
+from msa.flow import Manual
 from msa.pc_window import Window
 from msa.vision import Hit, View
+from tests.test_pc_adaptation import replay
+from tests.test_pc_layout import hit, page
 
 WINDOW = Window(18, 46, (828, 136), (1296, 736), False)
 MOVED = replace(WINDOW, origin=(812, 139))
 PLAY = View(WINDOW.size, [Hit("开始游戏", (1094, 579, 80, 18), 1)], pc=True)
+DIALOG = replace(WINDOW, hwnd=33, origin=(1253, 358), size=(444, 290))
+CONFIG_ERROR = View(DIALOG.size, [
+    Hit("获取配置異常", (34, 23, 96, 16), .964),
+    Hit("请稍后重试或联系客服。(-25)", (128, 133, 186, 16), .985),
+    Hit("好的", (209, 233, 26, 16), 1),
+], pc=True)
 
 
 def setup_launcher(monkeypatch):
     desktop = SimpleNamespace(window=WINDOW, active=True, game=None)
     desktop.elevated = lambda pid: False
+    desktop.foreground_dialog = lambda w: None
     desktop.locate = lambda path, launcher=False: (
         desktop.window if launcher else desktop.game
     )
@@ -102,6 +112,106 @@ def test_user_moved_away_no_forced_focus_or_input(monkeypatch):
     assert not taps
 
 
+def test_launcher_waiting_is_diagnosed_and_never_clicked(monkeypatch):
+    device, _, taps = setup_launcher(monkeypatch)
+    waiting = replace(PLAY, hits=[replace(PLAY.hits[0], text="等待中...")])
+    with pytest.raises(DeviceError, match="等待中.*未检测到游戏进程"):
+        device._launch_when_ready("launcher", SimpleNamespace(read=lambda _: waiting))
+    assert not taps
+    assert not pc.play_button(replace(PLAY, hits=waiting.hits + PLAY.hits))
+    frames = iter((PLAY, waiting, PLAY, PLAY))
+    device._launch_when_ready("launcher", SimpleNamespace(read=lambda _: next(frames)))
+    assert taps == [(WINDOW, (1134, 588))]
+
+
+@pytest.mark.parametrize("before_click", [True, False])
+def test_launcher_error_before_or_after_click_never_receives_input(monkeypatch, before_click):
+    device, bindings, taps = setup_launcher(monkeypatch)
+    vision = SimpleNamespace(read=lambda w: CONFIG_ERROR if w == DIALOG else PLAY)
+    device.desktop.foreground_dialog = lambda w: DIALOG if before_click or taps else None
+    with pytest.raises(DeviceError, match=r"获取配置异常.*-25"):
+        owner = device._launch_when_ready("launcher", vision)
+        device._wait_for_client((owner, vision))
+    assert bindings[-1] == DIALOG
+    assert taps == ([] if before_click else [(WINDOW, (1134, 588))])
+
+
+def test_config_error_requires_exact_dialog_and_discards_stale_frame(monkeypatch):
+    device, bindings, taps = setup_launcher(monkeypatch)
+    vision = SimpleNamespace(read=lambda w: CONFIG_ERROR)
+    for other in (None, MOVED, replace(DIALOG, origin=(0, 0))):
+        device.desktop.foreground_dialog = Mock(return_value=other)
+        device._check_launcher_dialog(WINDOW, vision)
+    assert not bindings
+    for hits in (CONFIG_ERROR.hits[1:], CONFIG_ERROR.hits[:-1], PLAY.hits):
+        assert not pc.launcher_config_error(replace(CONFIG_ERROR, hits=hits))
+    device.desktop.foreground_dialog = Mock(side_effect=[DIALOG, None])
+    device._check_launcher_dialog(WINDOW, vision)
+    assert bindings == [DIALOG] and not taps
+
+
+def test_foreground_dialog_ignores_unrelated_process_or_replaced_owner():
+    desktop = pc.Desktop.__new__(pc.Desktop)
+    desktop.u = Mock()
+    desktop.u.GetForegroundWindow.return_value = DIALOG.hwnd
+    desktop.u.IsIconic.return_value = False
+    windows = {WINDOW.hwnd: WINDOW, DIALOG.hwnd: DIALOG}
+    desktop.read = windows.get
+    assert desktop.foreground_dialog(WINDOW) == DIALOG
+    assert desktop.foreground_dialog(MOVED) is None
+    windows[DIALOG.hwnd] = replace(DIALOG, pid=98)
+    assert desktop.foreground_dialog(WINDOW) is None
+
+
+def test_start_progress_distinguishes_process_from_window(monkeypatch):
+    device, _, taps = setup_launcher(monkeypatch)
+    clock = [0.]
+    monkeypatch.setattr(pc.time, "monotonic", lambda: clock[0])
+    pc.check_stopped.side_effect = [None, pc.ClientRunning()]
+
+    def wait(seconds):
+        clock[0] += seconds
+        if clock[0] >= 34:
+            device.desktop.game = MOVED
+
+    device.wait = wait
+    assert device._wait_for_client(None) == MOVED
+    notes = [c.kwargs["message"] for c in device.emit.call_args_list]
+    assert len(notes) == 2 and "尚未检测到游戏进程" in notes[0] and "进程已启动" in notes[1]
+    assert not taps
+
+
+@pytest.mark.parametrize("change", [
+    "flicker", "missing", "dialog", "switched", "other_prompt", "lost_menu", "late_dialog"
+])
+def test_title_waits_for_two_fresh_matching_prompts(change):
+    loading = page(("公告", 1237, 180), ("设置", 1237, 247), ("登出", 1237, 313),
+                   ("修复", 1237, 381), ("退出", 1237, 663))
+    assert loading.scene == "title_loading"
+    title = replace(loading, hits=[*loading.hits, hit("CLICKTOSTART", 640, 509, "start")])
+    assert title.scene == "title"
+    frames = {
+        "flicker": (loading, title, title),
+        "missing": (loading,) * 13,
+        "dialog": (loading, replace(title, hits=[*title.hits, hit("确认", 640, 350)])),
+        "switched": (loading, page()),
+        "lost_menu": (loading, title, replace(title, hits=title.hits[-1:])),
+        "late_dialog": (loading, title, replace(title, hits=[*title.hits, hit("确认", 640, 350)])),
+        "other_prompt": (loading, replace(loading, hits=[*loading.hits, hit("开始", 640, 510, "start")])),
+    }
+    runner, taps = replay(*frames[change])
+    runner.task = "enter"
+    if change == "flicker":
+        runner.press(title, "start", "进入游戏")
+        assert taps == [(640, 509)]
+        with pytest.raises(Manual, match="不重复"):
+            runner.press(title, "start", "进入游戏")
+    else:
+        with pytest.raises(Manual):
+            runner.press(title, "start", "进入游戏")
+        assert not taps
+
+
 @pytest.mark.parametrize(
     "case", ["running", "unknown", "ambiguous", "blocked", "stopped"]
 )
@@ -172,6 +282,44 @@ def test_client_never_rebinds_on_unrelated_changes(monkeypatch, reason):
     device._startup_until = 0 if reason == "timeout" else float("inf")
     if reason == "after_click":
         device.tap(902, 325)
-    with pytest.raises(FocusLost):
+    with pytest.raises(DeviceError if reason == "size" else FocusLost):
         device.screenshot()
     assert not taps
+
+
+@pytest.mark.parametrize("case", ["cold", "clicked", "other_hwnd", "other_size", "background"])
+def test_splash_resolution_change_never_resizes_or_rebinds(monkeypatch, case):
+    device, bindings, taps = setup_launcher(monkeypatch)
+    original = replace(WINDOW, size=(1920, 1080), framed=True)
+    reset = replace(original, origin=(160, 16), size=(1600, 1000))
+    if case == "other_hwnd":
+        reset = replace(reset, hwnd=43)
+    if case == "other_size":
+        reset = replace(reset, size=(1600, 900))
+    device._startup_until = float("inf")
+    device.channel = Mock(window=original)
+    device.channel.image.side_effect = FocusLost("启动切换")
+    device.desktop.window = reset
+    device.desktop.locate = lambda path: device.desktop.window
+    device.desktop.guard = Mock()
+    if case == "clicked":
+        device.back()
+    if case == "background":
+        device.desktop.active = False
+    with pytest.raises(DeviceError, match="1920 × 1080"):
+        device.screenshot()
+    assert device.desktop.window == reset
+    assert not bindings and not taps and not device.desktop.activate.called
+
+
+def test_cold_launch_with_wrong_size_stops_without_changing_settings(monkeypatch, tmp_path):
+    device, bindings, taps = setup_launcher(monkeypatch)
+    device.root = tmp_path
+    ini = tmp_path / "game.ini"
+    ini.write_bytes(b"ResolutionSizeX=1600")
+    monkeypatch.setattr(pc, "install", lambda: (tmp_path, ini))
+    device._start = Mock(side_effect=lambda v: setattr(device.desktop, "game", MOVED))
+    with pytest.raises(DeviceError, match="1296 × 736.*1920 × 1080"):
+        device.prepare(Mock(), True)
+    assert ini.read_bytes() == b"ResolutionSizeX=1600"
+    assert not bindings and not taps and not device.desktop.activate.called
