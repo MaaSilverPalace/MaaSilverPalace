@@ -40,6 +40,8 @@ public partial class MainWindow : Window
         InitializeComponent();
         RestoreWindowSize();
         AdvancedTiming.Expanded += (_, _) => PreferencesScroll.ScrollToEnd();
+        AdvancedTiming.Collapsed += (_, _) => PreferencesScroll.ScrollToTop();
+        AutomationTab.Checked += (_, _) => PreferencesScroll.ScrollToTop();
         if (Environment.GetCommandLineArgs().Contains("--pc")) vm.UsePcForSession();
         DataContext = vm;
         Motion.Connect(this);
@@ -93,7 +95,7 @@ public partial class MainWindow : Window
         if (Environment.GetCommandLineArgs().Contains("--smoke")) { await SmokeTest(); return; }
 #endif
         if (closing || Environment.GetCommandLineArgs().Contains("--pc-probe")) return;
-        if (checkUpdatesOnStartup && vm.AutoCheckUpdates) await vm.Updates.CheckAsync();
+        if (checkUpdatesOnStartup && vm.AutoCheckUpdates) await vm.Updates.CheckAsync(automatic: true);
     }
 
     private void ToggleUpdateChecks(object sender, RoutedEventArgs e)
@@ -101,8 +103,11 @@ public partial class MainWindow : Window
         if (!vm.SaveSettings()) vm.Log("无法保存自动检查更新设置", "warning");
     }
 
-    private async void CheckUpdates(object sender, RoutedEventArgs e) =>
+    private async void CheckUpdates(object sender, RoutedEventArgs e)
+    {
+        PreferencesScroll.ScrollToTop();
         await vm.Updates.CheckAsync();
+    }
 
     private void ShowUpdates()
     {
@@ -113,12 +118,64 @@ public partial class MainWindow : Window
 
     private void ShowUpdateNotice(object sender, RoutedEventArgs e) => ShowUpdates();
 
-    private void OpenRelease(object sender, RoutedEventArgs e)
+    private void OpenExternalUrl(string? url)
     {
-        if (vm.Updates.ReleaseUrl is not string url) return;
+        if (string.IsNullOrWhiteSpace(url)) return;
         try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
         catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
         { MessageBox.Show(this, "无法打开浏览器，请手动访问\n" + url, "助手更新"); }
+    }
+
+    private void OpenRelease(object sender, RoutedEventArgs e) => OpenExternalUrl(vm.Updates.ReleaseUrl);
+
+    private void OpenPackageUrl(object sender, RoutedEventArgs e) => OpenExternalUrl(vm.Updates.PackageUrl);
+
+    private void ToggleIgnoreRelease(object sender, RoutedEventArgs e) => vm.Updates.ToggleIgnoreCurrent();
+
+    private void CopyHashToClipboard(string? sha, string label)
+    {
+        if (string.IsNullOrWhiteSpace(sha)) return;
+        try
+        {
+            Clipboard.SetText(sha);
+            vm.Updates.SetHelper($"已复制{label} SHA-256：{sha[..12]}…", "ok");
+        }
+        catch (System.Runtime.InteropServices.ExternalException)
+        {
+            vm.Updates.SetHelper("剪贴板正被其他程序占用，请稍后重试。", "error");
+        }
+    }
+
+    private void CopyReleaseSha(object sender, RoutedEventArgs e) =>
+        CopyHashToClipboard(vm.Updates.PackageSha256, "官方发布包");
+
+    private void CopyVerifiedSha(object sender, RoutedEventArgs e) =>
+        CopyHashToClipboard(vm.Updates.VerifiedSha256, "本地文件");
+
+    private async void VerifyLocalPackage(object sender, RoutedEventArgs e)
+    {
+        if (!vm.Updates.CanVerify) return;
+        var dialog = new OpenFileDialog
+        {
+            Title = "选择下载的 MaaSilverPalace 更新压缩包",
+            Filter = "ZIP 更新压缩包 (*.zip)|*.zip|所有文件 (*.*)|*.*",
+            CheckFileExists = true
+        };
+        if (dialog.ShowDialog(this) == true)
+            await vm.Updates.VerifyPackageAsync(dialog.FileName);
+    }
+
+    private void OpenUserDataFolder(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            Directory.CreateDirectory(Worker.UserFolder);
+            Process.Start(new ProcessStartInfo(Worker.UserFolder) { UseShellExecute = true });
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception or InvalidOperationException)
+        {
+            MessageBox.Show(this, "无法直接打开数据目录，请手动前往：\n" + Worker.UserFolder, "数据目录");
+        }
     }
 
     private async void OnOverview(string action, TaskRow? task)

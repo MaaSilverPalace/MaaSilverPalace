@@ -32,7 +32,7 @@ public partial class MainWindow
         yield return new("培养目标", "体力计划", "\uE77B", "角色 周奖励 来源 采集区 大世界 材料", () => { PlanNav.IsChecked = true; PlansPage.ShowCatalog("growth"); });
         yield return new("材料估算", "体力计划", "\uE945", "精力 预算 次数 排序 预留 上限 核对", OpenBudget);
         yield return new("定时任务", "自动化", "\uE823", "计划 时间 自动 星期 每日", OpenTimer);
-        yield return new("检查更新", "设置", "\uE72C", "助手更新 版本 GitHub 下载 新版 自动检查更新", ShowUpdates);
+        yield return new("检查更新", "设置", "\uE72C", "助手更新 版本 GitHub Mirror酱 下载 新版 自动检查更新 更新说明 校验 SHA256 数据目录 升级 迁移", ShowUpdates);
         yield return new("连接与启动", "设置", "\uE7F4", "进入游戏 登录 启动 超时 更新重启 MuMu ADB 模拟器 地址 运行平台 PC 国服 雷电 LDPlayer 夜神 逍遥 蓝叠 BlueStacks", ShowConnection);
         yield return new("偏好与高级", "设置", "\uE713", "动效 调试" + (vm.IsAndroid ? " MuMu 增强截图" : ""), () =>
         {

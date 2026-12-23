@@ -802,13 +802,27 @@ internal static class Program
         Named<RadioButton>("AutomationTab").IsChecked = true;
         Save("automation", 874, 523);
         if (!vm.AutoCheckUpdates || Named<CheckBox>("UpdateSwitch").IsChecked != true ||
-            Named<Button>("ReleaseButton").Visibility != Visibility.Collapsed)
+            Named<Button>("ReleaseButton").Visibility != Visibility.Collapsed ||
+            Named<Border>("UpdateNotesBox").Visibility != Visibility.Collapsed ||
+            Named<Button>("UpdateNoticeButton").Visibility != Visibility.Collapsed)
             throw new InvalidOperationException("Incorrect initial update state.");
         UpdateChecks.Offline(vm.Updates);
+        Named<ScrollViewer>("PreferencesScroll").ScrollToTop();
         Save("update-available", 874, 523);
         if (Named<Button>("ReleaseButton").Visibility != Visibility.Visible ||
-            !Named<TextBlock>("UpdateStatus").Text.Contains("发现新版"))
-            throw new InvalidOperationException("New release did not appear in preferences.");
+            Named<Border>("UpdateNotesBox").Visibility != Visibility.Visible ||
+            Named<Button>("UpdateNoticeButton").Visibility != Visibility.Visible ||
+            Named<Button>("DirectPackageButton").Visibility != Visibility.Visible ||
+            Named<Button>("CopyShaButton").Visibility != Visibility.Visible ||
+            !Named<TextBlock>("UpdateStatus").Text.Contains("发现新版") ||
+            !Named<TextBlock>("UpdateNotesText").Text.Contains("咖啡工坊"))
+            throw new InvalidOperationException("New release details did not appear in preferences.");
+        Named<Button>("DismissNoticeButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+        if (Named<Button>("UpdateNoticeButton").Visibility != Visibility.Collapsed ||
+            Named<Border>("UpdateNotesBox").Visibility != Visibility.Visible)
+            throw new InvalidOperationException("Dismissing titlebar notice hid settings update details.");
+        Named<Button>("DismissNoticeButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         vm.AutoCheckUpdates=false;
         if (!vm.SaveSettings() || new Workspace().AutoCheckUpdates)
             throw new InvalidOperationException("Disabling automatic updates did not persist.");
