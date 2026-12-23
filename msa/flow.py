@@ -605,7 +605,10 @@ class Runner:
                 self.wait(0.6)
             else:
                 raise Manual("游戏未切换到前台，请检查启动状态")
-        valid = entry.entrances(next_task, self.options.claim_levels, before_warrant)
+        valid = entry.entrances(
+            next_task, self.options.claim_levels, before_warrant,
+            pc=getattr(self.device, "is_pc", False) is True,
+        )
         monthly_card_claimed = False
         monthly_card_taps = 0
         monthly_scenes = {"monthly_card", "monthly_card_reward"}

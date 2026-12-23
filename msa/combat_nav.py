@@ -320,21 +320,29 @@ def other_pc_stage(runner, view, target):
             and name != target and s.entrance(view, s.tier(view), name)):
         runner.log(f"从「{name}」难度页退出，按计划定位「{target}」")
         return close_difficulty(runner, name, s.tier(view))
-    if (view.scene == "battle_map" and (name := s.map_name(view)) and name != target
-            and (action := s.map_action(view, name))):
-        runner.wait(.25)
-        fresh = read(runner)
-        if (not fresh.pc or fresh.scene != "battle_map" or s.overlay(fresh)
-                or not (current := s.map_action(fresh, name))
-                or current.text != action.text
-                or max(abs(a - b) for a, b in zip(action.point, current.point)) > 6):
-            raise Manual("副本地图已变化，未退出")
+    if view.scene == "battle_map" and (name := s.map_name(view)) and name != target:
         runner.log(f"从「{name}」地图退出，按计划定位「{target}」")
-        runner.wait(0)
-        runner.device.back()
-        runner.wait(.8)
-        return wait_for(runner, {"home", "menu", "training", "growth", *GROUPS}, 15)
+        return close_pc_map(runner, view)
     return None
+
+
+def close_pc_map(runner, view):
+    """Return to the catalogue without selecting travel or tracking."""
+    name = s.map_name(view)
+    if (not view.pc or view.scene != "battle_map" or s.overlay(view)
+            or not (action := s.map_action(view, name))):
+        raise Manual("未核实当前副本地图，未退出")
+    runner.wait(.25)
+    fresh = read(runner)
+    if (not fresh.pc or fresh.scene != "battle_map" or s.overlay(fresh)
+            or not (current := s.map_action(fresh, name))
+            or current.text != action.text
+            or max(abs(a - b) for a, b in zip(action.point, current.point)) > 6):
+        raise Manual("副本地图已变化，未退出")
+    runner.wait(0)
+    runner.device.back()
+    runner.wait(.8)
+    return wait_for(runner, {"home", "menu", "training", "growth", *GROUPS}, 15)
 
 
 def locate(runner, tier=0, *, settings=None):

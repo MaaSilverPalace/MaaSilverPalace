@@ -583,6 +583,22 @@ def test_enter_on_wrong_page_triggers_platform_return_home(tmp_path):
     assert pc_dev.taps == ["back"]
 
 
+@pytest.mark.parametrize("next_task", ["mail", "battle"])
+def test_pc_enter_from_a_previous_map_preserves_the_battle_route_only(tmp_path, next_task):
+    previous = View((1280, 720), [
+        _hit("电激实验", 987, 40), _hit("可获得奖励：", 964, 513),
+        _hit("消耗精力：30", 1083, 613), _hit("前往", 993, 658), _hit("追踪", 1168, 658),
+    ], pc=True)
+    r, device, _ = _make_runner([previous, previous, _pc_city()], is_pc=True)
+    session = PipelineSession(runner=r, request={"op": "run", "tasks": [next_task]})
+    session.queue = ["enter", next_task]
+    ok, session = execute_graph(
+        session, "Enter_Start", {}, _registry(), pipeline_dir=_pipeline_dir(tmp_path)
+    )
+    assert ok and session.error is None
+    assert device.taps == (["back"] if next_task == "mail" else [])
+
+
 def test_enter_daily_stage_rewrites_battle_next_task_to_warrant(tmp_path):
     pdir = _pipeline_dir(tmp_path)
     reg = _registry()
