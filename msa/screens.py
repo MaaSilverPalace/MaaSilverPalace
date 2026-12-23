@@ -39,6 +39,14 @@ WEEKLY_CLOCK = re.compile(r"(0\d|10)[:：]([0-5]\d)[.。]\d{2}$")
 NUMBER = r"(?:[1-9]\d{0,2}(?:,\d{3})+|0|[1-9]\d{0,8})"
 
 
+def health(text, *, allow_zero=False):
+    """Read the HUD fraction. A run of digits without a separator is ambiguous."""
+    if match := re.fullmatch(r"(0|[1-9]\d{0,4})/([1-9]\d{2,4})", text):
+        life, maximum = map(int, match.groups())
+        if (life or allow_zero) and life <= maximum:
+            return life, maximum
+
+
 def at(view, pattern, x, y, dx=18, dy=10, threshold=0.90):
     if view.size != BASE or view.dark:
         return None

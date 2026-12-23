@@ -426,8 +426,7 @@ def same_encounter(vision, image, view, progress, total, remaining, gap):
 
 
 def living_hud(hud):
-    hp = re.fullmatch(r"([1-9]\d{0,3})/([1-9]\d{2,3})", hud.hp)
-    return bool(hud.attack and hp and int(hp[1]) <= int(hp[2]))
+    return bool(hud.attack and s.health(hud.hp))
 
 
 def restored_pair(first, current, now):

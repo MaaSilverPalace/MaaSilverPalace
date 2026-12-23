@@ -12,6 +12,7 @@ from msa import (
     dungeons,
     growth,
     mission,
+    party,
     pc_hud,
     pc_ui,
     pc_warrant,
@@ -468,6 +469,26 @@ def test_pc_stage_requires_contiguous_locks_and_selected_tier():
     assert not screens.unlocked_tier(view, ambiguous)
     image.paste("black", (208, 300, 235, 323))
     assert not screens.unlocked_tier(view, image)
+
+
+def test_pc_five_digit_health_preserves_validation_and_party_switching(monkeypatch):
+    image = Image.new("RGB", screens.BASE)
+    readings = iter(["1341213412", "13412/13412", "13412|13412"])
+    monkeypatch.setattr(combat, "line", lambda *a, **kw: next(readings, ""))
+    hp = pc_hud._health(Mock(), image)
+    assert hp == "13412/13412"
+    hud = combat.Hud(0, 160, (640, 360), hp, 1)
+    assert combat.living_hud(hud)
+    assert combat.restored_pair((hud, .4), replace(hud, hp="9921/13412"), .9)
+    team = party.Party()
+    assert team.observe(hp, .4) == "ready" and team.maximum == 13412
+    assert team.observe("0/13412", .8) == "wait"
+    assert team.observe("9952/11934", 1) == "wait"
+    assert team.observe("9952/11934", 1.2) == "changed" and team.maximum == 11934
+    for invalid in ("13412/13012", "00001/13412", "1341213412", "1/134121", "0/13412"):
+        assert not combat.living_hud(replace(hud, hp=invalid))
+    readings = iter(["13412/13412", "13012/13412", "13412/13412"])
+    assert not pc_hud._health(Mock(), image)
 
 
 @pytest.mark.parametrize("shift", [0, 40])

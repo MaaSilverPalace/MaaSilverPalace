@@ -254,8 +254,7 @@ def _health(vision, image):
         (604, 664, 678, 677), (604, 665, 676, 678),
     ):
         hp = line(vision, image, box, threshold=0.84).replace("|", "/")
-        match = re.fullmatch(r"([1-9]\d{0,3})/([1-9]\d{2,3})", hp)
-        if not match or int(match[1]) > int(match[2]):
+        if not screens.health(hp):
             continue
         if hp == previous:
             return hp
@@ -337,12 +336,7 @@ def battle(view, *, expected_total=0, weekly=False, stage=""):
             and (clock := timer.fullmatch(h.text))
         ):
             clocks.append(int(clock[1]) * 60 + int(clock[2]))
-        if (
-            400 < x < 850
-            and y > 570
-            and (hp := re.fullmatch(r"([1-9]\d{0,3})/([1-9]\d{2,3})", h.text))
-            and int(hp[1]) <= int(hp[2])
-        ):
+        if 400 < x < 850 and y > 570 and screens.health(h.text):
             health.append(h.text)
     if len(objectives) != 1 or len(clocks) != 1 or len(health) != 1:
         return None
