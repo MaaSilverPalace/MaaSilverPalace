@@ -95,6 +95,8 @@ class View:
             return pc_ui.title_start(self)
         if self.pc and key in pc_ui.ENTRIES:
             return pc_ui.target(self, key, hits)
+        if self.pc and key == "mail_all":
+            return pc_ui.mail_claim(self, hits)
         if key in warrant.BUTTONS:
             if self.size != (1280, 720):
                 return None

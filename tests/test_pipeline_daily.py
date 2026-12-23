@@ -100,10 +100,12 @@ def page(*labels: str, pc: bool = False) -> View:
 def mail_view(*, empty: bool = False, pc: bool = False) -> View:
     if pc:
         hits = [
-            hit("邮箱", 89, 43),
-            hit("暂无可领取附件" if empty else "领取全部", 610, 531),
-            hit("删除已读", 720, 531),
+            Hit("邮件", (70, 33, 38, 19), 1),
+            Hit("领取全部", (221, 644, 63, 20), 1),
+            Hit("删除已读", (69, 644, 64, 20), .999),
         ]
+        if empty:
+            hits.append(Hit("领取全部不可用", hits[1].box, 1, "mail_empty"))
         return View(screens.BASE, hits, pc=True)
     return page("邮件", "暂无可领取附件" if empty else "领取全部", "删除已读")
 
@@ -417,6 +419,49 @@ def test_mail_available_check_only_never_clicks(tmp_path):
         "task",
         {"task": "mail", "status": "available", "message": "仅检查 · 发现领取入口，未领取"},
     )
+
+
+@pytest.mark.parametrize("bad", ["body", "delete", "duplicate", "missing", "shifted"])
+def test_pc_mail_rejects_text_outside_the_verified_control_row(bad):
+    inbox = mail_view(pc=True)
+    if bad == "body":
+        inbox.hits[1] = hit("领取全部", 785, 650)
+    elif bad == "delete":
+        inbox.hits[1] = hit("领取全部", 101, 654)
+    elif bad == "duplicate":
+        inbox.hits.append(hit("一键收取", 810, 654))
+    elif bad == "missing":
+        inbox.hits.pop(0)
+    else:
+        inbox.hits[2] = hit("删除已读", 101, 578)
+    assert not inbox.single("mail_all", bottom=.42)
+
+
+def test_pc_mail_receipt_on_recorded_control_row_with_synthetic_reward(tmp_path):
+    pdir = _prepare_daily_pipeline_dir(tmp_path)
+    ready, empty = mail_view(pc=True), mail_view(empty=True, pc=True)
+    award = View(screens.BASE, [
+        hit("已获得", 640, 156), hit("10", 640, 445), hit("点击空白区域关闭", 640, 664)
+    ], pc=True)
+
+    def transition(action, dev):
+        if action == ("tap", 252, 654):
+            dev.frames = [empty, award, award, empty]
+        elif action == ("tap", 640, 664):
+            dev.frames = [empty]
+
+    runner, dev, events, _ = _make_runner(
+        [ready], is_pc=True, serial="pc-cn-1",
+        options=TaskOptions(claim_mail=True), on_input=transition,
+    )
+    assert run_pipeline(
+        runner, {"op": "run", "tasks": ["mail"]}, root=tmp_path,
+        registry=_daily_registry(), pipeline_dir=pdir,
+    ) == "done"
+    assert dev.inputs == [(252, 654), (640, 664)]
+    assert [data for key, data in events if key == "free_receipt"] == [
+        {"scope": "mail", "name": "邮件附件", "counts": [10]}
+    ]
 
 
 def test_mail_claim_with_item_received_emits_free_receipt(tmp_path):

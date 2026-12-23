@@ -316,6 +316,17 @@ def test_pc_income_only_at_verified_estate_panel():
     view.hits[5] = hit("04:59后可领取收益", 214, 75)
     assert screens.income(view).wait == "04:59"
     assert not screens.income(view).ready
+    view.hits[5] = hit("36后可领取收益", 219, 75)
+    assert screens.income(view).wait == "00:36"
+    assert not screens.income(view).ready
+    view.hits[5] = hit("04后可领取收益", 219, 75)
+    assert screens.income(view).wait == "00:04"
+    view.hits.append(hit("当前可领取", 242, 75))
+    assert not screens.income(view)
+    view.hits.pop()
+    view.hits[5] = hit("60后可领取收益", 219, 75)
+    assert not screens.income(view)
+    view.hits[5] = hit("04:59后可领取收益", 214, 75)
     view.hits.append(hit("确认", 688, 540))
     assert not screens.income(view)
 

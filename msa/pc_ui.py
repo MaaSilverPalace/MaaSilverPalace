@@ -280,6 +280,18 @@ def enrich(view, image, read=None):
             view.hits.append(Hit("F", (621, 367, 18, 18), 1))
 
 
+def mail_claim(view, hits):
+    """Only the bottom-left attachment control, never text in a message."""
+    if (len(hits) != 1 or view.guard or view.transition
+            or not screens.at(view, "邮件|邮箱", 89, 43, 18, 10)
+            or not screens.at(view, "删除已读", 101, 654, 18, 10)):
+        return None
+    target = hits[0]
+    if (target.score >= .92 and abs(target.point[0] - 252) <= 16
+            and abs(target.point[1] - 654) <= 10):
+        return target
+
+
 def exit_anchor(view):
     """Evidence for pressing Escape, never a mouse target."""
     if not view.pc or view.dark or view.transition or screens.overlay(view):
@@ -337,8 +349,10 @@ def income(view):
     coins = screens.amount(view, 1105, 40, 23)
     ready = screens.at(view, r"当前可领取[*★]?", 242, 75, 20, 8, 0.92)
     cooldown = screens.value(
-        view, r"[0-5]\d[:：][0-5]\d后可领取收益", 214, 75, 40, 10, 0.85
-    )
+        view, r"(?:[0-5]\d[:：])?[0-5]\d后可领取收益", 214, 75, 40, 10, 0.85
+    ).removesuffix("后可领取收益").replace("：", ":")
+    if len(cooldown) == 2:
+        cooldown = "00:" + cooldown
     if bonds is None or coins is None or bool(ready) == bool(cooldown):
         return None
     production = None
@@ -357,6 +371,6 @@ def income(view):
         bonds,
         coins,
         (156, 105) if ready else None,
-        cooldown[:5].replace("：", ":"),
+        cooldown,
         production,
     )
