@@ -439,6 +439,12 @@ def test_pc_stage_requires_contiguous_locks_and_selected_tier():
     assert screens.unlocked_tier(view, image) == 3
     assert screens.entrance(view).point == (1112, 657)
     assert not screens.entrance(view, "二阶")
+    # The lower edge of the PC 新 badge extends into the top two scanlines.
+    image.paste((79, 79, 79), (215, 139, 230, 141))
+    assert screens.unlocked_tier(view, image) == 3
+    ambiguous = image.copy()
+    ambiguous.paste((79, 79, 79), (215, 150, 230, 152))
+    assert not screens.unlocked_tier(view, ambiguous)
     image.paste("black", (208, 300, 235, 323))
     assert not screens.unlocked_tier(view, image)
 

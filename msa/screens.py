@@ -832,7 +832,10 @@ def unlocked_tier(view, image):
         y = tier_row(stage, i, pc=view.pc)
         if view.pc:
             bright = float(gray[y - 8 : y + 8, 167:201].mean())
-            pixels = gray[y - 11 : y + 11, 209:231]
+            # The 新 badge touches the top of the tile above the padlock.
+            # Retain the full highlight check on the selected difficulty.
+            top = y - (11 if name == selected else 8)
+            pixels = gray[top : y + 11, 209:231]
         else:
             bright = float(gray[y - 10 : y + 10, 242:285].mean())
             pixels = gray[y - 12 : y + 15, 294:320]
