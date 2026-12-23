@@ -51,6 +51,12 @@ def require_input(desktop, window, label):
         )
 
 
+def _launcher_path():
+    from .startup import pc_launcher
+
+    return os.getenv("MSA_PC_LAUNCHER") or pc_launcher()
+
+
 def scan(emit, wait):
     from .capabilities import pc_status
 
@@ -63,7 +69,7 @@ def scan(emit, wait):
         warning = ""
         if window is None:
             note = "游戏未启动，启动后核对窗口尺寸"
-            launcher = os.getenv("MSA_PC_LAUNCHER")
+            launcher = _launcher_path()
             if launcher:
                 current = desktop.locate(Path(launcher), launcher=True)
                 if (
@@ -192,9 +198,7 @@ class PCDevice:
         }
 
     def _start(self, vision):
-        from .startup import pc_launcher
-
-        launcher = Path(os.getenv("MSA_PC_LAUNCHER") or pc_launcher())
+        launcher = Path(_launcher_path())
         if (
             not launcher.is_absolute()
             or launcher.name.lower() != "launcher.exe"

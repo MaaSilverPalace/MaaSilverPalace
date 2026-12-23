@@ -160,6 +160,7 @@ def test_maximized_window_stays_maximized():
 
 def test_scan_never_writes_ini_or_resizes_even_for_legacy_requests(tmp_path, monkeypatch):
     from msa import __main__ as worker
+    from msa import startup
 
     desktop = FakeDesktop()
     ini = tmp_path / "game.ini"
@@ -168,6 +169,7 @@ def test_scan_never_writes_ini_or_resizes_even_for_legacy_requests(tmp_path, mon
     monkeypatch.setattr(pc, "Desktop", lambda: desktop)
     monkeypatch.setattr(pc, "USER", tmp_path)
     monkeypatch.delenv("MSA_PC_LAUNCHER", raising=False)
+    monkeypatch.setattr(startup, "pc_launcher", lambda: "")
     emit = Mock()
     monkeypatch.setattr(worker, "emit", emit)
     req = {"op": "pc_display", "apply": True}
@@ -185,6 +187,33 @@ def test_scan_never_writes_ini_or_resizes_even_for_legacy_requests(tmp_path, mon
     assert not (tmp_path / "pc-resolution").exists() and not desktop.actions
     with pytest.raises(DeviceError, match="安装目录"):
         pc.PCDevice(pc.identity(tmp_path / "other"), lambda t: None, emit)
+
+
+@pytest.mark.parametrize("custom", [True, False])
+@pytest.mark.parametrize("elevated", [True, False])
+def test_scan_checks_the_same_launcher_as_start_without_activation(
+    tmp_path, monkeypatch, custom, elevated
+):
+    from msa import startup
+
+    detected = tmp_path / "auto" / "Launcher.exe"
+    selected = tmp_path / "other" / "Launcher.exe"
+    lookup = Mock(return_value=str(detected))
+    monkeypatch.setattr(startup, "pc_launcher", lookup)
+    monkeypatch.setenv("MSA_PC_LAUNCHER", str(selected) if custom else "")
+    desktop = FakeDesktop(None)
+    desktop.locate = Mock(side_effect=[None, READY])
+    desktop.elevated = lambda pid: elevated and pid == READY.pid
+    monkeypatch.setattr(pc, "Desktop", lambda: desktop)
+    monkeypatch.setattr(pc, "install", lambda: (tmp_path, None))
+    monkeypatch.setattr(pc, "USER", tmp_path)
+    emit = Mock()
+    assert pc.scan(emit, lambda _: None) == "done"
+    assert lookup.call_count == int(not custom)
+    desktop.locate.assert_called_with(selected if custom else detected, launcher=True)
+    assert bool(emit.call_args.kwargs["warning"]) == elevated
+    assert emit.call_args.kwargs["mode"] == "未启动"
+    assert not desktop.actions
 
 
 def test_foreground_geometry_and_covered_point_guards():
