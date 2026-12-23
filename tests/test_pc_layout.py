@@ -676,6 +676,31 @@ def test_pc_warrant_does_not_report_a_dropped_experience_digit():
         assert warrant.metadata(view)["weekly"] == value
 
 
+@pytest.mark.parametrize("tab,offset", [("行录", 0), ("纪事", 250)])
+def test_pc_weekly_counter_checks_the_correct_tab_before_replacing_a_digit(tab, offset):
+    view = page(("侦探行令", 97, 32), (tab, 100, 52), ("本周经验上限：7200/12000", 775 + offset, 175))
+    read = Mock(side_effect=["本周经验上限：7800/12000", "本周经验上限:7800/12000"])
+    pc_warrant.read_weekly(view, read)
+    assert warrant.metadata(view)["weekly"] == "7800/12000"
+    assert [c.args[0] for c in read.call_args_list] == [
+        (697 + offset, 166, 157, 20), (695 + offset, 165, 163, 22)
+    ]
+    pc_warrant.read_weekly(view, Mock(side_effect=["本周经验上限：7900/12000", "本周经验上限：7600/12000"]))
+    assert not warrant.metadata(view)["weekly"]
+
+
+def test_pc_weekly_counter_needs_both_crops_and_one_unambiguous_label():
+    view = page(("侦探行令", 97, 32), ("行录", 100, 52))
+    for text in ("7800/12000", "本周经验上限：0800/12000", "本周经验上限：12800/12000"):
+        pc_warrant.read_weekly(view, Mock(return_value=text))
+        assert not warrant.metadata(view)["weekly"]
+    pc_warrant.read_weekly(view, Mock(return_value="本周经验上限：0/12000"))
+    assert warrant.metadata(view)["weekly"] == "0/12000"
+    view.hits.append(hit("本周经验上限：7800/12000", 775, 175))
+    pc_warrant.read_weekly(view, Mock(side_effect=AssertionError))
+    assert not warrant.metadata(view)["weekly"]
+
+
 @pytest.mark.parametrize("label", ["当日纪事", "当目纪事"])
 def test_pc_day_tab_needs_both_crops_and_unique_neighbors(label):
     def tabs():
