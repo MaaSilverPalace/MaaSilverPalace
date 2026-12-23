@@ -17,8 +17,10 @@ internal static class FarmChecks
         var drill=state.FarmStages.Single(s=>s.Name=="实战锻炼");
         var manual=state.FarmStages.Single(s=>s.Name=="资金筹集");
         var verifiedPc=new FarmGoal("手法积累","凶手的执意",1,[]);
+        var gravity=new FarmGoal("潜质探索","重力实验",1,[]);
         static FarmLine Line(FarmGoal goal,bool pc) => new(goal,0,0,0,1,_=>{},pc);
         Check(Line(verifiedPc,true).Status=="自动" && Line(verifiedPc,false).Status=="试跑" &&
+              Line(gravity,true).Status=="自动" && Line(gravity,false).Status=="试跑" &&
               Line(new("日常筹备","资金筹集",1,[]),true).Status=="试跑" &&
               Line(new("重案回顾","永恒与瞬息",1,[]),true).Status=="周本",
               "A PC-only result changed another platform, trial or weekly label.");

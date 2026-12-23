@@ -25,7 +25,7 @@ public sealed class FarmLine(FarmGoal goal, int verified, int marked, int index,
 {
     // A successful map lookup alone does not verify combat and settlement.
     public static bool VerifiedRoute(string name, bool isPc) =>
-        name is "实战锻炼" or "燃烧实验" || isPc && name == "凶手的执意";
+        name is "实战锻炼" or "燃烧实验" || isPc && name is ("凶手的执意" or "重力实验");
     public FarmGoal Goal => goal;
     public int Index => index;
     public bool CanUp => index>0;
