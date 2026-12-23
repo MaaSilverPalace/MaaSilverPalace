@@ -216,7 +216,7 @@ def test_scan_checks_the_same_launcher_as_start_without_activation(
     assert not desktop.actions
 
 
-def test_foreground_geometry_and_covered_point_guards():
+def test_foreground_geometry_and_covered_point_guards(monkeypatch):
     desktop = Desktop.__new__(Desktop)
     desktop.u = Mock()
     desktop.u.GetAsyncKeyState.return_value = 0
@@ -230,6 +230,11 @@ def test_foreground_geometry_and_covered_point_guards():
         desktop.guard(READY, (1920, 0))
     desktop.u.GetAncestor.return_value = 99
     with pytest.raises(FocusLost, match="遮挡"):
+        desktop.guard(READY, (960, 540))
+    monkeypatch.setenv("MSA_PIPE", "1")
+    monkeypatch.setenv("MSA_DESKTOP_PID", "87")
+    desktop.read = lambda hwnd: READY if hwnd == READY.hwnd else replace(READY, hwnd=99, pid=87)
+    with pytest.raises(FocusLost, match="助手窗口遮挡"):
         desktop.guard(READY, (960, 540))
     with pytest.raises(FocusLost):
         desktop.guard(replace(READY, origin=(208, 100)))
@@ -444,6 +449,22 @@ def test_pc_close_only_requests_the_bound_foreground_game(monkeypatch):
     desktop.guard = Mock()
     desktop.request_close(READY)
     desktop.u.PostMessageW.assert_called_once_with(READY.hwnd, 0x0010, 0, 0)
+
+
+def test_pc_close_waits_for_delayed_process_after_window_disappears(monkeypatch):
+    device = pc.PCDevice.__new__(pc.PCDevice)
+    device.desktop = Mock()
+    device.wait = Mock()
+    device.emit = Mock()
+    device.channel = SimpleNamespace(window=READY)
+    device.game = pc.SHIPPING
+    device.desktop.locate.side_effect = [READY, None]
+    device.desktop.executable.side_effect = [device.game] * 54 + [None, None]
+    monkeypatch.setattr(pc, "check_stopped", Mock(side_effect=[pc.ClientRunning("loading"), None]))
+    device.close_game()
+    device.desktop.request_close.assert_called_once_with(READY)
+    assert pc.check_stopped.call_count == 2
+    device.emit.assert_called_once_with("log", message="游戏窗口已关闭，等待客户端进程退出")
 
 
 def test_android_close_stays_on_the_selected_game_and_verifies_exit():

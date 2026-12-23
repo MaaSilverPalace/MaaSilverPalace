@@ -207,37 +207,84 @@ class PCDevice:
             or not any(launcher.parent.glob("*/SilverPalaceLauncherCN.exe"))
         ):
             raise DeviceError("请先选择已安装的国服启动器")
-        # Never start a duplicate while the client is still loading.
+        # A launcher hidden in the tray can own the same process before and
+        # after running Launcher.exe. Never start a duplicate loading game.
         try:
-            check_stopped()
+            previous_pids = check_stopped()
         except ClientRunning:
             return
         self.wait(0)
         self.emit("log", message="等待官方启动器 · 仅识别「开始游戏」")
-        if not self.desktop.locate(launcher, launcher=True):
-            flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(
-                subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0
-            )
-            try:
-                subprocess.Popen(
-                    [str(launcher)],
-                    cwd=str(launcher.parent),
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    creationflags=flags,
-                )
-            except OSError:
-                # Fall back to ShellExecute when the launcher requires UAC elevation
-                # or an outer job forbids breakaway.
-                os.startfile(str(launcher), cwd=str(launcher.parent))
+        existing = self.desktop.locate(launcher, launcher=True)
+        if not existing:
+            self._open_launcher(launcher)
         # Initialising DirectML can take several seconds. The launcher may
         # replace its splash window or change its geometry during this time.
         if callable(vision):
             vision = vision()
-        window = self._launch_when_ready(launcher, vision)
+        window = self._launch_when_ready(launcher, vision, previous_pids=previous_pids)
         if window:
             return window, vision
+
+    @staticmethod
+    def _open_launcher(launcher):
+        flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(
+            subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0
+        )
+        try:
+            subprocess.Popen(
+                [str(launcher)],
+                cwd=str(launcher.parent),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=flags,
+            )
+        except OSError:
+            # The launcher may require UAC or the outer job may forbid breakaway.
+            os.startfile(str(launcher), cwd=str(launcher.parent))
+
+    def _reopen_waiting_launcher(self, launcher, window, vision, io):
+        """One normal close of a pre-existing, persistently idle CN launcher."""
+        self.wait(0)
+        if (not self.desktop.focused(window)
+                or self.desktop.foreground_dialog(window)
+                or self.desktop.locate(launcher, launcher=True) != window):
+            raise FocusLost("国服启动器窗口已改变，未重开")
+        if self.desktop.locate(self.game):
+            return
+        label = _launcher_label(vision.read(io.image()))
+        if not label or not label.text.startswith("等待中"):
+            raise DeviceError("启动器等待状态已改变，未重开")
+        try:
+            check_stopped()
+        except ClientRunning:
+            return
+        if self.desktop.locate(launcher, launcher=True) != window or self.desktop.foreground_dialog(window):
+            raise FocusLost("国服启动器窗口已改变，未重开")
+        self.emit("log", message="国服启动器持续等待且无游戏进程，尝试正常退出并重开一次")
+        self.wait(0)
+        self.desktop.request_close(window)
+        for tick in range(90):
+            self.wait(.5)
+            if self.desktop.locate(self.game):
+                return
+            if self.desktop.foreground_dialog(window):
+                break
+            if tick in (19, 59):
+                self.emit("log", message="等待原国服启动器退出，未重复启动")
+            if self.desktop.executable(window.pid) is not None:
+                continue
+            try:
+                check_stopped()
+            except ClientRunning:
+                return
+            if self.desktop.locate(launcher, launcher=True) is not None:
+                break
+            self.wait(0)
+            self._open_launcher(launcher)
+            return self._launch_when_ready(launcher, vision)
+        raise DeviceError("原启动器未退出，请检查启动器提示或从托盘退出后重试")
 
     def _check_launcher_dialog(self, window, vision):
         dialog = self.desktop.foreground_dialog(window)
@@ -258,7 +305,7 @@ class PCDevice:
         if launcher_config_error(view) and self.desktop.foreground_dialog(window) == dialog:
             raise DeviceError("官方启动器获取配置异常（-25），请稍后重试或退出并重开启动器")
 
-    def _launch_when_ready(self, launcher, vision):
+    def _launch_when_ready(self, launcher, vision, *, previous_pids=()):
         """Bind only to the current launcher. Never retry a dispatched click."""
         deadline = time.monotonic() + 35
         bound = None
@@ -267,6 +314,8 @@ class PCDevice:
         activated = False
         last_reason = ""
         waiting = False
+        idle_since = None
+        idle_frames = 0
         attempts = 0
 
         def note(reason):
@@ -277,6 +326,9 @@ class PCDevice:
 
         while time.monotonic() < deadline and attempts < 80:
             attempts += 1
+            if not waiting:
+                idle_since = None
+                idle_frames = 0
             waiting = False
             self.wait(0.4)
             if self.desktop.locate(self.game):
@@ -307,6 +359,8 @@ class PCDevice:
             if window != bound:
                 require_input(self.desktop, window, "国服启动器")
                 previous = None
+                idle_since = None
+                idle_frames = 0
                 io = Channel(self.desktop, window, self.wait)
                 bound = window
                 note(f"已连接国服启动器 · {window.size[0]} × {window.size[1]} · 核对开始游戏")
@@ -327,11 +381,16 @@ class PCDevice:
                 previous = None
                 if label and label.text.startswith("等待中"):
                     waiting = True
+                    if bound.pid in previous_pids:
+                        if idle_since is None:
+                            idle_since = time.monotonic()
+                        idle_frames += 1
                     note("国服启动器显示「等待中」，正在检测客户端，未点击")
                 else:
                     note("国服启动器 · " + (view.guard or "等待「开始游戏」，请检查更新或登录提示"))
                 continue
             button = label.point
+            previous_pids = ()  # Never restart once a play button has been seen.
             if not previous or max(abs(a - b) for a, b in zip(button, previous)) > 4:
                 previous = button
                 continue
@@ -359,6 +418,9 @@ class PCDevice:
                 check_stopped()
             except ClientRunning:
                 return
+            if (bound.pid in previous_pids and idle_since is not None
+                    and idle_frames >= 3 and time.monotonic() - idle_since >= 25):
+                return self._reopen_waiting_launcher(launcher, bound, vision, io)
             raise DeviceError("启动器一直显示「等待中」，未检测到游戏进程，请退出并重开官方启动器后重试")
         raise DeviceError(f"启动等待超时，未点击开始游戏 · {last_reason}")
 
@@ -494,9 +556,14 @@ class PCDevice:
             raise DeviceError("游戏窗口已变化，未关闭游戏")
         self.wait(0)
         self.desktop.request_close(window)
-        # The game can present a confirmation dialog. Never force-kill the client.
-        for _ in range(20):
+        # After the window disappears the shipping process can take another
+        # 20–30 seconds to exit. Send a single close, never dismiss dialogs.
+        for tick in range(90):
             self.wait(0.5)
+            if tick == 19:
+                if self.desktop.locate(self.game) is not None:
+                    break
+                self.emit("log", message="游戏窗口已关闭，等待客户端进程退出")
             if self.desktop.executable(window.pid) != self.game:
                 try:
                     check_stopped()

@@ -176,6 +176,7 @@ public sealed class Worker
         };
         start.Environment["MSA_DATA"] = UserFolder;
         start.Environment["MSA_PIPE"] = "1";
+        start.Environment["MSA_DESKTOP_PID"] = Environment.ProcessId.ToString();
         if(PcLauncher.Length>0) start.Environment["MSA_PC_LAUNCHER"]=PcLauncher;
         if(PlayerPath.Length>0) start.Environment["MSA_PLAYER_PATH"]=PlayerPath;
         using var process = new Process { StartInfo = start };

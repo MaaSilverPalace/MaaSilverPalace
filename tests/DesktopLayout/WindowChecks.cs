@@ -32,6 +32,24 @@ internal static class WindowChecks
             if (window.WindowState!=state || Math.Abs(size.Width-width)>1 || Math.Abs(size.Height-height)>1)
                 throw new InvalidOperationException($"Expected {width} x {height} {state}, got {size} {window.WindowState}");
         }
+        void ExerciseTask(MainWindow window, bool foreground, bool fail = false)
+        {
+            var initial = window.WindowState;
+            WindowState? during = null;
+            Task<string> Work(CancellationToken cancellation)
+            {
+                during = window.WindowState;
+                if (fail) throw new InvalidOperationException("Simulated task error");
+                return Task.FromResult("done");
+            }
+            var method = typeof(MainWindow).GetMethod("Perform", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var run = (Task<string>)method.Invoke(window,
+                ["测试", (Func<CancellationToken,Task<string>>)Work, 10, foreground])!;
+            if (run.GetAwaiter().GetResult() != (fail ? "failed" : "done") ||
+                during != (foreground ? WindowState.Minimized : initial) || window.WindowState != initial)
+                throw new InvalidOperationException("Unexpected window state during a foreground task or after completion.");
+            Ready();
+        }
         var first = Open();
         first.Width=966;
         first.Height=608;
@@ -39,10 +57,15 @@ internal static class WindowChecks
         first.Close();
         var normal = Open();
         Expect(normal,966,608,WindowState.Normal);
+        ExerciseTask(normal, false);
+        ExerciseTask(normal, true);
+        Expect(normal,966,608,WindowState.Normal);
         normal.WindowState=WindowState.Maximized;
         Ready();
+        ExerciseTask(normal, true, fail:true);
         normal.WindowState=WindowState.Minimized;
         Ready();
+        ExerciseTask(normal, true);
         normal.Close();
         var maximized = Open();
         Expect(maximized,966,608,WindowState.Maximized);

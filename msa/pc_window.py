@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes as ct
+import os
 from contextlib import suppress
 from ctypes import wintypes as wt
 from dataclasses import dataclass
@@ -260,7 +261,11 @@ class Desktop:
                 raise DeviceError("操作位置超出游戏客户区")
             left, top = window.origin
             target = self.u.WindowFromPoint(wt.POINT(left + x, top + y))
-            if not target or self.u.GetAncestor(target, 2) != window.hwnd:
+            owner = self.u.GetAncestor(target, 2) if target else None
+            if owner != window.hwnd:
+                covered_by = self.read(owner) if owner and os.getenv("MSA_PIPE") == "1" else None
+                if covered_by and str(covered_by.pid) == os.getenv("MSA_DESKTOP_PID"):
+                    raise FocusLost("目标被助手窗口遮挡，请最小化助手后重试")
                 raise FocusLost("目标被其他窗口遮挡，已停止输入")
 
     def cursor(self, window):

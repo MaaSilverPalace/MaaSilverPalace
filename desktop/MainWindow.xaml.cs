@@ -316,7 +316,8 @@ public partial class MainWindow : Window
 
     private void SelectRun(object sender, SelectionChangedEventArgs e) => HistoryScroll?.ScrollToTop();
 
-    private async Task<string> Perform(string stage, Func<CancellationToken, Task<string>> work, int limit = 45)
+    private async Task<string> Perform(string stage, Func<CancellationToken, Task<string>> work, int limit = 45,
+        bool foregroundGame = false)
     {
         if (active != null) return "busy";
         using var cancel = new CancellationTokenSource();
@@ -329,9 +330,18 @@ public partial class MainWindow : Window
         lastError = DeviceHint.Text = "";
         CancelButton.Visibility = Visibility.Visible;
         vm.Changed();
+        var previousState = WindowState;
+        bool minimize = foregroundGame && IsVisible && previousState != WindowState.Minimized;
         try
         {
             combined.Token.ThrowIfCancellationRequested();
+            if (minimize)
+            {
+                // A foreground game can still be covered by our window.
+                // Keep the worker's per-click occlusion check in effect.
+                WindowState = WindowState.Minimized;
+                vm.Log("已最小化助手，游戏中按 F10 停止 PC 操作");
+            }
             var outcome = await work(combined.Token);
             if (outcome == "failed" && lastError.Length == 0) Fail("本次操作未完成，请查看运行日志。");
             return outcome;
@@ -356,6 +366,8 @@ public partial class MainWindow : Window
             vm.Changed();
             liveSince = null;
             vm.LiveTime = "";
+            if (minimize && !closing && WindowState == WindowState.Minimized)
+                WindowState = previousState;
         }
     }
 
@@ -664,7 +676,8 @@ public partial class MainWindow : Window
         vm.ReadingGrowth = true;
         vm.NoteGrowth("正在确认角色与培养清单…");
         var request = new { op = "growth", serial = device.Serial, pc=vm.IsPc, fastCapture = vm.FastCapture };
-        var result = await Perform("正在读取培养目标…", ct => worker.Request(request, Handle, ct), 120);
+        var result = await Perform("正在读取培养目标…", ct => worker.Request(request, Handle, ct), 120,
+            foregroundGame: vm.IsPc);
         vm.ReadingGrowth = false;
         if (result != "done" || lastError.Length > 0)
             vm.NoteGrowth(result == "stopped" ? "已停止，保留上次清单" :
@@ -699,7 +712,8 @@ public partial class MainWindow : Window
         vm.Elapsed="00:00";
         watch.Restart();
         timer.Start();
-        var result=await Perform("正在"+label+"…", ct=>worker.Request(request,Handle,ct),3600);
+        var result=await Perform("正在"+label+"…", ct=>worker.Request(request,Handle,ct),3600,
+            foregroundGame: vm.IsPc);
         vm.RefreshActivities();
         vm.Phase=lastError.Length>0 ? lastError : label+" · "+RunOutcome(result);
         timer.Stop();
@@ -855,7 +869,7 @@ public partial class MainWindow : Window
             practice, battle, intent, fastCapture = vm.FastCapture
         };
         var result = await Perform("正在初始化识别引擎…",
-            ct => worker.Request(request, Handle, ct), 7200);
+            ct => worker.Request(request, Handle, ct), 7200, foregroundGame: vm.IsPc);
         timer.Stop();
         watch.Stop();
         vm.Elapsed = watch.Elapsed.ToString(@"mm\:ss");
