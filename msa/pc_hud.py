@@ -113,7 +113,12 @@ def enrich(view):
     if not view.find("menu") and (anchor := world_anchor(view)):
         # The box is evidence for a second frame. Opening this menu is a key
         # press and must never tap the hint itself.
-        view.hits.append(Hit("Esc", anchor.box, anchor.score, "menu"))
+        x, y, width, height = anchor.box
+        # The caption stays put while OCR joins or separates the keycap.
+        # Compare just the label across frames, not the optional Tab suffix.
+        if anchor.text.startswith("功能轮盘"):
+            width = min(width, 54)
+        view.hits.append(Hit("Esc", (x, y, width, height), anchor.score, "menu"))
 
 
 def interaction(view, label):

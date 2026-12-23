@@ -199,6 +199,29 @@ def test_pc_city_needs_independent_evidence_and_no_dialog():
         )
 
 
+@pytest.mark.parametrize("shift", [0, -20])
+def test_pc_menu_uses_caption_position_while_tab_splits_after_loading(shift):
+    joined, split = city(), city()
+    joined.hits[1] = Hit("功能轮盘Tab", (1161, 682, 83, 15), .996)
+    split.hits[1] = Hit("功能轮盘", (1160 + shift, 682, 54, 15), 1)
+    split.hits.append(Hit("Tab", (1212 + shift, 685, 30, 11), .985))
+    for view in (joined, split):
+        pc_hud.enrich(view)
+        assert pc_hud.world_anchor(view)
+    device = Mock(is_pc=True)
+    runner = Runner(device, Mock(), Mock(), wait=lambda _: None)
+    runner.task = "mail"
+    runner.vision.read.return_value = split
+    if shift:
+        with pytest.raises(combat.Manual):
+            runner.press(joined, "menu", "菜单")
+        device.back.assert_not_called()
+    else:
+        runner.press(joined, "menu", "菜单")
+        device.back.assert_called_once()
+    device.tap.assert_not_called()
+
+
 @pytest.mark.parametrize(
     "key,hotkey,task",
     [("guide", "F2", "battle"), ("events", "F1", "sign"), ("warrant", "L", "warrant")],
