@@ -332,6 +332,35 @@ def test_pc_income_only_at_verified_estate_panel():
     assert not screens.income(view)
 
 
+@pytest.mark.parametrize("clipped", [False, True])
+def test_pc_estate_cross_checks_the_leading_digit_of_six_digit_totals(clipped):
+    view = page(
+        ("城市地产", 103, 42), ("计划阶段", 639, 100), ("里程碑", 68, 178),
+        ("198.523", 999, 40), ("131.360", 1101, 40), ("当前可领取*", 238, 75),
+        ("18,323", 118, 102), ("866", 265, 104), ("3/3", 1223, 136),
+        ("+254/分钟", 69, 132), ("+12/分钟", 246, 132),
+    )
+    assert not screens.income(view)
+    seen = set()
+
+    def read(box):
+        seen.add(box)
+        x, y, w, h = box
+        if x < 1040:
+            return "198,523" if x <= 970 and x + w >= 1028 else "98,523"
+        if clipped and y > 28:
+            return "31,360"
+        return "131,360" if x <= 1076 and x + w >= 1133 else "31,360"
+
+    pc_ui.estate_fields(view, read)
+    assert len(seen) == 4
+    if clipped:
+        assert not screens.income(view)
+    else:
+        info = screens.income(view)
+        assert (info.bonds, info.coins, info.production) == (198523, 131360, (18323, 866))
+
+
 def test_pc_chronicle_row_requires_own_travel_button():
     view = page(
         ("侦探行令", 97, 32),

@@ -409,7 +409,9 @@ def estate_fields(view, read):
         return
     for x, y, dx, box in (
         (122, 103, 26, (57, 89, 93, 28)), (265, 103, 19, (222, 89, 65, 28)),
-        (1008, 40, 23, (976, 28, 74, 25)), (1105, 40, 23, (1082, 28, 67, 25)),
+        # Six-digit balances start just right of the currency icons. Both
+        # crops must include the leading digit without clipping its left edge.
+        (1008, 40, 23, (966, 28, 68, 25)), (1105, 40, 23, (1071, 28, 69, 25)),
     ):
         old = screens.at(view, r"[1-9]\d{0,2}(?:[.，]\d{3})+", x, y, dx, 9, .87)
         if old and screens.amount(view, x, y, dx) is None:
