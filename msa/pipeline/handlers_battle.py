@@ -146,6 +146,7 @@ def _battle_plan(
         stage_route
         and hasattr(runner, "farm_targets")
         and approved is None
+        and not getattr(runner, "accept_saved_plan", False)
         and any(name != s.DRILL for name in stage_route)
     ):
         raise Manual("请重新打开新版助手并确认刷本顺序")

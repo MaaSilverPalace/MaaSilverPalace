@@ -221,6 +221,7 @@ def track(device, data):
         runner.allow_weekly = data.get("allowWeekly") is True
         runner.farm_targets = data.get("farmTargets")
         runner.single_stage = data.get("singleStage")
+        runner.accept_saved_plan = data.get("acceptSavedPlan") is True
         request = dict(data)
         if request["op"] == "practice":
             request["practice"] = Practice.parse(request.get("practice"))
