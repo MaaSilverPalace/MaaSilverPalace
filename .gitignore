@@ -18,3 +18,10 @@ __pycache__/
 /dist/
 /integrations/auto_mas_adapter/build/
 *.egg-info/
+
+# 过程文档与工作笔记，不进入版本库
+/*PLAN*.md
+/docs/dev/*-plan.md
+/docs/dev/pipeline-migration.md
+/docs/dev/ui-and-combat.md
+/docs/dev/code-review-*.md
