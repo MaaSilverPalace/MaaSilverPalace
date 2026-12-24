@@ -505,24 +505,39 @@
       </ListBox>
      </Border>
      <Border Grid.Column="2" Style="{StaticResource Panel}" Padding="16,9,6,9">
-      <Grid>
-       <ScrollViewer x:Name="HistoryScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-        <ItemsControl x:Name="HistoryLog" ItemsSource="{Binding ElementName=RunHistory, Path=SelectedItem.Logs}"
-                      AutomationProperties.Name="本次运行日志" ItemTemplate="{StaticResource LogEntry}"/>
-       </ScrollViewer>
-       <TextBlock HorizontalAlignment="Center" VerticalAlignment="Center">
-        <TextBlock.Style>
-         <Style TargetType="TextBlock" BasedOn="{StaticResource Sub}">
-          <Setter Property="Text" Value="本次运行没有日志"/>
-          <Style.Triggers>
-           <DataTrigger Binding="{Binding ElementName=RunHistory,Path=HasItems}" Value="False"><Setter Property="Text" Value="暂无运行记录"/></DataTrigger>
-           <DataTrigger Binding="{Binding ElementName=HistoryLog,Path=HasItems}" Value="True"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
-          </Style.Triggers>
-         </Style>
-        </TextBlock.Style>
-       </TextBlock>
-      </Grid>
-     </Border>
+       <Grid>
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
+        <DockPanel x:Name="HistoryActions" Height="38" Margin="0,0,10,4">
+         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+          <TextBlock x:Name="SelectedRunOutcome" Text="{Binding ElementName=RunHistory, Path=SelectedItem.DisplayOutcome}"
+                     Foreground="{Binding ElementName=RunHistory, Path=SelectedItem.Color}" FontSize="12.5" VerticalAlignment="Center" Margin="0,0,8,0"/>
+          <Button x:Name="CopyRunLogButton" Style="{StaticResource SecondaryButton}" Content="复制本次日志" Height="32" Padding="10,0"
+                  Margin="0,0,6,0" Click="CopySelectedLog" IsEnabled="False" ToolTip="复制选中记录的日志，复制前自动脱敏"/>
+          <Button x:Name="ExportDiagnosticsButton" Style="{StaticResource Action}" Content="导出诊断包" Height="32" Padding="12,0"
+                  Click="ExportDiagnostics" ToolTip="导出脱敏后的本地诊断包，由你决定是否发送"/>
+         </StackPanel>
+         <TextBlock x:Name="SelectedRunHeading" Text="{Binding ElementName=RunHistory, Path=SelectedItem.RunName}"
+                    Style="{StaticResource Sub}" TextTrimming="CharacterEllipsis" Margin="2,0,10,0" VerticalAlignment="Center"/>
+        </DockPanel>
+        <Grid Grid.Row="1">
+         <ScrollViewer x:Name="HistoryScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+          <ItemsControl x:Name="HistoryLog" ItemsSource="{Binding ElementName=RunHistory, Path=SelectedItem.Logs}"
+                        AutomationProperties.Name="本次运行日志" ItemTemplate="{StaticResource LogEntry}"/>
+         </ScrollViewer>
+         <TextBlock HorizontalAlignment="Center" VerticalAlignment="Center">
+          <TextBlock.Style>
+           <Style TargetType="TextBlock" BasedOn="{StaticResource Sub}">
+            <Setter Property="Text" Value="本次运行没有日志"/>
+            <Style.Triggers>
+             <DataTrigger Binding="{Binding ElementName=RunHistory,Path=HasItems}" Value="False"><Setter Property="Text" Value="暂无运行记录"/></DataTrigger>
+             <DataTrigger Binding="{Binding ElementName=HistoryLog,Path=HasItems}" Value="True"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
+            </Style.Triggers>
+           </Style>
+          </TextBlock.Style>
+         </TextBlock>
+        </Grid>
+       </Grid>
+      </Border>
     </Grid>
 
     <Border x:Name="PreviewPage" local:Motion.Reveal="True" Visibility="Collapsed" Style="{StaticResource Panel}" Padding="18,0,18,12">
@@ -541,7 +556,7 @@
         <StackPanel x:Name="ImageHint" HorizontalAlignment="Center" VerticalAlignment="Center">
          <TextBlock Style="{StaticResource Symbol}" Text="&#xE722;" FontSize="30" Foreground="#98B2CC" Margin="0,0,0,10"/>
          <TextBlock Text="截取游戏画面，或导入本地图片" Foreground="#E8EFF8" HorizontalAlignment="Center"/>
-         <TextBlock Text="截图时请将游戏切到模拟器前台" Foreground="#98B2CC" HorizontalAlignment="Center" Margin="0,5,0,0" FontSize="13"/>
+         <TextBlock Text="截图时请保持游戏在对应窗口或模拟器画面" Foreground="#98B2CC" HorizontalAlignment="Center" Margin="0,5,0,0" FontSize="13"/>
         </StackPanel>
         <Viewbox Stretch="Uniform">
          <Canvas x:Name="ImageCanvas" Cursor="Cross" Background="Transparent" Width="1280" Height="720"
@@ -583,7 +598,7 @@
        <Button Style="{StaticResource SecondaryButton}" Content="模板目录" Click="OpenTemplates" Margin="8,0,0,0" Height="34"/>
        <TextBlock x:Name="CropSize" HorizontalAlignment="Right" Style="{StaticResource Sub}" Typography.NumeralAlignment="Tabular"/>
       </DockPanel>
-      <TextBlock Grid.Row="4" Style="{StaticResource Sub}" Text="拖动框选一个图标或按钮。只保存选区，后续点击会参考此模板。"/>
+      <TextBlock Grid.Row="4" Style="{StaticResource Sub}" Text="已内置标准默认模板。若特殊画质或比例识别不准，拖动框选并保存即可在本机覆盖对应模板。"/>
      </Grid>
     </Border>
 
@@ -795,6 +810,19 @@
                        FontSize="12" VerticalAlignment="Center" TextWrapping="Wrap"/>
            </DockPanel>
           </Border>
+         </StackPanel>
+        </Border>
+        <Border x:Name="DiagnosticTools" Style="{StaticResource SoftBox}" Margin="0,10,0,0" Padding="12,9">
+         <StackPanel>
+          <TextBlock Text="本地诊断与反馈" FontSize="14"/>
+          <TextBlock Style="{StaticResource Sub}" FontSize="12.5" Text="导出包只在内存中脱敏打包并保存到你选择的位置，不会自动上传。最近错误和识别状态随导出时记录。"
+                     TextWrapping="Wrap" Margin="0,3,0,0"/>
+          <WrapPanel HorizontalAlignment="Right" Margin="0,8,0,0">
+           <Button x:Name="SettingsExportDiagnosticsButton" Style="{StaticResource SecondaryButton}" Content="导出诊断包" Height="32" Padding="12,0"
+                   Margin="0,0,6,0" Click="ExportDiagnostics" ToolTip="包含最近记录、脱敏设置与页面的诊断摘要"/>
+           <Button x:Name="FeedbackButton" Style="{StaticResource SecondaryButton}" Content="问题反馈" Height="32" Padding="12,0"
+                   Click="OpenFeedback" ToolTip="打开预填环境摘要的 GitHub Issue；附件由你手动添加"/>
+          </WrapPanel>
          </StackPanel>
         </Border>
         <Border x:Name="FastCaptureRow" BorderBrush="{StaticResource Separator}" BorderThickness="0,0,0,1" Padding="0,11" Visibility="{Binding IsAndroid,Converter={StaticResource VisibleWhenTrue}}">

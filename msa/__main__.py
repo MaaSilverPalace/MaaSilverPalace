@@ -12,6 +12,7 @@ from functools import cache
 
 from PIL import Image
 
+from msa import diagnostics
 from msa.adb import Android, DeviceError, FocusLost, discover
 from msa.capabilities import pc_request, pc_status
 from msa.flow import Runner, TaskOptions, Timing, paced_delay, plan
@@ -389,10 +390,15 @@ def watch_pc_stop():
 
 
 def main():
+    if "--automas-bridge" in sys.argv[1:]:
+        from msa.automas import bridge_main
+
+        return bridge_main(sys.argv[1:])
     sys.stdin.reconfigure(encoding="utf-8")
     sys.stdout.reconfigure(encoding="utf-8")
     try:
         message = json.loads(sys.stdin.readline())
+        diagnostics.record_request(message)
         if os.name == "nt" and (
             message.get("op") == "pc_display"
             or str(message.get("serial", "")).startswith("pc-cn-")
@@ -410,9 +416,11 @@ def main():
         if is_stopped(exc):
             status = "stopped"
         else:
+            diagnostics.exception(exc, "请求失败")
             emit("error", message=str(exc))
             status = "failed"
     except Exception as exc:  # noqa: BLE001 - the process boundary must always emit a final status
+        diagnostics.exception(exc, "未预期异常")
         emit("error", message=f"执行器异常 · {type(exc).__name__}，请检查运行环境。")
         status = "failed"
     finally:

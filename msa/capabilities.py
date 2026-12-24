@@ -7,6 +7,9 @@ from pathlib import Path
 
 from PIL import Image, ImageStat
 
+ASSETS = Path(__file__).resolve().parents[1] / "assets"
+_DEFAULT_BUILTIN = object()
+
 PC_BATTLE_HINT = "普通历练缺少有效的 PC 奖励标记，请在识别调试中校准「历练 · 奖励标记」"
 PC_LESSON_HINT = "普攻教学仅支持安卓，PC 可使用定位难度页和补充预览"
 
@@ -42,15 +45,52 @@ def pc_template(path: Path):
     return rect
 
 
-def pc_battle_ready(root):
-    return pc_template(Path(root) / "templates-pc" / "battle_prize.png") is not None
+def resolve_template(
+    key: str,
+    *,
+    pc: bool = False,
+    user_root: Path | str | None = None,
+    builtin_root: object = _DEFAULT_BUILTIN,
+) -> tuple[Path, list[int], str] | None:
+    """Prefer a valid user calibration in user/templates*; fall back to assets/templates*."""
+    folder = "templates-pc" if pc else "templates"
+    resolved_builtin = ASSETS if builtin_root is _DEFAULT_BUILTIN else builtin_root
+    candidates: list[tuple[str, Path]] = []
+    if user_root is not None:
+        candidates.append(("user", Path(user_root) / folder / f"{key}.png"))
+    if resolved_builtin is not None:
+        candidates.append(("builtin", Path(resolved_builtin) / folder / f"{key}.png"))
+    for source, path in candidates:
+        if path.is_file() and path.with_suffix(".json").is_file():
+            rect = pc_template(path)
+            if rect is not None:
+                return path, rect, source
+    return None
 
 
-def pc_status(root):
-    ready = pc_battle_ready(root)
+def pc_battle_ready(root, *, builtin: object = _DEFAULT_BUILTIN):
+    return (
+        resolve_template(
+            "battle_prize", pc=True, user_root=root, builtin_root=builtin
+        )
+        is not None
+    )
+
+
+def pc_status(root, *, builtin: object = _DEFAULT_BUILTIN):
+    resolved = resolve_template(
+        "battle_prize", pc=True, user_root=root, builtin_root=builtin
+    )
+    ready = resolved is not None
+    if resolved is not None and resolved[2] == "builtin":
+        message = "PC 自动战斗奖励标记已就绪（内置模板）"
+    elif ready:
+        message = "PC 自动战斗奖励标记已校准"
+    else:
+        message = PC_BATTLE_HINT
     return {
         "battleReady": ready,
-        "message": "PC 自动战斗奖励标记已校准" if ready else PC_BATTLE_HINT,
+        "message": message,
     }
 
 

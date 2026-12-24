@@ -6,7 +6,7 @@ import re
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 
-from . import energy, farming, game_day, pc_hud, pc_weekly, rewards
+from . import energy, farming, game_day, pc_hud, pc_weekly, profiling, rewards
 from . import screens as s
 from .combat_hud import CINDER, Controls, mascot_attack, read_controls
 from .dungeons import GROUPS, energy_cost
@@ -320,13 +320,22 @@ def countdown(vision, image, weekly=False):
     return None
 
 
-def scan(vision, image, weekly=False, *, expected_total=0, previous=-1, stage=""):
+def scan(
+    vision, image, weekly=False, *, expected_total=0, previous=-1, stage="", view_out=None
+):
     if image.size != s.BASE:
         return None
     if getattr(vision, "pc", False) is True:
         from .pc_hud import scan as pc_scan
 
-        return pc_scan(vision, image, expected_total, weekly=weekly, stage=stage)
+        return pc_scan(
+            vision,
+            image,
+            expected_total,
+            weekly=weekly,
+            stage=stage,
+            view_out=view_out,
+        )
     view = local_view(vision, image, BUTTONS)
     exit_icon = mark(view, "battle_exit")
     attack = mark(view, "battle_attack")
@@ -484,12 +493,17 @@ def fight(runner, settings):
         runner.log("角色识别 · 侦探、灰姑娘、馨西亚二世 · " + guidance)
         runner.log("战斗优先级 · 技能 → 绝技 → 技能 → 普攻，资源不足时跳过")
     input_limit = max(300, settings.seconds * 2)
+    profiling.combat_reset()
     while (
         runner.clock() - start < settings.seconds and sum(counts.values()) < input_limit
     ):
         runner.wait(max(0, next_frame - runner.clock()))
         tick = runner.clock()
+        profiling.combat_frame_mark(
+            tick, backend=getattr(runner.vision, "backend", "")
+        )
         image = runner.device.screenshot()
+        view_out = {} if pc else None
         hud = scan(
             runner.vision,
             image,
@@ -497,7 +511,9 @@ def fight(runner, settings):
             expected_total=runner.battle_total,
             previous=prev,
             **({"stage": runner.battle_name} if weekly and pc else {}),
+            view_out=view_out,
         )
+        frame_view = view_out.get("view") if view_out is not None else None
         now = runner.clock()
         if now - start >= settings.seconds:
             break
@@ -522,6 +538,7 @@ def fight(runner, settings):
                     f"{hud.total}/{hud.total}",
                 )
             )
+            profiling.combat_flush(backend=getattr(runner.vision, "backend", ""))
             return counts
         gap = now - last_seen
         # A long animation can outlast the normal 10 s timeout. Only
@@ -551,7 +568,14 @@ def fight(runner, settings):
             pending_jump = None
             restored = None
             if now - last_seen >= 0.65 and now - last_full >= 0.85:
-                fr = runner.vision.read(image)
+                profiling.bump("combat.recheck_branch")
+                if frame_view is not None:
+                    # pc_hud.scan already read this exact frame. Reuse that
+                    # View for anomaly classification only; never for input.
+                    fr = frame_view
+                    profiling.bump("combat.full_read_reused")
+                else:
+                    fr = runner.vision.read(image)
                 state = identify(fr)
                 last_full = runner.clock()
                 if (pc and prev < 0 and state.key == "item_received"
@@ -581,6 +605,7 @@ def fight(runner, settings):
                     if pc_hud.completed_trial(read(runner)):
                         runner.weekly_arena = True
                         runner.report(State("weekly_complete", "历练完成，正在定位周奖励", "wait"))
+                        profiling.combat_flush(backend=getattr(runner.vision, "backend", ""))
                         return counts
                     continue
                 if (
@@ -589,6 +614,7 @@ def fight(runner, settings):
                     and state.key in ("weekly_claim", "battle_success")
                 ):
                     runner.report(state)
+                    profiling.combat_flush(backend=getattr(runner.vision, "backend", ""))
                     return counts
                 if (
                     state.key == "battle_goal"
@@ -596,6 +622,7 @@ def fight(runner, settings):
                     and s.goal_meter(fr) == (runner.battle_total, runner.battle_total)
                 ):
                     runner.report(state)
+                    profiling.combat_flush(backend=getattr(runner.vision, "backend", ""))
                     return counts
                 if state.key == "battle_defeat":
                     # The title fades in before the four labels and the
@@ -805,7 +832,11 @@ def fight(runner, settings):
             continue
         name, point = move.name, move.point or hud.attack
         runner.wait(0)
-        if runner.clock() - tick > 0.8 or runner.clock() - start >= settings.seconds:
+        frame_age = runner.clock() - tick
+        profiling.combat_input_gate(
+            frame_age, backend=getattr(runner.vision, "backend", "")
+        )
+        if frame_age > 0.8 or runner.clock() - start >= settings.seconds:
             party.interrupt()
             rotation.interrupt()
             continue
@@ -838,6 +869,7 @@ def fight(runner, settings):
         if pc and controls.role == CINDER and name == "普攻":
             interval = max(interval, .65)
         next_frame = max(tick + interval, runner.clock() + recovery)
+    profiling.combat_flush(backend=getattr(runner.vision, "backend", ""))
     raise Manual("已到本局操作上限，停止战斗输入")
 
 

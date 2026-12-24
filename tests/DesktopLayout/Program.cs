@@ -1398,6 +1398,8 @@ internal static class Program
                 $"queue {string.Join(',',reading.SelectedQueue)} · energy {reading.EnergyNumber} · today {reading.TodayCount} · {reading.Practice.Summary}");
             if(reading.NextBattle.Refill!=(reading.StabilizerMode!=0)) throw new InvalidOperationException("Saved stabilizer setting mismatch.");
         }
+        DiagnosticsChecks.Run();
+        DiagnosticsChecks.RunUi(window, frame, vm, (name, w, h) => Save(name, w, h));
         Console.WriteLine("Offline layout, plan, retry and schedule checks passed.");
     }
 }

@@ -215,7 +215,13 @@ def test_pc_switch_does_not_change_original_queue_or_use_android_templates(tmp_p
         template.paste("white", (6, 4, 20, 15))
         template.save(path)
         path.with_suffix(".json").write_text("[172,274,200,296,1280,720]")
-        assert capabilities.pc_battle_ready(tmp_path) is (folder == "templates-pc")
+        assert capabilities.pc_battle_ready(tmp_path, builtin=None) is (
+            folder == "templates-pc"
+        )
+    # Fresh users without user/templates-pc still pass readiness via built-in assets.
+    fresh_user = tmp_path / "fresh-user"
+    assert capabilities.pc_battle_ready(fresh_user) is True
+    assert capabilities.pc_status(fresh_user)["battleReady"] is True
 
 
 @pytest.mark.parametrize(
@@ -248,6 +254,7 @@ def test_pc_invalid_template_is_not_ready(tmp_path, rect):
 )
 def test_no_pc_launch_or_ledger_when_nothing_can_run(tmp_path, monkeypatch, data):
     monkeypatch.setattr(worker, "USER", tmp_path)
+    monkeypatch.setattr(capabilities, "ASSETS", tmp_path / "missing-assets")
     monkeypatch.setattr(worker, "emit", Mock())
     monkeypatch.setattr(worker, "Vision", Mock(side_effect=AssertionError))
     monkeypatch.setattr(worker, "Ledger", Mock(side_effect=AssertionError))
@@ -255,6 +262,44 @@ def test_no_pc_launch_or_ledger_when_nothing_can_run(tmp_path, monkeypatch, data
     assert worker.track(device, dict(data, serial="pc-cn-test")) == "skip"
     device.prepare.assert_not_called()
     device.screenshot.assert_not_called()
+
+
+def test_builtin_templates_work_out_of_the_box_and_allow_user_override(
+    tmp_path, monkeypatch
+):
+    from msa import vision
+
+    monkeypatch.setattr(vision, "USER", tmp_path)
+    pc_engine = vision.Vision(pc=True, provider="cpu")
+    assert "battle_prize" in pc_engine.templates
+    assert pc_engine.template_sources["battle_prize"] == "builtin"
+
+    android_engine = vision.Vision(pc=False, provider="cpu")
+    for required in (
+        "menu",
+        "home_anchor",
+        "bag",
+        "mail",
+        "battle_exit",
+        "battle_attack",
+        "battle_prize",
+    ):
+        assert required in android_engine.templates
+        assert android_engine.template_sources[required] == "builtin"
+
+    # A valid user calibration overrides the built-in template; a corrupt user file falls back cleanly.
+    user_pc = tmp_path / "templates-pc"
+    user_pc.mkdir(parents=True)
+    custom = Image.new("RGB", (28, 22))
+    custom.paste("white", (5, 4, 21, 16))
+    custom.save(user_pc / "battle_prize.png")
+    (user_pc / "battle_prize.json").write_text("[180,270,208,292,1280,720]")
+    resolved = capabilities.resolve_template("battle_prize", pc=True, user_root=tmp_path)
+    assert resolved is not None and resolved[2] == "user" and resolved[1][:2] == [180, 270]
+
+    (user_pc / "battle_prize.json").write_text("{broken")
+    fallback = capabilities.resolve_template("battle_prize", pc=True, user_root=tmp_path)
+    assert fallback is not None and fallback[2] == "builtin"
 
 
 def test_mismatched_selected_platform_precedes_device_creation(tmp_path, monkeypatch):

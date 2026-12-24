@@ -10,6 +10,7 @@ from typing import Any
 from maa.context import Context
 from maa.custom_recognition import CustomRecognition
 
+from .. import profiling
 from ..adb import DeviceError, FocusLost
 from ..flow import Manual
 from .context import PipelineSession, is_stopped
@@ -50,7 +51,8 @@ class SafeRecognition(CustomRecognition):
         try:
             session.runner.wait(0)
             params = _parse_param(argv.custom_recognition_param)
-            result = self._handler(session, context, argv, params)
+            with profiling.node(getattr(argv, "node_name", "")):
+                result = self._handler(session, context, argv, params)
         except BaseException as exc:  # noqa: BLE001 - C callback boundary
             session.capture_error(exc)
             with suppress(Exception):

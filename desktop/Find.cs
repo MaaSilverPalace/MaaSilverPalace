@@ -39,6 +39,12 @@ public partial class MainWindow
             DeviceNav.IsChecked = true;
             AutomationTab.IsChecked = true;
         });
+        yield return new("本地诊断与反馈", "设置", "\uE713", "诊断包 导出日志 复制本次日志 问题反馈 上报 报错 崩溃 脱敏 支持", () =>
+        {
+            DeviceNav.IsChecked = true;
+            AutomationTab.IsChecked = true;
+            PreferencesScroll.ScrollToTop();
+        });
         yield return new("识别与响应时间", "设置", "\uE713", "等待 间隔 超时 调优 " + (vm.IsPc ? "启动并探测 PC" : "侦探教学 安卓普攻测试"), () =>
         {
             DeviceNav.IsChecked = true;

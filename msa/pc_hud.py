@@ -254,11 +254,22 @@ def same_encounter(vision, image, view, progress, total, remaining, gap):
     )
 
 
-def scan(vision, image, expected_total, *, weekly=False, stage=""):
-    """PC overlays use a smaller, centred HP bar and a split objective."""
+def scan(vision, image, expected_total, *, weekly=False, stage="", view_out=None):
+    """PC overlays use a smaller, centred HP bar and a split objective.
+
+    When ``view_out`` is a dict it receives the full-screen ``View`` already
+    read for this frame, so callers can classify the same frame without a
+    second full-screen recognition.
+    """
+    view = vision.read(image)
+    if view_out is not None:
+        view_out["view"] = view
+    return _classify(vision, image, view, expected_total, weekly=weekly, stage=stage)
+
+
+def _classify(vision, image, view, expected_total, *, weekly=False, stage=""):
     from .combat import Hud, line
 
-    view = vision.read(image)
     if not _clear(view):
         return None
     if not _controls(vision, image):

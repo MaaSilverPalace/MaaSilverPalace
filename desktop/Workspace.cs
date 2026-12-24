@@ -225,6 +225,8 @@ public sealed partial class Workspace : Bindable
     private static Task<bool> settingsWriter = Task.FromResult(true);
     private static long settingsRevision;
     public ObservableCollection<Entry> Logs { get; } = [];
+    public string RecognitionStatus { get; private set; } = "未检测";
+    public string LastErrorSummary { get; private set; } = "";
     private List<Entry>? RunLog { get; set; }
     private readonly HashSet<string> runPreviews = [];
     private readonly HashSet<string> runActions = [];
@@ -537,6 +539,10 @@ public sealed partial class Workspace : Bindable
 
     public void Log(string text, string type = "info")
     {
+        DiagnosticLog.Write(text, type);
+        if (type == "error") LastErrorSummary = text;
+        if (text.StartsWith("图像识别 · DirectML", StringComparison.Ordinal)) RecognitionStatus = "DirectML 快速模式";
+        else if (text.StartsWith("快速模式不可用", StringComparison.Ordinal)) RecognitionStatus = text;
         var c = type switch
         {
             "warning" => "#AD701D", "error" => "#BF493B", "ok" => "#228465", _ => "#667993"

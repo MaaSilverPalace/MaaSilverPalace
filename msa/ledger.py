@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from uuid import uuid4
 
-from . import game_day
+from . import diagnostics, game_day
 from .flow import Manual
 from .vision import USER
 
@@ -36,11 +36,12 @@ def needs_review(row):
 
 
 @contextmanager
-def exclusive(path, *, busy="另一个窗口正在核对资源，请等它结束"):
+def exclusive(path, *, busy="另一个窗口正在核对资源，请等它结束", label="resource_ledger"):
     path.mkdir(parents=True, exist_ok=True)
     try:
         lock = (path / "actions.lock").open("a+b")
     except OSError as exc:
+        diagnostics.warning("资源锁文件不可用", lock=label, stage="open", error_type=type(exc).__name__)
         raise Manual(busy) from exc
     with lock:
         try:
@@ -54,6 +55,7 @@ def exclusive(path, *, busy="另一个窗口正在核对资源，请等它结束
 
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as exc:
+            diagnostics.warning("资源锁获取失败", lock=label, stage="lock", error_type=type(exc).__name__)
             raise Manual(busy) from exc
         yield
 
@@ -67,6 +69,7 @@ def control(root, serial):
     return exclusive(
         root / "devices" / key,
         busy="另一窗口正在操作此设备，已停止本次任务。请等待原任务结束。",
+        label="device_control",
     )
 
 

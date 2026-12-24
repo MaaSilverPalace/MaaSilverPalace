@@ -482,7 +482,7 @@ def prize_edges(vision, image, x, y, w, h):
     import numpy as np
     from PIL import Image, ImageFilter
 
-    from .vision import USER
+    from .vision import ASSETS, USER
 
     def edge(icon):
         gray = icon.convert("L")
@@ -506,7 +506,8 @@ def prize_edges(vision, image, x, y, w, h):
     if not hasattr(vision, "prize_reference"):
         try:
             folder = "templates-pc" if getattr(vision, "pc", False) else "templates"
-            path = USER / folder / "battle_prize.png"
+            user_path = USER / folder / "battle_prize.png"
+            path = user_path if user_path.is_file() else ASSETS / folder / "battle_prize.png"
             with Image.open(path) as source:
                 if source.size != (w, h):
                     return False
@@ -534,12 +535,14 @@ def _pc_prize_core(vision, image, x, y, w, h):
     import numpy as np
     from PIL import Image
 
-    from .vision import USER
+    from .vision import ASSETS, USER
 
     if getattr(vision, "pc", False) is not True or (w, h) != (28, 22):
         return False
     try:
-        with Image.open(USER / "templates-pc" / "battle_prize.png") as source:
+        user_path = USER / "templates-pc" / "battle_prize.png"
+        prize_path = user_path if user_path.is_file() else ASSETS / "templates-pc" / "battle_prize.png"
+        with Image.open(prize_path) as source:
             if source.size != (w, h):
                 return False
             ref = np.asarray(source.convert("L"))[3:-3, 3:-3]

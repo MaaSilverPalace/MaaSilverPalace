@@ -7,7 +7,7 @@ from dataclasses import dataclass, replace
 from random import uniform
 from time import monotonic, sleep
 
-from . import entry, pc_ui, screens, warrant
+from . import entry, pc_ui, profiling, screens, warrant
 from .adb import DeviceError, FocusLost
 from .probes import home_visible, menu_visible, wait_for_arrival
 from .states import State, identify, inactive
@@ -194,8 +194,12 @@ class Runner:
         # Only valid while handling a synchronous MaaFramework action.
         self.pipeline_navigation = None
         self.serial = serial
-        self.wait, self.clock = wait, clock
+        self.wait, self.clock = profiling.timed_wait(wait), clock
+        self._task = ""
         self.task = ""
+        profiling.set_platform(
+            "PC" if getattr(device, "is_pc", False) is True else "Android"
+        )
         self.round_number = 0
         self.stabilizer_used = 0
         self.stabilizer_stock = None
@@ -232,6 +236,15 @@ class Runner:
 
     def log(self, message):
         self.emit("log", message=message)
+
+    @property
+    def task(self):
+        return self._task
+
+    @task.setter
+    def task(self, value):
+        self._task = value
+        profiling.set_task(value)
 
     def observe(
         self, *, accepted_entrances=(), accept_update=False, image=None

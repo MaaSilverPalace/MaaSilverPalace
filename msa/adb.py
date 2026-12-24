@@ -15,6 +15,7 @@ from pathlib import Path
 
 from PIL import Image
 
+from . import diagnostics
 from .capture import connect_mumu
 
 PACKAGE = "com.happyelements.silverpalace"
@@ -62,8 +63,14 @@ def execute(args: list[str], timeout: int = 10, *, binary=False, allow_fail=Fals
         raise DeviceError("设备响应超时，请检查模拟器是否已完成启动。") from exc
     except OSError as exc:
         raise DeviceError("无法启动设备工具，请检查 ADB 安装。") from exc
-    if result.returncode and not allow_fail:
+    if result.returncode:
         reason = result.stderr.decode("utf-8", "replace").strip()
+        diagnostics.warning(
+            "ADB 命令非零退出",
+            exit_code=result.returncode,
+            stderr=diagnostics.summarize(reason, 2048) if reason else "<empty>",
+        )
+    if result.returncode and not allow_fail:
         raise DeviceError(reason[:180] or "ADB 操作失败，请重新检测设备。")
     return result.stdout if binary else result.stdout.decode("utf-8", "replace").strip()
 

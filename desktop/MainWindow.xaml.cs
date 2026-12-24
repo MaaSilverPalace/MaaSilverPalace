@@ -34,6 +34,7 @@ public partial class MainWindow : Window
     private DateTime? liveSince;
     private string livePrefix = "";
     private bool closing;
+    private bool exportingDiagnostics;
 
     public MainWindow()
     {
@@ -118,12 +119,12 @@ public partial class MainWindow : Window
 
     private void ShowUpdateNotice(object sender, RoutedEventArgs e) => ShowUpdates();
 
-    private void OpenExternalUrl(string? url)
+    private void OpenExternalUrl(string? url, string title = "助手更新")
     {
         if (string.IsNullOrWhiteSpace(url)) return;
         try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
         catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
-        { MessageBox.Show(this, "无法打开浏览器，请手动访问\n" + url, "助手更新"); }
+        { MessageBox.Show(this, "无法打开浏览器，请手动访问\n" + url, title); }
     }
 
     private void OpenRelease(object sender, RoutedEventArgs e) => OpenExternalUrl(vm.Updates.ReleaseUrl);
@@ -312,9 +313,14 @@ public partial class MainWindow : Window
     {
         RunHistory.SelectedItem = record;
         if (record != null) RunHistory.ScrollIntoView(record);
+        UpdateDiagnosticActions();
     }
 
-    private void SelectRun(object sender, SelectionChangedEventArgs e) => HistoryScroll?.ScrollToTop();
+    private void SelectRun(object sender, SelectionChangedEventArgs e)
+    {
+        HistoryScroll?.ScrollToTop();
+        UpdateDiagnosticActions();
+    }
 
     private async Task<string> Perform(string stage, Func<CancellationToken, Task<string>> work, int limit = 45)
     {
@@ -902,6 +908,93 @@ public partial class MainWindow : Window
         try { Clipboard.SetText(string.Join(Environment.NewLine, vm.Logs.Select(x => $"{x.Time}  {x.Text}"))); }
         catch (Exception ex) { Fail(ex.Message); }
     }
+
+    private void UpdateDiagnosticActions()
+    {
+        if (CopyRunLogButton == null) return;
+        bool available = !exportingDiagnostics;
+        CopyRunLogButton.IsEnabled = available &&
+            RunHistory.SelectedItem is Record { Logs.Length: > 0 };
+        ExportDiagnosticsButton.IsEnabled = available;
+        SettingsExportDiagnosticsButton.IsEnabled = available;
+    }
+
+    private void CopySelectedLog(object sender, RoutedEventArgs e)
+    {
+        if (RunHistory.SelectedItem is not Record record)
+        {
+            UpdateDiagnosticActions();
+            return;
+        }
+        try
+        {
+            Clipboard.SetText(DiagnosticBundle.FormatRunLog(record));
+            vm.Log("已复制本次脱敏日志", "ok");
+        }
+        catch (Exception ex)
+        {
+            Fail("复制日志未完成：" + DiagnosticPrivacy.Summary(ex.Message, 160));
+        }
+    }
+
+    private void OpenFeedback(object sender, RoutedEventArgs e)
+    {
+        var environment = DiagnosticEnvironment.Capture(vm, lastError);
+        OpenExternalUrl(DiagnosticBundle.FeedbackUrl(environment), "问题反馈");
+    }
+
+    private async void ExportDiagnostics(object sender, RoutedEventArgs e)
+    {
+        if (exportingDiagnostics) return;
+        var now = DateTimeOffset.Now;
+        var dialog = new SaveFileDialog
+        {
+            Title = "保存脱敏诊断包",
+            Filter = "诊断包 (*.zip)|*.zip",
+            DefaultExt = ".zip",
+            AddExtension = true,
+            OverwritePrompt = true,
+            FileName = DiagnosticBundle.SuggestedFileName(now)
+        };
+        if (dialog.ShowDialog(this) != true) return;
+        string destination = dialog.FileName;
+        exportingDiagnostics = true;
+        UpdateDiagnosticActions();
+        try
+        {
+            var environment = DiagnosticEnvironment.Capture(vm, lastError);
+            var preferences = DiagnosticPreferences.Capture(vm);
+            var records = vm.Records.ToArray();
+            var selected = RunHistory.SelectedItem as Record;
+            byte[] zip = await Task.Run(() =>
+            {
+                DiagnosticLog.FlushPending();
+                return DiagnosticBundle.Build(Worker.UserFolder, environment, records, preferences, selected, now);
+            });
+            await Task.Run(() => DiagnosticBundle.SaveAtomically(destination, zip));
+            vm.Log($"诊断包已保存 · {zip.Length} 字节 · 未上传", "ok");
+            try
+            {
+                Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{destination}\"") { UseShellExecute = true });
+            }
+            catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
+            {
+                vm.Log("诊断包已保存，请在所选目录中查看。", "warning");
+            }
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Error("导出诊断包失败\n" + ex);
+            MessageBox.Show(this,
+                "诊断包未导出。请检查目标目录是否可写后重试。\n" + DiagnosticPrivacy.Summary(ex.Message, 200),
+                "导出诊断包", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        finally
+        {
+            exportingDiagnostics = false;
+            UpdateDiagnosticActions();
+        }
+    }
     private void ClearLog(object sender, RoutedEventArgs e) => vm.Logs.Clear();
 
     private void ClearImage()
@@ -1030,7 +1123,7 @@ public partial class MainWindow : Window
     {
         try
         {
-            var folder = Directory.CreateDirectory(Path.Combine(Worker.UserFolder, "templates"));
+            var folder = Directory.CreateDirectory(Path.Combine(Worker.UserFolder, vm.IsPc ? "templates-pc" : "templates"));
             Process.Start(new ProcessStartInfo { FileName = folder.FullName, UseShellExecute = true });
         }
         catch (Exception ex) { Fail(ex.Message); }

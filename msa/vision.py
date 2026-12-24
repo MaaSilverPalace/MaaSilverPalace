@@ -8,10 +8,11 @@ import re
 import unicodedata
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from time import perf_counter
 
 from PIL import Image, ImageStat
 
-from . import gifting, mission, pc_ui, screens, warrant
+from . import diagnostics, gifting, mission, pc_ui, profiling, screens, warrant
 from .dungeons import GROUPS
 from .viewport import upscaled_from
 
@@ -980,8 +981,14 @@ class Vision:
             error, (ImportError, OSError, RuntimeError, ValueError)
         ):
             raise error
+        diagnostics.exception(error, "快速识别初始化失败，回退 MaaFramework")
         self._batch = None
         self.fallback = type(error).__name__
+        profiling.bump(
+            "recognize.fallback",
+            platform="PC" if getattr(self, "pc", False) else "Android",
+            reason=type(error).__name__,
+        )
 
     @staticmethod
     def _engine(provider):
@@ -1014,6 +1021,7 @@ class Vision:
 
     def __init__(self, *, provider: str | None = None, pc=False):
         self.pc = pc
+        self._read_depth = 0
         self.tasker, self.resource, self.provider = self._engine(provider)
         self._line_engine = None
         self._batch = None
@@ -1027,55 +1035,55 @@ class Vision:
                 self._batch = BatchOCR(ASSETS / "resource" / "model" / "ocr")
             except Exception as exc:  # noqa: BLE001 - filtered by _disable_batch
                 self._disable_batch(exc)
+        from .capabilities import resolve_template
+
         self.templates = {}
+        self.template_sources = {}
         self.edges = {}
         self.menu_icons = {}
         self.mail_parts = []
         for key in ICONS:
-            path = USER / ("templates-pc" if pc else "templates") / (key + ".png")
-            if path.is_file() and path.with_suffix(".json").is_file():
-                if pc:
-                    from .capabilities import pc_template
-
-                    rect = pc_template(path)
-                    if rect is None:
-                        continue
-                with Image.open(path) as icon:
-                    pattern = as_bgr(icon)
-                    if self.resource.override_image(path.name, pattern):
-                        self._patterns[path.name] = pattern
-                        self.templates[key] = rect if pc else json.loads(
-                            path.with_suffix(".json").read_text()
+            resolved = resolve_template(
+                key, pc=pc, user_root=USER, builtin_root=ASSETS
+            )
+            if resolved is None:
+                continue
+            path, rect, source = resolved
+            with Image.open(path) as icon:
+                pattern = as_bgr(icon)
+                if self.resource.override_image(path.name, pattern):
+                    self._patterns[path.name] = pattern
+                    self.templates[key] = rect
+                    self.template_sources[key] = source
+                    if (
+                        key
+                        in (
+                            "home_anchor",
+                            "bag",
+                            "menu",
+                            "mail",
+                            "events",
+                            "close",
+                            "warrant_book",
+                            "warrant_log",
                         )
-                        if (
-                            key
-                            in (
-                                "home_anchor",
-                                "bag",
-                                "menu",
-                                "mail",
-                                "events",
-                                "close",
-                                "warrant_book",
-                                "warrant_log",
-                            )
-                            and min(icon.size) >= 10
+                        and min(icon.size) >= 10
+                    ):
+                        self.edges[key] = icon_edges(icon)
+                        if key in ("home_anchor", "bag", "menu"):
+                            self.menu_icons[key] = icon.copy()
+                    if key == "mail" and min(icon.size) >= 16:
+                        # Keep both folds of the envelope. The top right
+                        # corner changes when an unread indicator appears.
+                        w, h = icon.size
+                        for name, crop_rect in (
+                            ("mail_left.png", (0, 0, round(w * 0.70), h)),
+                            ("mail_bottom.png", (0, round(h * 0.38), w, h)),
                         ):
-                            self.edges[key] = icon_edges(icon)
-                            if key in ("home_anchor", "bag", "menu"):
-                                self.menu_icons[key] = icon.copy()
-                        if key == "mail" and min(icon.size) >= 16:
-                            # Keep both folds of the envelope. The top right
-                            # corner changes when an unread indicator appears.
-                            w, h = icon.size
-                            for name, rect in (
-                                ("mail_left.png", (0, 0, round(w * 0.70), h)),
-                                ("mail_bottom.png", (0, round(h * 0.38), w, h)),
+                            if self.resource.override_image(
+                                name, as_bgr(icon.crop(crop_rect))
                             ):
-                                if self.resource.override_image(
-                                    name, as_bgr(icon.crop(rect))
-                                ):
-                                    self.mail_parts.append((name, rect[1]))
+                                self.mail_parts.append((name, crop_rect[1]))
 
     def menu_mail(self, view, data):
         """Recover one calibrated envelope on an independently identified menu."""
@@ -1183,6 +1191,20 @@ class Vision:
         return "fast" if self._batch is not None else self.provider
 
     def recognize(self, kind, params, data):
+        if getattr(self, "_read_depth", 0) or not profiling.enabled():
+            return self._recognize(kind, params, data)
+        started = perf_counter()
+        try:
+            return self._recognize(kind, params, data)
+        finally:
+            profiling.record(
+                "recognize.partial",
+                (perf_counter() - started) * 1000,
+                platform="PC" if getattr(self, "pc", False) else "Android",
+                backend=self.backend,
+            )
+
+    def _recognize(self, kind, params, data):
         from maa.pipeline import JOCR, JTemplateMatch
 
         left = top = 0
@@ -1252,6 +1274,22 @@ class Vision:
             tasker.clear_cache()
 
     def read(self, image: Image.Image) -> View:
+        if not profiling.enabled():
+            return self._read(image)
+        started = perf_counter()
+        self._read_depth += 1
+        try:
+            return self._read(image)
+        finally:
+            self._read_depth -= 1
+            profiling.record(
+                "recognize.full",
+                (perf_counter() - started) * 1000,
+                platform="PC" if getattr(self, "pc", False) else "Android",
+                backend=self.backend,
+            )
+
+    def _read(self, image: Image.Image) -> View:
         from maa.pipeline import JOCR, JRecognitionType, JTemplateMatch
 
         screen = normalized(image)

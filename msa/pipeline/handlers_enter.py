@@ -800,7 +800,14 @@ def _nav_wait_step(session: PipelineSession, prefix: str) -> bool:
             early = arrival == "estate" and not session.scratch.get(
                 f"{prefix}saw_loading", False
             )
-            wait_for_arrival(runner, arrival, poll, deadline, early=early)
+            image = wait_for_arrival(runner, arrival, poll, deadline, early=early)
+            if image is not None:
+                # wait_for_arrival already asked for one ADB capture when it
+                # could not rule out arrival. Hand that exact frame to the
+                # immediately following recognition cycle; the next real
+                # screenshot, input, or viewport change invalidates it.
+                session.cache.store(image, getattr(runner.device, "current", None))
+                session.cache.preserve_once()
             return True
 
     runner.wait(poll)

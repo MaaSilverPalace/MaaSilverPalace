@@ -79,7 +79,10 @@ class SafeAction(CustomAction):
             previous = runner.pipeline_navigation
             runner.pipeline_navigation = (session, context)
             try:
-                result = self._handler(session, context, argv, params)
+                from .. import profiling
+
+                with profiling.node(getattr(argv, "node_name", "")):
+                    result = self._handler(session, context, argv, params)
             finally:
                 runner.pipeline_navigation = previous
             success = True if result is None else bool(result)
