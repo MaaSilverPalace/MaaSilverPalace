@@ -13,7 +13,8 @@ try {
     }
     $target = "$PSScriptRoot\out\MaaSilverPalace"
     New-Item -ItemType Directory -Force -Path $target | Out-Null
-    & $dotnet publish desktop\MaaSilverPalace.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -o $target
+    # Keep native libraries beside the executable so startup works without write access to %TEMP%\.net.
+    & $dotnet publish desktop\MaaSilverPalace.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=false -p:DebugType=None -o $target
     if ($LASTEXITCODE -ne 0) {throw 'Desktop build failed.'}
 
     if (!$SkipEngine) {
