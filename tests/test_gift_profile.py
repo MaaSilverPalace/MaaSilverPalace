@@ -451,6 +451,41 @@ def test_profile_name_repair_requires_corresponding_text_and_crops(subtitle, sec
     assert gift_profile.name(view) == expected
 
 
+@pytest.mark.parametrize("body,second,accepted", [
+    ("厄什栗", "厄什栗", True),
+    ("厄什慄", "厄什栗", True),
+    ("厄什栗", "", False),
+    ("厄什栗", "法索", False),
+    ("法索", "厄什栗", False),
+])
+def test_android_profile_after_portrait_unlock(body, second, accepted):
+    from msa import gift_profile
+
+    view = profile("厄什栗")
+    view.hits[1:3] = [
+        hit("厄什栗", 153, 54, .91), hit(body, 329, 163, .84),
+        hit("LV.8解锁银城漫步的游览地点", 322, 236),
+    ]
+    crops = {
+        (120, 42, 68, 25): "厄什栗", (118, 42, 75, 26): "厄什栗",
+        (281, 141, 104, 45): "厄什栗", (281, 145, 104, 38): second,
+    }
+    gift_profile.enrich(view, Image.new("RGB", BASE), lambda box: crops.get(box, ""))
+    assert gift_profile.name(view) == ("厄什栗" if accepted else "")
+    assert bool(gift_profile.matching_body(view, "厄什栗")) is accepted
+
+
+def test_android_profile_rechecks_both_labels_after_blurred_frame():
+    weak = profile(GUEST)
+    weak.hits[2] = hit(GUEST, 329, 163, .83)
+    d = Journey(False)
+    d.frames = [profile(GUEST), profile(GUEST), weak, profile(GUEST), profile(GUEST)]
+    d.routes = [((732, 96), visit(OTHER))]
+    with pytest.raises(Manual, match="角色与预览不符"):
+        gifting.prepare(client(d), "")
+    assert d.inputs == [(732, 96)]
+
+
 def test_current_role_needs_a_unique_selection():
     view = roles(True)
     view.hits.append(icon("profile_selected", 124, 142))

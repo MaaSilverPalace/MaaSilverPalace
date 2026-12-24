@@ -101,11 +101,15 @@ def _verify_profile_labels(view, read):
     who = title.text.replace("厄什慄", "厄什栗")
     if who not in PORTRAITS or body.text.replace("厄什慄", "厄什栗") != who:
         return
-    if not screens.at(view, rf"(?i:lv)[.。]?\d+解锁{re.escape(who)}的肖像.*", 345, 236, 105, 16, .94):
-        return
     width = 20 * len(who)
     if read((120, 42, width + 8, 25)) != who or read((118, 42, width + 15, 26)) != who:
         return
+    # The next trust reward changes with level. When it no longer names
+    # the character, verify the large name itself in two separate crops.
+    if not screens.at(view, rf"(?i:lv)[.。]?\d+解锁{re.escape(who)}的肖像.*", 345, 236, 105, 16, .94):
+        body_width = 34 * len(who) + 2
+        if read((281, 141, body_width, 45)) != who or read((281, 145, body_width, 38)) != who:
+            return
     for h in (title, body):
         view.hits[view.hits.index(h)] = Hit(who, h.box)
 
@@ -263,7 +267,12 @@ def name(view):
 def matching_body(view, who):
     if view.pc:
         return screens.at(view, re.escape(who), 265, 214, 82, 13, .90)
-    return screens.at(view, re.escape(who), 350, 162, 85, 16, .92)
+    body = android_body(view)
+    return body if body and body.text == who else None
+
+
+def android_body(view):
+    return screens.at(view, r"[\u4e00-\u9fff·]{1,10}", 350, 162, 85, 16, .92)
 
 
 def stop_locked(runner, view, *, leave=False):

@@ -290,9 +290,15 @@ def prepare(runner, target="", slot=0):
 
         def profile(f):
             who = gift_profile.name(f)
-            if not who or (target and who != target):
+            if who and who != target:
                 raise Manual("侧写与指定收礼人不符，未打开赠礼")
-            if target and not gift_profile.matching_body(f, target):
+            if not f.pc and f.scene == "profile_gift" and not screens.overlay(f):
+                body = gift_profile.android_body(f)
+                if body and body.text != target:
+                    raise Manual("侧写标题和角色名未同时确认，未打开赠礼")
+                if not who or not body:
+                    return None  # Wait for two fresh, legible frames after the animation.
+            elif not who or not gift_profile.matching_body(f, target):
                 raise Manual("侧写标题和角色名未同时确认，未打开赠礼")
             if f.pc:
                 button(f, "赠礼", 557, 162, 18, 12)
