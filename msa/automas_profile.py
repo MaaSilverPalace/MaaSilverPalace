@@ -141,7 +141,10 @@ def build_profile_request(
     platform = "pc" if platform_index == 1 else "android"
     serial = str(startup.get("LastSerial") or "").strip()
     tasks = _tasks_from_settings(settings)
-    if platform == "android" and not serial:
+    if platform == "pc":
+        # LastSerial belongs to Android. Use the PC key for activities and plans.
+        serial = (pc_serial or _pc_serial)()
+    elif not serial:
         raise ProfileError(
             "MSA 配置尚未记录安卓设备 serial，请先在 MSA 助手连接一次模拟器"
         )
@@ -182,8 +185,6 @@ def build_profile_request(
     }
     if platform == "android":
         request["serial"] = serial
-    else:
-        serial = (pc_serial or _pc_serial)()
 
     if battle is not None:
         request["acceptSavedPlan"] = True

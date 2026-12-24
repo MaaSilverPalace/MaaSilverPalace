@@ -153,6 +153,22 @@ def test_pc_settings_use_resolved_pc_serial_for_plan(tmp_path):
     assert request["fastCapture"] is True
 
 
+def test_pc_activities_ignore_last_android_serial(tmp_path):
+    write_json(tmp_path / "settings.json", {"Selected": ["gift", "coffee"]})
+    write_json(tmp_path / "startup.json", {"Platform": 1, "LastSerial": "emulator-5554"})
+    write_json(
+        tmp_path / "gift-recipient.json",
+        {"emulator-5554": "角色甲", "pc-cn-test": "角色乙"},
+    )
+    write_json(
+        tmp_path / "activity-settings.json",
+        {"emulator-5554|coffee": 0, "pc-cn-test|coffee": 40},
+    )
+    request = build_profile_request(tmp_path, pc_serial=lambda: "pc-cn-test")
+    assert request["activities"]["gift"]["recipient"] == "角色乙"
+    assert request["activities"]["coffee"]["reserve"] == 40
+
+
 def test_missing_settings_is_reported(tmp_path):
     with pytest.raises(ProfileError, match="settings.json"):
         build_profile_request(tmp_path)
