@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "auto-mas-msa-adapter"
+version = "0.3.0"
+description = "AUTO-MAS 的 MaaSilverPalace（白银之城）专项适配插件"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+keywords = ["auto-mas-plugin", "auto-mas-id:msa_adapter"]
+dependencies = ["auto-mas-core>=5.10.0b1,<5.11"]
+
+[project.urls]
+Homepage = "https://github.com/MaaSilverPalace/MaaSilverPalace"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+msa_adapter = ["i18n/*.json", "auto_mas_icon.png"]
+
+[tool.ruff]
+extend-exclude = ["tests"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]

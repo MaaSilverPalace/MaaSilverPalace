@@ -220,6 +220,7 @@ def track(device, data):
         runner.allow_weekly = data.get("allowWeekly") is True
         runner.farm_targets = data.get("farmTargets")
         runner.single_stage = data.get("singleStage")
+        runner.accept_saved_plan = data.get("acceptSavedPlan") is True
         request = dict(data)
         if request["op"] == "practice":
             request["practice"] = Practice.parse(request.get("practice"))
@@ -389,6 +390,10 @@ def watch_pc_stop():
 
 
 def main():
+    if "--automas-bridge" in sys.argv[1:]:
+        from msa.automas import bridge_main
+
+        return bridge_main(sys.argv[1:])
     sys.stdin.reconfigure(encoding="utf-8")
     sys.stdout.reconfigure(encoding="utf-8")
     try:
