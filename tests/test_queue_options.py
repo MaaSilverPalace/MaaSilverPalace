@@ -118,6 +118,38 @@ def test_peak_partial_score_and_reserve(tmp_path, have, expected):
     assert book.latest("coffee")["after"] == {"have": have - expected, "rewardCost": expected}
 
 
+@pytest.mark.parametrize("balance,selected,reserve,claimed", [
+    (45, 22, 0, 22), (46, 22, 0, 22), (46, 23, 0, 23),
+    (45, 22, 4, 20), (45, 7, 0, 7),
+])
+def test_android_peak_uses_displayed_selection(tmp_path, balance, selected, reserve, claimed):
+    frames = []
+    for count in range(selected, claimed - 1, -1):
+        view = peak_result(f"{count}/50", count * 2, balance)
+        view.hits.append(h("减少份数", 503, 352, "peak_minus"))
+        frames.extend([view] * 2)
+    left = balance - 2 * claimed
+    runner, device, _ = _make_runner(frames + [menu(coffee.STAGES["intro"], have=left)] * 3)
+    book = Ledger(runner.serial, runner.emit, tmp_path)
+    plan = book.preview("coffee", coffee.REPLAY, {"item": "峰值营业", "have": 44, "cost": 2},
+                        "preview", dict(PEAK, reserve=reserve), replay=True)
+    row = book.save(plan, "pending", "score", score=25152)
+    coffee.claim_reward(runner, book, row)
+    assert book.latest("coffee")["after"] == {"have": left, "rewardCost": claimed * 2}
+    with pytest.raises(Manual):
+        coffee.claim_reward(runner, book, row)
+    assert device.taps == [(503, 352)] * (selected - claimed) + [(922, 663)]
+
+
+@pytest.mark.parametrize("counter,cost", [("22/49", 44), ("22/50", 42), ("23/50", 46)])
+def test_android_peak_still_checks_score_price_and_balance(counter, cost):
+    runner, device, _ = _make_runner([peak_result(counter, cost, 45)] * 2)
+    row = {"before": {"have": 44}, "options": dict(PEAK, reserve=0), "score": 25152}
+    with pytest.raises(Manual):
+        coffee._peak_selection(runner, row)
+    assert not device.taps
+
+
 def test_peak_queue_stops_with_one_point_above_reserve(tmp_path, monkeypatch):
     runner, _, _ = _make_runner([peak_menu()])
     session = PipelineSession(runner, {"op": "run"}, root=tmp_path)

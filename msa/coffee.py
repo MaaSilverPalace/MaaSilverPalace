@@ -744,7 +744,7 @@ def play(runner, book, pending, *, inspect_items=True):
         leave(runner, book, pending, inspect_items=inspect_items)
 
 
-def settlement(view, price=4, *, claim=False, score=None, portions=None):
+def settlement(view, price=4, *, claim=False, score=None, portions=None, auto_peak=False):
     from .jobs import button
     from .mission import coffee_buttons, peak_portions
 
@@ -763,13 +763,15 @@ def settlement(view, price=4, *, claim=False, score=None, portions=None):
         selected_count, available = peak_portions(view)
         if score is not None and available != min(50, score // 500):
             raise Manual("峰值营业份数与成绩不符，未领奖")
-        if portions is None:
-            # PC caps the initial selection at the current balance. The
-            # denominator still describes the full reward earned by score.
-            portions = min(available, have // price) if view.pc else available
-        if selected_count != portions or (available > 1 and score is None):
+        if portions is None and view.pc:
+            portions = min(available, have // price)
+        elif portions is None and not auto_peak:
+            portions = available
+        if (portions is not None and selected_count != portions) or (available > 1 and score is None):
             raise Manual("未确认峰值营业奖励份数，未领奖")
         price *= selected_count
+        if auto_peak and price > have:
+            raise Manual("所选奖励超过当前行程，未领奖")
     cost = unique(h.text for h in view.hits if h.icon == "coffee_cost")
     if (cost != str(price) or have > 300 or view.guard
             or any(re.search("购买|支付|兑换|充值|不足|确认|取消|是否", h.text) for h in view.hits)):
@@ -790,43 +792,42 @@ def settlement(view, price=4, *, claim=False, score=None, portions=None):
     return {"have": have, "rewardCost": int(cost)}, point
 
 
-def _peak_total(row):
+def _peak_total(row, balance=None):
+    """Maximum spend allowed by score and reserve, not a required quantity."""
     if type(row.get("score")) is not int or row["score"] < 500:
         raise Manual("峰值营业未确认可领取的份数")
-    usable = row["before"]["have"] - row["options"].get("reserve", 0)
+    usable = (row["before"]["have"] if balance is None else balance) - row["options"].get("reserve", 0)
     return 2 * min(50, row["score"] // 500, usable // 2)
 
 
 def _peak_selection(runner, row):
     from .jobs import stable
-    from .mission import peak_portions
 
-    target = _peak_total(row) // 2
-    if target < 1:
+    if _peak_total(row) < 2:
         raise Manual("可用行程不足一份")
     expected = None
     while True:
         def read(view, expected=expected):
-            if expected is not None and peak_portions(view) != (expected, min(50, row["score"] // 500)):
-                raise Manual("峰值营业份数未按预期变化，未提交")
-            end, point = settlement(view, 2, claim=True, score=row["score"], portions=expected)
+            # Android keeps the selected count even if the balance regenerates
+            # while the result is open. Cross-check it against the price.
+            end, point = settlement(view, 2, claim=True, score=row["score"], portions=expected, auto_peak=True)
             selected = end["rewardCost"] // 2
-            if end["have"] < row["before"]["have"] or selected < target:
+            target = _peak_total(row, None if view.pc else end["have"]) // 2
+            if end["have"] < row["before"]["have"] or (view.pc and selected < target):
                 raise Manual("行程或份数低于本局预期，未提交")
-            if selected == target:
-                return end, point
+            if selected <= target:
+                return (end, True), point
             minus = view.single("peak_minus")
             if not minus or not inside(minus, (530, 350) if view.pc else (503, 352), 4, 4):
                 raise Manual("未识别到峰值营业减少份数按钮")
-            return end, minus.point
+            return (end, False), minus.point
 
-        end, point = stable(runner, read)
-        selected = end["rewardCost"] // 2
-        if selected == target:
+        (end, ready), point = stable(runner, read)
+        if ready:
             return end, point
         runner.wait(0)
         runner.device.tap(*point)
-        expected = selected - 1
+        expected = end["rewardCost"] // 2 - 1
         runner.wait(.35)
 
 
@@ -845,7 +846,10 @@ def claim_reward(runner, book, row):
     else:
         end, point = stable(runner, lambda f: settlement(f, stage.reward, claim=True, score=row.get("score")))
     total = end["rewardCost"]
-    if total != (_peak_total(row) if auto else row["options"].get("peakLimit", stage.reward)):
+    if auto:
+        if total not in range(2, _peak_total(row, end["have"]) + 1, 2):
+            raise Manual("峰值营业份数超出可领取范围，未提交")
+    elif total != row["options"].get("peakLimit", stage.reward):
         raise Manual("领奖总价与目标档位不符，未提交领取")
     if end["have"] < row["before"]["have"] or end["have"] - total < reserve:
         raise Manual("行程减少或领奖后低于预留，未提交领取")
@@ -864,13 +868,15 @@ def finish_claim(runner, book, row):
 
     stage, reserve = config(row["options"])
     total = row.get("claimCost", stage.reward)
-    expected = stage.reward
-    if stage.id == "peak" and row.get("score") is not None:
-        expected = _peak_total(row) if row["options"].get("autoPeak") else expected * min(50, row["score"] // 500)
+    allowed = (stage.reward,)
+    if row["options"].get("autoPeak") and type(row.get("claimBalance")) is int:
+        allowed = range(2, _peak_total(row, row["claimBalance"]) + 1, 2)
+    elif stage.id == "peak" and row.get("score") is not None:
+        allowed = (stage.reward * min(50, row["score"] // 500),)
     if (row != book.latest("coffee") or row["state"] != "pending"
             or row.get("claimSent") is not True or row["options"].get("claimReward") is not True
             or row["before"]["item"] != stage.name or row["before"]["cost"] != stage.reward
-            or type(total) is not int or total != expected or total <= 0
+            or type(total) is not int or total not in allowed or total <= 0
             or (not row["options"].get("autoPeak") and total != row["options"].get("peakLimit", stage.reward))
             or type(row.get("claimBalance")) is not int or row["claimBalance"] < reserve + total):
         raise Manual("未确认本次营业领奖记录，未操作")
