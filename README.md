@@ -108,6 +108,11 @@
 .\out\MaaSilverPalace\MaaSilverPalace.exe
 ```
 
+完整构建后，日常使用双击项目根目录的 **`Start-Fast.cmd`**，启动 `out\MaaSilverPalace\MaaSilverPalace.exe`。修改源码后请重新构建，启动脚本不会自动编译。
+
+- `Start-Device.cmd` 优先启动同一份打包程序。缺少打包程序或执行器时，才尝试使用本地 Release 构建与 Python 虚拟环境。
+- `Start-AUTO-MAS-Dev.cmd` 用于启动外部 AUTO-MAS 开发环境，需要另行安装宿主和开发后端。使用适配插件时，把 MSA 根目录设为 `out\MaaSilverPalace`，即可沿用打包程序的设置。
+
 默认打包包含 DirectML 快速识别；仅重新发布桌面端可执行 `.\build.ps1 -SkipEngine`。详细构建与测试命令见[进阶参考 · 从源码构建](docs/reference.md#从源码构建)。
 
 ## 安全边界与致谢
