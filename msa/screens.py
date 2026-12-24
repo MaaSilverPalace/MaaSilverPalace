@@ -39,6 +39,14 @@ WEEKLY_CLOCK = re.compile(r"(0\d|10)[:：]([0-5]\d)[.。]\d{2}$")
 NUMBER = r"(?:[1-9]\d{0,2}(?:,\d{3})+|0|[1-9]\d{0,8})"
 
 
+def health(text, *, allow_zero=False):
+    """Read the HUD fraction. A run of digits without a separator is ambiguous."""
+    if match := re.fullmatch(r"(0|[1-9]\d{0,4})/([1-9]\d{2,4})", text):
+        life, maximum = map(int, match.groups())
+        if (life or allow_zero) and life <= maximum:
+            return life, maximum
+
+
 def at(view, pattern, x, y, dx=18, dy=10, threshold=0.90):
     if view.size != BASE or view.dark:
         return None
@@ -517,8 +525,19 @@ def map_target(view, name):
 
 def map_action(view, name):
     if view.pc:
-        if map_target(view, name) and at(view, "可获得奖励[：:]?", 964, 513, 32, 12, .9):
+        if (view.transition or not map_target(view, name)
+                or not at(view, "可获得奖励[：:]?", 964, 513, 32, 12, .9)):
+            return None
+        # The same stage can have either layout depending on map unlocks.
+        # Reject mixed frames. The pair is evidence for a manual stop only.
+        controls = [
+            h for h in view.hits if not h.icon and h.score >= .60
+            and h.text in ("快速移动", "前往", "追踪", "取消追踪")
+        ]
+        if len(controls) == 1:
             return at(view, "快速移动", 1083, 657, 18, 10, .94)
+        if len(controls) == 2 and at(view, "追踪|取消追踪", 1168, 658, 24, 10, .94):
+            return at(view, "前往", 993, 658, 18, 10, .94)
         return None
     if not map_target(view, name) or not at(
         view, "可获得奖励[：:]?", 853, 483, 32, 12, 0.86
@@ -571,13 +590,12 @@ def weekly_left(view):
     return int(text[-3]) if text else None
 
 
-def squad_button(view):
+def _squad_controls(view):
     if (
         view.guard
+        or view.transition
         or overlay(view)
         or (not view.pc and not view.single("close"))
-        # PC OCR may include the crest left of the title during the squad fade.
-        or not at(view, "搭档", 80 if view.pc else 143, 44, 18, 10, 0.93)
         or any(
             re.search("花费|精力|消耗|道具|晶体|购买", h.text)
             for h in view.hits
@@ -595,6 +613,21 @@ def squad_button(view):
         return None
     if at(view, "快速编队", 795, 663, 21, 10, 0.93):
         return at(view, "开始战斗", 1076, 663, 16, 10, 0.95)
+
+
+def squad_button(view):
+    # The PC title can merge with its crest while the characters fade in.
+    if at(view, "搭档", 80 if view.pc else 143, 44, 18, 10, .93):
+        return _squad_controls(view)
+
+
+def pc_squad_loading(view):
+    """The character animation can cover the title. Allow waiting, never a tap."""
+    return bool(
+        view.pc and _squad_controls(view)
+        and at(view, "调整反应釜", 84, 660, 22, 10, .90)
+        and view.single("close")
+    )
 
 
 def enemies(view):
@@ -818,7 +851,10 @@ def unlocked_tier(view, image):
         y = tier_row(stage, i, pc=view.pc)
         if view.pc:
             bright = float(gray[y - 8 : y + 8, 167:201].mean())
-            pixels = gray[y - 11 : y + 11, 209:231]
+            # The 新 badge touches the top of the tile above the padlock.
+            # Retain the full highlight check on the selected difficulty.
+            top = y - (11 if name == selected else 8)
+            pixels = gray[top : y + 11, 209:231]
         else:
             bright = float(gray[y - 10 : y + 10, 242:285].mean())
             pixels = gray[y - 12 : y + 15, 294:320]

@@ -52,6 +52,12 @@ class Hit:
     box: tuple[int, int, int, int]
     score: float = 1.0
     icon: str = ""
+    # Derived UI states also carry an icon key, but are not calibrated matches.
+    template_match: bool = field(default=False, repr=False, compare=False)
+
+    @classmethod
+    def template(cls, key, box, score):
+        return cls(ICONS[key], box, score, key, template_match=True)
 
     @property
     def point(self):
@@ -96,6 +102,8 @@ class View:
             return pc_ui.title_start(self)
         if self.pc and key in pc_ui.ENTRIES:
             return pc_ui.target(self, key, hits)
+        if self.pc and key == "mail_all":
+            return pc_ui.mail_claim(self, hits)
         if key in warrant.BUTTONS:
             if self.size != (1280, 720):
                 return None
@@ -388,6 +396,8 @@ class View:
             return "combat_article"
         if panel := screens.scene(self):
             return panel
+        if self.pc and (lesson := pc_ui.practice_scene(self)):
+            return lesson
         if (
             screens.at(self, "馨西亚二世", 187, 278, 28, 12, 0.91)
             and screens.at(self, "千金", 128, 252)
@@ -408,7 +418,7 @@ class View:
             return subpage
         if destination := mission.scene(self):
             return destination
-        if self.single("battle_exit"):
+        if not self.pc and self.single("battle_exit"):
             if self.single("battle_attack") and any(
                 h.text.startswith("蓄力攻击")
                 and h.score >= 0.85
@@ -1131,7 +1141,7 @@ class Vision:
         u, v = origins[0]
         if data[v : v + height, u : u + width].max() < 185:
             return None
-        return Hit(ICONS["mail"], (u, v, width, height), min(scores), "mail")
+        return Hit.template("mail", (u, v, width, height), min(scores))
 
     def daylight_menu(self, screen, hits, raw):
         # In direct sunlight the fill changes drastically but the three outlines
@@ -1183,7 +1193,7 @@ class Vision:
                 return
         x, y, r, b, *_ = self.templates["menu"]
         hits.append(
-            Hit(ICONS["menu"], raw((x, y, r - x, b - y)), scores["menu"], "menu")
+            Hit.template("menu", raw((x, y, r - x, b - y)), scores["menu"])
         )
 
     @property
@@ -1394,7 +1404,7 @@ class Vision:
                     and valid_menu_fallback(hits, match.score, match.box, (x1, y1))
                 ):
                     continue
-                hits.append(Hit(ICONS[key], raw(match.box), match.score, key))
+                hits.append(Hit.template(key, raw(match.box), match.score))
         if allowed_templates is None and not view.pc:
             self.daylight_menu(screen, hits, raw)
         result = View(image.size, hits, pc=getattr(self, "pc", False))

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from msa import pc_hud
+from msa import pc_hud, pc_ui
 from msa.adb import FocusLost
 from msa.flow import Manual, Runner, TaskOptions, Timing, paced_delay
 from msa.pipeline import (
@@ -583,6 +583,22 @@ def test_enter_on_wrong_page_triggers_platform_return_home(tmp_path):
     assert pc_dev.taps == ["back"]
 
 
+@pytest.mark.parametrize("next_task", ["mail", "battle"])
+def test_pc_enter_from_a_previous_map_preserves_the_battle_route_only(tmp_path, next_task):
+    previous = View((1280, 720), [
+        _hit("电激实验", 987, 40), _hit("可获得奖励：", 964, 513),
+        _hit("消耗精力：30", 1083, 613), _hit("前往", 993, 658), _hit("追踪", 1168, 658),
+    ], pc=True)
+    r, device, _ = _make_runner([previous, previous, _pc_city()], is_pc=True)
+    session = PipelineSession(runner=r, request={"op": "run", "tasks": [next_task]})
+    session.queue = ["enter", next_task]
+    ok, session = execute_graph(
+        session, "Enter_Start", {}, _registry(), pipeline_dir=_pipeline_dir(tmp_path)
+    )
+    assert ok and session.error is None
+    assert device.taps == (["back"] if next_task == "mail" else [])
+
+
 def test_enter_daily_stage_rewrites_battle_next_task_to_warrant(tmp_path):
     pdir = _pipeline_dir(tmp_path)
     reg = _registry()
@@ -907,6 +923,33 @@ def test_pc_return_home_waits_for_stable_exit_anchor_and_rejects_changed_page(tm
     assert isinstance(session2.error, Manual)
     assert "PC 页面已变化" in str(session2.error)
     assert dev2.backs == 0
+
+
+def test_pc_return_from_fortnight_when_header_ocr_includes_the_icon(tmp_path):
+    def event(header):
+        return View(
+            (1280, 720),
+            [
+                header,
+                _hit("十四日推演", 92, 143),
+                _hit("十四日推演", 1144, 157),
+                _hit("已领取", 983, 383),
+                _hit("明日可领", 694, 416),
+                _icon("close", 1230, 40),
+            ],
+            pc=True,
+        )
+
+    wide = event(Hit("城中大事", (26, 25, 118, 37)))
+    narrow = event(Hit("城中大事", (60, 31, 80, 24)))
+    runner, dev, _ = _make_runner([wide, narrow, _pc_city()], is_pc=True)
+    session = PipelineSession(runner=runner, request={"op": "run", "tasks": ["enter"]})
+    ok, session = execute_graph(session, "PC_ReturnHome", {}, _registry(), pipeline_dir=_pipeline_dir(tmp_path))
+    assert ok and session.error is None
+    assert dev.taps == ["back"]
+
+    narrow.hits.pop(0)
+    assert pc_ui.exit_anchor(narrow) is None
 
 
 def test_android_open_page_uses_icons_never_shortcuts(tmp_path):

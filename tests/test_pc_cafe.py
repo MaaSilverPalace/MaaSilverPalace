@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from msa import coffee, mission, orders, pc, pc_coffee, pc_orders
+from msa import coffee, jobs, mission, orders, pc, pc_coffee, pc_orders
 from msa.adb import DeviceError
 from msa.flow import Manual
 from msa.ledger import Ledger
@@ -64,6 +64,40 @@ def test_pc_switch_tabs_uses_detected_label():
     r, taps = replay(v, v, v, menu(True))
     coffee.prepare(r, coffee.STAGES["peak"])
     assert taps == [(294, 87)]
+
+
+@pytest.mark.parametrize("offset", [0, 80])
+def test_ticket_icon_joined_to_balance_needs_two_matching_full_width_crops(offset):
+    label = replace(hit("-14/300+", 1118 + offset, 39), score=.841)
+    if offset:
+        view = page(("营业完成", 640, 139), ("经营评分", 570, 192),
+                    ("跳过并退出", 402, 655), ("重新挑战", 639, 656),
+                    ("领取奖励", 877, 655), ("需要耗费空闲行程领取", 640, 537))
+    else:
+        view = menu()
+        view = replace(view, hits=[h for h in view.hits if not h.icon and "/300" not in h.text])
+    view.hits.append(label)
+    read = {(1086 + offset, 30, 62, 21): "14/300", (1084 + offset, 29, 64, 23): "14/300"}
+    assert pc_coffee._balance(view, read.get).text == "14/300"
+    for bad in ("114/300", "4/300", "", "14/300+"):
+        read[(1084 + offset, 29, 64, 23)] = bad
+        assert pc_coffee._balance(view, read.get) is None
+    view.hits.append(hit("114/300", 1118 + offset, 39))
+    assert pc_coffee._balance(view, lambda _: "14/300") is None
+
+
+def test_post_receipt_balance_must_be_consecutive_after_missing_frame():
+    first = menu()
+    missing = replace(first, hits=[h for h in first.hits if h.icon != "schedule"])
+    settled = replace(missing, hits=[*missing.hits, hit("14/300", 1118, 39, "schedule")])
+    runner, taps = replay(first, missing, settled, settled)
+    assert jobs.stable(runner, coffee._menu_balance) == (14, (0, 0))
+    assert not taps
+    for frames in ((first, settled), (missing,) * 6):
+        runner, taps = replay(*frames)
+        with pytest.raises(Manual):
+            jobs.stable(runner, coffee._menu_balance)
+        assert not taps
 
 
 def test_pc_result_uses_independent_price_and_buttons():
@@ -126,6 +160,18 @@ def test_pc_compact_peak_rejects_conflicting_prices_or_partial_story():
             coffee.info(v, "peak")
 
 
+def test_cpu_cafe_story_missing_one_glyph_never_exempts_an_actual_purchase():
+    scene = compact_peak()
+    scene.hits = [
+        replace(h, text=h.text.replace("咖啡厅", "咖厅").replace("用于", "于").replace("特色", "特"))
+        for h in scene.hits
+    ]
+    assert coffee.info(scene, "peak")[0]["cost"] == 2
+    for prompt in ("购买", "兑换", "领取", "支付"):
+        with pytest.raises(Manual):
+            coffee.info(replace(scene, hits=scene.hits + [hit(prompt, 1044, 292)]), "peak")
+
+
 def compact_daily(*extra, lit=True, unlocked=True, record="1788PT"):
     frame = Image.new("RGB", (1280, 720))
     if unlocked:
@@ -180,6 +226,66 @@ def test_pc_order_panels_match_synthetic_ticket_at_native_scale():
     y, bean = orders.ticket(icons)
     assert abs(y - 221) <= 2 and bean == 1
     assert orders.ingredients(icons, y, False) == [1]
+
+
+def test_pc_cup_does_not_match_the_blank_after_a_syrup(monkeypatch):
+    # Distances on a live ticket for 酒香型、大杯、经典香草. Its last,
+    # empty slot scored as a small cup while the cursor lit the large cup.
+    distances = {
+        284: [53.9, 55.3, 27.9],
+        368: [41.0, 44.3, 54.8],
+        452: [29.3, 38.9, 58.4],
+    }
+    frame = Image.new("RGB", (1280, 720))
+
+    def scores(_, centers, templates, lo, hi):
+        if centers == (199, 201):
+            result = np.full((hi - lo + 1, 3), 100)
+            result[372 - lo, 1] = 12
+            return result
+        x = centers[0] + 1
+        if len(templates) == 3:
+            return np.array([distances[x]])
+        return np.array([[100, 100, 100, 12 if x == 368 else 100, 100, 100]])
+
+    monkeypatch.setattr(orders, "find_icons", scores)
+    monkeypatch.setattr(orders, "snow_top", lambda *_: False)
+    monkeypatch.setattr(pc_orders, "select", Mock(return_value=(frame, frame)))
+    monkeypatch.setattr(pc_orders, "confirm", Mock())
+    assert orders.ingredients(frame, 372, False) == [2, 0]
+    runner, _ = replay()
+    assert pc_orders.prepare_ticket(runner, frame, (372, 1)) == ("酒香型、大杯、经典香草", False)
+    assert [call.args[1] for call in pc_orders.select.call_args_list] == [1, 5, None, 3]
+
+
+def test_pc_medium_cup_obscured_by_hover_uses_original_ticket(monkeypatch):
+    # On ticket 83 the cursor was still highlighting the middle cup.
+    # The ticket then slid from y=371 to y=231 while selecting wood beans.
+    first = Image.new("RGB", (1280, 720))
+    bean = first.copy()
+    bean.paste("white", (860, 360, 1240, 450))
+    mix = first.copy()
+    calls = []
+
+    def scores(_, centers, templates, lo, hi):
+        if centers == (199, 201):
+            distances = np.full((hi - lo + 1, 3), 100)
+            distances[231 - lo, 2] = 12
+            return distances
+        if len(templates) == 3:
+            calls.append((centers, lo, hi))
+            return np.array([[30.56, 11.75, 54.15] if templates.mean() > 200 else [29.78, 27.48, 48.4]])
+        return np.full((1, 6), 100)
+
+    monkeypatch.setattr(orders, "find_icons", scores)
+    monkeypatch.setattr(orders, "snow_top", lambda *_: False)
+    monkeypatch.setattr(pc_orders, "select", Mock(side_effect=[(bean, bean), (bean, bean), (mix, mix)]))
+    monkeypatch.setattr(pc_orders, "confirm", Mock())
+    runner, taps = replay()
+    assert pc_orders.prepare_ticket(runner, first, (371, 2)) == ("木香型、中杯", False)
+    assert calls == [((283, 285), 366, 376)] * 2
+    assert [call.args[1] for call in pc_orders.select.call_args_list] == [2, 4, None]
+    assert not taps
 
 
 def test_pc_confirm_requires_both_lit_edges_and_caption_without_space_hint():
@@ -349,12 +455,12 @@ def test_pc_foam_needs_pitcher_arrow_and_gold_band(hover):
     assert pc_orders.foam_offset(image) is None
 
 
-def pc_result(amount=26, portions="13/13", *, rating=False, extra=(), read=None):
+def pc_result(amount=26, portions="13/13", *, have=206, rating=False, extra=(), read=None):
     view = page(
         ("营业完成", 639, 132), ("获得道具", 640, 270),
         ("跳过并退出", 412, 658), ("重新挑战", 639, 658), ("领取奖励", 865, 657),
         (portions, 639, 400), ("有营业奖励需要耗费空闲行程领取，可能获得", 639, 429),
-        (f"消耗：{amount}", 865, 623), ("206/300+", 1200, 40), *extra,
+        (f"消耗：{amount}", 865, 623), (f"{have}/300+", 1200, 40), *extra,
     )
     if rating:
         view.hits.append(hit("经营评分", 573, 166))
@@ -424,6 +530,101 @@ def test_pc_peak_partial_claim_changes_one_portion_and_checks_balance(tmp_path):
     assert book.latest("coffee")["after"]["have"] == 182
     with pytest.raises(Manual):
         coffee.claim_reward(r, book, row)
+
+
+@pytest.mark.parametrize("regen,wrong_balance", [(0, False), (1, False), (0, True)])
+def test_pc_peak_queue_rechecks_receipts_before_starting_another_round(
+    tmp_path, monkeypatch, regen, wrong_balance
+):
+    from msa.pipeline import handlers_activity
+    from msa.pipeline.context import PipelineSession
+
+    def peak(have):
+        view = menu(True)
+        view.hits = [h for h in view.hits if h.icon != "schedule"]
+        view.hits.append(hit(f"{have}/300", 1118, 39, "schedule"))
+        return view
+
+    def receipt(cost):
+        return page(
+            ("营业完成", 639, 132), ("获得道具", 640, 275), (str(cost * 1000), 640, 403),
+            ("重新挑战", 809, 658), ("退出", 469, 658),
+        )
+
+    # Replace the timed orders only. Let both rounds read the menu, commit once,
+    # check the receipt and balance, and close the ledger before the next start.
+    scores = iter([6156, 4908])
+
+    def play(runner, book, pending, **_):
+        row = book.save(pending, "pending", "score", score=next(scores))
+        coffee.claim_reward(runner, book, row)
+
+    monkeypatch.setattr(coffee, "prepare", Mock())
+    monkeypatch.setattr(coffee, "play", play)
+    balance = 11 + regen
+    frames = [peak(35)] * 2 + [pc_result(24, "12/12", have=35 + regen)] * 2
+    frames += [receipt(24)] * 3 + [peak(balance + int(wrong_balance))] * 3
+    frames += [peak(balance)] * 2
+    for portions in range(balance // 2, balance // 2 - 3, -1):
+        frames += [pc_result(portions * 2, f"{portions}/9", have=balance)] * 2
+    cost = 6 + 2 * regen
+    frames += [receipt(cost)] * 3 + [peak(balance - cost)] * 3
+    runner, taps = replay(*frames)
+    session = PipelineSession(runner, {"op": "run"}, root=tmp_path)
+    options = {"stage": "peak", "autoPeak": True, "reserve": 4, "claimReward": True}
+    first = [(1107, 636), (865, 657), (469, 658)]
+    if wrong_balance:
+        with pytest.raises(Manual, match="行程变化"):
+            handlers_activity._run_selection(session, "coffee", coffee.REPLAY, options)
+        assert taps == first
+        return
+    message = handlers_activity._run_selection(session, "coffee", coffee.REPLAY, options)
+    assert "2 局" in message and f"+{24 + cost},000" in message and f"剩余 {balance - cost}" in message
+    assert taps == first + [(1107, 636), (530, 350), (530, 350), (865, 657), (469, 658)]
+    assert Ledger(runner.serial, runner.emit, tmp_path).latest("coffee")["state"] == "complete"
+
+
+@pytest.mark.parametrize("reserve,portions", [(37, 2), (0, 20)])
+def test_pc_next_peak_round_starts_at_affordable_quantity(tmp_path, reserve, portions):
+    # After the first full 100-point redemption the client shows 20/50,
+    # even though 25,050 PT earns 50 portions.
+    frames = []
+    for selected in range(20, portions - 1, -1):
+        frames.extend([pc_result(selected * 2, f"{selected}/50", have=41)] * 2)
+    assert coffee.settlement(frames[0], 2, score=25050)[1] == (412, 658)
+    receipt = page(
+        ("营业完成", 639, 132), ("获得道具", 640, 275), (str(portions * 2000), 640, 403),
+        ("重新挑战", 809, 658), ("退出", 469, 658),
+    )
+    back = menu(True)
+    left = 41 - 2 * portions
+    back.hits = [h for h in back.hits if h.icon != "schedule"] + [hit(f"{left}/300", 1200, 40, "schedule")]
+    r, taps = replay(*frames, receipt, receipt, receipt, back, back, back)
+    book = Ledger(r.serial, r.emit, tmp_path)
+    row = book.preview("coffee", coffee.REPLAY, {"item": "峰值营业", "cost": 2, "have": 41},
+                       "preview", {"stage": "peak", "autoPeak": True, "reserve": reserve, "claimReward": True},
+                       replay=True)
+    row = book.save(row, "pending", "run", score=25050)
+    coffee.claim_reward(r, book, row)
+    assert taps == [(530, 350)] * (20 - portions) + [(865, 657), (469, 658)]
+    saved = book.latest("coffee")
+    assert saved["rewardClaimed"] and saved["claimCost"] == 2 * portions
+    assert saved["after"]["have"] == left
+    with pytest.raises(Manual):
+        coffee.claim_reward(r, book, row)
+
+
+@pytest.mark.parametrize("amount,counter,have", [
+    (38, "19/50", 41), (42, "21/50", 41), (40, "20/49", 41), (40, "20/50", 42),
+    (38, "20/50", 41), (40, "20/50", 40), (4, "2/50", 41),
+])
+def test_pc_peak_rejects_unexplained_default_or_changed_balance(amount, counter, have):
+    view = pc_result(amount, counter, have=have)
+    r, taps = replay(view, view)
+    row = {"before": {"have": 41}, "options": {"reserve": 37}, "score": 25050}
+    with pytest.raises(Manual):
+        coffee._peak_selection(r, row)
+    assert not taps
 
 
 def test_pc_daily_claim_verifies_the_real_menu_debit_once(tmp_path):

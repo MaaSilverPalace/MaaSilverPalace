@@ -293,7 +293,7 @@ def shop_anchor(view):
     )
 
 
-def route_to_shop(runner, first, *, city_only=False):
+def route_to_shop(runner, first, *, city_only=False, peak_reserve=None):
     """An independent visit need not have a still-open season mission."""
     from . import screens as s
     from . import warrant
@@ -331,9 +331,20 @@ def route_to_shop(runner, first, *, city_only=False):
         def item(f, scene=scene, label=label, x=x, y=y):
             if f.pc != pc or f.scene != scene or (scene == "home" and not f.in_menu) or s.overlay(f):
                 raise Manual("工坊入口已变化，没有继续点击")
-            return scene, button(f, label, x, y, 24, 14)
+            have = None
+            if pc and peak_reserve is not None and scene == "city_events":
+                from .leisure import balance
 
-        _, pt = stable(runner, item)
+                have = balance(f)
+            return have, button(f, label, x, y, 24, 14)
+
+        have, pt = stable(runner, item)
+        if have is not None and have - peak_reserve < STAGES["peak"].reward:
+            # Only skip on a stable low balance. A missing value still goes
+            # through the usual shop price and balance checks before a run.
+            runner.return_home(first)
+            required = peak_reserve + STAGES["peak"].reward
+            raise ScheduleTooLow(f"当前行程 {have}，需 {required}（含预留 {peak_reserve}），未前往工坊")
         runner.wait(0)
         runner.device.tap(*pt)
         runner.log("已点击" + label)
@@ -344,10 +355,10 @@ def route_to_shop(runner, first, *, city_only=False):
     return first
 
 
-def prepare(runner, stage):
+def prepare(runner, stage, *, peak_reserve=None):
     from .jobs import button, stable
 
-    first = route_to_shop(runner, runner.observe())
+    first = route_to_shop(runner, runner.observe(), peak_reserve=peak_reserve)
     if first.scene == "coffee_map":
 
         def travel(f):
@@ -579,7 +590,10 @@ def run(runner, book, task, mode, options, row):
 
     stage, reserve = config(options)
     if mode in ("run", "preview"):
-        prepare(runner, stage)
+        if options.get("autoPeak") and getattr(runner.device, "is_pc", False) is True:
+            prepare(runner, stage, peak_reserve=reserve)
+        else:
+            prepare(runner, stage)
     before, point = stable(
         runner, lambda view: info(view, stage.id, options.get("allowFirst", False))
     )
@@ -741,17 +755,23 @@ def settlement(view, price=4, *, claim=False, score=None, portions=None):
     layout = coffee_buttons(view)
     if not layout or (layout == "peak") != (price == STAGES["peak"].reward):
         raise Manual("营业模式与结算布局不符，未领取奖励")
+    balance = unique(h.text for h in view.hits if h.icon == "schedule")
+    if not balance or not re.fullmatch(r"\d{1,3}/300", balance):
+        raise Manual("结算标价或行程不明，请核对")
+    have = int(balance.split("/")[0])
     if layout == "peak":
         selected_count, available = peak_portions(view)
         if score is not None and available != min(50, score // 500):
             raise Manual("峰值营业份数与成绩不符，未领奖")
-        if selected_count != (available if portions is None else portions) or (available > 1 and score is None):
-            raise Manual("未确认峰值营业全部奖励份数，未领奖")
+        if portions is None:
+            # PC caps the initial selection at the current balance. The
+            # denominator still describes the full reward earned by score.
+            portions = min(available, have // price) if view.pc else available
+        if selected_count != portions or (available > 1 and score is None):
+            raise Manual("未确认峰值营业奖励份数，未领奖")
         price *= selected_count
     cost = unique(h.text for h in view.hits if h.icon == "coffee_cost")
-    balance = unique(h.text for h in view.hits if h.icon == "schedule")
-    if (cost != str(price) or not balance or not re.fullmatch(r"\d{1,3}/300", balance)
-            or int(balance.split("/")[0]) > 300 or view.guard
+    if (cost != str(price) or have > 300 or view.guard
             or any(re.search("购买|支付|兑换|充值|不足|确认|取消|是否", h.text) for h in view.hits)):
         raise Manual("结算标价或行程不明，请核对")
     if view.pc:
@@ -759,7 +779,7 @@ def settlement(view, price=4, *, claim=False, score=None, portions=None):
         target = pc_coffee.result_button(view, label)
         if not target:
             raise Manual("未确认 PC 营业结算按钮")
-        return {"have": int(balance.split("/")[0]), "rewardCost": int(cost)}, target.point
+        return {"have": have, "rewardCost": int(cost)}, target.point
     point = (
         button(view, "跳过", 427, 663)
         if layout == "skip"
@@ -767,7 +787,7 @@ def settlement(view, price=4, *, claim=False, score=None, portions=None):
     )
     if claim:
         point = button(view, "领取奖励", 851 if layout == "skip" else 922, 663, 23, 12)
-    return {"have": int(balance.split("/")[0]), "rewardCost": int(cost)}, point
+    return {"have": have, "rewardCost": int(cost)}, point
 
 
 def _peak_total(row):
@@ -784,13 +804,16 @@ def _peak_selection(runner, row):
     target = _peak_total(row) // 2
     if target < 1:
         raise Manual("可用行程不足一份")
-    expected = min(50, row["score"] // 500)
+    expected = None
     while True:
         def read(view, expected=expected):
-            if peak_portions(view) != (expected, min(50, row["score"] // 500)):
+            if expected is not None and peak_portions(view) != (expected, min(50, row["score"] // 500)):
                 raise Manual("峰值营业份数未按预期变化，未提交")
             end, point = settlement(view, 2, claim=True, score=row["score"], portions=expected)
-            if expected == target:
+            selected = end["rewardCost"] // 2
+            if end["have"] < row["before"]["have"] or selected < target:
+                raise Manual("行程或份数低于本局预期，未提交")
+            if selected == target:
                 return end, point
             minus = view.single("peak_minus")
             if not minus or not inside(minus, (530, 350) if view.pc else (503, 352), 4, 4):
@@ -798,11 +821,12 @@ def _peak_selection(runner, row):
             return end, minus.point
 
         end, point = stable(runner, read)
-        if expected == target:
+        selected = end["rewardCost"] // 2
+        if selected == target:
             return end, point
         runner.wait(0)
         runner.device.tap(*point)
-        expected -= 1
+        expected = selected - 1
         runner.wait(.35)
 
 
@@ -889,6 +913,9 @@ def finish_claim(runner, book, row):
 
 
 def _menu_balance(view):
+    if (view.pc and view.scene in {"coffee_menu", "coffee_peak"}
+            and not any(h.icon == "schedule" for h in view.hits)):
+        return None  # Wait for two fresh readings after the PC receipt fades.
     value = unique(h.text for h in view.hits if h.icon == "schedule")
     if (view.scene not in {"coffee_menu", "coffee_peak"} or not re.fullmatch(r"\d{1,3}/300", value)
             or int(value.split("/")[0]) > 300):

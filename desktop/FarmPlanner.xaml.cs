@@ -29,7 +29,7 @@ public partial class FarmPlanner : UserControl
             {
                 bool exists=Model.FarmLines.Any(row=>row.Goal.Matches(stage));
                 string label=exists ? "已添加" : stage.Category=="重案回顾" ? "60 精力 · 周本" :
-                    stage.Name is "实战锻炼" or "燃烧实验" ? "30 精力" : "30 精力 · 试跑";
+                    FarmLine.VerifiedRoute(stage.Name,Model.IsPc) ? "30 精力" : "30 精力 · 试跑";
                 var item=Option($"{stage.Name}    ·    {label}",!exists,()=>Model.AddFarm(stage));
                 item.ToolTip=stage.Material;
                 group.Items.Add(item);

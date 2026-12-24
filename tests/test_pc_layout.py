@@ -12,6 +12,7 @@ from msa import (
     dungeons,
     growth,
     mission,
+    party,
     pc_hud,
     pc_ui,
     pc_warrant,
@@ -60,6 +61,69 @@ def test_indoor_pc_hud_needs_full_set_of_legends_and_no_dialog(grab_y, look_y):
     assert not pc_hud.world_anchor(replace(view, hits=view.hits + [hit("确认", 640, 200)]))
     pc_hud.enrich(view)
     assert identify(view).key == "home"
+
+
+@pytest.mark.parametrize("second", ["缓行", "", "其他"])
+def test_pc_cafe_recovers_joined_walk_key_only_with_matching_crops(second):
+    view = page(("Enter", 81, 687), ("Alt", 1225, 68), ("功能轮盘Tab", 1201, 689),
+                ("抓取", 1223, 606), ("观察", 1223, 635), ("缓行Crl", 1213, 662))
+    assert not pc_hud.world_anchor(view)
+    crops = {(1181, 653): "缓行", (1183, 655): second}
+    pc_ui.enrich(view, Image.new("RGB", view.size), lambda roi, *_: crops.get(roi[:2], ""))
+    assert bool(pc_hud.world_anchor(view)) == (second == "缓行")
+
+
+def test_pc_sunlit_gate_after_weekly_return_needs_complete_world_prompt():
+    view = page(("Alt", 1225, 68), ("功能轮盘Tab", 1201, 690),
+                ("召唤马匹V", 1212, 578), ("冲刺Shift", 1212, 634),
+                ("F", 630, 375), ("开启历练", 730, 374))
+    assert pc_hud.world_anchor(view)
+    for i in range(len(view.hits)):
+        assert not pc_hud.world_anchor(replace(view, hits=view.hits[:i] + view.hits[i + 1:]))
+    for extra in [hit("F", 629, 371), hit("确认", 640, 365), hit("消耗x60", 620, 350),
+                  hit("00:12.24", 620, 105), hit("领取奖励", 730, 374)]:
+        assert not pc_hud.world_anchor(replace(view, hits=[*view.hits, extra]))
+    faded = replace(view, hits=[*view.hits[:2], *view.hits[4:], hit("Enter", 84, 687),
+                                replace(hit("冲刺Shift", 1213, 634), score=.876),
+                                replace(hit("缓行Ctrl", 1214, 662), score=.82)])
+    assert pc_hud.world_anchor(faded)
+    for i in range(len(faded.hits)):
+        assert not pc_hud.world_anchor(replace(faded, hits=faded.hits[:i] + faded.hits[i+1:]))
+    pc_hud.enrich(view)
+    assert identify(view).key == "home"
+    assert pc_hud.interaction(view, "开启历练")
+
+
+def test_reflective_floor_requires_independent_outdoor_legends():
+    # Only keyboard keycaps survived the whole-frame read on a bright rooftop.
+    base = page(("Alt", 1225, 68), ("Enter", 81, 687), ("Shift", 1225, 634),
+                ("爱行Ctrl", 1215, 662), ("召净马匹", 1202, 578))
+    crops = {
+        (1160, 683): "功能轮盘", (1158, 681): "功能轮盘",
+        (1185, 655): "缓行", (1183, 653): "缓行",
+        (1202, 544): "观察", (1200, 542): "观察",
+        (1178, 572): "召唤马匹", (1179, 573): "召唤马匹",
+        (1177, 595): "跳跃", (1182, 600): "跳跃",
+    }
+
+    def recover(view, readings):
+        view = replace(view, hits=view.hits.copy())
+        pc_ui.enrich(view, Image.new("RGB", view.size),
+                     lambda roi, *_: readings.get(roi[:2], ""))
+        pc_hud.enrich(view)
+        return identify(view).key == "home"
+
+    assert not pc_hud.world_anchor(base)
+    assert recover(base, crops)
+    for missing in ((1202, 544), (1200, 542), (1179, 573), (1177, 595)):
+        assert not recover(base, {**crops, missing: ""})
+    for invalid in (
+        replace(base, pc=False), replace(base, transition=True),
+        replace(base, hits=base.hits[1:]), replace(base, hits=base.hits[:2]),
+        replace(base, hits=base.hits + [hit("支付", 640, 350)]),
+        replace(base, hits=base.hits + [hit("击败所有敌人：0/1", 155, 228)]),
+    ):
+        assert not recover(invalid, crops)
 
 
 def test_indoor_lobby_recovers_faded_chat_and_look_but_never_guesses_grab():
@@ -134,6 +198,29 @@ def test_pc_city_needs_independent_evidence_and_no_dialog():
         assert not pc_hud.world_anchor(
             replace(view, hits=view.hits + [hit(text, 640, 200)])
         )
+
+
+@pytest.mark.parametrize("shift", [0, -20])
+def test_pc_menu_uses_caption_position_while_tab_splits_after_loading(shift):
+    joined, split = city(), city()
+    joined.hits[1] = Hit("功能轮盘Tab", (1161, 682, 83, 15), .996)
+    split.hits[1] = Hit("功能轮盘", (1160 + shift, 682, 54, 15), 1)
+    split.hits.append(Hit("Tab", (1212 + shift, 685, 30, 11), .985))
+    for view in (joined, split):
+        pc_hud.enrich(view)
+        assert pc_hud.world_anchor(view)
+    device = Mock(is_pc=True)
+    runner = Runner(device, Mock(), Mock(), wait=lambda _: None)
+    runner.task = "mail"
+    runner.vision.read.return_value = split
+    if shift:
+        with pytest.raises(combat.Manual):
+            runner.press(joined, "menu", "菜单")
+        device.back.assert_not_called()
+    else:
+        runner.press(joined, "menu", "菜单")
+        device.back.assert_called_once()
+    device.tap.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -230,8 +317,48 @@ def test_pc_income_only_at_verified_estate_panel():
     view.hits[5] = hit("04:59后可领取收益", 214, 75)
     assert screens.income(view).wait == "04:59"
     assert not screens.income(view).ready
+    view.hits[5] = hit("36后可领取收益", 219, 75)
+    assert screens.income(view).wait == "00:36"
+    assert not screens.income(view).ready
+    view.hits[5] = hit("04后可领取收益", 219, 75)
+    assert screens.income(view).wait == "00:04"
+    view.hits.append(hit("当前可领取", 242, 75))
+    assert not screens.income(view)
+    view.hits.pop()
+    view.hits[5] = hit("60后可领取收益", 219, 75)
+    assert not screens.income(view)
+    view.hits[5] = hit("04:59后可领取收益", 214, 75)
     view.hits.append(hit("确认", 688, 540))
     assert not screens.income(view)
+
+
+@pytest.mark.parametrize("clipped", [False, True])
+def test_pc_estate_cross_checks_the_leading_digit_of_six_digit_totals(clipped):
+    view = page(
+        ("城市地产", 103, 42), ("计划阶段", 639, 100), ("里程碑", 68, 178),
+        ("198.523", 999, 40), ("131.360", 1101, 40), ("当前可领取*", 238, 75),
+        ("18,323", 118, 102), ("866", 265, 104), ("3/3", 1223, 136),
+        ("+254/分钟", 69, 132), ("+12/分钟", 246, 132),
+    )
+    assert not screens.income(view)
+    seen = set()
+
+    def read(box):
+        seen.add(box)
+        x, y, w, _ = box
+        if x < 1040:
+            return "198,523" if x <= 970 and x + w >= 1028 else "98,523"
+        if clipped and y > 28:
+            return "31,360"
+        return "131,360" if x <= 1076 and x + w >= 1133 else "31,360"
+
+    pc_ui.estate_fields(view, read)
+    assert len(seen) == 4
+    if clipped:
+        assert not screens.income(view)
+    else:
+        info = screens.income(view)
+        assert (info.bonds, info.coins, info.production) == (198523, 131360, (18323, 866))
 
 
 def test_pc_chronicle_row_requires_own_travel_button():
@@ -325,6 +452,27 @@ def test_pc_map_requires_price_and_target():
     assert not screens.map_action(view, screens.DRILL)
 
 
+@pytest.mark.parametrize("tracking", ["追踪", "取消追踪"])
+def test_pc_map_recognizes_the_pair_without_treating_it_as_fast_travel(tracking):
+    view = page(
+        ("电激实验", 987, 40), ("可获得奖励：", 964, 513), ("消耗精力：30", 1083, 613),
+        ("前往", 993, 658), (tracking, 1168, 658),
+    )
+    assert identify(view).key == "battle_map"
+    assert screens.map_action(view, "电激实验").text == "前往"
+    runner = Mock()
+    with pytest.raises(combat.Manual, match="没有快速移动"):
+        combat_nav.travel_to(runner, view, "电激实验")
+    assert not runner.device.mock_calls
+    for i in range(len(view.hits)):
+        partial = replace(view, hits=view.hits[:i] + view.hits[i + 1:])
+        assert not screens.map_action(partial, "电激实验")
+    for extra in (hit("快速移动", 1083, 657), hit("前往", 1020, 658), hit("追踪", 1150, 661)):
+        assert not screens.map_action(replace(view, hits=[*view.hits, extra]), "电激实验")
+    assert not screens.map_action(view, "凝结实验")
+    assert not screens.map_action(replace(view, pc=False), "电激实验")
+
+
 def test_pc_stage_requires_contiguous_locks_and_selected_tier():
     view = page(
         ("实战锻炼", 106, 43),
@@ -342,8 +490,34 @@ def test_pc_stage_requires_contiguous_locks_and_selected_tier():
     assert screens.unlocked_tier(view, image) == 3
     assert screens.entrance(view).point == (1112, 657)
     assert not screens.entrance(view, "二阶")
+    # The lower edge of the PC 新 badge extends into the top two scanlines.
+    image.paste((79, 79, 79), (215, 139, 230, 141))
+    assert screens.unlocked_tier(view, image) == 3
+    ambiguous = image.copy()
+    ambiguous.paste((79, 79, 79), (215, 150, 230, 152))
+    assert not screens.unlocked_tier(view, ambiguous)
     image.paste("black", (208, 300, 235, 323))
     assert not screens.unlocked_tier(view, image)
+
+
+def test_pc_five_digit_health_preserves_validation_and_party_switching(monkeypatch):
+    image = Image.new("RGB", screens.BASE)
+    readings = iter(["1341213412", "13412/13412", "13412|13412"])
+    monkeypatch.setattr(combat, "line", lambda *a, **kw: next(readings, ""))
+    hp = pc_hud._health(Mock(), image)
+    assert hp == "13412/13412"
+    hud = combat.Hud(0, 160, (640, 360), hp, 1)
+    assert combat.living_hud(hud)
+    assert combat.restored_pair((hud, .4), replace(hud, hp="9921/13412"), .9)
+    team = party.Party()
+    assert team.observe(hp, .4) == "ready" and team.maximum == 13412
+    assert team.observe("0/13412", .8) == "wait"
+    assert team.observe("9952/11934", 1) == "wait"
+    assert team.observe("9952/11934", 1.2) == "changed" and team.maximum == 11934
+    for invalid in ("13412/13012", "00001/13412", "1341213412", "1/134121", "0/13412"):
+        assert not combat.living_hud(replace(hud, hp=invalid))
+    readings = iter(["13412/13412", "13012/13412", "13412/13412"])
+    assert not pc_hud._health(Mock(), image)
 
 
 @pytest.mark.parametrize("shift", [0, 40])
@@ -492,6 +666,41 @@ def test_pc_warrant_xp_recovers_only_matching_fractions(first, second, expected)
     assert not warrant.metadata(conflict)["xp"]
 
 
+def test_pc_warrant_does_not_report_a_dropped_experience_digit():
+    view = page(("0600/1000", 116, 175), ("本周经验上限：0600/12000", 903, 175))
+    assert not warrant.metadata(view)["weekly"] and not warrant.metadata(view)["xp"]
+    pc_warrant.read_xp(view, Mock(side_effect=["600/1000", "600/1000"]))
+    assert warrant.metadata(view)["xp"] == "600/1000"
+    for value in ("0/12000", "600/12000", "6600/12000", "12000/12000"):
+        view.hits[1] = hit("本周经验上限：" + value, 903, 175)
+        assert warrant.metadata(view)["weekly"] == value
+
+
+@pytest.mark.parametrize("tab,offset", [("行录", 0), ("纪事", 250)])
+def test_pc_weekly_counter_checks_the_correct_tab_before_replacing_a_digit(tab, offset):
+    view = page(("侦探行令", 97, 32), (tab, 100, 52), ("本周经验上限：7200/12000", 775 + offset, 175))
+    read = Mock(side_effect=["本周经验上限：7800/12000", "本周经验上限:7800/12000"])
+    pc_warrant.read_weekly(view, read)
+    assert warrant.metadata(view)["weekly"] == "7800/12000"
+    assert [c.args[0] for c in read.call_args_list] == [
+        (697 + offset, 166, 157, 20), (695 + offset, 165, 163, 22)
+    ]
+    pc_warrant.read_weekly(view, Mock(side_effect=["本周经验上限：7900/12000", "本周经验上限：7600/12000"]))
+    assert not warrant.metadata(view)["weekly"]
+
+
+def test_pc_weekly_counter_needs_both_crops_and_one_unambiguous_label():
+    view = page(("侦探行令", 97, 32), ("行录", 100, 52))
+    for text in ("7800/12000", "本周经验上限：0800/12000", "本周经验上限：12800/12000"):
+        pc_warrant.read_weekly(view, Mock(return_value=text))
+        assert not warrant.metadata(view)["weekly"]
+    pc_warrant.read_weekly(view, Mock(return_value="本周经验上限：0/12000"))
+    assert warrant.metadata(view)["weekly"] == "0/12000"
+    view.hits.append(hit("本周经验上限：7800/12000", 775, 175))
+    pc_warrant.read_weekly(view, Mock(side_effect=AssertionError))
+    assert not warrant.metadata(view)["weekly"]
+
+
 @pytest.mark.parametrize("label", ["当日纪事", "当目纪事"])
 def test_pc_day_tab_needs_both_crops_and_unique_neighbors(label):
     def tabs():
@@ -527,13 +736,15 @@ def test_pc_clipped_meter_ignores_noise_without_normalizing_progress(text, score
     assert warrant.meters(view, 498) == expected
 
 
-def test_pc_story_split_on_dash_needs_full_line_confirmation():
+@pytest.mark.parametrize("left,right", [("完成任务", "一"), ("完成任务一", "-")])
+def test_pc_story_split_on_dash_needs_full_line_confirmation(left, right):
     title = "重案追踪第四幕：到暗处去"
-    view = page(("完成任务", 345, 422), ("一" + title, 396, 422), ("1/1", 366, 462))
+    view = page((left, 347, 422), (right + title, 396, 422), ("1/1", 366, 462))
     reads = ["完成任务——" + title, "完成任务—一" + title]
     original = list(view.hits)
     pc_warrant.read_story(view, Mock(side_effect=[reads[0], "完成任务——其他章节"]))
     assert view.hits == original
+    assert warrant.anchors(view) == []
     pc_warrant.read_story(view, Mock(side_effect=reads))
     assert warrant.anchors(view) == [("完成任务 · " + title, 423)]
 

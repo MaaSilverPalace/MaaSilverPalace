@@ -9,7 +9,7 @@ from PIL import Image, ImageDraw
 from msa import capabilities, combat, combat_nav, pc_hud, pc_weekly, rewards, screens
 from msa.flow import Manual, TaskOptions
 from msa.ledger import Ledger
-from msa.pipeline import PipelineSession, execute_graph
+from msa.pipeline import PipelineSession, execute_graph, run_pipeline
 from msa.practice import Practice
 from msa.states import identify
 from tests.test_pc_adaptation import replay, stage
@@ -100,6 +100,29 @@ def test_squad_crest_can_merge_but_never_tap_a_paid_prompt(title_x):
     assert not screens.squad_button(view)
 
 
+def test_squad_animation_requires_two_new_complete_frames_before_start():
+    panel = page(("调整反应釜", 83, 660), ("快速编队", 917, 657),
+                 ("开始战斗", 1142, 657), ("关闭", 1230, 42, "close"))
+    ready = replace(panel, hits=panel.hits + [hit("搭档", 88, 42)])
+    assert not screens.squad_button(panel) and screens.pc_squad_loading(panel)
+    r, taps = replay(panel, ready, ready)
+    combat_nav.stable_tap(r, ready, screens.squad_button, "开始战斗")
+    assert taps == [(1142, 657)]
+    for invalid in (
+        replace(panel, hits=panel.hits[1:]), replace(panel, hits=panel.hits[:-1]),
+        replace(panel, hits=panel.hits + [hit("消耗晶体", 600, 350)]),
+        replace(panel, pc=False), replace(panel, transition=True),
+    ):
+        r, taps = replay(invalid, ready, ready)
+        with pytest.raises(Manual):
+            combat_nav.stable_tap(r, ready, screens.squad_button, "开始战斗")
+        assert taps == []
+    r, taps = replay(*[panel] * 10)
+    with pytest.raises(Manual):
+        combat_nav.stable_tap(r, ready, screens.squad_button, "开始战斗")
+    assert not taps
+
+
 def test_weekly_only_plan_does_not_require_ordinary_marker():
     req = {"op": "run", "tasks": ["battle"], "farmTargets": list(pc_weekly.ORB_STAGES), "allowWeekly": True}
     assert capabilities.pc_request(req, TaskOptions(), lambda *a, **k: None, ready=False) is req
@@ -147,33 +170,84 @@ def test_weekly_offer_without_quota_must_match_current_run(case, tmp_path):
     assert not taps and book.latest("battle") == row
 
 
-def test_weekly_f_to_one_submit_and_both_counters(tmp_path, monkeypatch):
-    win = page(("历练成功", 639, 159), ("获得", 639, 189),
-               ("退出历练", 469, 658), ("再来一次", 809, 657))
-    balance = stage(37, weekly=True, left=2)
-    prompt, image = arena(prompt=True), card()
-    stale = stage(97, weekly=True, left=3)
-    r, taps = replay(prompt, prompt, image, image, image, prompt, arena(), win, win,
-                     stale, stale, stage(37, weekly=True, left=3), balance, balance)
-    r.vision.read = lambda value: offer() if value is image else value
-    r.battle_name, r.battle_tier, r.task = "永恒与瞬息", "三阶", "battle"
-    r.weekly_arena, r.allow_weekly, r.same_next = True, True, False
-    r.battle_total, r.weekly_left = 1, 3
+def case_receipt():
+    view = page(("历练成功", 639, 159), ("获得", 639, 189), ("8750", 535, 454),
+                ("300", 830, 453), ("确认", 640, 658))
+    view.hits[0] = replace(view.hits[0], score=.868)
+    return view
+
+
+def test_weekly_confirm_is_only_a_five_drop_pc_receipt():
+    win = case_receipt()
+    assert identify(win).key == "battle_success"
+    assert not screens.victory(win)
+    assert pc_weekly.result_exit(win) is win.hits[-1]
+    for i in range(len(win.hits)):
+        assert not pc_weekly.result_exit(replace(win, hits=win.hits[:i] + win.hits[i + 1:]))
+    for extra in (hit("确认", 636, 255), hit("退出历练", 469, 658), hit("领取奖励", 753, 506),
+                  hit("重试", 809, 657), hit("消耗x60", 535, 319), hit("购买", 808, 249),
+                  hit("双倍", 417, 300), hit("其他按钮", 900, 630)):
+        assert not pc_weekly.result_exit(replace(win, hits=win.hits + [extra]))
+    for invalid in (replace(win, pc=False), replace(win, transition=True),
+                    replace(win, hits=win.hits[:-1] + [hit("确认", 640, 511)])):
+        assert not pc_weekly.result_exit(invalid)
+
+
+@pytest.mark.parametrize("claim,review", [("single", False), ("double", False), ("weekly", True)])
+def test_weekly_confirm_requires_current_weekly_submission(tmp_path, claim, review):
+    win = case_receipt()
+    r, taps = replay(*[win] * 50)
     book = Ledger(r.serial, r.emit, tmp_path)
     row = book.save({
-        "kind": "battle", "id": "one", "task": screens.battle_task(r.battle_tier, r.battle_name),
-        "before": {"weekly": 3, "cost": 60, "have": "96/240"}, "options": {},
+        "kind": "battle", "id": "test", "task": screens.battle_task("一阶", "永恒与瞬息"),
+        "before": {"weekly": 2, "cost": 60, "have": "66/240"},
+    }, "pending", "提交", claim=claim)
+    with pytest.raises(Manual):
+        rewards.finish(r, book, row, review=review)
+    assert not taps and book.latest("battle") == row
+
+
+@pytest.mark.parametrize("one_button", [False, True])
+@pytest.mark.parametrize("name,tier,quota,entry,have,remaining", [
+    ("永恒与瞬息", "三阶", 3, 96, 97, 37),
+    ("告别与焚毁", "一阶", 1, 60, 60, 0),
+    ("告别与焚毁", "一阶", 1, 60, 60, 1),
+])
+def test_weekly_f_to_one_submit_and_both_counters(
+    tmp_path, monkeypatch, one_button, name, tier, quota, entry, have, remaining,
+):
+    def difficulty(energy, left):
+        view = stage(energy, weekly=True, left=left)
+        view.hits[:2] = [hit(name, 113, 43), hit(f"{name}·{tier}", 1035, 80)]
+        return view
+
+    win = case_receipt() if one_button else page(
+        ("历练成功", 639, 159), ("获得", 639, 189), ("退出历练", 469, 658), ("再来一次", 809, 657)
+    )
+    balance = difficulty(remaining, quota - 1)
+    prompt, image = arena(prompt=True), card()
+    stale = difficulty(have, quota)
+    r, taps = replay(prompt, prompt, image, image, image, prompt, arena(), win, win,
+                     stale, stale, difficulty(remaining, quota), balance, balance)
+    r.vision.read = lambda value: offer(have) if value is image else value
+    r.battle_name, r.battle_tier, r.task = name, tier, "battle"
+    r.weekly_arena, r.allow_weekly, r.same_next = True, True, False
+    r.battle_total, r.weekly_left = 1, quota
+    book = Ledger(r.serial, r.emit, tmp_path)
+    row = book.save({
+        "kind": "battle", "id": "one", "task": screens.battle_task(tier, name),
+        "before": {"weekly": quota, "cost": 60, "have": f"{entry}/240"}, "options": {},
     }, "pending", "进场")
     monkeypatch.setattr(combat, "fight", lambda *_: {"普攻": 41})
     settings = Practice(reward="weekly")
-    assert combat.finish_round(r, book, row, settings)[1] == "37/240"
+    assert combat.finish_round(r, book, row, settings)[1] == f"{remaining}/240"
     saved = book.latest("battle")
     assert saved["matched"] and saved["state"] == "complete" and saved["claim"] == "weekly"
-    assert saved["before"]["have"] == "97/240" and saved["entry"] == "96/240"
-    assert saved["after"] == {"have": "37/240", "weekly": 2}
+    assert saved["before"]["have"] == f"{have}/240" and saved["entry"] == f"{entry}/240"
+    assert saved["after"] == {"have": f"{remaining}/240", "weekly": quota - 1}
     with pytest.raises(Manual):
         combat.finish_round(r, book, row, settings)
-    assert taps == ["F", (753, 506), (469, 658)]
+    assert taps == ["F", (753, 506), (640 if one_button else 469, 658)]
 
 
 @pytest.mark.parametrize("case", ["direct", "quota_only", "energy_only", "wrong_stage", "single_exit", "retry"])
@@ -218,6 +292,71 @@ def test_pc_opens_catalogue_from_other_difficulty_only_for_expected_plan():
     assert taps == ["Esc"]
 
 
+def test_pc_previous_gate_map_requires_a_new_plan_and_matching_observations():
+    previous = page(
+        ("电激实验", 987, 40), ("可获得奖励：", 964, 513), ("消耗精力：30", 1083, 613),
+        ("前往", 993, 658), ("追踪", 1168, 658),
+    )
+    target = "重力实验"
+    home = city()
+    pc_hud.enrich(home)
+    r, taps = replay(previous, home)
+    assert not combat_nav.other_pc_stage(r, previous, target)
+    r.expected_name = "电激实验"
+    assert not combat_nav.other_pc_stage(r, previous, "电激实验")
+    r.expected_name = target
+    assert not combat_nav.other_pc_stage(r, replace(previous, pc=False), target)
+    assert not combat_nav.other_pc_stage(
+        r, replace(previous, hits=previous.hits + [hit("支付", 600, 120)]), target
+    )
+    r.repeat_stage = True
+    assert not combat_nav.other_pc_stage(r, previous, target)
+    r.repeat_stage = False
+    assert combat_nav.other_pc_stage(r, previous, target) is home
+    assert taps == ["Esc"]
+    for changed in (home, replace(previous, hits=previous.hits[:-1]),
+                    replace(previous, hits=previous.hits[:3] + [hit("快速移动", 1083, 657)])):
+        r, taps = replay(changed)
+        r.expected_name = target
+        with pytest.raises(Manual):
+            combat_nav.other_pc_stage(r, previous, target)
+        assert not taps
+
+
+@pytest.mark.parametrize("pipeline", [False, True])
+@pytest.mark.parametrize("source", ["difficulty", "map"])
+def test_explicit_pc_location_plan_can_leave_a_prior_stage_without_starting(tmp_path, pipeline, source):
+    if source == "map":
+        previous = page(
+            ("电激实验", 987, 40), ("可获得奖励：", 964, 513), ("消耗精力：30", 1083, 613),
+            ("前往", 993, 658), ("追踪", 1168, 658),
+        )
+    else:
+        previous = _stage_view("实战锻炼", energy_text="8/240+", pc=True)
+    name = "永恒与瞬息"
+    cases = training((name, 409, 214), ("60", 507, 213), ("前往", 448, 557))
+    cases.hits[4] = hit("8/240+", 1079, 38)
+    target = replace(stage(8, weekly=True), unlocked_tier=3)
+    prior = [previous] * (2 if source == "map" else 3)
+    runner, dev = _make_runner(prior + [cases] * 3 + [target], is_pc=True)
+    runner.farm_revision = str(uuid4())
+    _write_plan(tmp_path, runner.serial, runner.farm_revision, [
+        {"Name": name, "Category": "重案回顾", "Limit": 1, "Marks": [], "Tier": 3},
+    ])
+    settings = Practice(mode="party")
+    if pipeline:
+        status = run_pipeline(
+            runner, {"op": "practice", "practice": settings, "intent": "locate"},
+            root=tmp_path, registry=_battle_registry(), pipeline_dir=_isolated_pipeline_dir(tmp_path),
+        )
+    else:
+        status, _ = combat.operate(runner, settings, "locate", tmp_path)
+    assert status == "done"
+    assert runner.battle_name == name and runner.battle_tier == "三阶"
+    assert dev.taps == [("back",), ("tap", 448, 557)]
+    assert not (tmp_path / "actions.jsonl").exists()
+
+
 def test_weekly_camera_changes_only_after_stable_frames_and_stops_on_static_scene(monkeypatch):
     image = Image.new("RGB", screens.BASE)
     r, taps = replay(*[image] * 9)
@@ -230,6 +369,60 @@ def test_weekly_camera_changes_only_after_stable_frames_and_stops_on_static_scen
     with pytest.raises(Manual, match="视角没有变化"):
         pc_weekly.approach(r)
     assert taps == [("walk", 0, -110, 950)] * 2
+
+
+@pytest.mark.parametrize("pipeline", [False, True])
+def test_pc_repeat_uses_verified_directory_when_return_has_no_f_prompt(
+    tmp_path, pipeline
+):
+    name = "凶手的执意"
+    directory = training((name, 565, 216), ("30", 514, 307), ("前往", 581, 305))
+    travel = page(
+        (name, 997, 40), ("可获得奖励：", 964, 513),
+        ("消耗精力：30", 1083, 613), ("快速移动", 1083, 657),
+    )
+    gate = city()
+    pc_hud.enrich(gate)
+    gate.hits.extend([hit("F", 631, 374), hit("开启历练", 732, 375)])
+    stage_page = _stage_view(name, "四阶", "94/240+", unlocked_tier=4, pc=True)
+    r, dev = _make_runner(
+        [directory, directory, directory, travel, travel, gate, gate, gate, stage_page],
+        is_pc=True,
+    )
+    r.task, r.round_number, r.repeat_stage = "battle", 2, True
+    r.expected_name = r.battle_name = name
+    if pipeline:
+        session = PipelineSession(
+            runner=r, request={"op": "run", "tasks": ["battle"]}, root=tmp_path
+        )
+        session.scratch["battle_nav.tier"] = 4
+        ok, session = execute_graph(
+            session, "Battle_Nav_Locate", {}, _battle_registry(),
+            pipeline_dir=_isolated_pipeline_dir(tmp_path),
+        )
+        assert ok and not session.error, (session.error, dev.events[-4:])
+        assert session.subgraph_result["status"] == "done"
+    else:
+        assert name in combat_nav.locate(r, tier=4)
+    assert dev.taps == [("tap", 581, 305), ("tap", 1083, 657), ("interact",)]
+
+
+def test_pc_repeat_requires_same_stage_and_clear_directory():
+    directory = training(("凶手的执意", 565, 216), ("30", 514, 307), ("前往", 581, 305))
+    r, dev = _make_runner([], is_pc=True)
+    r.task, r.round_number, r.repeat_stage = "battle", 2, True
+    r.expected_name = r.battle_name = "凶手的执意"
+    assert not combat_nav.repeat_at_gate(r, directory)
+    for view in (
+        replace(directory, pc=False), replace(directory, transition=True), city(),
+        replace(directory, hits=directory.hits + [hit("支付", 600, 120)]),
+        replace(directory, hits=directory.hits[:4] + directory.hits[5:]),
+        _stage_view("实战锻炼", pc=True),
+    ):
+        assert combat_nav.repeat_at_gate(r, view)
+    r.expected_name = "英雄的道路"
+    assert combat_nav.repeat_at_gate(r, directory)
+    assert not dev.taps
 
 
 def test_pc_plan_repeats_locally_before_switch_to_weekly(tmp_path, monkeypatch):

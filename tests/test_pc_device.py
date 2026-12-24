@@ -160,6 +160,7 @@ def test_maximized_window_stays_maximized():
 
 def test_scan_never_writes_ini_or_resizes_even_for_legacy_requests(tmp_path, monkeypatch):
     from msa import __main__ as worker
+    from msa import startup
 
     desktop = FakeDesktop()
     ini = tmp_path / "game.ini"
@@ -168,6 +169,7 @@ def test_scan_never_writes_ini_or_resizes_even_for_legacy_requests(tmp_path, mon
     monkeypatch.setattr(pc, "Desktop", lambda: desktop)
     monkeypatch.setattr(pc, "USER", tmp_path)
     monkeypatch.delenv("MSA_PC_LAUNCHER", raising=False)
+    monkeypatch.setattr(startup, "pc_launcher", lambda: "")
     emit = Mock()
     monkeypatch.setattr(worker, "emit", emit)
     req = {"op": "pc_display", "apply": True}
@@ -187,7 +189,34 @@ def test_scan_never_writes_ini_or_resizes_even_for_legacy_requests(tmp_path, mon
         pc.PCDevice(pc.identity(tmp_path / "other"), lambda t: None, emit)
 
 
-def test_foreground_geometry_and_covered_point_guards():
+@pytest.mark.parametrize("custom", [True, False])
+@pytest.mark.parametrize("elevated", [True, False])
+def test_scan_checks_the_same_launcher_as_start_without_activation(
+    tmp_path, monkeypatch, custom, elevated
+):
+    from msa import startup
+
+    detected = tmp_path / "auto" / "Launcher.exe"
+    selected = tmp_path / "other" / "Launcher.exe"
+    lookup = Mock(return_value=str(detected))
+    monkeypatch.setattr(startup, "pc_launcher", lookup)
+    monkeypatch.setenv("MSA_PC_LAUNCHER", str(selected) if custom else "")
+    desktop = FakeDesktop(None)
+    desktop.locate = Mock(side_effect=[None, READY])
+    desktop.elevated = lambda pid: elevated and pid == READY.pid
+    monkeypatch.setattr(pc, "Desktop", lambda: desktop)
+    monkeypatch.setattr(pc, "install", lambda: (tmp_path, None))
+    monkeypatch.setattr(pc, "USER", tmp_path)
+    emit = Mock()
+    assert pc.scan(emit, lambda _: None) == "done"
+    assert lookup.call_count == int(not custom)
+    desktop.locate.assert_called_with(selected if custom else detected, launcher=True)
+    assert bool(emit.call_args.kwargs["warning"]) == elevated
+    assert emit.call_args.kwargs["mode"] == "未启动"
+    assert not desktop.actions
+
+
+def test_foreground_geometry_and_covered_point_guards(monkeypatch):
     desktop = Desktop.__new__(Desktop)
     desktop.u = Mock()
     desktop.u.GetAsyncKeyState.return_value = 0
@@ -202,14 +231,20 @@ def test_foreground_geometry_and_covered_point_guards():
     desktop.u.GetAncestor.return_value = 99
     with pytest.raises(FocusLost, match="遮挡"):
         desktop.guard(READY, (960, 540))
+    monkeypatch.setenv("MSA_PIPE", "1")
+    monkeypatch.setenv("MSA_DESKTOP_PID", "87")
+    desktop.read = lambda hwnd: READY if hwnd == READY.hwnd else replace(READY, hwnd=99, pid=87)
+    with pytest.raises(FocusLost, match="助手窗口遮挡"):
+        desktop.guard(READY, (960, 540))
     with pytest.raises(FocusLost):
         desktop.guard(replace(READY, origin=(208, 100)))
     desktop.u.GetForegroundWindow.return_value = 33
     with pytest.raises(FocusLost):
         desktop.guard(READY)
-    desktop.u.GetAsyncKeyState.return_value = -32768
-    with pytest.raises(DeviceError, match="F10"):
-        desktop.guard(READY)
+    for state in (-32768, 1):
+        desktop.u.GetAsyncKeyState.return_value = state
+        with pytest.raises(DeviceError, match="F10"):
+            desktop.guard(READY)
 
 
 def test_pc_screen_maps_menu_taps_scroll_and_combat_separately():
@@ -377,6 +412,68 @@ def test_pc_probe_detects_window_and_never_enters_game(monkeypatch, tmp_path):
     device.close_focus_reader.assert_called_once()
 
 
+@pytest.mark.parametrize("failure", [None, "prepare", "screenshot", "preview"])
+def test_pc_preview_releases_the_window_even_on_interruption(monkeypatch, tmp_path, failure):
+    from msa import __main__ as engine
+
+    device = Mock(is_pc=True)
+    device.info.return_value = {"version": "PC"}
+    preview = Mock()
+    if failure is not None:
+        step = preview if failure == "preview" else getattr(device, failure)
+        step.side_effect = FocusLost("interrupted")
+    monkeypatch.setattr(pc, "PCDevice", lambda *_: device)
+    monkeypatch.setattr(engine, "preview", preview)
+    monkeypatch.setattr(engine, "emit", Mock())
+    monkeypatch.setattr(engine, "USER", tmp_path)
+    request = {"serial": "pc-cn-test", "op": "preview", "pc": True}
+    if failure is None:
+        assert engine.handle(request) == "done"
+        preview.assert_called_once_with(device.screenshot.return_value, pc=True)
+    else:
+        with pytest.raises(FocusLost, match="interrupted"):
+            engine.handle(request)
+    device.prepare.assert_called_once_with(None, False)
+    device.close_focus_reader.assert_called_once()
+
+
+def test_preview_counts_only_calibrated_template_matches(monkeypatch):
+    from msa import __main__ as engine
+
+    page = View((1280, 720), [
+        Hit("邮件", (70, 33, 38, 21)),
+        Hit("领取全部不可用", (221, 647, 63, 18), 1, "mail_empty"),
+        Hit("邮箱", (930, 208, 28, 19), 1, "mail"),
+    ], pc=True)
+    monkeypatch.setattr(engine, "Vision", Mock(return_value=Mock(read=lambda _: page)))
+    send = Mock()
+    monkeypatch.setattr(engine, "emit", send)
+    image = Image.new("RGB", page.size)
+    engine.preview(image, pc=True)
+    assert send.call_args.kwargs["icons"] == []
+    page.hits.append(Hit.template("mail_context", (31, 24, 91, 37), .998))
+    engine.preview(image, pc=True)
+    assert send.call_args.kwargs["icons"] == ["mail_context"]
+    assert len(send.call_args.kwargs["boxes"]) == 4
+
+
+@pytest.mark.parametrize("states", [[-32768], [0, -32768], [1, 0, 1], [0, 1]])
+def test_pc_f10_stops_on_a_hold_or_new_tap_and_ignores_old_presses(monkeypatch, states):
+    import threading
+
+    from msa import __main__ as engine
+
+    key = Mock(side_effect=states)
+    stop = Mock()
+    monkeypatch.setattr(engine, "cancel", threading.Event())
+    monkeypatch.setattr(engine, "request_stop", stop)
+    engine._watch_f10(key)
+    assert key.call_count == len(states)
+    assert all(call.args == (0x79,) for call in key.call_args_list)
+    assert engine.cancel.is_set()
+    stop.assert_called_once_with()
+
+
 def test_pc_probe_rejects_android(monkeypatch):
     from msa import __main__ as engine
 
@@ -415,6 +512,22 @@ def test_pc_close_only_requests_the_bound_foreground_game(monkeypatch):
     desktop.guard = Mock()
     desktop.request_close(READY)
     desktop.u.PostMessageW.assert_called_once_with(READY.hwnd, 0x0010, 0, 0)
+
+
+def test_pc_close_waits_for_delayed_process_after_window_disappears(monkeypatch):
+    device = pc.PCDevice.__new__(pc.PCDevice)
+    device.desktop = Mock()
+    device.wait = Mock()
+    device.emit = Mock()
+    device.channel = SimpleNamespace(window=READY)
+    device.game = pc.SHIPPING
+    device.desktop.locate.side_effect = [READY, None]
+    device.desktop.executable.side_effect = [device.game] * 54 + [None, None]
+    monkeypatch.setattr(pc, "check_stopped", Mock(side_effect=[pc.ClientRunning("loading"), None]))
+    device.close_game()
+    device.desktop.request_close.assert_called_once_with(READY)
+    assert pc.check_stopped.call_count == 2
+    device.emit.assert_called_once_with("log", message="游戏窗口已关闭，等待客户端进程退出")
 
 
 def test_android_close_stays_on_the_selected_game_and_verifies_exit():

@@ -567,6 +567,6 @@ def run(runner, *, root=None):
         _reserve_click(runner, "等级奖励")
         entry = submit(runner, book, state, quick=True)
         book.save(entry, "complete", "行录 · 已点击等级奖励一键收取", submitted=True)
-    runner.log("行录 · 已点击等级奖励一键收取")
+    # The completed ledger entry already emits this exact message to the desktop.
     _dismiss_if_present(runner)
     return True

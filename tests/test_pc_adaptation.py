@@ -21,7 +21,9 @@ from msa import (
     gift_profile,
     leisure,
     pc,
+    pc_hud,
     pc_ui,
+    route,
     screens,
     warrant_rewards,
 )
@@ -33,7 +35,7 @@ from msa.pipeline.routes import validate_platform
 from msa.pipeline.runtime import _can_recover_task, _prepare_pc_recovery
 from msa.practice import Practice
 from msa.states import identify
-from tests.test_pc_layout import hit, page, training
+from tests.test_pc_layout import city, hit, page, training
 from tests.test_pipeline_daily import pc_estate_board
 
 
@@ -111,6 +113,89 @@ def stage(have=20, *, weekly=False, left=3):
     if weekly:
         v.hits.append(hit(f"本周可收取奖励次数：{left}/3", 99, 78))
     return v
+
+
+@pytest.mark.parametrize(("name", "category", "x", "y", "dx", "duration"), [
+    ("动机分析", "日常筹备", 543, 218, -3, 440),
+    ("狼王的狩猎", "行装整顿", 545, 109, -2, 660),
+])
+def test_pc_fast_travel_checks_for_interaction_before_passing_the_gate(
+    name, category, x, y, dx, duration,
+):
+    nearby, prompt = city(), city()
+    nearby.hits.extend([hit(name, x, y), hit(category, x, y + 20)])
+    prompt.hits.extend([hit("F", 630, 374), hit("开启历练", 731, 374)])
+    pc_hud.enrich(nearby)
+    pc_hud.enrich(prompt)
+    target = stage()
+    target.hits[:2] = [hit(name, 113, 43), hit(name + "·三阶", 1035, 80)]
+    r, taps = replay(nearby, nearby, prompt, prompt, target)
+    r.device.walk = lambda *args: taps.append(args)
+    assert route.seek_gate(r, name) is target
+    assert taps == [(dx, -132, duration), "F"]
+
+
+def test_pc_gate_does_not_walk_past_a_partially_drawn_prompt():
+    shadow = city()
+    shadow.hits.extend([
+        hit("凝结实验", 517, 145), hit("潜质探索", 517, 172),
+        hit("开启历练", 731, 374),
+    ])
+    pc_hud.enrich(shadow)
+    r, taps = replay(*[shadow] * 120)
+    r.device.walk = lambda *args: taps.append(args)
+    with pytest.raises(Manual, match="入口"):
+        route.seek_gate(r, "凝结实验")
+    assert not taps
+
+
+def test_clipped_equipment_label_allows_one_tilt_but_never_authorizes_movement():
+    v = city()
+    pc_hud.enrich(v)
+    v.hits.extend([hit("行装整顿", 540, 21), hit("乱兑的强动", 539, 4)])
+    name = "乱党的骚动"
+    assert not route.landmark(v, name)
+    r, taps = replay(*[v] * 120)
+    r.device.turn = lambda *args: taps.append(args)
+    r.device.walk = lambda *args: taps.append(("walk", *args))
+    route.reveal_clock(r, v, name)
+    with pytest.raises(Manual, match="入口"):
+        route.seek_gate(r, name)
+    assert taps == [(0, -2600, 360)]
+
+    for changed in (replace(v, pc=False), replace(v, hits=v.hits[:-2]),
+                    replace(v, hits=v.hits + [hit("开启历练", 731, 374)]),
+                    replace(v, hits=v.hits + [hit("支付", 620, 340)]),
+                    replace(v, hits=v.hits + [hit("滚石的炮火", 545, 60)])):
+        r, taps = replay(changed)
+        r.device.turn = Mock()
+        route.reveal_clock(r, v, "滚石的炮火")
+        route.reveal_clock(r, v, name)
+        r.device.turn.assert_not_called()
+        assert not taps
+
+
+def test_pc_waits_for_opening_catalogue_to_finish_sliding_before_selecting_a_tab():
+    def growth(y):
+        return training(
+            ("培养目标", 232, 217), ("培养还需获取资源", 432, 210),
+            ("更换培养目标", 982, 555), ("行装整顿", 233, y),
+        )
+
+    first, ready = growth(432), growth(410)
+    r, taps = replay(ready, ready)
+    r.task = "practice"
+    r.press(first, "equipment", "行装整顿")
+    assert taps == [(233, 410)]
+
+    for changed in (menu(), replace(ready, hits=ready.hits[:-1]),
+                    replace(ready, hits=ready.hits + [hit("确认", 630, 310)]),
+                    replace(ready, pc=False)):
+        r, taps = replay(ready, changed)
+        r.task = "practice"
+        with pytest.raises(Manual):
+            r.press(first, "equipment", "行装整顿")
+        assert not taps
 
 
 def refill(have=20, held=6, crystals=620):
@@ -250,6 +335,10 @@ def test_pc_invalid_template_is_not_ready(tmp_path, rect):
     [
         {"op": "run", "tasks": ["enter", "battle"]},
         {"op": "practice", "intent": "lesson"},
+        {"op": "practice", "practice": {"mode": "lesson"}},
+        {"op": "practice", "intent": "lesson", "practice": {"mode": "party"}},
+        {"op": "practice", "intent": "lesson", "practice": {"mode": "lesson", "refill": True}},
+        {"op": "practice", "intent": "lesson", "practice": {"mode": "lesson", "rounds": 2}},
     ],
 )
 def test_no_pc_launch_or_ledger_when_nothing_can_run(tmp_path, monkeypatch, data):
@@ -337,6 +426,20 @@ def test_pc_only_navigation_to_coffee_map_and_back():
     with pytest.raises(Manual):
         entry.unwind(r, cafe)
     assert not taps
+
+
+def test_pc_auto_peak_checks_reserve_before_leaving_city():
+    city, events, cafe = cafe_pages()
+    opts = {"stage": "peak", "reserve": 168, "autoPeak": True, "claimReward": True}
+    r, taps = replay(menu(), menu(), menu(), city, city, city, city, menu())
+    with pytest.raises(coffee.ScheduleTooLow, match="当前行程 168，需 170"):
+        coffee.run(r, Mock(), coffee.REPLAY, "run", opts, None)
+    assert taps == [(300, 398), "Esc"]
+    for balance in ("168/300", "301/300"):
+        current = replace(city, hits=city.hits[:-1] + [hit(balance, 1090, 40)])
+        r, taps = replay(current, current, events, events, events, cafe)
+        assert coffee.route_to_shop(r, current, peak_reserve=166) is cafe
+        assert taps == [(640, 267), (121, 522)]
 
 
 def test_pc_uses_companion_shortcut_and_independent_names():

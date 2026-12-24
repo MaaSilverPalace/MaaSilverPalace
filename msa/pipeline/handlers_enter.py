@@ -93,7 +93,7 @@ def return_home(
 def _enter_valid_scenes(
     session: PipelineSession, next_task: str | None, before_warrant: bool
 ) -> set[str]:
-    return entrances(next_task, session.runner.options.claim_levels, before_warrant)
+    return entrances(next_task, session.runner.options.claim_levels, before_warrant, pc=session.is_pc)
 
 
 def _enter_observe(session: PipelineSession) -> tuple[View, State, set[str], set[str]]:

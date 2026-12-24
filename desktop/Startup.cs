@@ -36,6 +36,8 @@ public sealed partial class Workspace
     public bool IsAndroid => !IsPc;
     public string StopLabel => IsPc ? "停止  F10" : "停止  Esc";
     public string PlatformLabel => IsPc ? "PC 国服" : "安卓国服";
+    public string TemplateDirectory => Path.Combine(Worker.UserFolder, IsPc ? "templates-pc" : "templates");
+    public string CaptureHint => IsPc ? "截图时会切到 PC 游戏，请保持 1920 × 1080" : "截图时请将游戏切到模拟器前台";
     public bool AndroidIdle => IsAndroid && Idle;
     public bool PcReady => IsPc && Online && IsPcSerial(DeviceAddress);
     public static bool IsPcSerial(string serial) => serial.StartsWith("pc-cn-", StringComparison.Ordinal);

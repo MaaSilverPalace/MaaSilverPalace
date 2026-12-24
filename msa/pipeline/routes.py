@@ -288,11 +288,15 @@ def compile_request(
 
     if op == "practice":
         intent = session.request.get("intent", "lesson")
-        if session.is_pc and intent == "lesson":
+        settings = session.request.get("practice")
+        if session.is_pc and intent == "lesson" and (
+            "intent" not in session.request
+            or getattr(settings, "rounds", None) != 1
+            or getattr(settings, "refill", None) is not False
+        ):
             from ..capabilities import PC_LESSON_HINT
 
             raise Manual(PC_LESSON_HINT)
-        settings = session.request.get("practice")
         if intent == "lesson" and getattr(settings, "mode", None) == "lesson":
             entry = "Practice_Lesson_Start"
         elif intent == "locate":

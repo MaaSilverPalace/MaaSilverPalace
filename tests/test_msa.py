@@ -388,6 +388,7 @@ def test_actual_maa_ocr_and_template(tmp_path, monkeypatch):
     assert identify(result).key == "shader"
     assert identify(result).progress == "77.08%"
     assert result.single("menu").point == (51, 42)
+    assert result.single("menu").template_match
     assert engine.read(Image.new("RGB", (1280, 720))).scene == "black"
 
 
@@ -858,6 +859,7 @@ def test_mail_unread_badge_needs_both_folds_and_menu(tmp_path, monkeypatch):
     data = vision.as_bgr(frame)
     envelope = engine.menu_mail(mail_menu(), data)
     assert envelope and envelope.point == (1019, 187) and envelope.score >= 0.93
+    assert envelope.template_match
     assert not engine.menu_mail(mail_menu(envelope), data)
     assert not engine.menu_mail(mail_menu(hit("确认", 630, 440)), data)
     for i in range(3):

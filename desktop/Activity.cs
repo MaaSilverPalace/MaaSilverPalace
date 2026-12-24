@@ -23,9 +23,13 @@ public sealed record ActivityEntry(string Kind, string Id, string Serial, DateTi
     string? Settlement=null, bool? RewardClaimed=null)
 {
     public bool Settled => Matched || Settlement=="result";
+    internal bool RoamReceipt => Kind=="free" && Task.Tab is
+        "roam_row_0" or "roam_row_1" or "roam_row_2" or
+        "roam_gift_20" or "roam_gift_40" or "roam_gift_60" or "roam_gift_80" or "roam_gift_100";
     public bool Completed => State=="complete" && (Kind!="battle" || Settled && Receipt && Claim is "single" or "double" or "weekly");
     public string Label => Kind switch { "gift" => "赠礼", "battle"=>"实战", "estate"=>"地产", "refill"=>"补充", "warrant"=>"行令",
-        "level"=>"行录", "free"=>Task.Tab switch {"mail"=>"邮件","previous"=>"物品","opening" or "fortnight"=>"签到",_=>"免费奖励"}, _ => "咖啡工坊" };
+        "level"=>"行录", "free" when RoamReceipt=>"漫游",
+        "free"=>Task.Tab switch {"mail"=>"邮件","previous"=>"物品","opening" or "fortnight"=>"签到",_=>"免费奖励"}, _ => "咖啡工坊" };
 
     private BitmapSource? RewardIcon(int index)
     {
@@ -252,7 +256,7 @@ public sealed partial class Workspace
     private string ledgerError="";
     public ResourceChange[] ResourceRows => HistorySerial is {Length:>0} serial ? history.GetValueOrDefault(serial) ?? [] : [];
     public string[] ResourcePeriods { get; } = ["全部时间","今日","近 7 天"];
-    public string[] ResourceSources { get; } = ["全部操作","邮件","签到","地产","行令","行录","实战","补充","赠礼","咖啡工坊","物品"];
+    public string[] ResourceSources { get; } = ["全部操作","邮件","签到","地产","行令","行录","实战","补充","赠礼","咖啡工坊","物品","漫游"];
     private Record? scopedRun;
     private readonly HashSet<string> scopedActions=[];
     public bool HasRunFilter => scopedRun!=null && scopedRun.Serial==HistorySerial;
@@ -306,7 +310,8 @@ public sealed partial class Workspace
     public string ResourceEmpty => ledgerError!="" ? ledgerError : VisibleResources.Length>0 ? "" :
         HasRunFilter && resourceSource==0 ? "没有找到该次运行的操作记录" :
         ResourceRows.Length>0 ? "当前筛选下没有记录" :
-        HistorySerial!="" ? "完成一次操作后，这里会记录物品、额度和进度变化" : "连接安卓设备后查看设备记录";
+        HistorySerial!="" ? "完成一次操作后，这里会记录物品、额度和进度变化" :
+        IsPc ? "连接 PC 国服后查看设备记录" : "连接安卓设备后查看设备记录";
     private ActivityEntry[] ResourceBattles => ledgerError=="" && HistorySerial is {Length:>0} serial &&
         settledBattles.TryGetValue(serial,out var rows) ? rows : [];
     private ActivityEntry[] TodayBattles => ResourceBattles.Where(e=>GameDayStart(e.At)==day).ToArray();
@@ -424,7 +429,8 @@ public sealed partial class Workspace
             // receipt to the initiating run only, never both.
             if(entry.State=="preview") runPreviews.Add(entry.Id);
             if(entry.State=="pending" && runPreviews.Contains(entry.Id) ||
-               entry is {Kind:"free", State:"complete", Task.Tab:"mail" or "opening" or "fortnight"})
+               entry is {Kind:"free", State:"complete", Task.Tab:"mail" or "opening" or "fortnight"} ||
+               entry is {RoamReceipt:true, State:"complete"})
                 runActions.Add(entry.Id);
         }
         RefreshActivities();

@@ -77,6 +77,11 @@ def identify(view: View) -> State:
             "历练成功 · " + ("双倍奖励" if "双倍" in lines else "结算"),
             "manual",
         )
+    if "历练成功" in lines and getattr(view, "pc", False):
+        from .pc_weekly import result_exit
+
+        if result_exit(view):
+            return State("battle_success", "历练成功 · 周奖励结算", "manual")
     if "领取奖励" in lines and not view.guard:
         if screens.weekly_offer(view):
             return State(

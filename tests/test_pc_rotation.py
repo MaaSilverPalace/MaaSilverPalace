@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from msa import combat, party, pc, pc_ui
+from msa import combat, party, pc, pc_hud, pc_ui
 from msa import combat_hud as hud
 from msa.combat_hud import CINDER, CYNTHIA, DETECTIVE, Controls
 from msa.practice import Practice
@@ -229,6 +229,28 @@ def test_no_input_when_pc_timer_fades_on_confirmed_last_kill(monkeypatch):
     assert r.device.combat_action.call_count == 1
 
 
+def test_gate_key_with_world_marker_covering_its_right_edge():
+    image = Image.new("RGB", (1280, 720))
+    for x, y in [(2, 6), (2, 13), (8, 2), (15, 2), (9, 7), (9, 11), (9, 14),
+                 (14, 6), (13, 10), (9, 5), (9, 16), (16, 10)]:
+        image.putpixel((619 + x, 365 + y), (240, 222, 170))
+
+    def check(label="开启历练", distance=641):
+        v = View(image.size, [
+            Hit(label, (701, 367, 60, 15), .998),
+            Hit("29m", (distance - 13, 387, 26, 11), .985),
+        ], pc=True)
+        pc_ui.enrich(v, image)
+        return pc_hud.prompt(v, label)
+
+    assert check()
+    assert not check("领取奖励")
+    assert not check("对话")
+    assert not check(distance=660)
+    image.putpixel((628, 376), (20, 20, 20))
+    assert not check()
+
+
 def test_f_key_requires_caption_and_keycap():
     image = Image.new("RGB", (1280, 720))
     view = View(image.size, [Hit("开启历练", (708, 367, 54, 15), 0.99)], pc=True)
@@ -251,3 +273,11 @@ def test_f_key_requires_caption_and_keycap():
     assert sum(h.text == "F" for h in view.hits) == 1
     pc_ui.enrich(view, image)
     assert sum(h.text == "F" for h in view.hits) == 1
+    # Weak OCR guesses in the scene and on the real keycap after a weekly run.
+    guesses = [view.hits[0], Hit("F", (557, 381, 16, 18), .587), Hit("F", (624, 369, 12, 10), .85)]
+    view = View(image.size, guesses, pc=True)
+    assert not pc_hud.prompt(view, "开启历练")
+    pc_ui.enrich(view, image)
+    assert pc_hud.prompt(view, "开启历练")
+    pc_ui.enrich(view, image)
+    assert sum(h.text == "F" and h.score >= .88 for h in view.hits) == 1

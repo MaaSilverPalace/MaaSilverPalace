@@ -1,5 +1,7 @@
 """PC case rewards in the completed arena. No spending inputs live here."""
 
+import re
+
 from . import pc_hud, screens
 from .flow import Manual
 from .states import State, identify
@@ -11,14 +13,35 @@ ORB_STAGES = (ORB_STAGE, FURNACE)
 
 def result_exit(view):
     """A weekly result without a repeat option still needs a unique free exit."""
-    import re
-
-    if (not view.pc or view.guard or view.transition or view.dark
-            or not screens.at(view, "历练成功", 639, 159, 23, 10, .90)
-            or not screens.at(view, "获得", 639, 189)
-            or sum(h.text == "退出历练" for h in view.hits) != 1
-            or any(re.search("确认|取消|是否|支付|购买|补充|领取|重试|再来|双倍|失败|复苏", h.text)
-                   for h in view.hits if not h.icon)):
+    if (
+        not view.pc or view.guard or view.transition or view.dark
+        or not screens.at(view, "获得", 639, 189)
+        or any(
+            re.search(
+                "取消|是否|支付|购买|补充|领取|重试|再来|双倍|失败|复苏|消耗|晶体|稳定剂|付费|不足|充值|精力",
+                h.text,
+            )
+            for h in view.hits if not h.icon
+        )
+    ):
+        return None
+    # The live five-drop case receipt has a lone 确认. Bind it to the two
+    # numeric anchors in the reward row. Never accept a generic confirmation.
+    if any("确认" in h.text for h in view.hits):
+        button = screens.at(view, "确认", 640, 658, 12, 7, .96)
+        if (
+            not button or not screens.at(view, "历练成功", 639, 159, 23, 10, .84)
+            or not screens.at(view, "8750", 535, 454, 12, 7, .96)
+            or not screens.at(view, "300", 830, 454, 12, 7, .96)
+            or any(
+                "确认" in h.text or "退出" in h.text or 490 < h.point[1] < 688
+                for h in view.hits if h is not button and not h.icon
+            )
+        ):
+            return None
+        return button
+    if (not screens.at(view, "历练成功", 639, 159, 23, 10, .90)
+            or sum(h.text == "退出历练" for h in view.hits) != 1):
         return None
     return (screens.at(view, "退出历练", 640, 658, 16, 8, .96)
             or screens.at(view, "退出历练", 469, 658, 16, 8, .96))

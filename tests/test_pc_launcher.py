@@ -43,7 +43,7 @@ def setup_launcher(monkeypatch):
         return SimpleNamespace(window=w, image=lambda: w, click=lambda *pt: taps.append((w, pt)))
 
     monkeypatch.setattr(pc, "Channel", bind)
-    monkeypatch.setattr(pc, "check_stopped", Mock())
+    monkeypatch.setattr(pc, "check_stopped", Mock(return_value=frozenset({WINDOW.pid})))
     device = pc.PCDevice.__new__(pc.PCDevice)
     device.desktop = desktop
     device.wait = Mock()
@@ -68,6 +68,23 @@ def test_wait_for_models_before_binding_and_do_not_launch_twice(tmp_path, monkey
     device._start(cold_load)
     assert bindings == [MOVED]
     assert taps == [(MOVED, (1134, 588))]
+
+
+def test_start_keeps_preexisting_tray_pid_after_launcher_is_revealed(tmp_path, monkeypatch):
+    device, _, taps = setup_launcher(monkeypatch)
+    path = tmp_path / "Launcher.exe"
+    path.touch()
+    (tmp_path / "1").mkdir()
+    (tmp_path / "1" / "SilverPalaceLauncherCN.exe").touch()
+    monkeypatch.setenv("MSA_PC_LAUNCHER", str(path))
+    device.desktop.window = None
+    device._open_launcher = Mock(side_effect=lambda _: setattr(device.desktop, "window", WINDOW))
+    device._launch_when_ready = Mock(return_value=None)
+    vision = SimpleNamespace()
+    device._start(vision)
+    device._open_launcher.assert_called_once_with(path)
+    device._launch_when_ready.assert_called_once_with(path, vision, previous_pids={WINDOW.pid})
+    assert not taps
 
 
 @pytest.mark.parametrize("cause", ["move", "focus", "replace"])
@@ -122,6 +139,46 @@ def test_launcher_waiting_is_diagnosed_and_never_clicked(monkeypatch):
     frames = iter((PLAY, waiting, PLAY, PLAY))
     device._launch_when_ready("launcher", SimpleNamespace(read=lambda _: next(frames)))
     assert taps == [(WINDOW, (1134, 588))]
+
+
+@pytest.mark.parametrize("after", ["ready", "waiting", "running", "tray", "dialog", "focus", "unknown"])
+def test_only_reopen_a_preexisting_stuck_launcher_once(monkeypatch, after):
+    device, _, taps = setup_launcher(monkeypatch)
+    desk = device.desktop
+    new = replace(WINDOW, pid=87, hwnd=120)
+    now = [0.]
+    monkeypatch.setattr(pc.time, "monotonic", lambda: now[0])
+    device.wait = lambda seconds: now.__setitem__(0, now[0] + seconds + .10)
+    waiting = replace(PLAY, hits=[replace(PLAY.hits[0], text="等待中")])
+    def read(w):
+        if after == "unknown" and pc.check_stopped.called:
+            return replace(PLAY, hits=[])
+        return PLAY if w == new and after != "waiting" else waiting
+    vision = SimpleNamespace(read=read)
+
+    def check():
+        if after == "running":
+            raise pc.ClientRunning("loading")
+        if after == "focus":
+            desk.active = False
+
+    monkeypatch.setattr(pc, "check_stopped", Mock(side_effect=check))
+    desk.request_close = Mock(side_effect=lambda w: setattr(desk, "window", None))
+    desk.executable = lambda pid: "launcher" if after == "tray" or now[0] < 52 else None
+    desk.foreground_dialog = lambda w: DIALOG if after == "dialog" and now[0] >= 35 else None
+    device._open_launcher = Mock(side_effect=lambda _: setattr(desk, "window", new))
+
+    def start():
+        return device._launch_when_ready("launcher", vision, previous_pids={WINDOW.pid})
+
+    if after in ("ready", "running"):
+        start()
+    else:
+        with pytest.raises(DeviceError):
+            start()
+    assert device._open_launcher.call_count == int(after in ("ready", "waiting"))
+    assert desk.request_close.call_count == int(after in ("ready", "waiting", "tray"))
+    assert taps == ([(new, (1134, 588))] if after == "ready" else [])
 
 
 @pytest.mark.parametrize("before_click", [True, False])

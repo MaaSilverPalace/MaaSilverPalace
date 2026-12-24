@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
+
+from . import screens
 
 
 def reserves(image):
@@ -79,19 +80,19 @@ class Party:
 
     def observe(self, hp, elapsed):
         """Return wait, ready, changed or timeout. Do not carry a combo across a switch."""
-        match = re.fullmatch(r"(\d{1,4})/([1-9]\d{2,3})", hp)
+        health = screens.health(hp, allow_zero=True)
         if (self.down is not None and elapsed - self.down > 9) or (
             self.requested is not None and elapsed - self.requested > 9
         ):
             return "timeout"
-        if not match or int(match[1]) > int(match[2]):
+        if not health:
             self.interrupt()
             return (
                 "wait"
                 if self.down is not None or self.requested is not None
                 else "ready"
             )
-        life, maximum = map(int, match.groups())
+        life, maximum = health
         if life == 0:
             if self.down is None:
                 self.down = elapsed

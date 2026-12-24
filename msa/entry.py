@@ -15,12 +15,14 @@ RETURN_PAGES = LAYERS | {
 }
 
 
-def entrances(task, levels, before_warrant):
+def entrances(task, levels, before_warrant, *, pc=False):
     from .flow import TASK_PAGES
 
     pages = RETURN_PAGES | TASK_PAGES.get(task, set())
     if task:
         pages.add("battle_stage")
+        if pc:
+            pages.add("battle_map")
     if task in ("mail", "sign"):
         pages.add("item_received")
     if levels and (task == "warrant" or before_warrant):
@@ -94,6 +96,12 @@ def exit_point(view):
 def unwind(runner, view, destination=()):
     from .flow import Manual
 
+    if (view.pc and view.scene == "battle_map" and destination
+            and view.scene not in destination):
+        from .combat_nav import close_pc_map
+
+        runner.log(f"日常任务从「{screens.map_name(view)}」地图开始，核对后返回")
+        return close_pc_map(runner, view)
     seen = set()
     while view.scene in LAYERS and view.scene not in destination:
         scene = view.scene

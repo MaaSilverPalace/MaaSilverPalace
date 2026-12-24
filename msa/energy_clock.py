@@ -3,7 +3,7 @@
 from datetime import timedelta
 
 from . import energy, entry, screens
-from .adb import DeviceError
+from .adb import DeviceError, FocusLost
 from .combat import read
 from .combat_nav import training
 from .flow import GUIDE_PAGES, Manual
@@ -94,6 +94,8 @@ def report(runner):
     except (Manual, DeviceError) as exc:
         if is_stopped(exc):
             raise Stopped() from exc
+        if isinstance(exc, FocusLost):
+            raise
         runner.log(f"核对精力 · {exc}")
     finally:
         runner.task = original

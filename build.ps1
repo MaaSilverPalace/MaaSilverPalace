@@ -44,6 +44,8 @@ try {
     $intro = $intro -replace '\[([^\]]+)\]\((?:desktop|msa)/[^)]+\)', '$1'
     [IO.File]::WriteAllText("$target\README.md", $intro, [Text.UTF8Encoding]::new($false))
     Copy-Item -LiteralPath 'docs\usage.md','docs\dungeon-routes.md','docs\combat-roles.md','docs\reference.md' -Destination "$target\docs"
+    New-Item -ItemType Directory -Force -Path "$target\docs\dev" | Out-Null
+    Copy-Item -LiteralPath 'docs\dev\pc-adaptation-audit.md','docs\dev\capability-audit.md' -Destination "$target\docs\dev"
     # The portable distribution includes the compiled engine, not a source tree.
     foreach ($guideName in 'reference.md') {
         $guidePath = Join-Path "$target\docs" $guideName

@@ -73,10 +73,10 @@ def rail(view, image, read):
 def read_xp(view, recognize):
     """The city silhouette behind the bar can hide the small XP fraction."""
     from .vision import Hit
-    from .warrant import inside, ratio
+    from .warrant import experience_ratio, inside, ratio
 
     if any(
-        h.score >= .78 and inside(h, (116, 175), 66, 18) and ratio(h.text)
+        h.score >= .78 and inside(h, (116, 175), 66, 18) and experience_ratio(h.text, pc=True)
         for h in view.hits
     ):
         return
@@ -88,6 +88,40 @@ def read_xp(view, recognize):
         and text == recognize((85, 168, 75, 18))
     ):
         view.hits.append(Hit(text, box, .87))
+
+
+def read_weekly(view, recognize):
+    """The artwork under the book counter can turn an 8 into a plausible 2."""
+    from .vision import Hit
+    from .warrant import experience_ratio
+
+    offset = {"warrant_book": 0, "warrant_log": 250}.get(view.scene)
+    if offset is None:
+        return
+    labels = [
+        h for h in view.hits if not h.icon and h.text.startswith("本周经验上限")
+        and 700 < h.point[0] < 1080 and 158 < h.point[1] < 192
+    ]
+    if len(labels) > 1:
+        return
+
+    def counter(text):
+        match = re.fullmatch(r"本周经验上限[:：]?(\d{1,5}/12000)", text)
+        return experience_ratio(match[1], pc=True) if match else ""
+
+    box = (697 + offset, 166, 157, 20)
+    first = counter(recognize(box))
+    old = counter(labels[0].text) if labels and labels[0].score >= .78 else ""
+    if not first or first == old:
+        return
+    second = counter(recognize((695 + offset, 165, 163, 22)))
+    if second == first:
+        if labels:
+            view.hits.remove(labels[0])
+        view.hits.append(Hit("本周经验上限：" + first, box, .87))
+    elif old and second != old:
+        # Never report a change when there is no agreement on the amount.
+        view.hits.remove(labels[0])
 
 
 def read_day(view, recognize):
@@ -119,8 +153,9 @@ def read_story(view, recognize):
         return re.sub(r"^完成任务[一—–－-]{1,3}", "完成任务 · ", text)
 
     starts = [
-        h for h in view.hits if not h.icon and h.text == "完成任务" and h.score >= .9
-        and 337 <= h.point[0] <= 353 and 254 < h.point[1] < 523
+        h for h in view.hits
+        if not h.icon and re.fullmatch(r"完成任务[一—–－-]{0,2}", h.text) and h.score >= .9
+        and 337 <= h.point[0] <= 356 and 254 < h.point[1] < 523
     ]
     for start in starts:
         y = start.point[1]
@@ -183,6 +218,7 @@ def enrich(view, image, recognize):
     if re.fullmatch(r"[1-9]\d{0,2}", level) and recognize((33, 149, 49, 42)) == level:
         view.hits.append(Hit(level, rect, 1, "warrant_level"))
         read_xp(view, recognize)
+        read_weekly(view, recognize)
 
     if view.scene != "warrant_log":
         return

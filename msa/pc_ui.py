@@ -1,5 +1,7 @@
 """PC keyboard/mouse menus. Coordinates are in the 720p recognition frame."""
 
+from itertools import pairwise
+
 from . import screens
 
 # Only destinations with an independently verified arrival page are usable.
@@ -12,6 +14,62 @@ ENTRIES = {
     "warrant": (976, 319),
     "mail": (944, 217),
 }
+
+
+def practice_scene(view):
+    """The detective's PC lesson has no touch buttons. The captions scroll with the combo."""
+    if (
+        not view.pc
+        or view.transition
+        or not screens.at(view, "角色教学[·：:]?侦探", 94, 179, 18, 8, .86)
+        # Background effects and mouse glyphs can obscure one control label.
+        or sum(bool(control) for control in (
+            screens.at(view, "(?i)esc", 46, 60, 12, 9, .70),
+            screens.at(view, "锁定0?", 1211, 367, 15, 9, .78),
+            screens.at(view, "化解", 1212, 395, 15, 9, .90),
+            screens.at(view, "(?i)闪避(?:shift)?", 1200, 422, 24, 9, .85),
+        )) < 3
+        or screens.overlay(view)
+        or any(word in h.text for h in view.hits for word in
+               ("退出", "消耗", "领取", "点击任意处", "点击空白处"))
+    ):
+        return ""
+    # Slashes can split the title at the dot. Read only its single left-hand row.
+    title = "".join(
+        h.text for h in sorted(view.hits, key=lambda h: h.point[0])
+        if not h.icon and h.score >= .86 and 50 <= h.point[0] <= 215
+        and abs(h.point[1] - 206) <= 9
+    ).replace("·", "").replace("双刀剑", "双刃剑")
+    # During the transition the left edge of the next title fades in last.
+    # This state is a receipt only and never authorizes another attack.
+    if (
+        screens.at(view, "长按", 640, 68, 12, 8, .92)
+        and screens.at(view, "强化重击", 640, 157, 12, 10, .92)
+        and title in ("蓄力攻击双刃剑真与诡教学", "力攻击双刃剑真与诡教学")
+        and not any("短按" in h.text for h in view.hits)
+    ):
+        return "practice_hold"
+    if (
+        any("长按" in h.text or "蓄力" in h.text for h in view.hits)
+        or title != "普攻双刃剑真与诡教学"
+    ):
+        return ""
+    steps = []
+    for n in range(1, 6):
+        step = screens.at(view, f"普攻{n}段?", 655, 157, 345, 10, .90)
+        if step and screens.at(view, "短按", step.point[0], 68, 12, 8, .92):
+            steps.append((n, step.point[0], step.text.endswith("段")))
+    for (a, x1, full1), (b, x2, full2) in pairwise(steps):
+        if not (full1 or full2):
+            continue
+        if b == a + 1 and 94 <= x2 - x1 <= 119:
+            return "practice"
+        # A slash can cross one segment number. Check the two outer numbers,
+        # their double spacing and the middle short-press caption.
+        if (b == a + 2 and 201 <= x2 - x1 <= 225
+                and screens.at(view, "短按", (x1 + x2) // 2, 68, 12, 8, .92)):
+            return "practice"
+    return ""
 
 
 def menu(view):
@@ -124,22 +182,54 @@ def _office_legends(view, read):
     )
 
 
+def _outdoor_legends(view, read):
+    """Recover the outdoor control strip when a reflective floor hides the text."""
+    from . import pc_hud
+    from .vision import Hit
+
+    if not (
+        screens.at(view, pc_hud.CHAT, 84, 687, 27, 13, .90)
+        and screens.at(view, "(?i)alt", 1225, 68, 22, 12, .90)
+        and (screens.at(view, "(?i).{0,2}shift", 1212, 634, 32, 10, .92)
+             or screens.at(view, "(?i).{0,2}ctrl", 1213, 662, 32, 10, .92)
+             or screens.at(view, "开启历练", 732, 375, 15, 8, .95))
+        and not view.in_menu and not view.find("battle_exit")
+        and not pc_hud.world_anchor(view)
+    ):
+        return
+    # Key names alone never authorize movement. Re-read the actual captions,
+    # leaving the usual multi-legend and overlay checks in world_anchor intact.
+    for text, suffix, box, alternate in (
+        ("功能轮盘", "(?:Tab)?", (1160, 683, 47, 15), (1158, 681, 51, 19)),
+        ("缓行", "(?:Ctrl)?", (1185, 655, 29, 15), (1183, 653, 33, 19)),
+        ("观察", "", (1202, 544, 29, 15), (1200, 542, 33, 19)),
+        ("召唤马匹", "V?", (1178, 572, 49, 15), (1179, 573, 47, 13)),
+        ("跳跃", "(?:Space)?", (1177, 595, 37, 23), (1182, 600, 27, 13)),
+        ("冲刺", "(?:Shift)?", (1179, 625, 33, 19), (1182, 628, 27, 13)),
+    ):
+        if screens.at(view, "(?i)" + text + suffix, 1210, box[1] + box[3] // 2, 40, 11, .88):
+            continue
+        if read(box) == text and read(alternate) == text:
+            view.hits.append(Hit(text, box, .94))
+
+
 def _world_fields(view, read):
     """Read small legends only with an independently visible world HUD."""
+    from . import pc_hud
     from .vision import Hit
 
     if view.guard or view.transition or screens.overlay(view):
         return
+    _outdoor_legends(view, read)
     wheel = screens.at(view, r"(?i)功能轮盘(?:tab)?", 1201, 690, 38, 11, .88)
     walk = screens.at(view, r"(?i)(?:缓行|奔跑)(?:ctrl)?", 1214, 662, 38, 11, .88)
     lobby = _office_legends(view, read)
-    # In the office these two small captions overlap the floor or furniture.
+    # In the office and café the keyboard text can merge with the caption.
     # Require the surrounding legends and two independent readings of each gap.
     if not (wheel and walk) and (
         lobby or screens.at(view, "(?i)enter", 84, 687, 27, 13, .88)
         and screens.at(view, "(?i)alt", 1225, 68, 22, 12, .88)
-        and screens.at(view, "抓取", 1223, 578, 22, 10, .92)
-        and screens.at(view, "观察", 1223, 606, 22, 10, .92)
+        and pc_hud.indoor_mouse(view)
     ):
         if not wheel and read((1161, 683, 51, 17)) == read((1162, 684, 48, 15)) == "功能轮盘":
             wheel = Hit("功能轮盘", (1161, 683, 51, 17), .94)
@@ -208,12 +298,30 @@ def refill_fields(view, read):
         view.hits.append(Hit("1", (440, 416, 19, 23), .94))
 
 
+def _practice_fields(view, read):
+    """An attack effect may hide a text region from detection while leaving it legible."""
+    from .vision import Hit
+
+    if (not any(h.text in ("短按", "长按") and abs(h.point[1] - 68) <= 8
+                for h in view.hits) or view.transition or screens.overlay(view)):
+        return
+    for box in ((50, 170, 92, 20), (51, 197, 150, 19)):
+        x, y, w, h = box
+        # Do not overwrite conflicting full-frame readings for a different lesson.
+        if any(not t.icon and t.score >= .70 and x <= t.point[0] <= x + w
+               and abs(t.point[1] - y - h // 2) <= 9 for t in view.hits):
+            continue
+        if label := read(box, .90):
+            view.hits.append(Hit(label, box, .90))
+
+
 def enrich(view, image, read=None):
     from .vision import Hit
 
     if menu(view) and not view.find("mail") and envelope(image):
         view.hits.append(Hit("邮箱", (930, 208, 28, 19), 1, "mail"))
     if view.pc and view.size == screens.BASE and read:
+        _practice_fields(view, read)
         _world_fields(view, read)
         if any(h.text == "稳定剂" for h in view.hits):
             refill_fields(view, read)
@@ -223,7 +331,9 @@ def enrich(view, image, read=None):
         view.pc
         and view.size == screens.BASE
         and not view.guard
-        and not any(h.text.upper() == "F" for h in view.hits)
+        # Weak guesses (including scenery to the left of the prompt) are
+        # ignored by pc_hud.prompt and must not suppress pixel verification.
+        and not any(h.text.upper() == "F" and h.score >= .88 for h in view.hits)
         and screens.at(view, "开启历练|领取奖励|解锁训练|咖啡工坊|对话", 732, 375, 15, 8, 0.95)
     ):
         key = image.crop((619, 365, 641, 386)).convert("L")
@@ -232,18 +342,38 @@ def enrich(view, image, read=None):
             (2, 13),
             (8, 2),
             (15, 2),
-            (20, 9),
             (9, 7),
             (9, 11),
             (9, 14),
             (14, 6),
             (13, 10),
         )
-        dark = ((5, 6), (5, 14), (12, 8), (13, 14), (16, 10), (17, 15))
-        if all(key.getpixel(p) > 116 for p in light) and all(
-            key.getpixel(p) < 85 for p in dark
-        ):
+        dark = ((5, 6), (5, 14), (12, 8), (13, 14), (17, 15))
+        intact = key.getpixel((20, 9)) > 116 and key.getpixel((16, 10)) < 85
+        # A quest diamond can cover the right edge at the hourglass. Require
+        # its distance immediately below, plus both ends of the visible stem.
+        covered = (
+            not intact and not view.transition
+            and screens.at(view, "开启历练", 732, 375, 15, 8, .95)
+            and screens.at(view, r"[1-9]\d{0,2}m", 642, 393, 6, 4, .95)
+            and key.getpixel((16, 10)) > 150
+            and all(key.getpixel(p) > 130 for p in ((9, 5), (9, 16)))
+        )
+        if ((intact or covered) and all(key.getpixel(p) > 116 for p in light)
+                and all(key.getpixel(p) < 85 for p in dark)):
             view.hits.append(Hit("F", (621, 367, 18, 18), 1))
+
+
+def mail_claim(view, hits):
+    """Only the bottom-left attachment control, never text in a message."""
+    if (len(hits) != 1 or view.guard or view.transition
+            or not screens.at(view, "邮件|邮箱", 89, 43, 18, 10)
+            or not screens.at(view, "删除已读", 101, 654, 18, 10)):
+        return None
+    target = hits[0]
+    if (target.score >= .92 and abs(target.point[0] - 252) <= 16
+            and abs(target.point[1] - 654) <= 10):
+        return target
 
 
 def exit_anchor(view):
@@ -255,7 +385,12 @@ def exit_anchor(view):
     ):
         return screens.at(view, "邮件|邮箱", 89, 43)
     if view.scene in {"signin", "event_list"} and view.find("sign"):
-        return screens.at(view, "城中大事", 86, 43)
+        header = screens.at(view, "城中大事", 86, 43)
+        if header and view.event_name == "fortnight":
+            # OCR alternates between including and excluding the icon next
+            # to 城中大事. The event title stays fixed in the content pane.
+            return screens.at(view, "十四日推演", 1144, 157) or header
+        return header
     if view.scene in {"guide", "training", "tutorial"} and view.guide_header:
         return screens.at(view, "待办事项", 97, 32)
     if view.scene in {"warrant_book", "warrant_log", "warrant_preview"}:
@@ -279,7 +414,9 @@ def estate_fields(view, read):
         return
     for x, y, dx, box in (
         (122, 103, 26, (57, 89, 93, 28)), (265, 103, 19, (222, 89, 65, 28)),
-        (1008, 40, 23, (976, 28, 74, 25)), (1105, 40, 23, (1082, 28, 67, 25)),
+        # Six-digit balances start just right of the currency icons. Both
+        # crops must include the leading digit without clipping its left edge.
+        (1008, 40, 23, (966, 28, 68, 25)), (1105, 40, 23, (1071, 28, 69, 25)),
     ):
         old = screens.at(view, r"[1-9]\d{0,2}(?:[.，]\d{3})+", x, y, dx, 9, .87)
         if old and screens.amount(view, x, y, dx) is None:
@@ -303,8 +440,10 @@ def income(view):
     coins = screens.amount(view, 1105, 40, 23)
     ready = screens.at(view, r"当前可领取[*★]?", 242, 75, 20, 8, 0.92)
     cooldown = screens.value(
-        view, r"[0-5]\d[:：][0-5]\d后可领取收益", 214, 75, 40, 10, 0.85
-    )
+        view, r"(?:[0-5]\d[:：])?[0-5]\d后可领取收益", 214, 75, 40, 10, 0.85
+    ).removesuffix("后可领取收益").replace("：", ":")
+    if len(cooldown) == 2:
+        cooldown = "00:" + cooldown
     if bonds is None or coins is None or bool(ready) == bool(cooldown):
         return None
     production = None
@@ -323,6 +462,6 @@ def income(view):
         bonds,
         coins,
         (156, 105) if ready else None,
-        cooldown[:5].replace("：", ":"),
+        cooldown,
         production,
     )

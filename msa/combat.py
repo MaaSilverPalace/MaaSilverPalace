@@ -435,8 +435,7 @@ def same_encounter(vision, image, view, progress, total, remaining, gap):
 
 
 def living_hud(hud):
-    hp = re.fullmatch(r"([1-9]\d{0,3})/([1-9]\d{2,3})", hud.hp)
-    return bool(hud.attack and hp and int(hp[1]) <= int(hp[2]))
+    return bool(hud.attack and s.health(hud.hp))
 
 
 def restored_pair(first, current, now):
@@ -1416,6 +1415,17 @@ def run_battles(runner, settings, root=USER):
     )
 
 
+def location_tier(runner, settings, root):
+    """Only an explicit, current plan can replace a different open PC difficulty."""
+    queue = farming.read_plan(Ledger(runner.serial, runner.emit, root), runner.farm_revision)
+    runner.expected_name = next(iter(queue)) if queue else None
+    runner.battle_name = runner.expected_name or s.DRILL
+    runner.repeat_stage = False
+    if queue:
+        settings = queue[runner.battle_name].apply(settings)
+    return settings.tier
+
+
 def operate(runner, settings, intent, root=USER):
     if settings.mode not in ("basic", "skills", "burst", "party"):
         raise Manual("请先选择实战策略")
@@ -1423,12 +1433,6 @@ def operate(runner, settings, intent, root=USER):
         from .combat_nav import locate, refill
 
         if intent == "locate":
-            queue = farming.read_plan(
-                Ledger(runner.serial, runner.emit, root), runner.farm_revision
-            )
-            runner.battle_name = next(iter(queue)) if queue else s.DRILL
-            if queue:
-                settings = queue[runner.battle_name].apply(settings)
-            return "done", locate(runner, settings.tier)
+            return "done", locate(runner, location_tier(runner, settings, root))
         return "done", refill(runner)
     raise Manual("仅支持定位或补充预览")

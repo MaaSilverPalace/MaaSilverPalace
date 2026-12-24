@@ -12,7 +12,6 @@ from maa.custom_recognition import CustomRecognition
 from .. import gift_profile, growth, mission, practice, warrant
 from ..flow import Manual
 from ..probes import settled_list_frame
-from ..states import State
 from .actions import CallbackRegistry
 from .context import PipelineSession
 
@@ -50,25 +49,7 @@ def _practice_lesson_ready(
     _params: dict[str, Any],
 ) -> Any:
     view, state = session.cache.observe(session.runner, raise_manual=False)
-    if (
-        state.key != "practice"
-        or not practice.target(view)
-        or not any(
-            "角色教学" in h.text
-            and "侦探" in h.text
-            and h.score >= 0.80
-            and h.point[0] < 300
-            and 190 < h.point[1] < 247
-            for h in view.hits
-        )
-        or not any(
-            h.text == "短按"
-            and h.score >= 0.8
-            and 310 <= h.point[0] <= 1120
-            and 18 <= h.point[1] <= 83
-            for h in view.hits
-        )
-    ):
+    if not practice.ready(view, state, session.is_pc):
         return None
     return True
 
@@ -79,36 +60,9 @@ def _practice_lesson_run(
     _argv: CustomAction.RunArg,
     _params: dict[str, Any],
 ) -> bool:
-    runner = session.runner
-    settings = session.scratch["practice.settings"]
-    runner.report(State("practice_active", "侦探教学 · 普攻短按"))
-    last_start = None
-    sent = 0
-    budget = runner.clock() + 12
-    for _ in range(settings.presses):
-        if last_start is not None:
-            # No catch-up presses when the renderer or transport was slow.
-            runner.wait(
-                max(0, last_start + settings.interval_ms / 1000 - runner.clock())
-            )
-        before = runner.clock()
-        session.cache.invalidate()
-        image = runner.device.screenshot()
-        point = practice.target(practice.local_view(runner.vision, image))
-        if not point:
-            break
-        if runner.clock() - before > 0.8 or runner.clock() > budget:
-            raise Manual(f"练习画面变化或截图超时，已停止 · 短按 {sent} 次")
-        runner.wait(0)
-        last_start = before
-        session.cache.invalidate()
-        runner.device.short_press(*point, settings.hold_ms)
-        sent += 1
-        runner.log(f"普攻短按 {sent}/{settings.presses} · {settings.hold_ms} 毫秒")
-    session.scratch["practice.sent"] = sent
-    # Read the next instruction once, without resuming or switching exercises.
-    runner.wait(1.4)
-    session.cache.invalidate()
+    session.scratch["practice.sent"] = practice.send_presses(
+        session.runner, session.scratch["practice.settings"], session.cache.invalidate
+    )
     return True
 
 
@@ -123,7 +77,7 @@ def _practice_lesson_final(
     sent = session.scratch.get("practice.sent", 0)
     settings = session.scratch["practice.settings"]
     if expect == "practice_hold":
-        return True if state.key == "practice_hold" else None
+        return True if sent and state.key == "practice_hold" else None
     if expect == "practice_complete":
         return True if sent >= settings.presses and state.key == "practice" else None
     return None
@@ -138,7 +92,7 @@ def _practice_lesson_set_result(
     kind = params["kind"]
     sent = session.scratch.get("practice.sent", 0)
     if kind == "invalid":
-        result = ("manual", "请先进入侦探定制训练的普攻短按教学，核对三个图标模板")
+        result = ("manual", practice.lesson_hint(session.is_pc))
     elif kind == "passed":
         result = ("done", f"普攻教学已通过 · 短按 {sent} 次，已停在蓄力教学")
     elif kind == "still_active":

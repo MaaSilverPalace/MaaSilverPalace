@@ -264,6 +264,36 @@ def _result_cost(view, read, claim):
         return Hit(value, box, .87)
 
 
+def _balance(view, read):
+    """The ticket icon may be read as a minus in the compact PC header."""
+    from .vision import Hit
+
+    if view.size != screens.BASE or view.dark or view.guard:
+        return None
+    labels = [
+        (h, m[1]) for h in view.hits
+        if not h.icon and h.score >= .80
+        and abs(h.point[0] - 1090) <= 140 and abs(h.point[1] - 40) <= 20
+        and (m := re.fullmatch(r"-?(\d{1,3}/300)[+＋]?", h.text))
+    ]
+    if len(labels) != 1:
+        return None
+    label, value = labels[0]
+    if int(value.split("/")[0]) > 300:
+        return None
+    if label.score >= .93 and not label.text.startswith("-"):
+        return Hit(value, label.box, label.score)
+    if view.scene not in {"coffee_menu", "coffee_peak", "coffee_result", "coffee_clear"}:
+        return None
+    shift = 80 if view.scene in {"coffee_result", "coffee_clear"} else 0
+    if abs(label.point[0] - 1120 - shift) > 20 or abs(label.point[1] - 40) > 7:
+        return None
+    # Include the hundreds digit in both crops and exclude the refill shortcut.
+    box = (1086 + shift, 30, 62, 21)
+    if read(box) == value == read((1084 + shift, 29, 64, 23)):
+        return Hit(value, box, label.score)
+
+
 def fields(view, read, stages, screen=None):
     from .vision import Hit
 
@@ -271,10 +301,7 @@ def fields(view, read, stages, screen=None):
         if h:
             view.hits.append(Hit(h.text, h.box, h.score, key))
 
-    balance = screens.at(view, r"\d{1,3}/300[+＋]?", 1090, 40, 140, 20, 0.93)
-    if balance:
-        # The + is the adjacent refill shortcut. Never use its box for input.
-        view.hits.append(Hit(balance.text.rstrip("+＋"), balance.box, balance.score, "schedule"))
+    add("schedule", _balance(view, read))
     if view.scene == "coffee_result":
         claim = result_button(view, "领取奖励")
         if claim:
@@ -342,8 +369,9 @@ def _peak_description(view):
     lines = [
         screens.at(view, pattern, 1044, y, 30, 7, .92)
         for y, pattern in (
-            (273, r"在传声管咖啡厅[，,]购买部分饮品[（(]基本为当季新品[）)]可获得积"),
-            (292, r"分[，,]用?于兑换传声管咖啡厅的特色?茶具。?但在某些时间段[，,]会"),
+            # The CPU recognizer can drop 啡 in both occurrences of 咖啡厅.
+            (273, r"在传声管咖啡?厅[，,]购买部分饮品[（(]基本为当季新品[）)]可获得积"),
+            (292, r"分[，,]用?于兑换传声管咖啡?厅的特色?茶具。?但在某些时间段[，,]会"),
             (312, r"特许购买所有饮品都能获得积分[，,]因此许多顾客会特意挑这个"),
         )
     ]

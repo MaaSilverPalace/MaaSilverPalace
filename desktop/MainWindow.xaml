@@ -556,7 +556,7 @@
         <StackPanel x:Name="ImageHint" HorizontalAlignment="Center" VerticalAlignment="Center">
          <TextBlock Style="{StaticResource Symbol}" Text="&#xE722;" FontSize="30" Foreground="#98B2CC" Margin="0,0,0,10"/>
          <TextBlock Text="截取游戏画面，或导入本地图片" Foreground="#E8EFF8" HorizontalAlignment="Center"/>
-         <TextBlock Text="截图时请保持游戏在对应窗口或模拟器画面" Foreground="#98B2CC" HorizontalAlignment="Center" Margin="0,5,0,0" FontSize="13"/>
+         <TextBlock Text="{Binding CaptureHint}" Foreground="#98B2CC" HorizontalAlignment="Center" Margin="0,5,0,0" FontSize="13"/>
         </StackPanel>
         <Viewbox Stretch="Uniform">
          <Canvas x:Name="ImageCanvas" Cursor="Cross" Background="Transparent" Width="1280" Height="720"
@@ -595,7 +595,7 @@
         <ComboBoxItem Tag="start">标题页 · 进入游戏</ComboBoxItem>
        </ComboBox>
        <Button x:Name="SaveCropButton" Style="{StaticResource SecondaryButton}" Content="保存选区" Click="SaveCrop" Margin="10,0,0,0" Height="34" IsEnabled="False"/>
-       <Button Style="{StaticResource SecondaryButton}" Content="模板目录" Click="OpenTemplates" Margin="8,0,0,0" Height="34"/>
+       <Button Style="{StaticResource SecondaryButton}" Content="模板目录" Click="OpenTemplates" ToolTip="{Binding TemplateDirectory}" Margin="8,0,0,0" Height="34"/>
        <TextBlock x:Name="CropSize" HorizontalAlignment="Right" Style="{StaticResource Sub}" Typography.NumeralAlignment="Tabular"/>
       </DockPanel>
       <TextBlock Grid.Row="4" Style="{StaticResource Sub}" Text="已内置标准默认模板。若特殊画质或比例识别不准，拖动框选并保存即可在本机覆盖对应模板。"/>
@@ -886,6 +886,9 @@
                    ToolTip="通过官方启动器启动客户端，检测游戏窗口和画面，不进入游戏或执行任务。"/>
            <Button DockPanel.Dock="Left" Click="RunPractice" Style="{StaticResource InlineLink}" Height="28" Content="安卓普攻测试" ToolTip="运行侦探教学"
                    IsEnabled="{Binding AndroidIdle}" Visibility="{Binding IsAndroid,Converter={StaticResource VisibleWhenTrue}}" Margin="-6,0,8,0"/>
+           <Button x:Name="PcLessonButton" DockPanel.Dock="Left" Click="RunPractice" Style="{StaticResource InlineLink}" Height="28" Content="PC 普攻测试"
+                   ToolTip="先打开侦探定制训练的普攻短按教学。仅在该教学中短按鼠标左键，教学变化后停止。"
+                   IsEnabled="{Binding TaskIdle}" Visibility="{Binding IsPc,Converter={StaticResource VisibleWhenTrue}}" Margin="-6,0,8,0"/>
            <TextBlock x:Name="TimingFeedback" Style="{StaticResource Sub}" VerticalAlignment="Center"/>
           </DockPanel>
          </StackPanel>

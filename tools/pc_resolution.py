@@ -87,6 +87,7 @@ class ClientRunning(ValueError):
 
 
 def check_stopped():
+    """Reject a running game. Return CN launcher PIDs from the same snapshot."""
     if not os.getenv("SystemRoot") or os.name != "nt":
         raise ValueError("仅支持在 Windows 上写入 PC 国服配置。")
     tasklist = Path(os.environ["SystemRoot"]) / "System32/tasklist.exe"
@@ -95,15 +96,16 @@ def check_stopped():
         timeout=10,
         creationflags=subprocess.CREATE_NO_WINDOW,
     )
-    names = {
-        row[0].lower()
-        for row in csv.reader(output.decode("latin1").splitlines())
-        if row
-    }
+    rows = list(csv.reader(output.decode("latin1").splitlines()))
+    names = {row[0].lower() for row in rows if row}
     if "tasklist.exe" not in names:
         raise ValueError("无法确认游戏是否已退出。")
     if names & {"silverpalaceclient.exe", "silverpalaceclient-win64-shipping.exe"}:
         raise ClientRunning("请先退出 PC 游戏客户端，再修改配置。")
+    return frozenset(
+        int(row[1]) for row in rows
+        if len(row) >= 2 and row[0].lower() == "silverpalacelaunchercn.exe" and row[1].isdecimal()
+    )
 
 
 def update(path, changes, *, backups=None):

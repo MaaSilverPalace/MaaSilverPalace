@@ -196,7 +196,7 @@ public partial class MainWindow
 
     private void ReadPcCapabilities(JsonElement status)
     {
-        if (!vm.IsPc) return;
+        if (!vm.IsPc || vm.PcCapability==status.Text("message")) return;
         vm.PcCapability=status.Text("message");
         vm.Changed(nameof(Workspace.PcCapability));
         if (!status.GetProperty("battleReady").GetBoolean()) vm.Log(vm.PcCapability,"warning");

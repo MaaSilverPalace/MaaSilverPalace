@@ -40,6 +40,14 @@ def test_reads_launcher_binding_without_writing(ini):
     assert ini.read_bytes() == ORIGINAL
 
 
+def test_stopped_game_exposes_only_previous_cn_launcher_pids(monkeypatch):
+    listing = (b'"tasklist.exe","12"\r\n"SilverPalaceLauncherCN.exe","34"\r\n'
+               b'"SilverPalaceMonitorCN.exe","56"\r\n"Launcher.exe","78"\r\n'
+               b'"SilverPalaceLauncherCN.exe",""\r\n')
+    monkeypatch.setattr(pc.subprocess, "check_output", lambda *a, **kw: listing)
+    assert pc.check_stopped() == {34}
+
+
 def test_windowed_backup_noop_and_selective_restore(ini, monkeypatch):
     monkeypatch.setattr(pc, "check_stopped", lambda: None)
     current, backup = pc.update(ini, pc.WINDOWED_1080P)

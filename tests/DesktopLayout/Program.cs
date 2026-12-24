@@ -746,6 +746,10 @@ internal static class Program
         if(manual.BoundPlayer(mainPlayer.Serial) || manual.Startup.Timeout!=90 || manual.AutoBoot)
             throw new InvalidOperationException("Manual mode did not survive restart.");
         var oldPhase=vm.Phase;
+        if(Named<Button>("PcLessonButton").Visibility!=Visibility.Collapsed)
+            throw new InvalidOperationException("PC lesson visible for an Android device.");
+        if(vm.TemplateDirectory!=Path.Combine(Worker.UserFolder,"templates") || !vm.CaptureHint.Contains("模拟器"))
+            throw new InvalidOperationException("Android calibration must use the emulator template folder.");
         vm.Online=false;
         vm.SaveStartup(initialBoot with {Platform=1});
         vm.SetPC(@"D:\Program Files\SilverPalaceLauncherCN\Launcher.exe");
@@ -760,9 +764,16 @@ internal static class Program
         vm.Online=false;
         vm.DeviceAddress="Windows";
         Save("settings-pc",874,523);
+        if(!vm.GrowthEmpty.Contains("PC 国服") || !vm.ResourceEmpty.Contains("PC 国服"))
+            throw new InvalidOperationException("Offline PC guidance must refer to the selected client.");
+        if(vm.TemplateDirectory!=Path.Combine(Worker.UserFolder,"templates-pc") ||
+           !vm.CaptureHint.Contains("PC") || vm.CaptureHint.Contains("模拟器"))
+            throw new InvalidOperationException("PC calibration must use its own folder and capture hint.");
         Named<RadioButton>("AutomationTab").IsChecked=true;
         Named<Expander>("AdvancedTiming").IsExpanded=true;
         Save("settings-pc-advanced",874,523);
+        if(Named<Button>("PcLessonButton") is not {Visibility:Visibility.Visible,IsEnabled:false})
+            throw new InvalidOperationException("PC practice needs a connected PC.");
         if(Named<Border>("FastCaptureRow").Visibility!=Visibility.Collapsed)
             throw new InvalidOperationException("PC should not offer MuMu capture.");
         Named<Expander>("AdvancedTiming").IsExpanded=false;
@@ -1300,6 +1311,22 @@ internal static class Program
         vm.ApplyActivity(reward);
         vm.SaveRecord("已完成",["mail"],vm.Options,"免费日常");
         if(vm.RecentRun?.ActionIds is not ["item"]) throw new InvalidOperationException("Missing direct item receipt.");
+        var roamReceipt=reward with {Id="activity20", Task=new("roam_gift_20","城中漫游",""), Drops=[20,5,5,600],
+            Before=JsonSerializer.SerializeToElement(new {item="城中漫游"}), Icon=null};
+        File.AppendAllText(ledger,JsonSerializer.Serialize(roamReceipt)+Environment.NewLine);
+        vm.BeginRecord();
+        vm.ApplyActivity(roamReceipt);
+        vm.ApplyActivity(roamReceipt with {Id="old", Task=new("previous","上次奖励","")});
+        vm.ApplyActivity(roamReceipt with {Id="other", Serial="other"});
+        vm.ApplyActivity(roamReceipt with {Id="unknown", Task=new("roam_gift_999","未知","")});
+        vm.SaveRecord("已完成",["roam"],vm.Options,"运行队列");
+        if(vm.RecentRun is not { ActionIds:["activity20"] } cityRun || !vm.FilterRun(cityRun) ||
+           vm.VisibleResources.Length!=4 || vm.VisibleResources.Any(r=>r.Source!="漫游"))
+            throw new InvalidOperationException("Stroll rewards must be attached to exactly their own run.");
+        vm.ResourceSource=Array.IndexOf(vm.ResourceSources,"漫游");
+        if(vm.ResourceSource==0 || vm.VisibleResources.Length!=4)
+            throw new InvalidOperationException("Missing city stroll filter.");
+        vm.ClearRunFilter();
         File.WriteAllBytes(ledger,baseLedger);
         vm.RefreshActivities();
         var measured = new ActivityEntry("battle","trial",vm.DeviceAddress,DateTime.Now.AddSeconds(2),"complete",
