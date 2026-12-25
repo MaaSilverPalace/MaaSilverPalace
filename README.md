@@ -104,6 +104,8 @@
 | [战斗手法](docs/combat-roles.md) | 了解 4 种战斗策略，以及侦探、灰姑娘、馨西亚二世的自动操作逻辑 |
 | [进阶参考](docs/reference.md) | 精力/稳定剂计算规则、定时机制、本机数据目录、识别调试与从源码构建 |
 
+**开发与集成**　[项目地图](docs/architecture.md) 从一条邮件任务讲解桌面端、执行器与识别流程；[AUTO-MAS 适配说明](docs/auto-mas.md) 介绍插件兼容性、配置复用和桥接协议。
+
 ## 从源码构建
 
 需要 Windows x64、.NET 10 SDK 与 `uv`（Python 3.12），在项目根目录运行：

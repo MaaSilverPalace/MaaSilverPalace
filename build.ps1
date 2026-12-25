@@ -39,27 +39,7 @@ try {
         Copy-Item -Path "$work\dist\MaaSilverPalace.Engine\*" -Destination "$target\engine" -Recurse -Force
     }
 
-    New-Item -ItemType Directory -Force -Path "$target\docs\preview" | Out-Null
-    Copy-Item -LiteralPath 'desktop\Art\AshleyTransparent.png' -Destination "$target\docs\preview"
-    $intro = [IO.File]::ReadAllText("$PSScriptRoot\README.md").Replace('desktop/Art/AshleyTransparent.png', 'docs/preview/AshleyTransparent.png')
-    $intro = $intro -replace '\[([^\]]+)\]\((?:desktop|msa)/[^)]+\)', '$1'
-    [IO.File]::WriteAllText("$target\README.md", $intro, [Text.UTF8Encoding]::new($false))
-    Copy-Item -LiteralPath 'docs\usage.md','docs\dungeon-routes.md','docs\combat-roles.md','docs\reference.md' -Destination "$target\docs"
-    New-Item -ItemType Directory -Force -Path "$target\docs\dev" | Out-Null
-    Copy-Item -LiteralPath 'docs\dev\pc-adaptation-audit.md','docs\dev\capability-audit.md' -Destination "$target\docs\dev"
-    # The portable distribution includes the compiled engine, not a source tree.
-    foreach ($guideName in 'reference.md') {
-        $guidePath = Join-Path "$target\docs" $guideName
-        $guide = [IO.File]::ReadAllText($guidePath)
-        $guide = $guide -replace '\[([^\]]+)\]\(\.\./(?:desktop|msa|tests|assets)/[^)]+\)', '$1'
-        [IO.File]::WriteAllText($guidePath, $guide, [Text.UTF8Encoding]::new($false))
-    }
-    if (Test-Path -LiteralPath 'docs\preview') {
-        Get-ChildItem -LiteralPath 'docs\preview' -Filter '*.png' -File | Copy-Item -Destination "$target\docs\preview" -Force
-        if (Test-Path -LiteralPath 'docs\preview\motion.mp4') {
-            Copy-Item -LiteralPath 'docs\preview\motion.mp4' -Destination "$target\docs\preview" -Force
-        }
-    }
+    & "$PSScriptRoot\tools\publish_docs.ps1" -Target $target
     if ($IncludeLocalData -and (Test-Path -LiteralPath 'user')) {
         # Seed this computer's portable copy once. Never replace calibrated icons or history.
         $store = Join-Path $target 'user'
