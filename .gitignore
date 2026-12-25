@@ -1,3 +1,5 @@
+.agents/
+.claude/
 .local/
 .venv/
 .vs/
@@ -19,9 +21,17 @@ __pycache__/
 /integrations/auto_mas_adapter/build/
 *.egg-info/
 
-# 过程文档与工作笔记，不进入版本库
+# 过程文档、工作笔记与本地 AI 协作配置，不进入版本库
+/AGENTS.md
+/.ignore
+/docs/dev/code-map.md
+/tools/gen_symbol_map.py
 /*PLAN*.md
 /docs/dev/*-plan.md
 /docs/dev/pipeline-migration.md
 /docs/dev/ui-and-combat.md
 /docs/dev/code-review-*.md
+/docs/dev/automation.md
+/docs/dev/hilbert-hotel.md
+/docs/dev/hilbert-hotel/
+/docs/preview/motion.mp4
