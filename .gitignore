@@ -21,11 +21,8 @@ __pycache__/
 /integrations/auto_mas_adapter/build/
 *.egg-info/
 
-# 过程文档、工作笔记与本地 AI 协作配置，不进入版本库
-/AGENTS.md
+# 过程文档与本地笔记不入库；协作规范、代码地图和定位工具随工作区共享
 /.ignore
-/docs/dev/code-map.md
-/tools/gen_symbol_map.py
 /*PLAN*.md
 /docs/dev/*-plan.md
 /docs/dev/pipeline-migration.md
