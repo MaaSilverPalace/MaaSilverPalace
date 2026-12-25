@@ -18,6 +18,10 @@ PORTRAITS = json.loads(
 )
 
 
+class NoCompanion(Exception):
+    """The selected protagonist cannot receive gifts; never choose a substitute."""
+
+
 def identity(view):
     if view.pc:
         return bool(
@@ -229,6 +233,10 @@ def enrich(view, screen, read):
         return
     if not roles:
         view.hits.append(Hit("返回侧写", (1166, 21, 40, 40), 1, "profile_back"))
+    if screen.size == screens.BASE:
+        from .gift_avatars import roster_panel
+
+        view.gift_roster = roster_panel(screen)
     offset = 6 if roles else 0
     for row in range(4):
         y = 136 + offset + 138 * row
@@ -321,11 +329,114 @@ def identity_name(view):
     return ""
 
 
+_WIKI_LAYOUTS = {"gift_roles": "identity", "gift_grid": "profile"}
+_WIKI_SCROLL_LIMIT = 6
+
+
+def _roster_visible(view, scene):
+    return (not view.pc and view.scene == scene and view.gift_roster is not None
+            and not view.transition and not screens.overlay(view))
+
+
+def _wiki_selected(view, scene, candidate):
+    from . import gift_avatars
+
+    if not _roster_visible(view, scene):
+        return False
+    layout = _WIKI_LAYOUTS[scene]
+    selected = gift_avatars.selection(view.gift_roster, layout)
+    # The detected border includes the level footer; its centre is below the art.
+    return bool(selected and selected[0] == gift_avatars.COLUMNS[layout][candidate.column]
+                and abs(selected[1] - candidate.center[1]) <= 20)
+
+
+def _settled_roster(runner, scene):
+    from .flow import Manual
+    from .gift_avatars import same_panel
+
+    previous = None
+    for attempt in range(5):
+        if attempt:
+            runner.wait(.35)
+        current = runner.observe()
+        if runner.last_state.mode != "ready" or not _roster_visible(current, scene):
+            previous = None
+            continue
+        if previous is not None and same_panel(previous, current.gift_roster):
+            return current
+        previous = current.gift_roster
+    raise Manual("角色列表未停稳或页面已变化，未切换角色")
+
+
+def _wiki_select(runner, first, target):
+    """Find, but do not authorize, a named Android recipient candidate."""
+    from . import gift_avatars
+    from .flow import Manual
+
+    scene = first.scene
+    if not target or scene not in _WIKI_LAYOUTS or not _roster_visible(first, scene):
+        return None
+    atlas = gift_avatars.configured_atlas(target)
+    if not atlas:
+        return None
+    layout = _WIKI_LAYOUTS[scene]
+
+    def find(view):
+        candidates = gift_avatars.locate_panel(view.gift_roster, atlas, layout)
+        hits = [hit for hit in candidates if hit.character == target]
+        if len(hits) > 1:
+            raise Manual(f"「{target}」的头像有多个匹配，未切换角色")
+        return hits[0] if hits else None
+
+    current = first
+    hit = find(current)
+    if hit is None:
+        # The game may reopen part-way down. Search forward, then toward the top.
+        for start, end in ((520, 250), (250, 520)):
+            for _ in range(_WIKI_SCROLL_LIMIT):
+                before = current.gift_roster
+                runner.device.gesture(284, start, 284, end, 680)
+                runner.wait(.7)
+                current = _settled_roster(runner, scene)
+                if gift_avatars.same_panel(before, current.gift_roster):
+                    break
+                hit = find(current)
+                if hit is not None:
+                    break
+            if hit is not None:
+                break
+    if hit is None:
+        raise Manual(f"滚动角色列表后未唯一识别「{target}」，请手动选好角色")
+    if not _wiki_selected(current, scene, hit):
+        runner.device.tap(*(2 * axis for axis in hit.center))
+        runner.wait(.7)
+    runner.log(f"赠礼 · 头像候选 {target}，等待游戏内姓名确认")
+    return hit
+
+
 def open_profile(runner, first, target):
-    """Open the character list, verify identity, then enter the companion profile."""
+    return open_profile_recipient(runner, first, target)[0]
+
+
+def open_profile_recipient(runner, first, target):
+    """Open a profile and return the verified name for the remaining gift flow."""
     from .flow import Manual
     from .jobs import stable
     from .warrant import PAGES
+
+    hint = ""
+
+    def recipient(view):
+        who = identity_name(view)
+        if not target or who == target:
+            return who
+        # The atlas only locates a candidate. A title must pair the request
+        # with the same real name independently verified by the nameplate.
+        if hint and who == hint and not view.pc and screens.at(
+            view, re.escape(f"{who}·{target}"), 180, 53, 68, 12, .90
+        ):
+            return who
+        return ""
 
     if first.scene in PAGES or (first.pc and first.scene in {"gift_roles", "gift_identity"}):
         runner.return_home(first)
@@ -349,7 +460,8 @@ def open_profile(runner, first, target):
                 return screens.at(view, label, x, y, 21, 13, 0.94)
 
         if not first.in_menu:
-            runner.press(first, "menu", "菜单")
+            # Gift and coffee share runner.task == "activity", not a menu visit.
+            runner.press(first, "menu", "菜单", scope="赠礼")
         runner.until({"home"}, 15, f"未识别菜单中的{label}入口", check=role_button)
 
         def menu(view):
@@ -372,7 +484,7 @@ def open_profile(runner, first, target):
             first = runner.until({"profile_gift", "gift_locked"}, 35, "未确认同谋侧写")
             if first.scene == "gift_locked":
                 stop_locked(runner, first, leave=True)
-            return first
+            return first, target
         first = runner.until({"gift_identity"}, 30, "未打开角色身份页")
 
     if first.scene == "gift_identity" and target and identity_name(first) != target:
@@ -398,83 +510,87 @@ def open_profile(runner, first, target):
         runner.device.tap(*point)
         first = runner.until({"gift_roles"}, 15, "未打开角色列表")
     if first.scene == "gift_roles":
-        def card(view, *, require_portrait=False):
-            found = [
-                h
-                for h in view.hits
-                if h.icon == "profile_candidate" and h.text == target
-            ]
-            active = view.single("profile_selected")
-            if (
-                view.scene != "gift_roles"
-                or screens.overlay(view)
-                or not active
-                or active.point[0] not in (124, 244, 364, 484)
-                or active.point[1] not in (142, 280, 418, 556)
-            ):
-                raise Manual("未确认唯一的角色选框，请先选好收礼人")
-            if target and len(found) > 1:
-                raise Manual(f"「{target}」的头像有多个匹配，未切换角色")
-            if require_portrait and not found:
-                raise Manual("切换后的头像未确认，未进入同谋")
-            # A skin can change the portrait. Closing the list is reversible.
-            # Only the two matching names on the identity page authorize 同谋.
-            return active.point, found[0].point if target and found else active.point
+        wiki_hit = _wiki_select(runner, first, target)
+        if wiki_hit is None and target and _roster_visible(first, "gift_roles"):
+            from .gift_avatars import identity_hint
 
-        active, point = stable(runner, card)
-        if active != point:
-            runner.device.tap(*point)
-            runner.wait(0.8)
+            candidate_name = identity_hint(target)
+            if candidate_name:
+                wiki_hit = _wiki_select(runner, first, candidate_name)
+                if wiki_hit is not None:
+                    hint = candidate_name
+        if wiki_hit is not None:
+            def selected(view):
+                if _wiki_selected(view, "gift_roles", wiki_hit):
+                    return target, (666, 160)
+                return None
         else:
-            runner.log("赠礼 · 已定位当前选框，返回身份页核对姓名")
+            def card(view, *, require_portrait=False):
+                found = [
+                    h
+                    for h in view.hits
+                    if h.icon == "profile_candidate" and h.text == target
+                ]
+                active = view.single("profile_selected")
+                if (
+                    view.scene != "gift_roles"
+                    or screens.overlay(view)
+                    or not active
+                    or active.point[0] not in (124, 244, 364, 484)
+                    or active.point[1] not in (142, 280, 418, 556)
+                ):
+                    raise Manual("未确认唯一的角色选框，请先选好收礼人")
+                if target and len(found) > 1:
+                    raise Manual(f"「{target}」的头像有多个匹配，未切换角色")
+                if require_portrait and not found:
+                    raise Manual("切换后的头像未确认，未进入同谋")
+                # A skin can change the portrait. Closing the list is reversible.
+                # Only the two matching names on the identity page authorize 同谋.
+                return active.point, found[0].point if target and found else active.point
 
-        def selected(view):
-            if view.scene != "gift_roles" or screens.overlay(view):
-                return None
-            found = [
-                h
-                for h in view.hits
-                if h.icon == "profile_candidate" and h.text == target
-            ]
-            marker = view.single("profile_selected")
-            if target and len(found) > 1:
-                raise Manual(f"「{target}」的头像有多个匹配，未切换角色")
-            if (
-                not marker
-                or marker.point[0] not in (124, 244, 364, 484)
-                or marker.point[1] not in (142, 280, 418, 556)
-                or marker.point != point
-            ):
-                return None
-            if active != point and not any(h.point == point for h in found):
-                return None
-            # Tapping the empty area outside the list reveals the identity and name.
-            return target, (666, 160)
+            active, point = stable(runner, card)
+            if active != point:
+                runner.device.tap(*point)
+                runner.wait(0.8)
+            else:
+                runner.log("赠礼 · 已定位当前选框，返回身份页核对姓名")
 
-        _, outside = stable(runner, selected, attempts=16, keep=True)
-        runner.wait(1.0)
+            def selected(view):
+                if view.scene != "gift_roles" or screens.overlay(view):
+                    return None
+                found = [
+                    h
+                    for h in view.hits
+                    if h.icon == "profile_candidate" and h.text == target
+                ]
+                marker = view.single("profile_selected")
+                if target and len(found) > 1:
+                    raise Manual(f"「{target}」的头像有多个匹配，未切换角色")
+                if (
+                    not marker
+                    or marker.point[0] not in (124, 244, 364, 484)
+                    or marker.point[1] not in (142, 280, 418, 556)
+                    or marker.point != point
+                ):
+                    return None
+                if active != point and not any(h.point == point for h in found):
+                    return None
+                # Tapping the empty area outside the list reveals the identity and name.
+                return target, (666, 160)
+
+        _, outside = stable(runner, selected, attempts=10, keep=True)
+        runner.wait(0.5)
         runner.device.tap(*outside)
-        try:
-            first = runner.until({"gift_identity"}, 5, "未返回角色身份页")
-        except Manual:
-            current = runner.observe()
-            if current.scene != "gift_roles" or screens.overlay(current):
-                raise
-            if stable(runner, selected, attempts=4, keep=True)[1] != outside:
-                raise
-            runner.wait(0.5)
-            runner.device.tap(*outside)
-            first = runner.until({"gift_identity"}, 12, "未返回角色身份页")
+        first = runner.until({"gift_identity"}, 12, "未返回角色身份页")
         current_name = identity_name(first)
-        if target and current_name and current_name != target:
+        if target and current_name and not recipient(first):
             raise Manual(f"当前角色为「{current_name}」，未确认「{target}」，未赠礼")
 
     if first.scene != "gift_identity":
-        return first
+        return first, target
 
     def companion(view):
-        who = identity_name(view)
-        if not who or (target and who != target):
+        if not recipient(view):
             return None
         return screens.at(view, "同谋", 1007, 662, 32, 14, 0.94)
 
@@ -482,18 +598,26 @@ def open_profile(runner, first, target):
         button = companion(view)
         if not button:
             raise Manual("角色姓名或同谋入口已变化")
-        return identity_name(view), button.point
+        return recipient(view), button.point
 
-    runner.until({"gift_identity"}, 12, "角色姓名不符或未开放同谋", check=companion)
+    def ready(view):
+        button = companion(view)
+        who = identity_name(view) if not target and not view.pc and not button else ""
+        if who and screens.at(view, re.escape(who) + "·侦探", 180, 53, 68, 12, .9):
+            raise NoCompanion("当前角色为侦探，无法收礼。请在赠礼设置中指定收礼人，已跳过")
+        return button
+
+    runner.until({"gift_identity"}, 12, "角色姓名不符或未开放同谋", check=ready)
     who, point = stable(runner, verified)
     runner.log(f"赠礼 · {who} → 同谋")
     runner.device.tap(*point)
-    return runner.until(
+    profile = runner.until(
         {"profile_gift", "gift_locked"},
         30,
         "未确认同谋侧写姓名",
         check=lambda v: locked(v) or name(v) == who,
     )
+    return profile, who
 
 
 def choose(runner, first, target):
@@ -576,21 +700,26 @@ def choose(runner, first, target):
             check=lambda f: locked(f) or name(f) == who,
         )
     elif first.scene == "gift_grid":
-        active, pt = stable(runner, card)
-        if active != pt:
-            runner.device.tap(*pt)
-            runner.wait(0.7)
-            active2, pt2 = stable(runner, card)
-            if active2 != pt or pt2 != pt:
-                raise Manual("未确认角色选框，未继续操作")
+        wiki_hit = _wiki_select(runner, first, target)
+        if wiki_hit is None:
+            active, pt = stable(runner, card)
+            if active != pt:
+                runner.device.tap(*pt)
+                runner.wait(0.7)
+                active2, pt2 = stable(runner, card)
+                if active2 != pt or pt2 != pt:
+                    raise Manual("未确认角色选框，未继续操作")
 
         def same_name(view):
-            return grid_name(view, re.escape(target))
+            return grid_name(view, r"[\u4e00-\u9fff·]{1,10}") == target
 
         def checked_back(view):
-            if card(view) != (pt, pt) or not same_name(view):
+            selected = (_wiki_selected(view, "gift_grid", wiki_hit) if wiki_hit is not None
+                        else card(view) == (pt, pt))
+            back = grid_back(view)
+            if not selected or not back or not same_name(view):
                 raise Manual("选中头像与角色名不符")
-            return target, grid_back(view).point
+            return target, back.point
 
         runner.until({"gift_grid"}, 12, "未识别选中角色的姓名", check=same_name)
         _, back = stable(runner, checked_back)

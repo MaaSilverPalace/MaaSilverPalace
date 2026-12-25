@@ -4,8 +4,6 @@ battle navigation sub-graphs (`Battle_Nav_Locate`), and practice (`locate` / `re
 
 from __future__ import annotations
 
-import re
-from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
 
@@ -19,16 +17,25 @@ from .. import (
     energy,
     farming,
     game_day,
-    route,
     warrant,
 )
 from .. import screens as s
 from ..dungeons import energy_cost
-from ..flow import GUIDE_PAGES, Manual
+from ..flow import Manual
 from ..ledger import Ledger
-from ..states import identify
-from .actions import CallbackRegistry, begin_task, finish_task, run_subgraph, set_next
+from .actions import CallbackRegistry, begin_task, finish_task, set_next
 from .context import PipelineSession
+from .handlers_battle_nav import (
+    _battle_nav_inspect,
+    _battle_nav_landmark,
+    _battle_nav_local_stage,
+    _battle_nav_map,
+    _battle_nav_open_gate,
+    _battle_nav_route,
+    _battle_nav_tier,
+    _battle_nav_training,
+    _run_nav_locate,
+)
 
 
 def _battle_start(
@@ -180,34 +187,6 @@ def _battle_plan(
     )
     set_next(context, argv.node_name, ["Battle_Plan_Ready"])
     return True
-
-
-def _run_nav_locate(
-    session: PipelineSession,
-    context: Context,
-    *,
-    tier: int,
-    settings: Any = None,
-) -> str:
-    """Invoke synchronous `Battle_Nav_Locate` sub-graph without acquiring exclusive(root)."""
-    session.scratch["battle_nav.tier"] = tier
-    session.scratch["battle_nav.settings"] = settings
-    session.scratch["battle_nav.view"] = None
-    try:
-        _detail, sub = run_subgraph(session, context, "Battle_Nav_Locate")
-    finally:
-        session.clear_scratch("battle_nav.")
-        session.cache.invalidate()
-
-    status = sub.get("status")
-    message = sub.get("message", "")
-    if status == "done":
-        return message
-    if status == "insufficient":
-        raise energy.Insufficient(message)
-    if status == "quota":
-        raise farming.LimitReached(message)
-    raise Manual(message or "未完成副本定位")
 
 
 def _battle_round(
@@ -394,364 +373,6 @@ def _battle_done(
         session.cache.invalidate()
     finish_task(session, "battle")
     return True
-
-
-# ---------------------------------------------------------------------------
-# Battle Navigation Sub-graph: Battle_Nav_Locate (PC_* / Android_* isolated)
-# ---------------------------------------------------------------------------
-
-
-def _run_nav_step(
-    session: PipelineSession,
-    context: Context,
-    argv: CustomAction.RunArg,
-    fn: Callable[[], str | None],
-) -> bool:
-    """Execute one navigation node, capturing business stops cleanly for subgraph callers."""
-    try:
-        next_node = fn()
-    except energy.Insufficient as exc:
-        session.subgraph_result.update(status="insufficient", message=str(exc))
-        set_next(context, argv.node_name, ["Battle_Nav_Done"])
-        return True
-    except farming.LimitReached as exc:
-        session.subgraph_result.update(status="quota", message=str(exc))
-        set_next(context, argv.node_name, ["Battle_Nav_Done"])
-        return True
-    except Manual as exc:
-        session.subgraph_result.update(status="manual", message=str(exc))
-        set_next(context, argv.node_name, ["Battle_Nav_Done"])
-        return True
-    finally:
-        session.cache.invalidate()
-
-    if next_node:
-        set_next(context, argv.node_name, [next_node])
-    return True
-
-
-def _pick_nav_next(
-    view: Any,
-    target: str,
-    platform: str,
-    *,
-    allow_landmark: bool,
-    allow_open_gate: bool,
-    allow_training: bool,
-    allow_map: bool,
-) -> str:
-    if (
-        allow_landmark
-        and view.scene == "home"
-        and not combat_nav.open_gate(view)
-        and view.single("menu")
-        and not s.overlay(view)
-        and route.landmark(view, target)
-    ):
-        return f"{platform}_Battle_Nav_Landmark"
-    if allow_open_gate and view.scene == "home" and combat_nav.open_gate(view):
-        return f"{platform}_Battle_Nav_OpenGate"
-    if allow_training and (view.scene in GUIDE_PAGES or view.scene == "home"):
-        return f"{platform}_Battle_Nav_Training"
-    if allow_map and view.scene == "battle_map":
-        return f"{platform}_Battle_Nav_Map"
-    return "Battle_Nav_Tier"
-
-
-def _battle_nav_route(
-    session: PipelineSession,
-    context: Context,
-    argv: CustomAction.RunArg,
-    _params: dict[str, Any],
-) -> bool:
-    target = "PC_Battle_Nav" if session.is_pc else "Android_Battle_Nav"
-    set_next(context, argv.node_name, [target])
-    return True
-
-
-def _battle_nav_inspect(
-    session: PipelineSession,
-    context: Context,
-    argv: CustomAction.RunArg,
-    params: dict[str, Any],
-) -> bool:
-    platform = params["platform"]
-    runner = session.runner
-    target = runner.battle_name
-
-    def step() -> str:
-        view = combat.read(runner)
-        exited = combat_nav.other_pc_stage(runner, view, target) if platform == "PC" else None
-        if exited:
-            view = exited
-        session.scratch["battle_nav.view"] = view
-        if combat_nav.repeat_at_gate(runner, view):
-            return f"{platform}_Battle_Nav_LocalStage"
-        return _pick_nav_next(
-            view,
-            target,
-            platform,
-            allow_landmark=True,
-            allow_open_gate=not exited,
-            allow_training=True,
-            allow_map=True,
-        )
-
-    return _run_nav_step(session, context, argv, step)
-
-
-def _battle_nav_local_stage(
-    session: PipelineSession,
-    context: Context,
-    argv: CustomAction.RunArg,
-    params: dict[str, Any],
-) -> bool:
-    platform = params["platform"]
-    runner = session.runner
-    target = runner.battle_name
-
-    def step() -> str:
-        view = session.scratch["battle_nav.view"]
-        if view.scene in GUIDE_PAGES:
-            runner.return_home(view)
-            view = combat_nav.wait_for(runner, {"home", "menu"}, 8)
-        if view.scene == "home" and view.in_menu:
-            if platform == "PC":
-                if not view.pc:
-                    raise Manual("PC 菜单已变化，未按 Esc")
-                fresh = combat.read(runner)
-                if not fresh.pc or not fresh.in_menu or s.overlay(fresh):
-                    raise Manual("PC 菜单已变化，未按 Esc")
-                runner.device.back()
-                view = combat_nav.wait_for(runner, {"home"}, 10)
-            else:
-
-                def menu_close(page):
-                    button = page.single("close")
-                    if (
-                        identify(page).key == "menu"
-                        and page.in_menu
-                        and not s.overlay(page)
-                        and button
-                        and abs(button.point[0] - 1185) <= 12
-                        and abs(button.point[1] - 42) <= 10
-                    ):
-                        return button
-                    return None
-
-                if not menu_close(view):
-                    view = combat_nav.wait_for(runner, {"menu"}, 6, check=menu_close)
-                combat_nav.stable_tap(runner, view, menu_close, "关闭游戏菜单")
-                view = combat_nav.wait_for(runner, {"home"}, 10)
-        if view.scene == "home":
-            view = route.seek_gate(runner, target)
-        if view.scene != "battle_stage" or s.stage_name(view) != target:
-            raise Manual(f"未核实原地「{target}」入口，未重新传送")
-        runner.log(f"同关连刷 · 沿用「{target}」入口")
-        session.scratch["battle_nav.view"] = view
-        return "Battle_Nav_Tier"
-
-    return _run_nav_step(session, context, argv, step)
-
-
-def _battle_nav_landmark(
-    session: PipelineSession,
-    context: Context,
-    argv: CustomAction.RunArg,
-    params: dict[str, Any],
-) -> bool:
-    platform = params["platform"]
-    runner = session.runner
-    target = runner.battle_name
-
-    def step() -> str:
-        runner.log(f"已在「{target}」入口附近，直接靠近沙漏")
-        view = route.seek_gate(runner, target)
-        session.scratch["battle_nav.view"] = view
-        return _pick_nav_next(
-            view,
-            target,
-            platform,
-            allow_landmark=False,
-            allow_open_gate=True,
-            allow_training=True,
-            allow_map=True,
-        )
-
-    return _run_nav_step(session, context, argv, step)
-
-
-def _battle_nav_open_gate(
-    session: PipelineSession,
-    context: Context,
-    argv: CustomAction.RunArg,
-    params: dict[str, Any],
-) -> bool:
-    platform = params["platform"]
-    runner = session.runner
-    target = runner.battle_name
-
-    def step() -> str:
-        view = session.scratch["battle_nav.view"]
-        combat_nav.stable_tap(runner, view, combat_nav.open_gate, "开启历练")
-        view = combat_nav.wait_for(runner, {"battle_stage"})
-        if s.stage_name(view) and s.stage_name(view) != target:
-            runner.log(
-                "附近入口为「"
-                + s.stage_name(view)
-                + "」，返回目录查找「"
-                + target
-                + "」"
-            )
-            view = combat_nav.close_difficulty(runner, s.stage_name(view), s.tier(view))
-        session.scratch["battle_nav.view"] = view
-        return _pick_nav_next(
-            view,
-            target,
-            platform,
-            allow_landmark=False,
-            allow_open_gate=False,
-            allow_training=True,
-            allow_map=True,
-        )
-
-    return _run_nav_step(session, context, argv, step)
-
-
-def _battle_nav_training(
-    session: PipelineSession,
-    context: Context,
-    argv: CustomAction.RunArg,
-    params: dict[str, Any],
-) -> bool:
-    platform = params["platform"]
-    runner = session.runner
-    target = runner.battle_name
-    settings = session.scratch.get("battle_nav.settings")
-
-    def step() -> str:
-        page = combat_nav.training(runner)
-        if settings and s.energy(page) and not s.overlay(page):
-            have = s.energy(page)
-            remaining = getattr(runner, "battle_budget", energy.budget(settings))
-            current = energy.balance(have)
-            if not energy.choose(
-                settings, current, remaining, energy_cost(target) == 60
-            ) and not energy.may_restore(runner, settings, current, remaining):
-                runner.wait(0.25)
-                fresh = combat.read(runner)
-                if (
-                    fresh.scene != "training"
-                    or s.overlay(fresh)
-                    or s.energy(fresh) != have
-                ):
-                    raise Manual("精力读数变化，尚未前往历练")
-                raise energy.Insufficient(
-                    f"精力 {have} · 预留 {settings.reserve} · 不足一局，未前往"
-                )
-        view = combat_nav.select_stage(runner, page, target)
-        session.scratch["battle_nav.view"] = view
-        return _pick_nav_next(
-            view,
-            target,
-            platform,
-            allow_landmark=False,
-            allow_open_gate=False,
-            allow_training=False,
-            allow_map=True,
-        )
-
-    return _run_nav_step(session, context, argv, step)
-
-
-def _battle_nav_map(
-    session: PipelineSession,
-    context: Context,
-    argv: CustomAction.RunArg,
-    _params: dict[str, Any],
-) -> bool:
-    runner = session.runner
-    target = runner.battle_name
-
-    def step() -> str:
-        view = session.scratch["battle_nav.view"]
-        view = combat_nav.travel_to(runner, view, target)
-        session.scratch["battle_nav.view"] = view
-        return "Battle_Nav_Tier"
-
-    return _run_nav_step(session, context, argv, step)
-
-
-def _battle_nav_tier(
-    session: PipelineSession,
-    context: Context,
-    argv: CustomAction.RunArg,
-    _params: dict[str, Any],
-) -> bool:
-    runner = session.runner
-    target = runner.battle_name
-    tier = session.scratch.get("battle_nav.tier", 0)
-
-    def step() -> str:
-        view = session.scratch["battle_nav.view"]
-        if type(tier) is not int or tier not in range(7):
-            raise Manual("阶数无效，未进入历练")
-
-        def level_of(page):
-            if s.stage_name(page) != target:
-                raise Manual(
-                    f"计划为「{target}」，当前副本「{s.stage_name(page) or '未识别'}」，未进入"
-                )
-            if page.scene != "battle_stage" or not page.unlocked_tier:
-                raise Manual("难度页未稳定，未确认最高已解锁阶数")
-            if tier > page.unlocked_tier:
-                raise Manual(f"{s.TIERS[tier]}尚未解锁，未进入其他难度")
-            return tier or page.unlocked_tier
-
-        level = level_of(view)
-        name = s.TIERS[level]
-        if s.tier(view) != name:
-
-            def choice(page):
-                if level_of(page) == level and s.tier(page) == s.tier(view):
-                    return s.at(
-                        page,
-                        re.escape(target) + r"·?" + name,
-                        107 if page.pc else 173,
-                        s.tier_row(target, level, pc=page.pc),
-                        38,
-                        14,
-                        0.81,
-                    )
-                return None
-
-            combat_nav.stable_tap(runner, view, choice, name)
-
-            def switched(page):
-                if s.stage_name(page) != target or s.overlay(page):
-                    raise Manual("切换阶数时副本或页面发生变化，未进本")
-                return (
-                    s.tier(page) == name
-                    and page.unlocked_tier
-                    and s.entrance(page, name, target)
-                )
-
-            view = combat_nav.wait_for(runner, {"battle_stage"}, check=switched)
-
-        if level_of(view) != level or not s.entrance(view, name, target):
-            raise Manual(f"未确认{target}{name}，未进入历练")
-        runner.battle_tier = name
-        runner.log(f"{target} · 最高已解锁{s.TIERS[view.unlocked_tier]} · 选择{name}")
-        message = f"已定位{target}{name} · {s.energy(view)} · 尚未进入"
-        session.subgraph_result.update(
-            status="done",
-            message=message,
-            stage=target,
-            tier=name,
-        )
-        return "Battle_Nav_Done"
-
-    return _run_nav_step(session, context, argv, step)
 
 
 # ---------------------------------------------------------------------------

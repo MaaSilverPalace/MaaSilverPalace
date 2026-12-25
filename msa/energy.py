@@ -134,6 +134,25 @@ def offer(view):
     return Stock(stock, wallet, s.energy(view), button.point)
 
 
+def _wait_refill_state(runner, keys, first=None, seconds=5):
+    """Wait for a refill dialog transition, tolerating partial fade-in frames."""
+    from .combat import read
+
+    end = runner.clock() + seconds
+    view = first
+    while True:
+        if view is not None:
+            state = identify(view)
+            if state.key in keys:
+                return view
+            if state.mode == "manual" and state.key not in ("battle_stage", "battle_map", "energy", "energy_refill"):
+                raise Manual(state.summary + "，已停止")
+        if runner.clock() >= end:
+            raise Manual(f"未核实目标页面，已停止 · {runner.last_state.summary}")
+        runner.wait(0.35)
+        view = read(runner)
+
+
 def _verify_pc_stock(runner, page, before):
     """Re-open a verified stage preview and cancel even when stock disagrees."""
     from .combat import read
@@ -145,7 +164,7 @@ def _verify_pc_stock(runner, page, before):
     runner.wait(0)
     runner.device.tap(*point)
     runner.wait(1)
-    first = read(runner)
+    first = _wait_refill_state(runner, {"energy_refill"}, read(runner), 5)
     runner.wait(.25)
     second = read(runner)
     cancel = s.refill_cancel(second)
@@ -182,15 +201,14 @@ def reconcile(runner, book, row, *, receipt=None):
     if change not in (60, 61):
         raise Manual("未确认精力增加 60 点，已暂停后续操作。请检查道具与精力")
     after = {"have": have}
-    if second.pc:
-        if receipt is None:
-            after.update(_verify_pc_stock(runner, second, before))
-        else:
-            held, crystals, shown = receipt
-            if ((held, crystals) != (before["held"] - 1, before["crystals"])
-                    or (shown != have and not gained_one(shown, have))):
-                raise Manual("未确认稳定剂减少 1 支且晶体不变，停止后续操作")
-            after.update(held=held, crystals=crystals)
+    if receipt is not None:
+        held, crystals, shown = receipt
+        if ((held, crystals) != (before["held"] - 1, before["crystals"])
+                or (shown != have and not gained_one(shown, have))):
+            raise Manual("未确认稳定剂减少 1 支且晶体不变，停止后续操作")
+        after.update(held=held, crystals=crystals)
+    elif second.pc:
+        after.update(_verify_pc_stock(runner, second, before))
     book.save(
         row,
         "complete",
@@ -206,14 +224,14 @@ def _confirm_pc_exchange(runner, book, row, page):
     from .combat import read
 
     before = row["before"]
-    first = s.pc_stabilizer_exchange(page)
+    first = s.stabilizer_exchange(page)
     if (not first or row["kind"] != "refill" or row["state"] != "pending"
             or row.get("exchangeSent") or before["item"] != "稳定剂" or before["cost"] != 1
             or first[0] != before["held"] or balance(first[1]) > 180
             or (first[1] != before["have"] and not gained_one(before["have"], first[1]))):
         raise Manual("稳定剂数量、库存或精力不符，未确认兑换")
     runner.wait(.25)
-    second = s.pc_stabilizer_exchange(read(runner))
+    second = s.stabilizer_exchange(read(runner))
     if first != second or book.latest("refill") != row:
         raise Manual("稳定剂兑换画面或记录已变化，未确认")
     runner.wait(0)
@@ -233,7 +251,7 @@ def _leave_pc_refill(runner, page, before):
     cancel = s.refill_cancel(fresh)
     stock = inventory(fresh)
     have = s.energy(fresh)
-    if (not page.pc or not fresh.pc or not cancel or not s.refill_cancel(page)
+    if (page.pc != fresh.pc or not cancel or not s.refill_cancel(page)
             or cancel.point != s.refill_cancel(page).point or not stock
             or stock != inventory(page) or stock != (before["held"] - 1, before["crystals"])
             or have != s.energy(page) or balance(have) - balance(before["have"]) not in (60, 61)):
@@ -250,8 +268,9 @@ def dismiss_refill_result(runner, view):
     from .free_rewards import close_button
 
     def close(frame):
-        if (frame.pc and not frame.guard and not frame.transition
-                and s.at(frame, "60", 640, 439, 12, 11, .95)
+        y, dx, dy = (439, 12, 11) if frame.pc else (465, 16, 14)
+        if (not frame.guard and not frame.transition
+                and s.at(frame, "60", 640, y, dx, dy, .95)
                 and sum(h.text.isdecimal() for h in frame.hits if not h.icon) == 1):
             return close_button(frame)
 
@@ -288,7 +307,7 @@ def restore(runner, book, have, settings):
     runner.wait(0)
     runner.device.tap(*point)
     runner.wait(1)
-    first_view = read(runner)
+    first_view = _wait_refill_state(runner, {"energy_refill"}, read(runner), 5)
     runner.wait(0.25)
     second_view = read(runner)
     if all(
@@ -329,9 +348,9 @@ def restore(runner, book, have, settings):
     runner.stabilizer_used += 1
     pending = book.boundary(row, runner, second.button, "正在使用 1 支稳定剂")
     runner.wait(1.25)
-    next_page = wait_for(runner, {"battle_stage", "energy_exchange"} if page.pc else {"battle_stage"}, 10)
+    next_page = _wait_refill_state(runner, {"battle_stage", "energy_exchange"}, None, 10)
     receipt = None
-    if page.pc and runner.last_state.key == "energy_exchange":
+    if identify(next_page).key == "energy_exchange":
         pending = _confirm_pc_exchange(runner, book, pending, next_page)
         runner.refill_result_pending = True
         runner.wait(1)

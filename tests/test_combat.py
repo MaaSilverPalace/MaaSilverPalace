@@ -70,6 +70,7 @@ def test_stage_energy_needs_matching_crops_and_unambiguous_entrance():
             view.hits[-1] = replace(hit("86/240+", 1151, 40), score=0.885)
         verify_stage_energy(view, lambda box, reads=reads: next(reads))
         assert screens.energy(view) == ("86/240" if condition == "ok" else "")
+        assert screens.refill_icon(view) == ((1097, 41) if condition == "ok" else None)
 
 
 def board(ready=True):
@@ -755,7 +756,7 @@ def test_direct_travel_rechecks_label_before_tap(monkeypatch):
         ("快速移动", 1002, 663),
     )
     monkeypatch.setattr(combat_nav, "wait_for", lambda *args: None)
-    monkeypatch.setattr(route, "seek_gate", lambda runner, gate: gate)
+    monkeypatch.setattr(route, "seek_gate", lambda runner, gate, **kw: gate)
     replay = Replay(target)
     assert combat_nav.travel_to(replay.runner(), target, name) == name
     assert replay.actions == [("tap", 1002, 663)]
@@ -778,7 +779,7 @@ def travel_panel(x=1002):
 def test_travel_waits_for_two_stable_reads_after_animation(monkeypatch):
     from msa import route
 
-    monkeypatch.setattr(route, "seek_gate", lambda runner, gate: gate)
+    monkeypatch.setattr(route, "seek_gate", lambda runner, gate, **kw: gate)
     partial = travel_panel()
     partial.hits.pop()
     home = panel(("菜单", 1188, 47, "menu"))
@@ -853,6 +854,64 @@ def test_nearby_approach_stops_when_label_disappears_or_repeats():
             seek_gate(replay.runner(), name)
         assert replay.actions == [("gesture", 225, 570, 225, 438, 1180)] * steps
         assert replay.t < 10
+
+
+@pytest.mark.parametrize("name,group,y,ms", [
+    ("狼王的狩猎", "行装整顿", 160, 440), ("燃烧实验", "潜质探索", 220, 660),
+])
+@pytest.mark.parametrize("gate_appears", [True, False])
+def test_android_approach_checks_gate_after_short_step(name, group, y, ms, gate_appears):
+    target = travel_panel()
+    target.hits[0] = hit(name, 876, 42)
+    menu = ("菜单", 1188, 47, "menu")
+    home = panel(menu)
+    nearby = panel(menu, (name, 553, y), (group, 553, y + 22))
+    gate = panel(menu, ("开启历练", 756, 379))
+    difficulty = stage()
+    difficulty.hits[0] = hit(name, 163, 44)
+    difficulty.hits[3] = hit(name + "·一阶", 928, 91)
+    # The name can outlast the category after we move. Don't stop early or
+    # move on the remaining name alone, even if the gate never appears.
+    partial = panel(menu, (name, 553, y))
+    after = [partial, gate, gate, difficulty] if gate_appears else [partial] * 80
+    replay = Replay(target, home, nearby, nearby, *after)
+    expected = [("tap", 1002, 663), ("gesture", 225, 570, 225, 438, ms)]
+    if gate_appears:
+        assert combat_nav.travel_to(replay.runner(), target, name) is difficulty
+        expected.append(("tap", 756, 379))
+    else:
+        with pytest.raises(Manual, match="未确认.*入口"):
+            combat_nav.travel_to(replay.runner(), target, name)
+    assert replay.actions == expected
+
+
+@pytest.mark.parametrize("reconfirmed", [True, False])
+def test_android_high_gate_reframes_without_walking_on_stale_name(reconfirmed):
+    from msa.route import landmark, seek_gate
+
+    name = "狼王的狩猎"
+    menu = ("菜单", 1188, 47, "menu")
+    first = panel(menu, (name, 543, 109), ("行装整顿", 543, 129))
+    high = panel(menu, (name, 525, 52), ("行装整顿", 525, 74))
+    assert landmark(high, name) == (525, 52)
+    assert landmark(replace(high, pc=True), name) is None
+    assert landmark(panel(menu, (name, 870, 52), ("行装整顿", 870, 74)), name) is None
+    recovered = panel(menu, (name, 534, 212), ("行装整顿", 534, 234))
+    partial = panel(menu, (name, 534, 212))
+    gate = panel(menu, ("开启历练", 759, 378))
+    difficulty = stage()
+    difficulty.hits[0] = hit(name, 163, 44)
+    difficulty.hits[3] = hit(name + "·一阶", 928, 91)
+    after = [recovered, recovered, gate, gate, difficulty] if reconfirmed else [partial] * 80
+    replay = Replay(first, first, high, high, *after)
+    expected = [("gesture", 225, 570, 222, 438, 440), ("gesture", 714, 219, 714, 144, 360)]
+    if reconfirmed:
+        assert seek_gate(replay.runner(), name, after_travel=True) is difficulty
+        expected.extend([("gesture", 225, 570, 220, 438, 660), ("tap", 759, 378)])
+    else:
+        with pytest.raises(Manual, match="未确认.*入口"):
+            seek_gate(replay.runner(), name, after_travel=True)
+    assert replay.actions == expected
 
 
 def test_travel_confirmations_are_not_interchangeable():
@@ -1945,6 +2004,11 @@ def test_alternate_hud_needs_all_markers_and_health(monkeypatch):
                 ] = (218, 196, 136) if x == 91 else (255, 255, 255)
     im = Image.fromarray(a)
     assert combat.alternate_controls(im)
+    # A nonstandard character attack glyph with exit, shield and dash still counts.
+    alt_arr = a.copy()
+    alt_arr[500:580, 980:1060] = 0
+    alt_arr[520:560, 1000:1040] = 255
+    assert combat.alternate_controls(Image.fromarray(alt_arr))
     for x, y in [(91, 50), (1143, 456), (1143, 611), (1020, 540)]:
         masked = im.copy()
         masked.paste("black", (x - 40, y - 40, x + 40, y + 40))

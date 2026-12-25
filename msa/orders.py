@@ -336,6 +336,7 @@ def peak_deadline(now, end, last_timer, remaining, *, progressed):
 def serve(runner, submitted, goal=250, current=0, heat=False, *, seconds=None):
     """One timed run, no mouse input outside verified order controls."""
     from .coffee import round_seconds
+    from .screens import overlay
 
     if getattr(runner.device, "is_pc", False) is True:
         from .pc_orders import serve as serve_pc
@@ -417,6 +418,16 @@ def serve(runner, submitted, goal=250, current=0, heat=False, *, seconds=None):
             )[:, bean]
             match = match_row(now, y)
             if match is None:
+                if not goal:
+                    view = runner.observe(image=im)
+                    remaining = round_seconds(view, minimum=0)
+                    if (view.scene == "coffee_mix" and not overlay(view)
+                            and remaining is not None and remaining <= 8):
+                        # Drop only the unfinished recipe. The countdown does
+                        # not prove settlement; wait for the score without input.
+                        runner.report(State("coffee_wait", "咖啡工坊 · 放弃当前配单，等待结算", "wait"))
+                        runner.until({"coffee_score"}, remaining + 12, "订单已变化，未确认峰值营业成绩页")
+                        break
                 raise Manual("订单已变化，停止配单")
         extras = ingredients(im, match, True)
         if len(set(extras)) != len(extras) or sum(3 <= i < 6 for i in extras) > 1:

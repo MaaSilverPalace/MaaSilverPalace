@@ -12,7 +12,7 @@ from msa.pipeline import run_pipeline
 from msa.pipeline.context import PipelineSession
 from msa.vision import View
 from tests.test_coffee import BASE, h, menu, peak_result
-from tests.test_gift_profile import GUEST, OTHER, bag, locked
+from tests.test_gift_profile import GUEST, OTHER, TASK as GIFT_TASK, bag, detective_identity, locked, week
 from tests.test_pipeline_tools_activity import _make_runner
 
 PEAK = {"stage": "peak", "claimReward": True, "autoPeak": True, "reserve": 20}
@@ -240,6 +240,68 @@ def test_android_gift_fill_daily_selects_three_once_and_records_zero_quota(tmp_p
     )
 
 
+def test_batch_preview_rechecks_all_cards_and_submits_once_without_reselecting(tmp_path):
+    runner, device, events = _make_runner([gift_bag(12, 3)])
+    picks = {1: (1, 1), 2: (2, 9)}
+    selected = gift_selected(12, 3, picks, "永生花束", 1400)
+    route = [
+        ((123, 583), gift_selected(12, 3, {1: (1, 1)}, "特别顾问聘书", 1000)),
+        ((202, 583), gift_selected(12, 3, {1: (1, 1), 2: (1, 9)}, "永生花束", 1200)),
+        ((202, 583), selected),
+        ((1107, 663), gift_bag(9, 0)),
+        ((1185, 42), week()),
+    ]
+
+    def tap(x, y):
+        expected, frame = route.pop(0)
+        assert (x, y) == expected
+        device.taps.append((x, y))
+        device.frames = [frame]
+
+    device.tap = tap
+    request = {"op": "activity", "mission": dict(GIFT_TASK, progress="0/5"),
+               "mode": "preview", "activityOptions": GIFT, "serial": runner.serial}
+    assert run_pipeline(runner, request, root=tmp_path) == "done", events[-4:]
+    book = Ledger(runner.serial, runner.emit, tmp_path)
+    plan = book.latest("gift")
+    assert plan["state"] == "preview" and plan["before"]["cost"] == 3
+    execute = dict(request, mode="execute", token=plan["id"])
+    conflicting = gift_selected(12, 3, picks, "永生花束", 1400)
+    conflicting.hits.append(h(OTHER + "今日可接受", 1118, 440))
+    for changed in (
+        conflicting,
+        gift_selected(12, 3, {1: (1, 2), 2: (2, 9)}, "永生花束", 1400),
+        gift_selected(12, 3, {1: (1, 1), 3: (2, 9)}, "永生花束", 1400),
+        gift_selected(12, 3, picks, "其他礼物", 1400),
+        gift_selected(12, 3, picks, "永生花束", 1300),
+        gift_selected(11, 3, picks, "永生花束", 1400),
+    ):
+        device.frames = [changed]
+        assert run_pipeline(runner, execute, root=tmp_path) == "manual"
+        assert len(device.taps) == 3 and book.latest("gift")["state"] == "preview"
+    device.frames = [selected]
+    assert run_pipeline(runner, execute, root=tmp_path) == "done", events[-4:]
+    assert book.latest("gift")["state"] == "complete"
+    assert run_pipeline(runner, execute, root=tmp_path) == "manual"
+    assert not route and device.taps.count((1107, 663)) == 1
+
+
+def test_batch_stops_if_previous_card_stock_changes_during_selection(tmp_path):
+    runner, device, _ = _make_runner([gift_bag(12, 2)])
+    frames = [gift_selected(12, 2, {1: (1, 1)}, "聘书", 1000),
+              gift_selected(12, 2, {1: (1, 2), 2: (1, 9)}, "永生花束", 1200)]
+
+    def tap(x, y):
+        device.taps.append((x, y))
+        device.frames = [frames.pop(0)]
+
+    device.tap = tap
+    book = Ledger(runner.serial, runner.emit, tmp_path)
+    with exclusive(tmp_path), pytest.raises(Manual, match="库存"):
+        gifting.run(runner, book, GIFT_TASK, "preview", GIFT, None)
+    assert device.taps == [(123, 583), (202, 583)] and book.latest("gift") is None
+
+
 def test_gift_bag_of_another_recipient_never_taps_for_target(tmp_path):
     runner, device, _ = _make_runner([gift_bag(8, 3)])
     book = Ledger(runner.serial, runner.emit, tmp_path)
@@ -272,6 +334,41 @@ def test_android_gift_receipt_with_wrong_quota_stops_immediately(tmp_path):
     with exclusive(tmp_path), pytest.raises(Manual, match="未识别到赠礼结果"):
         gifting.verify(runner, book, row)
     assert book.latest("gift") is None
+
+
+def test_current_detective_skips_gift_and_coffee_can_reopen_menu(tmp_path, monkeypatch):
+    home = View(BASE, [h("菜单", 1190, 46, "menu")])
+    opened = View(BASE, [h("邮箱", 1019, 187, "mail"), h("角色", 396, 315), h("城中动向", 215, 413)])
+    detective = detective_identity()
+    city = View(BASE, [h("万能事务", 640, 326), h("内幕交换", 1007, 402), h("知名度", 639, 664)])
+    tasks = View(BASE, [h("城中动向", 155, 31), h("万能事务", 163, 55),
+                        h("咖啡工坊", 183, 566), h("红藤秘弈", 689, 566)])
+    shop = View(BASE, [h("相关活动地点", 123, 128), h("咖啡工坊", 140, 225),
+                       h("奖励预览", 840, 507), h("快速移动", 995, 663)])
+    runner, device, events = _make_runner([home])
+    route = [((1190, 46), opened), ((396, 315), detective), ((1185, 42), home),
+             ((1190, 46), opened), ((215, 413), city), ((640, 326), tasks), ((183, 566), shop)]
+
+    def tap(x, y):
+        expected, frame = route.pop(0)
+        assert (x, y) == expected
+        device.taps.append((x, y))
+        device.frames = [frame]
+
+    def visit_shop(runner, *args):
+        assert coffee.route_to_shop(runner, runner.observe()) is shop
+        raise coffee.ScheduleTooLow("行程不足")
+
+    device.tap = tap
+    monkeypatch.setattr(coffee, "run", visit_shop)
+    result = run_pipeline(runner, {
+        "op": "run", "tasks": ["gift", "coffee"],
+        "activities": {"gift": dict(GIFT, recipient=""), "coffee": PEAK},
+    }, root=tmp_path)
+    assert result == "done", events[-6:]
+    assert not route and Ledger(runner.serial, runner.emit, tmp_path).latest("gift") is None
+    assert any(k == "task" and e.get("status") == "skip" and "侦探" in e.get("message", "")
+               for k, e in events)
 
 
 def peak_menu(locked=False):

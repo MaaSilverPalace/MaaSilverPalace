@@ -376,8 +376,9 @@ def read_controls(image):
         )
     ):
         role = CYNTHIA
-    if not role and prompt and _distance(skill_shape, CINDER, 1) < 0.05:
-        # With the animated ring, check the core glyph, skill and heat together.
+    if not role and prompt:
+        # With the animated ring, check the core glyph and heat together so
+        # Cinder stays recognized even while her skill icon is on cooldown.
         glyph = _prototype(CINDER, 0)
         if (
             attack.mean() < 0.37

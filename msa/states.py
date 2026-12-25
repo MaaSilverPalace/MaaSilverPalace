@@ -101,7 +101,7 @@ def identify(view: View) -> State:
             return State(
                 "battle_arrived", "已到达历练奖励点", "manual", hint="尚未领取"
             )
-    if "稳定剂" in lines and (exchange := screens.pc_stabilizer_exchange(view)):
+    if "稳定剂" in lines and (exchange := screens.stabilizer_exchange(view)):
         return State(
             "energy_exchange", "精力补充 · 兑换确认", "manual",
             amount=f"精力 {exchange[1]} · 稳定剂 1/{exchange[0]} · 补充 60",

@@ -172,12 +172,12 @@ def _pc_roam_open(
     session.cache.invalidate()
     view = runner.open_page("guide", "待办事项", GUIDE_PAGES)
     if view.scene != "guide":
-
-        def tab(page):
-            if page.pc and page.guide_header and page.scene == view.scene:
-                return screens.at(page, "城中漫游", 251, 158, 25, 12)
-
-        stable_tap(runner, view, tab, "城中漫游")
+        stable_tap(
+            runner,
+            view,
+            lambda page: roam.tab_button(page, view.scene),
+            "城中漫游",
+        )
     runner.wait(1.2)
     session.cache.invalidate()
     return True
@@ -364,15 +364,38 @@ def _warrant_prepare(
     return True
 
 
+def _warrant_open(session: PipelineSession, *, expect_pc: bool) -> bool:
+    tabs = session.scratch["warrant.tabs"]
+    view = _open_warrant_entry(session, tabs, expect_pc=expect_pc)
+    session.scratch["warrant.view"] = view
+    return True
+
+
 def _pc_warrant_open(
     session: PipelineSession,
     _context: Context,
     _argv: CustomAction.RunArg,
     _params: dict[str, Any],
 ) -> bool:
+    return _warrant_open(session, expect_pc=True)
+
+
+def _android_warrant_open(
+    session: PipelineSession,
+    _context: Context,
+    _argv: CustomAction.RunArg,
+    _params: dict[str, Any],
+) -> bool:
+    return _warrant_open(session, expect_pc=False)
+
+
+def _warrant_switch_view(session: PipelineSession) -> bool:
     tabs = session.scratch["warrant.tabs"]
-    view = _open_warrant_entry(session, tabs, expect_pc=True)
+    view = session.scratch["warrant.view"]
+    view, info = _switch_warrant_view(session, view, tabs)
     session.scratch["warrant.view"] = view
+    session.scratch["warrant.info"] = info
+    session.in_warrant = True
     return True
 
 
@@ -382,25 +405,7 @@ def _pc_warrant_switch_view(
     _argv: CustomAction.RunArg,
     _params: dict[str, Any],
 ) -> bool:
-    tabs = session.scratch["warrant.tabs"]
-    view = session.scratch["warrant.view"]
-    view, info = _switch_warrant_view(session, view, tabs)
-    session.scratch["warrant.view"] = view
-    session.scratch["warrant.info"] = info
-    session.in_warrant = True
-    return True
-
-
-def _android_warrant_open(
-    session: PipelineSession,
-    _context: Context,
-    _argv: CustomAction.RunArg,
-    _params: dict[str, Any],
-) -> bool:
-    tabs = session.scratch["warrant.tabs"]
-    view = _open_warrant_entry(session, tabs, expect_pc=False)
-    session.scratch["warrant.view"] = view
-    return True
+    return _warrant_switch_view(session)
 
 
 def _android_warrant_switch_view(
@@ -409,13 +414,7 @@ def _android_warrant_switch_view(
     _argv: CustomAction.RunArg,
     _params: dict[str, Any],
 ) -> bool:
-    tabs = session.scratch["warrant.tabs"]
-    view = session.scratch["warrant.view"]
-    view, info = _switch_warrant_view(session, view, tabs)
-    session.scratch["warrant.view"] = view
-    session.scratch["warrant.info"] = info
-    session.in_warrant = True
-    return True
+    return _warrant_switch_view(session)
 
 
 def _warrant_no_claim(

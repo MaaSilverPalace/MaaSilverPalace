@@ -938,6 +938,42 @@ def test_shifted_wallet_uses_full_figure_and_agrees_with_original_digits(local):
     assert bool(screens.income(view)) == (local == "69,246")
 
 
+@pytest.mark.parametrize(
+    "field,wide,expected",
+    [
+        ("bonds", (857, 30, 94, 24), 4),
+        ("coins", (985, 27, 87, 29), 0),
+    ],
+)
+def test_estate_missing_short_wallet_reads_local_crop(field, wide, expected):
+    from msa import screens
+
+    other = hit("217,020", 1028, 38) if field == "bonds" else hit("84,000", 899, 40)
+    hits = [
+        hit("城市地产", 154, 43),
+        hit("里程碑", 123, 212),
+        hit("计划阶段", 641, 114),
+        hit("当前可领取", 324, 83),
+        other,
+    ]
+    view = View((1280, 720), hits.copy())
+    assert identify(view).mode == "wait"
+    digits = str(expected)
+    vision.estate_fields(view, {wide: digits}.__getitem__)
+    assert getattr(screens.income(view), field) == expected
+    assert identify(view).mode == "ready"
+
+    for invalid in ("", "217,020", "020"):
+        view = View((1280, 720), hits.copy())
+        vision.estate_fields(view, {wide: invalid}.__getitem__)
+        assert identify(view).mode == "wait"
+
+    # A digit-bearing fragment in the balance slot is not a missed field.
+    view = View((1280, 720), [*hits, hit("12?", wide[0] + wide[2] // 2, 40)])
+    vision.estate_fields(view, lambda _: pytest.fail("ambiguous balance"))
+    assert identify(view).mode == "wait"
+
+
 def test_mail_all_disabled_compared_to_same_row():
     frame = Image.new("RGB", (1280, 720), "#202535")
     view = View(

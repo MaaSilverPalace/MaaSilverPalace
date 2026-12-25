@@ -39,6 +39,7 @@ def test_pc_stage_balance_uses_the_entrance_position(weekly, hint):
     read = Mock(return_value="49/240")
     vision.verify_stage_energy(view, read)
     assert screens.energy(view) == "49/240"
+    assert screens.refill_icon(view) == ((1159, 41) if hint == "49/240+" else None)
     assert [c.args for c in read.call_args_list] == [
         ((1090, 29, 61, 24), .96), ((1092, 30, 58, 22), .96)
     ]

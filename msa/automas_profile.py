@@ -99,12 +99,22 @@ def _activities(
     if "gift" in tasks:
         recipients = _load(data_dir, "gift-recipient.json")
         recipient = recipients.get(serial, "灰姑娘")
-        if not isinstance(recipient, str) or not recipient.strip():
+        # The desktop saves an explicit empty string for “当前角色”.
+        if not isinstance(recipient, str) or (recipient and not recipient.strip()):
             recipient = "灰姑娘"
+        reserves = _load(data_dir, "activity-settings.json")
+        count = reserves.get(serial + "|gift_count", 3)
+        if type(count) is not int or not 1 <= count <= 3:
+            count = 3
+        rarities = _load(data_dir, "gift-rarity.json")
+        rarity = rarities.get(serial, "purple")
+        if rarity not in ("purple", "gold"):
+            rarity = "purple"
         activities["gift"] = {
             "reserve": 0,
             "recipient": recipient,
-            "slot": 1,
+            "count": count,
+            "rarity": rarity,
             "fillDaily": True,
         }
     if "coffee" in tasks:

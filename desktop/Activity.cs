@@ -192,8 +192,15 @@ public sealed partial class Workspace
 {
     private const string ActivityFile="activity-settings.json";
     private const string GiftFile="gift-recipient.json";
+    private const string GiftRarityFile="gift-rarity.json";
     private Dictionary<string,string> recipients=[];
+    private Dictionary<string,string> giftRarities=[];
     public static TaskChoice[] GiftChoices { get; } = LoadGiftChoices();
+    public static int[] GiftCounts { get; } = [1, 2, 3];
+    public static TaskChoice[] GiftRarityChoices { get; } = [
+        new("purple", "优先紫色"),
+        new("gold", "优先金色")
+    ];
     private static TaskChoice[] LoadGiftChoices()
     {
         using var stream=typeof(Workspace).Assembly.GetManifestResourceStream("MSA.gift_portraits.json");
@@ -205,7 +212,7 @@ public sealed partial class Workspace
     public bool CoffeePanel => Editing.Id=="coffee";
     public object ActivityOptions(string kind) => kind switch
     {
-        "gift" => new { reserve=0, recipient=GiftRecipient, slot=1, fillDaily=true },
+        "gift" => new { reserve=0, recipient=GiftRecipient, count=GiftCount, rarity=GiftRarity, fillDaily=true },
         "coffee" => new { reserve=CoffeeReserve, stage="peak", allowFirst=false, claimReward=true, autoPeak=true },
         _ => throw new ArgumentOutOfRangeException(nameof(kind))
     };
@@ -241,6 +248,8 @@ public sealed partial class Workspace
             catch(Exception ex) when(LocalStore.StorageError(ex)) { Log("未能保存设备的任务设置","warning"); }
         }
         ApplyDraft(recipients,"",GiftFile);
+        ApplyDraft(giftRarities,"",GiftRarityFile);
+        ApplyDraft(reserves,"|gift_count",ActivityFile);
         ApplyDraft(reserves,"|coffee",ActivityFile);
     }
     public string GiftRecipient
@@ -253,6 +262,31 @@ public sealed partial class Workspace
             recipients[ActivityKey]=value;
             try { LocalStore.Save(GiftFile,recipients); }
             catch(Exception ex) when(LocalStore.StorageError(ex)) { Log("收礼人仅在本次运行有效","warning"); }
+            Changed();
+        }
+    }
+    public int GiftCount
+    {
+        get => DeviceSetting(reserves,"|gift_count",3);
+        set
+        {
+            if(!GiftPanel || !Idle || value==GiftCount || !GiftCounts.Contains(value)) return;
+            reserves[ActivityKey+"|gift_count"]=value;
+            try { LocalStore.Save(ActivityFile,reserves); }
+            catch(Exception ex) when(LocalStore.StorageError(ex)) { Log("赠送数量仅在本次运行有效","warning"); }
+            Changed();
+        }
+    }
+    public string GiftRarity
+    {
+        get => DeviceSetting(giftRarities,"","purple");
+        set
+        {
+            if(value==null || !GiftPanel || !Idle || value==GiftRarity ||
+               !GiftRarityChoices.Any(c=>c.Id==value)) return;
+            giftRarities[ActivityKey]=value;
+            try { LocalStore.Save(GiftRarityFile,giftRarities); }
+            catch(Exception ex) when(LocalStore.StorageError(ex)) { Log("礼物优先设置仅在本次运行有效","warning"); }
             Changed();
         }
     }
@@ -398,6 +432,13 @@ public sealed partial class Workspace
                 .ToDictionary(p=>p.Key,p=>p.Value);
         }
         catch(Exception ex) when(LocalStore.StorageError(ex)) { Log("未能读取上次收礼人","warning"); }
+        try
+        {
+            var storedRarity=LocalStore.Load<Dictionary<string,string>>(GiftRarityFile);
+            if(storedRarity!=null) giftRarities=storedRarity.Where(p=>GiftRarityChoices.Any(c=>c.Id==p.Value))
+                .ToDictionary(p=>p.Key,p=>p.Value);
+        }
+        catch(Exception ex) when(LocalStore.StorageError(ex)) { Log("未能读取礼物优先设置","warning"); }
         try { reserves=LocalStore.Load<Dictionary<string,int>>(ActivityFile) ?? []; }
         catch (Exception ex) when (LocalStore.StorageError(ex)) { Log("未能读取任务预留数量","warning"); }
         RefreshActivities();

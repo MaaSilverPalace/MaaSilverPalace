@@ -925,12 +925,19 @@ def test_estate_claim_reconcile_and_ledger_on_android(tmp_path):
     assert latest["after"]["coins"] - latest["before"]["coins"] == 1_082
 
 
-def test_estate_android_assist_and_missed_retry_and_stale_archive(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "reminder, expect_assist",
+    [
+        ([hit("协助完成，可领取奖励", 1040, 130)], True),
+        ([Hit("协助完成，可领取奖", (973, 109, 152, 19)), Hit("励", (972, 132, 18, 18))], True),
+        ([Hit("协助完成，可领取奖", (973, 109, 152, 19))], False),
+        ([Hit("协助完成，可领取奖", (973, 109, 152, 19)), Hit("励", (960, 132, 42, 18))], False),
+    ],
+)
+def test_estate_android_assists_during_income_cooldown(tmp_path, reminder, expect_assist):
     pdir = _prepare_daily_pipeline_dir(tmp_path)
-
-    # 1. Android assist followed by cooldown
     with_assist = estate_board(ready=False)
-    with_assist.hits.append(hit("协助完成，可领取奖励", 1040, 130))
+    with_assist.hits.extend(reminder)
     assist_report = View(
         screens.BASE,
         [
@@ -964,10 +971,12 @@ def test_estate_android_assist_and_missed_retry_and_stale_archive(tmp_path, monk
         )
         == "done"
     )
-    assert dev_a.inputs == [(1179, 130), (854, 664)]
+    assert dev_a.inputs == ([(1179, 130), (854, 664)] if expect_assist else [])
     assert events_a[-1][1]["status"] == "empty"
 
-    # 2. Android _missed attempt-2 retry + yesterday's stale pending archive
+
+def test_estate_android_missed_retry_and_stale_archive(tmp_path, monkeypatch):
+    pdir = _prepare_daily_pipeline_dir(tmp_path)
     root2 = tmp_path / "retry_root"
     root2.mkdir(parents=True, exist_ok=True)
     book = Ledger("emu-retry", lambda *a, **k: None, root2)

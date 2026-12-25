@@ -3,33 +3,88 @@
 from __future__ import annotations
 
 import re
-from dataclasses import asdict, dataclass, replace
-from datetime import datetime
+from dataclasses import asdict, replace
 
-from . import energy, farming, game_day, pc_hud, pc_weekly, profiling, rewards, roles
+from . import energy, farming, pc_hud, pc_weekly, profiling, rewards, roles
 from . import screens as s
-from .combat_hud import Controls, mascot_attack, read_controls
-from .dungeons import GROUPS, energy_cost
-from .flow import GUIDE_PAGES, Manual
+from .combat_hud import Controls, read_controls
+from .combat_read import (
+    BUTTONS,
+    Hud,
+    alternate_controls,
+    cancel_assist,
+    countdown,
+    fading_finish,
+    health_text,
+    living_hud,
+    mark,
+    objective,
+    read,
+    restored_pair,
+    same_encounter,
+    same_meter,
+    scan,
+    small_goal,
+)
+from .combat_settlement import (
+    _recent,
+    _same_day,
+    archive,
+    exit_defeat,
+    location_tier,
+    reconcile,
+    return_to_balance,
+    review,
+)
+from .dungeons import energy_cost
+from .flow import Manual
 from .ledger import Ledger, exclusive, needs_review
 from .party import Party
-from .practice import LANDMARKS, local_view
+from .practice import local_view
 from .rotation import WAIT, Rotation
 from .states import State, identify
-from .viewport import upscaled_from
 from .vision import USER, as_bgr
 
-BUTTONS = ("battle_exit", "battle_attack")
+__all__ = [
+    "_recent",
+    "_same_day",
+    "alternate_controls",
+    "local_view",
+    "BUTTONS",
+    "Defeated",
+    "Hud",
+    "archive",
+    "cancel_assist",
+    "countdown",
+    "exit_defeat",
+    "fading_finish",
+    "fight",
+    "finish_round",
+    "health_text",
+    "line",
+    "living_hud",
+    "location_tier",
+    "mark",
+    "objective",
+    "once",
+    "operate",
+    "read",
+    "reconcile",
+    "restored_pair",
+    "return_to_balance",
+    "review",
+    "run_battles",
+    "same_encounter",
+    "same_meter",
+    "scan",
+    "small_goal",
+    "stage",
+    "validate",
+]
 
 
 class Defeated(Manual):
     """Verified end of a lost run. Never start another round automatically."""
-
-
-def read(runner):
-    view = runner.vision.read(runner.device.screenshot())
-    runner.report(identify(view))
-    return view
 
 
 def line(vision, image, box, *, threshold=0.85):
@@ -44,414 +99,6 @@ def line(vision, image, box, *, threshold=0.85):
         re.sub(r"\s+", "", hits[0].text)
         if len(hits) == 1 and hits[0].score >= threshold
         else ""
-    )
-
-
-def mark(view, key):
-    h = view.single(key)
-    if (
-        h
-        and h.score >= 0.90
-        and max(abs(a - b) for a, b in zip(h.point, LANDMARKS[key])) <= 5
-    ):
-        return h.point
-    return None
-
-
-@dataclass(frozen=True)
-class Hud:
-    kills: int
-    seconds: int = 0
-    attack: tuple[int, int] | None = None
-    hp: str = ""
-    total: int = 10
-
-
-def alternate_controls(image, *, verified_exit=False):
-    """Characters can change the attack glyph. Check independent fixed HUD regions."""
-    import numpy as np
-
-    if image.size != s.BASE:
-        return False
-
-    def grid(x, y, size, gold=False):
-        half = size // 2
-        crop = np.asarray(
-            image.crop((x - half, y - half, x + half, y + half)).convert("RGB"),
-            dtype=np.int16,
-        )
-        if gold:
-            r, g, b = crop.transpose(2, 0, 1)
-            mask = (r > 200) & (g > 178) & (b < 208) & (r - b > 48) & (r - g < 38)
-        else:
-            mask = crop.min(2) > 212
-        return mask.reshape(4, size // 4, 4, size // 4).sum((1, 3)).ravel()
-
-    # A bright screen or a grey dialog must never count as a button. Compare
-    # the lit quadrants and the negative space of all four symbols separately.
-    door = grid(91, 50, 32, True)
-    if not verified_exit and not (
-        205 <= door.sum() <= 580
-        and min(door[6], door[10]) >= 34
-        and door[12] + door[13] < 26
-        and door[15] < 34
-    ):
-        return False
-    shield = grid(1143, 456, 64)
-    if not (
-        675 <= shield.sum() <= 1230
-        and shield[6] > 136
-        and shield[10] > 117
-        and shield[5] < 66
-        and shield[12] + shield[15] < 40
-    ):
-        return False
-    dash = grid(1143, 611, 64)
-    if not (
-        585 <= dash.sum() <= 1100
-        and dash[6] > 104
-        and dash[9] > 55
-        and dash[0] + dash[4] + dash[11] < 50
-    ):
-        return False
-    skill = grid(*LANDMARKS["battle_attack"], 80)
-    standard = bool(
-        (
-            370 <= skill.sum() <= 1270
-            and min(skill[3], skill[6], skill[9]) > 52
-            and skill[1] + skill[11] < 48
-        )
-        or (
-            1700 <= skill.sum() <= 2750
-            and min(skill[1], skill[2], skill[8], skill[12], skill[15]) > 83
-            and min(skill[5], skill[9], skill[10]) > 195
-            and skill[0] + skill[3] + skill[7] < 66
-        )
-    )
-    # Like a standard attack, the mascot can be present with both other
-    # buttons cooling down. Still require exit, shield, dash, objective,
-    # clock and HP. Role-specific actions need separate positive checks.
-    if standard or mascot_attack(image):
-        return True
-    controls = read_controls(image)
-    return controls.skill and controls.heat_full and controls.attack_prompt
-
-
-def small_goal(vision, image, text, compact):
-    """Recover an active, single-digit meter. Never infer a slash or victory."""
-    if not upscaled_from(image):
-        return None
-    missing = re.fullmatch(r"击败所有敌人[：:]?(\d+)", text)
-    if missing and (len(missing[1]) != 2 or compact):
-        return None
-
-    if not compact and not missing:
-        return None
-    # Use the exact complete objective and the independently read fraction.
-    # A second, tighter crop avoids the bright border of the enemy gauge.
-    digits = missing[1] if missing else compact[1] + compact[2]
-    for box in ((216, 216, 248, 236), (217, 217, 245, 236)):
-        crop = image.crop(box).convert("L").point(lambda p: (p - 128) * 4.8)
-        meter = line(vision, crop, (0, 0, *crop.size))
-        match = re.fullmatch(r"(\d)/([1-9])", meter)
-        if match and match[1] + match[2] == digits and match[1] < match[2]:
-            return compact or s.GOAL.fullmatch(text[: missing.start(1)] + meter)
-    return None
-
-
-def fading_finish(vision, image, text, total):
-    """A fading last objective must independently confirm the known enemy total."""
-    if not 1 <= total <= 9 or image.size != s.BASE:
-        return False
-    if not re.fullmatch(rf"击败所有敌人[：:]?{total}1?{total}", text):
-        return False
-    import numpy as np
-    from PIL import Image
-
-    # The game dims the full line after the final hit. Suppress coloured effects
-    # and require the actual slash in both the fraction and the complete label.
-    label = image.crop((93, 212, 254, 240)).convert("RGB")
-    white = Image.fromarray(np.asarray(label).min(2))
-    fraction = white.point(lambda p: (p - 135) * 4)
-    if line(vision, fraction, (124, 5, 152, 24), threshold=0.95) != f"{total}/{total}":
-        return False
-    if line(vision, white, (0, 0, *white.size)) == f"击败所有敌人：{total}/{total}":
-        return True
-    label = image.crop((95, 214, 254, 240)).convert("L")
-    for floor, gain in ((128, 4.8), (90, 4)):
-        contrasted = label.point(lambda p, f=floor, g=gain: (p - f) * g)
-        if (
-            line(vision, contrasted, (0, 0, *label.size))
-            == f"击败所有敌人：{total}/{total}"
-        ):
-            return True
-    return False
-
-
-def health_text(vision, image, alternate):
-    small = upscaled_from(image)
-    if small:
-        # The right bar border can become a trailing 1. Prefer a tight crop
-        # and require agreement when two plausible readings differ.
-        boxes = [
-            (610, 650, 671, 668),
-            (602, 650, 679, 669),
-            (606, 653, 674, 666),
-            (604, 652, 676, 668),
-            (609, 653, 672, 666),
-            (600, 651, 676, 668),
-        ]
-    else:
-        boxes = [(600, 651, 676, 668), (604, 652, 676, 668)]
-        if alternate:
-            boxes.extend(
-                [(606, 653, 674, 666), (602, 650, 679, 669), (609, 653, 672, 666)]
-            )
-    seen = set()
-    for box in boxes:
-        life = line(vision, image, box)
-        hp = re.fullmatch(r"(\d{1,4})/([1-9]\d{2,3})", life)
-        if not hp or int(hp[1]) > int(hp[2]):
-            continue
-        if not small or life in seen:
-            return life
-        seen.add(life)
-    return seen.pop() if len(seen) == 1 else ""
-
-
-def same_meter(image, text, compact, previous, total):
-    """Verify unchanged progress when OCR drops the slash in both objective reads."""
-    if not (
-        0 <= previous < total <= 9
-        and text == compact
-        and re.fullmatch(rf"击败所有敌人[：:]?{previous}{total}", text)
-        and upscaled_from(image)
-    ):
-        return False
-    import numpy as np
-
-    # Check the 16-pixel diagonal against both dark outlines. This fallback
-    # cannot establish a total, advance progress, or signal the end of combat.
-    patch = (
-        np.asarray(image.crop((225, 219, 237, 235)).convert("RGB")).min(2).astype(int)
-    )
-    rows = np.arange(16)
-    x = np.rint(7.55 - rows * 0.27).astype(int)
-    ridge = patch[rows, x]
-    contrast = ridge - np.maximum(patch[rows, x - 2], patch[rows, x + 2])
-    lit = (ridge > 133) & (contrast > 30)
-    return bool(
-        lit.sum() >= 13
-        and lit[:5].sum() >= 3
-        and lit[-5:].sum() >= 3
-        and ridge.mean() > 145
-        and contrast.mean() > 65
-    )
-
-
-def objective(vision, image, previous, expected_total):
-    # Tight crop keeps the red emblem out of OCR. Never guess digits in the goal.
-    text = line(vision, image, (96, 213, 264, 243))
-    m = s.GOAL.fullmatch(text)
-    if not m:
-        wider = line(vision, image, (85, 205, 278, 250))
-        m = s.GOAL.search(wider)
-        missing = re.fullmatch(r"击败所有敌人[：:]?(\d{2})", text)
-        if (
-            not m
-            or m.start() > 1
-            or m.end() != len(wider)
-            or (missing and m[1] + m[2] != missing[1])
-        ):
-            # Bright arena architecture behind single-digit totals (e.g. 0/1)
-            # can append a stray non-digit glyph on the right edge of wide ROIs.
-            # Accept only when wide, tight, and compact ROIs agree on the exact
-            # fraction and no trailing digits exist.
-            trailing = re.fullmatch(r"击败所有敌人[：:]?(\d{1,2})/([1-9]\d?)[^\d\s]+", text)
-            if (
-                trailing
-                and m
-                and m.start() <= 1
-                and m.groups() == trailing.groups()
-                and not re.search(r"\d", wider[m.end() :])
-            ):
-                trimmed = s.GOAL.fullmatch(line(vision, image, (96, 213, 250, 243)))
-                if trimmed and trimmed.groups() == trailing.groups():
-                    return int(trimmed[1]), int(trimmed[2])
-            # A narrow read can recover a missing slash but could truncate
-            # double digits. Require exactly the same two digits in the wide ROI.
-            if fading_finish(vision, image, text, expected_total):
-                return expected_total, expected_total
-            if not missing and not upscaled_from(image):
-                return None
-            compact = line(vision, image, (93, 212, 254, 240))
-            if same_meter(image, text, compact, previous, expected_total):
-                return previous, expected_total
-            m = s.GOAL.fullmatch(compact)
-            if not missing or not m or m[1] + m[2] != missing[1]:
-                m = small_goal(vision, image, text, m)
-                if not m:
-                    return None
-    kills, total = map(int, m.groups())
-    if total > 30:
-        # The enemy HP gauge can add a second 7 to 0/7 in the wide read.
-        # Recheck the compact text area. Never truncate the number by hand.
-        narrow = s.GOAL.fullmatch(line(vision, image, (93, 212, 254, 240)))
-        if (
-            not narrow
-            or int(narrow[1]) != kills
-            or int(narrow[2]) > 30
-            or line(vision, image, (214, 214, 250, 239)) != f"{narrow[1]}/{narrow[2]}"
-        ):
-            return None
-        total = int(narrow[2])
-    return kills, total
-
-
-def countdown(vision, image, weekly=False):
-    pattern = s.WEEKLY_CLOCK if weekly else s.CLOCK
-    clock = pattern.search(line(vision, image, (582, 132, 709, 160)))
-    if not clock:
-        clock = pattern.fullmatch(line(vision, image, (598, 133, 699, 158)))
-    if clock:
-        seconds = 60 * int(clock[1]) + int(clock[2])
-        if 0 < seconds <= (600 if weekly else 300):
-            return seconds
-    return None
-
-
-def scan(
-    vision, image, weekly=False, *, expected_total=0, previous=-1, stage="", view_out=None
-):
-    if image.size != s.BASE:
-        return None
-    if getattr(vision, "pc", False) is True:
-        from .pc_hud import scan as pc_scan
-
-        return pc_scan(
-            vision,
-            image,
-            expected_total,
-            weekly=weekly,
-            stage=stage,
-            view_out=view_out,
-        )
-    view = local_view(vision, image, BUTTONS)
-    exit_icon = mark(view, "battle_exit")
-    attack = mark(view, "battle_attack")
-    alternate = not (exit_icon and attack) and alternate_controls(
-        image, verified_exit=bool(exit_icon)
-    )
-    if not exit_icon and not alternate and not weekly and expected_total in (0,1):
-        # Against the Harpy the gold door blends into the arena sky.
-        # Verify a live boss name, controls, objective, timer and HP instead.
-        alternate = alternate_controls(image, verified_exit=True) and (
-            line(vision, image, (596, 25, 687, 49)) in {"鹰身女妖","鷹身女妖"}
-            or line(vision, image, (592, 21, 693, 53)) in {"鹰身女妖","鷹身女妖"}
-        )
-    if not exit_icon and not alternate:
-        return None
-    if weekly:
-        if not re.fullmatch(
-            r'击败[“"]生与死[”"]', line(vision, image, (96, 213, 214, 242))
-        ):
-            return None
-        kills, total = 0, 1
-    else:
-        goal = objective(vision, image, previous, expected_total)
-        if not goal:
-            return None
-        kills, total = goal
-    if kills > total:
-        return None
-    if kills == total:
-        return Hud(kills, total=total)
-    if not attack and not alternate:
-        return None
-    seconds = countdown(vision, image, weekly)
-    if seconds is None:
-        return None
-    # With a nonstandard attack glyph require a valid health fraction. Retry
-    # tighter crops if scaling merged the border or separator with a digit.
-    valid_life = health_text(vision, image, alternate)
-    if alternate and not valid_life:
-        return None
-    return Hud(kills, seconds, attack or LANDMARKS["battle_attack"], valid_life, total)
-
-
-def cancel_assist(runner, view):
-    # This prompt pauses the game. Only the twice-verified negative button is allowed.
-    def button(fr):
-        if (
-            fr.guard
-            or identify(fr).key != "battle_assist"
-            or not s.at(fr, "模式切[换換]", 273, 181)
-            or not s.at(
-                fr,
-                r"是否开启辅助化解[？?]即使暂不开启，后续也可在设置中自行更改",
-                640,
-                347,
-                30,
-                10,
-                0.93,
-            )
-            or not s.at(fr, "确认", 782, 515, 12, 9)
-        ):
-            return None
-        return s.at(fr, "取消", 495, 515, 12, 9, 0.95)
-
-    if not button(view):
-        raise Manual("战斗设置提示未核实，请手动处理")
-    runner.wait(0.18)
-    cancel = button(read(runner))
-    if not cancel:
-        raise Manual("战斗设置提示已变化，未操作")
-    runner.wait(0)
-    runner.device.tap(*cancel.point)
-    runner.log("已取消辅助化解提示，保留原设置")
-
-
-def same_encounter(vision, image, view, progress, total, remaining, gap):
-    """Evidence for waiting only. Never use this read to issue an input."""
-    if view.pc:
-        return pc_hud.same_encounter(
-            vision, image, view, progress, total, remaining, gap
-        )
-    if (
-        view.scene not in {"battle_hud", "battle_goal"}
-        or s.overlay(view)
-        or not mark(view, "battle_exit")
-    ):
-        return False
-    meter = s.goal_meter(view) or objective(vision, image, progress, total)
-    if meter != (progress, total):
-        return False
-    left = countdown(vision, image)
-    return (
-        left is not None
-        and -1 <= remaining - left <= gap + 3
-        and bool(health_text(vision, image, True))
-    )
-
-
-def living_hud(hud):
-    return bool(hud.attack and s.health(hud.hp))
-
-
-def restored_pair(first, current, now):
-    """Require two matching living HUDs after a long interruption."""
-    if not first:
-        return False
-    earlier, when = first
-    return (
-        0 < now - when <= 1.5
-        and current.attack == earlier.attack
-        and current.kills == earlier.kills
-        and current.total == earlier.total
-        and 0 <= earlier.seconds - current.seconds <= 2
-        and current.hp.partition("/")[2] == earlier.hp.partition("/")[2]
-        and living_hud(earlier)
-        and living_hud(current)
     )
 
 
@@ -544,6 +191,13 @@ def fight(runner, settings):
         # recent, independent proof of this same fight allows more waiting.
         grace = last_confirmed is not None and now - last_confirmed <= 4
         if gap > (42 if prev < 0 or (pc and weekly) else 18 if grace else 10):
+            if prev >= 0:
+                fr = frame_view if frame_view is not None else runner.vision.read(image)
+                state = identify(fr)
+                if state.key == "battle_defeat":
+                    runner.report(state)
+                    if s.defeat(fr) or (weekly and s.weekly_exit(fr)):
+                        raise Defeated("战斗失败")
             detail = f" · 上次击败 {prev}/{runner.battle_total}" if prev >= 0 else ""
             raise Manual(f"战斗标志持续消失{detail}，已停止操作，不重新进本")
         if (
@@ -577,7 +231,7 @@ def fight(runner, settings):
                     fr = runner.vision.read(image)
                 state = identify(fr)
                 last_full = runner.clock()
-                if (pc and prev < 0 and state.key == "item_received"
+                if (prev < 0 and state.key == "item_received"
                         and getattr(runner, "refill_result_pending", False) is True):
                     runner.report(state)
                     energy.dismiss_refill_result(runner, fr)
@@ -865,7 +519,8 @@ def fight(runner, settings):
                 if urgent
                 else ("反应釜高亮" if controls.reactor else "定时轮换")
             )
-            target = f"{switch} 号位" if pc else f"第 {1 if switch == 157 else 2} 名候补"
+            slot_index = {157: 1, 237: 2, 317: 3}.get(switch, 2)
+            target = f"{switch} 号位" if pc else f"第 {slot_index} 名候补"
             runner.log(f"{reason} · 尝试切换到{target} · 当前生命 {hud.hp}")
         elif move.reason:
             detail = f" {duration} 毫秒" if move.hold else ""
@@ -900,128 +555,6 @@ def stage(runner):
     if current < 0 or maximum != 240 or current > maximum:
         raise Manual("精力不足或读数异常，不进入、不补充")
     return hit.point, have
-
-
-def _recent(row):
-    try:
-        now = datetime.now()
-        paid = datetime.fromisoformat(row.get("claim_at", row["at"]))
-        recorded = datetime.fromisoformat(row["at"])
-        return paid <= recorded <= now and (now - paid).total_seconds() <= 180
-    except (ValueError, TypeError, KeyError):
-        return False
-
-
-def _same_day(row):
-    submitted = datetime.fromisoformat(row.get("claim_at", row["at"]))
-    now = datetime.now()
-    return submitted <= now and game_day.start(submitted) == game_day.start(now)
-
-
-def archive(book, row):
-    if not row.get("claim") or (row.get("matched") is not False and _same_day(row)):
-        raise Manual("请先核对上次结算，未归档")
-    book.save(row, "expired", "手动归档 · 领奖扣费未核实，保留原周期限制")
-
-
-def reconcile(runner, book, row, first=None):
-    weekly = row["before"].get("weekly")
-    claimed = row.get("claim")
-    if claimed and not _same_day(row):
-        raise Manual("领奖时间异常或已跨游戏日，无法用当前余额核实旧扣费")
-
-    def check(view=None):
-        if view is None:
-            view = read(runner)
-        if (
-            view.guard
-            or s.overlay(view)
-            or view.scene not in ("training", "battle_stage")
-            or runner.last_state.mode == "wait"
-        ):
-            raise Manual("请打开历练目录或难度页核对精力")
-        if weekly is not None and (
-            s.GROUP_BY_NAME.get(s.stage_name(view)) != "cases"
-            or s.stage_name(view) != row["task"]["name"].rpartition("·")[0] or s.weekly_left(view) is None
-        ):
-            raise Manual("请打开对应重案回顾难度页，同时核对周奖励次数和精力")
-        return s.energy(view), s.weekly_left(view) if weekly is not None else None
-
-    after, left = check(first)
-    before = row["before"]["have"]
-    runner.wait(0.28)
-    later = check()
-    if (
-        (weekly is None or getattr(runner.device, "is_pc", False) is True)
-        and row.get("receipt")
-        and claimed
-        and after
-        and later[0]
-    ):
-        # The directory can still show the pre-claim balance on its first
-        # render. Observe only. Never return to the prompt or resubmit here.
-        stale = energy.balance(before)
-        for _ in range(4):
-            if ((after, left) == later and energy.balance(after) < stale
-                    and (weekly is None or weekly == left + 1)):
-                break
-            if energy.balance(later[0]) > stale + 1:
-                break
-            after, left = later
-            runner.wait(0.4)
-            later = check()
-            if not later[0]:
-                break
-    if (
-        not after
-        or (after, left) != later
-        or after.split("/")[1] != before.split("/")[1]
-    ):
-        raise Manual("精力读数不稳定，未更新记录")
-    delta = int(before.split("/")[0]) - int(after.split("/")[0])
-    cost = row["before"]["cost"]
-    if (
-        weekly is None
-        and claimed
-        and row.get("receipt")
-        and delta in (-1, 0)
-        and _recent(row)
-    ):
-        # Preserve the verified receipt and its original timestamp. A cached
-        # balance must not close the entry or permit another submission.
-        raise Manual(
-            "已确认结算，精力扣减尚未显示。不会再次领奖"
-        )
-    matched = bool(
-        row.get("receipt") is True
-        and claimed
-        and rewards.COST.get(claimed) == cost
-        and (claimed == "weekly") == (weekly is not None)
-        and cost - 1 <= delta <= cost
-    )
-    if weekly is not None:
-        matched = matched and claimed == "weekly" and weekly == left + 1
-    note = "结算已核实" if matched else "仅核对余额，未确认领奖"
-    if weekly is not None:
-        note += f" · 周奖励 {weekly} → {left}"
-    state = "complete"
-    if claimed and not matched:
-        state = "verified" if row.get("receipt") else "pending"
-        note += " · 扣费待复核"
-    book.save(
-        row,
-        state,
-        f"{note} · {before} → {after}",
-        after={"have": after, **({"weekly": left} if weekly is not None else {})},
-        matched=matched,
-    )
-    if claimed and not matched:
-        raise Manual(
-            "已记录余额，奖励或扣费仍待核实。可在历练目录或难度页再次核对，不会重新领奖"
-        )
-    if weekly is not None and not claimed and weekly != left:
-        raise Manual("周奖励次数发生变化，未确认结算，已停止")
-    return after
 
 
 def once(runner, settings, root):
@@ -1190,129 +723,6 @@ def finish_round(runner, book, row, settings):
     return message, f"{estimate}/240"
 
 
-def return_to_balance(runner, book, receipt, *, same_stage=False):
-    from .combat_nav import open_gate, select_stage, stable_tap, training, wait_for
-
-    view = wait_for(
-        runner, {"home", "menu", "growth", *GUIDE_PAGES, *GROUPS, "battle_stage"}, 55
-    )
-    if receipt.get("claim") == "weekly":
-        name = receipt["task"]["name"].rpartition("·")[0]
-        if name != runner.battle_name or s.GROUP_BY_NAME.get(name) != "cases":
-            raise Manual("重案回顾记录不符，未继续挑战")
-        if view.scene != "battle_stage":
-            # The two weekly cards open the balance page without entering combat.
-            original = runner.task
-            try:
-                runner.task = "battle_balance"
-                page = view if view.scene == "training" else training(runner)
-                view = select_stage(runner, page, name)
-            finally:
-                runner.task = original
-        return reconcile(runner, book, receipt, view)
-    # The results screen does not show the remaining energy. For a repeat,
-    # read it on the local difficulty page and leave that page open.
-    if same_stage and view.pc:
-        # The city HUD appears before the F legend on the first few frames.
-        for _ in range(4):
-            if view.scene != "home" or open_gate(view) or s.overlay(view):
-                break
-            runner.wait(.32)
-            view = read(runner)
-        if view.guard or s.overlay(view):
-            raise Manual("返回沙漏时出现弹窗，未继续挑战")
-    if same_stage and open_gate(view):
-        stable_tap(runner, view, open_gate, "原地开启历练")
-        view = wait_for(runner, {"battle_stage"}, 15)
-    if same_stage and view.scene == "battle_stage":
-        if s.stage_name(view) != runner.battle_name:
-            raise Manual("原地入口与本局副本不符，未继续挑战")
-        runner.log(f"同关连刷 · 已回到「{runner.battle_name}」难度页")
-        return reconcile(runner, book, receipt, view)
-    if view.scene in ("battle_stage", "training"):
-        return reconcile(runner, book, receipt, view)
-    # Opening the guide for the post-run balance is a distinct navigation.
-    original = runner.task
-    try:
-        runner.task = "battle_balance"
-        if runner.last_state.key != "battle_stage":
-            training(runner)
-    finally:
-        runner.task = original
-    return reconcile(runner, book, receipt)
-
-
-def review(runner, book, row, token):
-    """An explicit receipt review never enters, chooses a tier or submits a claim."""
-    view = read(runner)
-    # The results fade can precede both the exit button and the item text.
-    deadline = runner.clock() + 6
-    while (
-        runner.last_state.key in ("unknown", "black", "world_loading")
-        and runner.clock() < deadline
-    ):
-        runner.wait(0.45)
-        view = read(runner)
-    if view.scene in ("training", "battle_stage"):
-        return reconcile(runner, book, row, view)
-    if row.get("matched") is False:
-        raise Manual("上次扣费未核实，请打开历练目录或难度页，仅核对余额")
-    # The process can end after the two loot reads and before the exit tap,
-    # or after leaving the result but before the balance is visible. Only a
-    # current, explicitly selected receipt may trigger either navigation.
-    saved = row["state"] == "verified" and row.get("receipt") is True
-    single = (
-        token
-        and token == row["id"]
-        and book.serial == runner.serial
-        and book.latest("battle") == row
-        and row.get("claim") == "single"
-        and row["before"].get("cost") == 30
-        and row["before"].get("weekly") is None
-        and row.get("options", {}).get("reward") == "single"
-        and _recent(row)
-        and re.fullmatch(r"([1-9]\d?)/\1", row.get("progress", ""))
-    )
-    if runner.last_state.key != "battle_success":
-        if (
-            single
-            and saved
-            and runner.last_state.mode == "ready"
-            and view.scene in ("home", "guide", "tutorial")
-            and not s.overlay(view)
-            and not view.dark
-        ):
-            runner.log("已有单倍结算凭据 · 仅前往历练目录核对余额")
-            return return_to_balance(runner, book, row)
-        raise Manual("请打开历练目录或难度页核对精力")
-    if (
-        not single
-        or not (
-            (row["state"] == "pending" and not row.get("receipt"))
-            or (saved and row.get("loot"))
-        )
-        or not s.victory(view)
-        or any(h.text == "双倍" for h in view.hits)
-    ):
-        raise Manual("未确认对应的单倍结算，请手动退出历练并在历练目录核对余额")
-    runner.log("核对上次单倍结算 · 仅在掉落清单一致后退出历练并复查余额")
-    receipt = rewards.finish(runner, book, row, review=True)
-    return return_to_balance(runner, book, receipt)
-
-
-def exit_defeat(runner):
-    from .combat_nav import stable_tap, wait_for
-
-    weekly = energy_cost(runner.battle_name) == 60
-    stable_tap(
-        runner,
-        read(runner),
-        s.weekly_exit if weekly else s.defeat,
-        "退出重案回顾" if weekly else "复苏并返回城市",
-    )
-    return wait_for(runner, {"home", "menu", "battle_stage", "growth", *GROUPS}, 55)
-
-
 def validate(settings, intent):
     from .practice import Practice
 
@@ -1424,17 +834,6 @@ def run_battles(runner, settings, root=USER):
         "done",
         f"已完成 {limit} 局 · 合计 {start - runner.battle_budget} 精力 · {last}",
     )
-
-
-def location_tier(runner, settings, root):
-    """Only an explicit, current plan can replace a different open PC difficulty."""
-    queue = farming.read_plan(Ledger(runner.serial, runner.emit, root), runner.farm_revision)
-    runner.expected_name = next(iter(queue)) if queue else None
-    runner.battle_name = runner.expected_name or s.DRILL
-    runner.repeat_stage = False
-    if queue:
-        settings = queue[runner.battle_name].apply(settings)
-    return settings.tier
 
 
 def operate(runner, settings, intent, root=USER):

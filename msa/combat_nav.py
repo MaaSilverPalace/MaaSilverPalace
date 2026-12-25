@@ -181,7 +181,7 @@ def travel_to(runner, view, name):
 
     if view.pc and GROUP_BY_NAME[name] == "equipment":
         reveal_clock(runner, arrival, name)
-    return seek_gate(runner, name)
+    return seek_gate(runner, name, after_travel=True)
 
 
 def open_gate(view):
@@ -269,38 +269,42 @@ def repeat_at_gate(runner, view):
     return True
 
 
-def local_stage(runner, view, target):
+def _menu_close(page):
+    button = page.single("close")
+    if (
+        identify(page).key == "menu"
+        and page.in_menu
+        and not s.overlay(page)
+        and button
+        and abs(button.point[0] - 1185) <= 12
+        and abs(button.point[1] - 42) <= 10
+    ):
+        return button
+    return None
+
+
+def local_stage(runner, view, target, *, pc=None, wait_unknown=True):
     """Stay at the last cleared gate. Never dispatch a repeat to the map."""
     from .route import seek_gate
 
-    if view.scene in ("unknown", "black", "world_loading"):
+    if wait_unknown and view.scene in ("unknown", "black", "world_loading"):
         view = wait_for(runner, {"home", "menu", "battle_stage", *GUIDE_PAGES}, 25)
     if view.scene in GUIDE_PAGES:
         runner.return_home(view)
         view = wait_for(runner, {"home", "menu"}, 8)
-    if view.scene == "home" and view.in_menu and view.pc:
+    use_pc = view.pc if pc is None else pc
+    if view.scene == "home" and view.in_menu and use_pc:
+        if not view.pc:
+            raise Manual("PC 菜单已变化，未按 Esc")
         fresh = read(runner)
         if not fresh.pc or not fresh.in_menu or s.overlay(fresh):
             raise Manual("PC 菜单已变化，未按 Esc")
         runner.device.back()
         view = wait_for(runner, {"home"}, 10)
     elif view.scene == "home" and view.in_menu:
-
-        def menu_close(page):
-            button = page.single("close")
-            if (
-                identify(page).key == "menu"
-                and page.in_menu
-                and not s.overlay(page)
-                and button
-                and abs(button.point[0] - 1185) <= 12
-                and abs(button.point[1] - 42) <= 10
-            ):
-                return button
-
-        if not menu_close(view):
-            view = wait_for(runner, {"menu"}, 6, check=menu_close)
-        stable_tap(runner, view, menu_close, "关闭游戏菜单")
+        if not _menu_close(view):
+            view = wait_for(runner, {"menu"}, 6, check=_menu_close)
+        stable_tap(runner, view, _menu_close, "关闭游戏菜单")
         view = wait_for(runner, {"home"}, 10)
     if view.scene == "home":
         view = seek_gate(runner, target)
@@ -345,68 +349,51 @@ def close_pc_map(runner, view):
     return wait_for(runner, {"home", "menu", "training", "growth", *GROUPS}, 15)
 
 
-def locate(runner, tier=0, *, settings=None):
-    if getattr(runner, "pipeline_navigation", None) is not None:
-        from .pipeline.handlers_battle import _run_nav_locate
+def open_local_gate(runner, view, target):
+    """Tap the nearby gate prompt and leave another stage's difficulty page if shown."""
+    stable_tap(runner, view, open_gate, "开启历练")
+    view = wait_for(runner, {"battle_stage"})
+    if s.stage_name(view) and s.stage_name(view) != target:
+        runner.log(
+            "附近入口为「"
+            + s.stage_name(view)
+            + "」，返回目录查找「"
+            + target
+            + "」"
+        )
+        view = close_difficulty(runner, s.stage_name(view), s.tier(view))
+    return view
 
-        return _run_nav_locate(*runner.pipeline_navigation, tier=tier, settings=settings)
 
-    from .route import landmark, seek_gate
+def locate_training(runner, target, settings=None):
+    """Open the training catalogue, check the budget and select the target card."""
+    page = training(runner)
+    if settings and s.energy(page) and not s.overlay(page):
+        from . import energy
 
-    target = runner.battle_name
-    view = read(runner)
-    exited = other_pc_stage(runner, view, target)
-    if exited:
-        view = exited
-    if repeat_at_gate(runner, view):
-        view = local_stage(runner, view, target)
-    if (
-        view.scene == "home"
-        and not open_gate(view)
-        and view.single("menu")
-        and not s.overlay(view)
-        and landmark(view, target)
-    ):
-        runner.log(f"已在「{target}」入口附近，直接靠近沙漏")
-        view = seek_gate(runner, target)
-    if not exited and view.scene == "home" and open_gate(view):
-        stable_tap(runner, view, open_gate, "开启历练")
-        view = wait_for(runner, {"battle_stage"})
-        if s.stage_name(view) and s.stage_name(view) != target:
-            runner.log(
-                "附近入口为「"
-                + s.stage_name(view)
-                + "」，返回目录查找「"
-                + target
-                + "」"
+        have = s.energy(page)
+        remaining = getattr(runner, "battle_budget", energy.budget(settings))
+        current = energy.balance(have)
+        if not energy.choose(
+            settings, current, remaining, energy_cost(target) == 60
+        ) and not energy.may_restore(runner, settings, current, remaining):
+            # Avoid travelling when we already know there's no playable round.
+            runner.wait(0.25)
+            fresh = read(runner)
+            if (
+                fresh.scene != "training"
+                or s.overlay(fresh)
+                or s.energy(fresh) != have
+            ):
+                raise Manual("精力读数变化，尚未前往历练")
+            raise energy.Insufficient(
+                f"精力 {have} · 预留 {settings.reserve} · 不足一局，未前往"
             )
-            view = close_difficulty(runner, s.stage_name(view), s.tier(view))
-    if view.scene in GUIDE_PAGES or view.scene == "home":
-        page = training(runner)
-        if settings and s.energy(page) and not s.overlay(page):
-            from . import energy
+    return select_stage(runner, page, target)
 
-            have = s.energy(page)
-            remaining = getattr(runner, "battle_budget", energy.budget(settings))
-            current = energy.balance(have)
-            if not energy.choose(
-                settings, current, remaining, energy_cost(target) == 60
-            ) and not energy.may_restore(runner, settings, current, remaining):
-                # Avoid travelling when we already know there's no playable round.
-                runner.wait(0.25)
-                fresh = read(runner)
-                if (
-                    fresh.scene != "training"
-                    or s.overlay(fresh)
-                    or s.energy(fresh) != have
-                ):
-                    raise Manual("精力读数变化，尚未前往历练")
-                raise energy.Insufficient(
-                    f"精力 {have} · 预留 {settings.reserve} · 不足一局，未前往"
-                )
-        view = select_stage(runner, page, target)
-    if view.scene == "battle_map":
-        view = travel_to(runner, view, target)
+
+def select_tier(runner, view, target, tier):
+    """Verify the target stage's tier and switch to it when permitted."""
     if type(tier) is not int or tier not in range(7):
         raise Manual("阶数无效，未进入历练")
 
@@ -436,6 +423,7 @@ def locate(runner, tier=0, *, settings=None):
                     14,
                     0.81,
                 )
+            return None
 
         stable_tap(runner, view, choice, name)
 
@@ -455,8 +443,41 @@ def locate(runner, tier=0, *, settings=None):
         raise Manual(f"未确认{target}{name}，未进入历练")
     runner.battle_tier = name
     runner.log(f"{target} · 最高已解锁{s.TIERS[view.unlocked_tier]} · 选择{name}")
-    return f"已定位{target}{name} · {s.energy(view)} · 尚未进入"
+    return view, name
 
+
+def locate(runner, tier=0, *, settings=None):
+    if getattr(runner, "pipeline_navigation", None) is not None:
+        from .pipeline.handlers_battle import _run_nav_locate
+
+        return _run_nav_locate(*runner.pipeline_navigation, tier=tier, settings=settings)
+
+    from .route import landmark, seek_gate
+
+    target = runner.battle_name
+    view = read(runner)
+    exited = other_pc_stage(runner, view, target)
+    if exited:
+        view = exited
+    if repeat_at_gate(runner, view):
+        view = local_stage(runner, view, target)
+    if (
+        view.scene == "home"
+        and not open_gate(view)
+        and view.single("menu")
+        and not s.overlay(view)
+        and landmark(view, target)
+    ):
+        runner.log(f"已在「{target}」入口附近，直接靠近沙漏")
+        view = seek_gate(runner, target)
+    if not exited and view.scene == "home" and open_gate(view):
+        view = open_local_gate(runner, view, target)
+    if view.scene in GUIDE_PAGES or view.scene == "home":
+        view = locate_training(runner, target, settings)
+    if view.scene == "battle_map":
+        view = travel_to(runner, view, target)
+    view, name = select_tier(runner, view, target, tier)
+    return f"已定位{target}{name} · {s.energy(view)} · 尚未进入"
 
 def close_difficulty(runner, stage=None, tier=None):
     name = stage or runner.battle_name

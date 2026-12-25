@@ -160,6 +160,11 @@ class DetectiveTactics(Tactics):
     def short_skill(self, rot, c, h, now):
         if not self.enabled(c, SKILL_ACTION) or not c.skill:
             return None
+        if (
+            c.rounds == rot.memo.get("d_stall_rounds")
+            and now < rot.memo.get("d_stall_until", -100)
+        ):
+            return None
         gap = now - h.last_skill
         if c.rounds and gap >= 1.2:
             return Move("技能", f"剩余 {c.rounds} 颗子弹", SKILL)
@@ -190,6 +195,7 @@ class DetectiveTactics(Tactics):
             c.pc
             and rot.mode in ("party", "burst")
             and not rot.chain
+            and self.enabled(c, CHARGE)
             and c.reload_attack
             and prev.reload_attack
             and now - h.last_reload >= 3
@@ -197,6 +203,20 @@ class DetectiveTactics(Tactics):
         ):
             return Move("普攻长按", "余弹不足，重击补充子弹与重力势能", hold=True)
         if rot.chain:
+            # A single remaining round cannot fuel another short skill even
+            # after consumption; do not stall waiting for a follow-up shot.
+            if rot.ammo_before == 1 and not c.reload_attack:
+                if c.rounds == 1 and now - h.last_skill >= 0.4:
+                    count = (
+                        rot.memo.get("d_stall_count", 0) + 1
+                        if rot.memo.get("d_stall_rounds") == 1
+                        else 1
+                    )
+                    rot.memo["d_stall_rounds"] = 1
+                    rot.memo["d_stall_count"] = count
+                    if count >= 2:
+                        rot.memo["d_stall_until"] = now + 2.5
+                return None
             # Read back the ammo. Do not advance a three-hit chain by tap count
             # alone. Give the shot a brief readback window inside the 1.5s combo
             # deadline: an unchanged or unreadable bar waits instead of firing
@@ -207,6 +227,19 @@ class DetectiveTactics(Tactics):
                     return Move("技能", f"弹位减少，继续第 {rot.chain + 1} 次短按", SKILL)
                 if c.rounds is None or c.rounds == rot.ammo_before:
                     return rot.wait("等待弹数变化确认")
+            if c.rounds and c.rounds == rot.ammo_before:
+                # Two consecutive skills without ammo consumption -> back off
+                # briefly so basic attacks or party switches can run.
+                count = (
+                    rot.memo.get("d_stall_count", 0) + 1
+                    if rot.memo.get("d_stall_rounds") == c.rounds
+                    else 1
+                )
+                rot.memo["d_stall_rounds"] = c.rounds
+                rot.memo["d_stall_count"] = count
+                if count >= 2:
+                    rot.memo["d_stall_until"] = now + 2.5
+                return BASIC
             return BASIC
         return None
 
@@ -215,6 +248,10 @@ class DetectiveTactics(Tactics):
 
     def sent(self, rot, move, c, now, seconds) -> None:
         if move.name == "技能":
+            if c.rounds != rot.memo.get("d_stall_rounds"):
+                rot.memo.pop("d_stall_rounds", None)
+                rot.memo.pop("d_stall_count", None)
+                rot.memo.pop("d_stall_until", None)
             rot.chain += 1
             rot.ammo_before = c.rounds
         else:
@@ -269,7 +306,7 @@ class CynthiaTactics(Tactics):
         return now - h.last_skill < self.spec.recovery
 
     def jump_followups(self, rot, c, prev, h, now, seconds, quenching):
-        if not (c.pc and rot.bounces):
+        if not (c.pc and rot.bounces and self.enabled(c, SKILL_ACTION)):
             return None
         # The first jump is longer. Do not queue the second bounce
         # until the first one actually raised the meter.
@@ -304,7 +341,7 @@ class CynthiaTactics(Tactics):
         return None
 
     def tactic(self, rot, c, prev, h, now, seconds, quenching):
-        if c.pc and c.skill and c.fluff == prev.fluff == 2:
+        if c.pc and c.skill and self.enabled(c, SKILL_ACTION) and c.fluff == prev.fluff == 2:
             return Move("技能", "蓬松度已满，释放强化技能", SKILL)
         return None
 
@@ -344,6 +381,13 @@ class TinsleyTactics(Tactics):
 
     def observe(self, rot, c, prev, h, now, seconds) -> None:
         memo = rot.memo
+        if c.form not in ("axe", "gun"):
+            # A blurred frame breaks consecutive confirmation, but is not
+            # evidence that a pending switch or shot has landed.
+            memo["t_full_sig"] = None
+            memo["t_stacks"] = None
+            memo["t_stacks_ok"] = False
+            return
         if c.form != memo.get("t_form"):
             if memo.get("t_form") is not None:
                 memo["t_shot_at"] = None
@@ -388,7 +432,7 @@ class TinsleyTactics(Tactics):
 
     def allow_ultimate(self, rot, c, prev, h, now, seconds) -> bool:
         memo = rot.memo
-        if c.form is None:
+        if c.form not in ("axe", "gun"):
             return False
         if c.form == "gun":
             # Never steal a confirmed steel or heavy shot.

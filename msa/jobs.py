@@ -83,10 +83,11 @@ def stable(runner, read, *, attempts=6, keep=False):
         current, point = result
         if previous is not None:
             before, old_point = previous
-            if before != current or any(
-                abs(x - y) > 4 for x, y in zip(old_point, point)
-            ):
+            if before != current:
                 raise Manual("目标或库存正在变化，已停止")
+            if any(abs(x - y) > 4 for x, y in zip(old_point, point)):
+                previous = current, point
+                continue
             return current, point
         previous = current, point
     raise Manual("页面仍在加载，未连续确认目标和库存，已停止")

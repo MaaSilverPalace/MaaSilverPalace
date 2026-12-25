@@ -471,6 +471,80 @@ def test_peak_keeps_serving_beyond_40_orders_and_235_seconds(monkeypatch):
     assert submissions[-1][2] == 25200 and now[0] == 252
 
 
+@pytest.mark.parametrize("timer,score_at,claim,error", [
+    ("0:06", 6, False, None),
+    ("0:06", 6, True, None),
+    ("0:00", 1, False, None),
+    ("0:29", 6, True, "订单已变化，停止配单"),
+    (None, 6, True, "订单已变化，停止配单"),
+    ("0:06", 25, True, "未确认峰值营业成绩页"),
+])
+def test_peak_missing_order_at_finish(tmp_path, monkeypatch, timer, score_at, claim, error):
+    from msa.flow import Runner
+
+    book = Ledger("test", lambda *a, **kw: None, tmp_path)
+    options = {"stage": "peak", "claimReward": claim}
+    if claim:
+        options["peakLimit"] = 46
+    plan = book.preview("coffee", coffee.REPLAY,
+                        {"item": "峰值营业", "have": 247, "cost": 2, "goal": 0},
+                        "preview", options, replay=True)
+    row = book.save(plan, "pending", "in progress")
+    beans = View(BASE, [h("咖啡豆", 912, 138), h("杯型", 902, 325), h("0:45", 640, 33)])
+    mix = View(BASE, [h("基础配料选择", 942, 138), h("糖浆", 905, 325)])
+    if timer:
+        mix.hits.append(h(timer, 640, 33))
+    score = View(BASE, [h("营业完成", 640, 156), h("经营评分", 640, 324), h("11760", 640, 360),
+                        h("完成订单数量", 443, 457), h("完成时间", 827, 457), h("点击空白处继续", 640, 675)])
+    receipt = View(BASE, [h("营业完成", 639, 156), h("获得道具", 640, 267), h("46000", 639, 414),
+                          h("退出", 427, 664), h("重新挑战", 851, 663)])
+    frames = [beans, beans, beans, mix, peak_result("23/23", 46),
+              receipt if claim else menu(coffee.STAGES["intro"], have=247),
+              menu(coffee.STAGES["intro"], have=201)]
+    images = [Image.new("RGB", BASE) for _ in [*frames, score]]
+    views = dict(zip(map(id, images), [*frames, score]))
+    now = 0.
+    taps = []
+
+    def wait(seconds):
+        nonlocal now
+        now += seconds
+
+    def screenshot():
+        if len(taps) == 3 and now >= score_at:
+            return images[-1]
+        return images[len(taps)]
+
+    def tap(*pt):
+        if pt == (922, 663):
+            assert book.latest("coffee")["claimSent"]
+        taps.append(pt)
+
+    monkeypatch.setattr(orders, "panel", lambda im: views[id(im)].scene)
+    monkeypatch.setattr(orders, "ticket", lambda _: (221, 0))
+    monkeypatch.setattr(orders, "ingredients", lambda *_: [])
+    monkeypatch.setattr(orders, "find_icons", lambda *_: np.full((286, 3), 100))
+    monkeypatch.setattr(orders, "checked", lambda _, i: len(taps) > (0 if i == 0 else 1))
+    monkeypatch.setattr(orders, "ready", lambda _: len(taps) >= 2)
+    runner = Runner(SimpleNamespace(screenshot=screenshot, tap=tap),
+                    SimpleNamespace(read=lambda im: views[id(im)]), book.emit,
+                    wait=wait, clock=lambda: now)
+    runner.task = "activity"
+    recipe_setup = [(937, 221), (937, 411), (1055, 644)]
+    if error:
+        with pytest.raises(Manual, match=error):
+            coffee.play(runner, book, row)
+        assert taps == recipe_setup and book.latest("coffee") == row
+        assert now < score_at
+    else:
+        coffee.play(runner, book, row)
+        expected = [(922, 663), (427, 664)] if claim else [(357, 663)]
+        assert taps == [*recipe_setup, (640, 675), *expected]
+        saved = book.latest("coffee")
+        assert saved["score"] == 11760 and saved["orders"] == 0
+        assert saved["rewardClaimed"] is claim and saved.get("claimSent", False) is claim
+
+
 @pytest.mark.parametrize("lag", [0, 2, 8])
 def test_timed_selection_waits_for_checkmark_and_never_repeats_input(monkeypatch, lag):
     taps, waits = [], []
@@ -650,6 +724,7 @@ def test_city_route_reads_independent_shop_with_no_start():
     from msa.flow import Runner
 
     game_menu = View(BASE, [h("邮箱", 1019, 187, "mail"), h("城中动向", 215, 413)])
+    menu_jitter = View(BASE, [h("邮箱", 1019, 187, "mail"), h("城中动向", 222, 408)])
     city = View(
         BASE, [h("万能事务", 640, 326), h("内幕交换", 1007, 402), h("知名度", 639, 664)]
     )
@@ -680,8 +755,8 @@ def test_city_route_reads_independent_shop_with_no_start():
     shop = world(751, 378)
     intro = menu(coffee.STAGES["intro"], "854PT")
     frames = iter(
-        [game_menu] * 3
-        + [city] * 3
+        [game_menu, game_menu, menu_jitter]
+        + [city, city, View(BASE, [h("万能事务", 633, 331), *city.hits[1:]])]
         + [tasks] * 3
         + [travel] * 3
         + [world(0, 0)]

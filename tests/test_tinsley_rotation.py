@@ -191,6 +191,24 @@ def test_tinsley_stuck_shot_markers_stop_chasing_until_they_move(monkeypatch):
     assert play(r, moved, t + 2.0) == WAIT
 
 
+def test_unreadable_form_does_not_authorize_another_shot_or_switch(monkeypatch):
+    enable_android(monkeypatch)
+    r = Rotation("skills")
+    gun, t = enter_gun(r)
+    assert play(r, replace(gun, form=None), t + .1) == WAIT
+    assert play(r, gun, t + .2) == WAIT
+    assert play(r, replace(gun, steel=2), t + .3).name == "普攻"
+
+    r = Rotation("skills")
+    axe = replace(gun, form="axe")
+    assert play(r, axe, 0) == BASIC
+    assert play(r, axe, .2) == WAIT
+    assert play(r, axe, .4).name == "技能"
+    assert play(r, replace(axe, form=None), .5) == WAIT
+    assert play(r, axe, .6) == WAIT
+    assert play(r, axe, .8) == WAIT
+
+
 def test_tinsley_basic_mode_only_short_basics_and_unknown_form_waits(monkeypatch):
     enable_android(monkeypatch)
     full = Controls(TINSLEY, form="axe", steel=3, heavy=True, skill=True, ultimate=True)

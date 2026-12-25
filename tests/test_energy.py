@@ -369,3 +369,73 @@ def test_empty_inventory_cancels_without_confirming(tmp_path):
     with pytest.raises(energy.Insufficient, match="已用完"):
         energy.restore(runner, book, "20/240", settings)
     assert clicks == [(1097, 41), (495, 544)] and not book.latest("refill")
+
+
+def test_refill_waits_for_dialog_to_open(tmp_path):
+    book = Ledger("offline", lambda *a, **kw: None, tmp_path)
+    after = tier_panel(2)
+    after.hits[6] = hit("80/240+", 1055, 40)
+    r, clicks = mock_runner(
+        tier_panel(2), tier_panel(2), chooser(), chooser(), after, after, after
+    )
+    assert energy.restore(r, book, "20/240", replace(AUTO, refill=True)) == "80/240"
+    assert book.latest("refill")["state"] == "complete"
+    assert clicks == [(1097, 41), (782, 544)]
+
+
+def test_android_refill_handles_exchange_confirmation(tmp_path):
+    book = Ledger("offline", lambda *a, **kw: None, tmp_path)
+    fading = View(s.BASE, [hit("精力补充", 443, 192)])
+    exchange = View(
+        s.BASE,
+        [
+            replace(hit("精力补充SUH", 443, 192), score=0.875),
+            hit("取消", 496, 507),
+            hit("稳定剂", 539, 357),
+            hit("1/6", 557, 328),
+            hit("兑换次数：1", 640, 403),
+            hit("精力", 738, 358),
+            hit("60", 767, 327),
+            hit("确认", 780, 506),
+            hit("6", 794, 443),
+            hit("20/240", 1174, 40),
+        ],
+    )
+    after_refill = chooser(stock=5)
+    after_refill.hits[3] = hit("80/240", 1050, 40)
+    after = tier_panel(2)
+    after.hits[6] = hit("80/240+", 1055, 40)
+    r, clicks = mock_runner(
+        tier_panel(2),
+        fading,
+        chooser(stock=6),
+        chooser(stock=6),
+        fading,
+        exchange,
+        exchange,
+        after_refill,
+        after_refill,
+        after,
+        after,
+        after,
+    )
+    assert energy.restore(r, book, "20/240", replace(AUTO, refill=True)) == "80/240"
+    assert book.latest("refill")["state"] == "complete"
+    assert book.latest("refill")["after"] == {"have": "80/240", "held": 5, "crystals": 62}
+    assert clicks == [(1097, 41), (782, 544), (780, 506), (495, 544)]
+
+
+def test_android_dismiss_refill_result():
+    receipt = View(
+        s.BASE,
+        [
+            hit("已获得", 640, 194),
+            hit("60", 640, 465),
+            hit("点击空白区域关闭", 640, 664),
+        ],
+    )
+    r, clicks = mock_runner(receipt)
+    r.refill_result_pending = True
+    energy.dismiss_refill_result(r, receipt)
+    assert clicks == [(640, 664)]
+    assert r.refill_result_pending is False

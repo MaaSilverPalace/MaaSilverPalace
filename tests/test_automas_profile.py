@@ -105,7 +105,8 @@ def test_saved_android_settings_drive_request(tmp_path):
     assert request["activities"]["gift"] == {
         "reserve": 0,
         "recipient": "角色甲",
-        "slot": 1,
+        "count": 3,
+        "rarity": "purple",
         "fillDaily": True,
     }
     assert request["activities"]["coffee"] == {
@@ -151,6 +152,15 @@ def test_pc_settings_use_resolved_pc_serial_for_plan(tmp_path):
     assert request["timeout"] == 90
     assert request["autoLaunch"] is True
     assert request["fastCapture"] is True
+
+
+@pytest.mark.parametrize("saved,expected", [({"emu": ""}, ""), ({}, "灰姑娘")])
+def test_gift_current_role_is_distinct_from_no_saved_choice(tmp_path, saved, expected):
+    write_json(tmp_path / "settings.json", {"Selected": ["gift"]})
+    write_json(tmp_path / "startup.json", {"Platform": 0, "LastSerial": "emu"})
+    write_json(tmp_path / "gift-recipient.json", saved)
+    request = build_profile_request(tmp_path)
+    assert request["activities"]["gift"]["recipient"] == expected
 
 
 def test_pc_activities_ignore_last_android_serial(tmp_path):

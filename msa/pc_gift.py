@@ -314,11 +314,14 @@ def add_fields(view, screen, read):
             ]
 
         heart = [pixel(-19, -18), pixel(-11, -15), pixel(-12, -8)]
-        purple = [pixel(-8, 29), pixel(6, 29)]
-        if all(r > 220 and 70 < g < 155 and 70 < b < 155 for r, g, b in heart) and all(
-            b > 200 and b - r > 36 and b - g > 65 for r, g, b in purple
-        ):
-            view.hits.append(Hit("偏好礼物", rect, 1, "gift_choice"))
+        bar = [pixel(-8, 29), pixel(6, 29)]
+        loved = all(r > 220 and 70 < g < 155 and 70 < b < 155 for r, g, b in heart)
+        if all(b > 200 and b - r > 36 and b - g > 65 for r, g, b in bar):
+            view.hits.append(Hit("偏好" if loved else "普通", rect, 1, "gift_purple"))
+            if loved:
+                view.hits.append(Hit("偏好礼物", rect, 1, "gift_choice"))
+        elif all(r > 200 and g > 165 and b < 130 and r - b > 100 for r, g, b in bar):
+            view.hits.append(Hit("偏好" if loved else "普通", rect, 1, "gift_gold"))
         badge = (
             all(
                 min(pixel(dx, dy)) > 225

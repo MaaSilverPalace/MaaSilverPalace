@@ -157,8 +157,7 @@ def client(dev):
     return r
 
 
-@pytest.mark.parametrize("second", ["+200", "+100", ""])
-def test_shifted_gain_needs_both_crops_and_keeps_the_exact_item(second):
+def test_shifted_gain_reads_left_crop_and_keeps_the_exact_item():
     view = bag(OTHER, selected=True)
     view.hits = [
         h for h in view.hits if h.icon in ("", "close") and h.text != "示例礼物"
@@ -174,14 +173,9 @@ def test_shifted_gain_needs_both_crops_and_keeps_the_exact_item(second):
         (1110, 218, 51, 28): "300/500",
         (1068, 219, 43, 28): "2003",
         (1060, 219, 44, 28): "+200",
-        (1059, 220, 45, 26): second,
         (118, 590, 41, 25): "1/1",
     }
-    gifting.add_fields(view, image, crops.__getitem__)
-    if second != "+200":
-        with pytest.raises(Manual, match="紫色礼物"):
-            gifting.selected(view)
-        return
+    gifting.add_fields(view, image, lambda rect: crops.get(rect, ""))
     before, _ = gifting.selected(view)
     assert before["item"] == "自律机械猫咪玩偶"
     assert before["trust"] == "300/500" and before["have"] == 1
@@ -296,7 +290,9 @@ def test_person_mismatch_never_acts(tmp_path, v):
         {"recipient": ["灰姑娘"]},
         {"reserve": True},
         {"reserve": -1},
-        {"count": 2},
+        {"count": 0},
+        {"count": 4},
+        {"rarity": "blue"},
         {"reveal": True},
         {"buy": True},
     ],
@@ -391,8 +387,16 @@ def test_skin_variants_are_grouped_and_ambiguous_matches_are_rejected(monkeypatc
     assert not gift_profile.portrait_name(second)
 
 
+def detective_identity():
+    return View(BASE, [
+        hit("角色身份", 153, 31), hit("玩家·侦探", 166, 54), hit("玩家", 285, 318),
+        hit("查看手法", 310, 497), icon("profile_grid", 1186, 664), icon("close", 1185, 42),
+    ])
+
+
+@pytest.mark.parametrize("initial", [identity("法索"), detective_identity()])
 @pytest.mark.parametrize("flicker", [False, True])
-def test_character_menu_to_doorstep_and_bag(flicker):
+def test_character_menu_to_doorstep_and_bag(initial, flicker):
     d = Journey(False)
     menu = View(BASE, [icon("mail", 1019, 188), hit("角色", 396, 315)])
     if flicker:
@@ -403,7 +407,7 @@ def test_character_menu_to_doorstep_and_bag(flicker):
     else:
         d.frames = [menu]
     d.routes = [
-        ((403 if flicker else 396, 315), identity("法索")),
+        ((403 if flicker else 396, 315), initial),
         ((1186, 664), roles(False)),
         ((364, 418), roles(True)),
         ((666, 160), identity("尔阁")),
@@ -511,6 +515,36 @@ def test_android_profile_rechecks_both_labels_after_blurred_frame():
     with pytest.raises(Manual, match="角色与预览不符"):
         gifting.prepare(client(d), "")
     assert d.inputs == [(732, 96)]
+
+
+@pytest.mark.parametrize("recovers", [True, False])
+def test_android_profile_waits_for_unique_gift_control(recovers):
+    good = profile(GUEST)
+    weak = profile(GUEST)
+    weak.hits[4] = hit("赠礼", 732, 96, .90)
+    ambiguous = profile(GUEST)
+    ambiguous.hits.append(hit("赠礼", 748, 97))
+    assert weak.scene == ambiguous.scene == "profile_gift"
+    d = Journey(False)
+    d.frames = [good, weak, good, ambiguous, good, good] if recovers else [good, ambiguous]
+    d.routes = [((732, 96), bag(GUEST))] if recovers else []
+    if recovers:
+        assert gifting.prepare(client(d), GUEST, select=False) == GUEST
+        assert d.inputs == [(732, 96)] and d.now >= 1.2
+    else:
+        with pytest.raises(Manual, match="未连续确认"):
+            gifting.prepare(client(d), GUEST, select=False)
+        assert not d.inputs
+
+
+def test_detective_identity_raises_no_companion():
+    from msa import gift_profile
+
+    d = Journey(False)
+    d.frames = [detective_identity()]
+    with pytest.raises(gift_profile.NoCompanion, match="侦探"):
+        gifting.prepare(client(d), "", select=False)
+    assert not d.inputs
 
 
 def test_current_role_needs_a_unique_selection():
@@ -658,6 +692,16 @@ def test_android_bag_recovers_recipient_from_label_crops():
     assert gifting.candidate(view)[0] == GUEST
 
 
+@pytest.mark.parametrize("conflict", [hit(OTHER, 974, 180), hit(OTHER + "今日可接受", 1118, 440)])
+def test_android_conflicting_names_are_not_treated_as_blurred(conflict):
+    for selected, read in ((False, gifting.candidate), (True, gifting.selected)):
+        view = bag(GUEST, selected=selected)
+        view.hits.append(conflict)
+        assert not gifting.visitor(view)
+        with pytest.raises(Manual):
+            read(view)
+
+
 def test_android_selected_uses_accept_label_when_name_is_blurred():
     for view, read in (
         (bag(GUEST), gifting.candidate),
@@ -743,18 +787,12 @@ def test_role_selection_waits_for_moving_highlight_animation():
     )
 
     class Animated(Replay):
-        def __init__(self, *frames):
-            super().__init__(*frames)
-            self.outside_taps = 0
-
         def tap(self, x, y):
             self.inputs.append((x, y))
             if (x, y) == (364, 418):
                 self.frames = [roles(False), blank, roles(True)]
             elif (x, y) == (666, 160):
-                self.outside_taps += 1
-                if self.outside_taps > 1:
-                    self.frames = [identity("尔阁")]
+                self.frames = [identity("尔阁")]
             elif (x, y) == (1007, 662):
                 self.frames = [profile("尔阁")]
 
@@ -762,7 +800,7 @@ def test_role_selection_waits_for_moving_highlight_animation():
     result = gift_profile.open_profile(client(d), roles(False), "尔阁")
     assert result.scene == "profile_gift"
     assert d.inputs == [
-        (364, 418), (666, 160), (666, 160), (1007, 662)
+        (364, 418), (666, 160), (1007, 662)
     ]
 
 
@@ -814,3 +852,27 @@ def test_daily_handoff_failure_does_not_mask_the_original_error():
     runner.return_home = failed_return
     assert runner._daily_handoff() is False
     assert session.error is None and session.cleared == 1
+
+
+def test_rarity_preference_and_count_control_selection():
+    view = bag(GUEST)
+    view.hits = [h for h in view.hits if h.icon != "gift_choice"]
+    image = Image.new("RGB", BASE)
+    draw = ImageDraw.Draw(image)
+    # Slot 1 (x=90): gold with heart; Slot 2 (x=169): purple without heart; Slot 3 (x=248): purple with heart.
+    draw.point([(115, 613), (129, 614)], (251, 208, 93))
+    draw.point([(104, 565), (112, 568), (111, 575)], (255, 112, 112))
+    draw.point([(194, 613), (208, 614)], (140, 110, 240))
+    draw.point([(273, 613), (287, 614)], (140, 110, 240))
+    draw.point([(262, 565), (270, 568), (269, 575)], (255, 112, 112))
+    gifting.add_fields(view, image, lambda _: "")
+
+    # Prefer purple: loved purple (slot 3) -> normal purple (slot 2) -> loved gold (slot 1).
+    assert gifting.candidate(view, 0, "purple")[1] == (281, 583)
+    plan_purple, _ = gifting._batch_plan(view, 0, "purple", count=2)
+    assert plan_purple["order"] == [3, 2, 1] and plan_purple["want"] == 2
+
+    # Prefer gold: loved gold (slot 1) -> loved purple (slot 3) -> normal purple (slot 2).
+    assert gifting.candidate(view, 0, "gold")[1] == (123, 583)
+    plan_gold, _ = gifting._batch_plan(view, 0, "gold", count=1)
+    assert plan_gold["order"] == [1, 3, 2] and plan_gold["want"] == 1

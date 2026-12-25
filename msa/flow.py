@@ -3,165 +3,28 @@
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from random import uniform
 from time import monotonic, sleep
 
 from . import entry, pc_ui, profiling, screens, warrant
-from .adb import DeviceError, FocusLost
 from .dungeons import GROUPS
+from .flow_enter import EnterTasks
+from .flow_rewards import RewardTasks
+from .flow_types import (
+    GUIDE_PAGES,
+    NAMES,
+    TASK_PAGES,
+    ActivityLocked,
+    Manual,
+    TaskOptions,
+    Timing,
+    plan,
+    stable,
+)
 from .probes import home_visible, menu_visible, wait_for_arrival
-from .states import State, identify, inactive
+from .states import State, identify
 from .vision import EVENT_NAMES, Hit, View, Vision
-
-NAMES = {
-    "enter": "进入游戏",
-    "mail": "邮件奖励",
-    "sign": "活动签到",
-    "warrant": "侦探行令",
-    "estate": "地产收益",
-    "battle": "自动战斗",
-    "gift": "赠礼",
-    "coffee": "咖啡工坊",
-    "roam": "城中漫游",
-}
-GUIDE_PAGES = {"guide", "tutorial", "training"}
-TASK_PAGES = {
-    "estate": {"estate"},
-    "warrant": set(warrant.PAGES),
-    "sign": {"event_list", "signin"},
-    "mail": {"mailbox"},
-    "battle": GUIDE_PAGES | {"battle_stage", "battle_map"},
-    "gift": {"gift_roles", "gift_identity", "gift_grid", "profile_gift", "gift_locked", "gift_visit", "gift_talk", "gift_bag", "gift_selected", *warrant.PAGES},
-    "coffee": {"coffee_menu", "coffee_peak", "coffee_map", "city_events", "city_tasks", *warrant.PAGES},
-    "roam": GUIDE_PAGES,
-}
-
-
-@dataclass(frozen=True)
-class Timing:
-    """Delay between observations is independent of the time allowed for a page."""
-
-    page_seconds: int = 12
-    poll_ms: int = 650
-    post_tap_ms: int = 700
-    monitor_seconds: int = 3
-
-    @classmethod
-    def parse(cls, values):
-        if values is None:
-            return cls()
-        if not isinstance(values, dict):
-            raise TypeError("自动化设置格式错误。")
-        limits = {
-            "page_seconds": (8, 30),
-            "poll_ms": (350, 1500),
-            "post_tap_ms": (500, 1500),
-            "monitor_seconds": (2, 10),
-        }
-        for field, value in values.items():
-            if field not in limits or type(value) is not int:
-                raise ValueError("自动化设置字段无效。")
-            low, high = limits[field]
-            if not low <= value <= high:
-                raise ValueError(f"自动化设置超出范围：{field}")
-        return cls(**values)
-
-
-@dataclass(frozen=True)
-class TaskOptions:
-    claim_mail: bool = True
-    claim_sign: bool = True
-    events: tuple[str, ...] = tuple(EVENT_NAMES)
-    warrant_tabs: tuple[str, ...] = tuple(warrant.TABS)
-    claim_estate: bool = False
-    claim_warrant: bool = False
-    claim_levels: bool = False
-    check_sign: bool = False
-
-    @property
-    def sign_enabled(self):
-        return self.claim_sign or self.check_sign
-
-    @classmethod
-    def parse(cls, values):
-        if values is None:
-            return cls()
-        if not isinstance(values, dict):
-            raise TypeError("任务设置格式错误。")
-        if values.keys() - {
-            "claim_mail",
-            "claim_sign",
-            "check_sign",
-            "claim_estate",
-            "claim_warrant",
-            "claim_levels",
-            "events",
-            "warrant_tabs",
-        }:
-            raise ValueError("无法识别的任务设置。")
-        for key in (
-            "claim_mail",
-            "claim_sign",
-            "check_sign",
-            "claim_estate",
-            "claim_warrant",
-            "claim_levels",
-        ):
-            if not isinstance(values.get(key, True), bool):
-                raise TypeError("领取设置无效。")
-
-        def subset(key, choices, *, allow_empty=False):
-            default = [] if key == "warrant_tabs" and values.get("claim_levels") else list(choices)
-            entries = values.get(key, default)
-            if (
-                not isinstance(entries, list)
-                or (not entries and not allow_empty)
-                or any(
-                    not isinstance(entry, str) or entry not in choices
-                    for entry in entries
-                )
-                or len(set(entries)) != len(entries)
-            ):
-                raise ValueError("请选择有效的活动或纪事。")
-            return tuple(name for name in choices if name in entries)
-
-        if values.get("claim_warrant") and not values.get("warrant_tabs"):
-            raise ValueError("领取纪事需要明确选择检查范围。")
-        check_sign = values.get("check_sign", False)
-        claim_sign = values.get("claim_sign", not check_sign)
-        if check_sign and claim_sign:
-            raise ValueError("签到不能同时设置为仅检查和自动领取。")
-        return cls(
-            values.get("claim_mail", True),
-            claim_sign,
-            subset("events", EVENT_NAMES, allow_empty=not (claim_sign or check_sign)),
-            subset("warrant_tabs", warrant.TABS, allow_empty=True),
-            values.get("claim_estate", False),
-            values.get("claim_warrant", False),
-            values.get("claim_levels", False),
-            check_sign,
-        )
-
-
-class Manual(RuntimeError):
-    pass
-
-
-class ActivityLocked(Manual):
-    """Known prerequisite missing before any spending. Other tasks may proceed."""
-
-
-def plan(selected, options=None):
-    if not selected or any(key not in NAMES for key in selected):
-        raise ValueError("请选择至少一项任务。")
-    if options is not None and not options.sign_enabled and "sign" in selected:
-        selected = [key for key in selected if key != "sign"]
-        # An otherwise empty sign-in request needs no game preflight either.
-        if not selected or set(selected) == {"enter"}:
-            return []
-    # Enter is always the preflight. Keep the caller's first occurrence of every task.
-    return list(dict.fromkeys(("enter", *selected)))
 
 
 def paced_delay(seconds, task, state):
@@ -173,7 +36,7 @@ def paced_delay(seconds, task, state):
     return seconds
 
 
-class Runner:
+class Runner(EnterTasks, RewardTasks):
     def __init__(
         self,
         device,
@@ -227,6 +90,7 @@ class Runner:
         self.timeout = max(10, min(120, int(timeout)))
         self.last_state = None
 
+
     def report(self, state):
         self.last_state = state
         if self.on_state:
@@ -235,17 +99,21 @@ class Runner:
             self.log("识别画面 · " + state.summary)
         self.previous = state.key
 
+
     def log(self, message):
         self.emit("log", message=message)
+
 
     @property
     def task(self):
         return self._task
 
+
     @task.setter
     def task(self, value):
         self._task = value
         profiling.set_task(value)
+
 
     def observe(
         self, *, accepted_entrances=(), accept_update=False, image=None
@@ -289,11 +157,13 @@ class Runner:
             raise Manual(state.label + "，请在游戏中手动处理")
         return view
 
+
     @property
     def fast_frames(self):
         return getattr(self.vision, "backend", None) == "fast" and getattr(
             self.device, "enhanced_capture", False
         )
+
 
     def early_page(self, delay, sample, ready):
         """Spend only the extra animation delay. A probe can request a full read."""
@@ -312,6 +182,7 @@ class Runner:
                 return view
         self.wait(max(0, end - self.clock()))
         return None
+
 
     def until(
         self,
@@ -574,215 +445,6 @@ class Runner:
         self.wait(self.timing.post_tap_ms / 1000)
         return fresh
 
-    def _restart_updated_game(self, view):
-        button = screens.update_restart(view)
-        if not button:
-            raise Manual("重启提示与已知的更新完成页面不符，未点击确认")
-        self.wait(0.35)
-        fresh = self.observe(accept_update=True)
-        confirm = screens.update_restart(fresh)
-        if self.last_state.key != "restart" or not stable(view, button, fresh, confirm):
-            raise Manual("重启提示已变化，未点击确认")
-        self.device.tap(*confirm.point)
-        self.log("已确认游戏更新完成，等待客户端重启")
-        self.report(State("restarting", "更新完成 · 等待游戏重启", "wait"))
-        deadline = self.clock() + self.timeout
-        away = None
-        launched = False
-        while self.clock() < deadline:
-            self.wait(0.6)
-            try:
-                image = self.device.screenshot()
-            except FocusLost:
-                if away is None:
-                    away = self.clock()
-                    self.report(
-                        State("update_exit", "游戏已退出 · 等待自动重启", "wait")
-                    )
-                elif (
-                    not launched
-                    and self.clock() - away >= 3
-                    and self.device.at_launcher()
-                ):
-                    self.report(State("launch", "更新后重新启动安卓国服", "wait"))
-                    self.log("已返回模拟器桌面，正在重新打开游戏")
-                    self.device.launch()
-                    launched = True
-                continue
-            away = None
-            state = identify(self.vision.read(image))
-            if state.key == "restart":
-                continue
-            self.report(state)
-            if state.mode == "manual":
-                raise Manual(state.label + "，请在模拟器中手动处理")
-            if state.key not in {"black", "portrait", "unknown"}:
-                return
-        raise Manual("更新后未确认游戏重新启动，不重复点击或拉起游戏")
-
-    def enter(self, next_task, *, recovering=False, before_warrant=False):
-        if not self.device.foreground():
-            if getattr(self.device, "is_pc", False) is True:
-                raise FocusLost("PC 游戏不在前台，请切回游戏后再运行")
-            if not recovering:
-                self.report(inactive(self.device))
-            if not self.auto_launch:
-                raise Manual("未开启自动启动，请手动进入游戏")
-            if recovering and not self.device.at_launcher():
-                raise Manual("已离开安卓桌面，取消自动恢复")
-            self.report(State("launch", "启动安卓国服", "wait"))
-            self.log("正在启动安卓国服")
-            self.device.launch()
-            for _ in range(25):
-                if self.device.foreground():
-                    break
-                self.wait(0.6)
-            else:
-                raise Manual("游戏未切换到前台，请检查启动状态")
-        valid = entry.entrances(
-            next_task, self.options.claim_levels, before_warrant,
-            pc=getattr(self.device, "is_pc", False) is True,
-        )
-        monthly_card_claimed = False
-        monthly_card_taps = 0
-        monthly_scenes = {"monthly_card", "monthly_card_reward"}
-        for attempt in range(2):
-            screen = self.until(
-                valid | {"title"} | monthly_scenes,
-                self.timeout,
-                "等待进入游戏超时",
-                startup=True,
-            )
-            if screen.scene == "title" and pc_ui.is_title_logo(screen):
-                self.press(screen, "start", "显示 PC 开始提示", scope="PC 标题标志")
-                screen = self.until(
-                    valid | {"title"} | monthly_scenes, self.timeout,
-                    "等待 PC 开始提示超时", startup=True,
-                    check=lambda v: v.scene != "title" or not pc_ui.is_title_logo(v),
-                )
-            if self.last_state.key != "restart" and screen.scene == "title":
-                self.press(
-                    screen, "start", "进入游戏", scope="更新后标题" if attempt else ""
-                )
-                screen = self.until(
-                    valid | monthly_scenes,
-                    self.timeout,
-                    "进入游戏后未确认主界面",
-                    startup=True,
-                )
-            while self.last_state.key != "restart" and screen.scene in monthly_scenes:
-                if monthly_card_taps >= 4:
-                    raise Manual("月卡奖励界面未能关闭，请在游戏中手动处理")
-                if screen.scene == "monthly_card":
-                    button = screens.monthly_card_claim(screen)
-                    if not button:
-                        raise Manual("无法核实月卡领取按钮")
-                    self.wait(0.35)
-                    fresh = self.observe()
-                    if fresh.scene == "monthly_card":
-                        confirm = screens.monthly_card_claim(fresh)
-                        if not stable(screen, button, fresh, confirm):
-                            raise Manual("月卡画面已变化，未点击领取")
-                        days = screens.monthly_card_days(fresh)
-                        self.device.tap(*confirm.point)
-                        self.sent["monthly_card_claim"] += 1
-                        monthly_card_taps += 1
-                        monthly_card_claimed = True
-                        self.log(f"检测到月卡每日奖励（剩余 {days} 天），已点击领取")
-                        self.wait(self.timing.post_tap_ms / 1000)
-                else:
-                    button = screens.monthly_card_close(screen)
-                    if not button:
-                        raise Manual("无法核实月卡关闭区域")
-                    self.wait(0.35)
-                    fresh = self.observe()
-                    if fresh.scene == "monthly_card_reward":
-                        confirm = screens.monthly_card_close(fresh)
-                        if not stable(screen, button, fresh, confirm):
-                            raise Manual("月卡奖励画面已变化，未点击关闭")
-                        days = screens.monthly_card_days(fresh)
-                        qty = screens.monthly_card_amount(fresh)
-                        self.device.tap(*confirm.point)
-                        self.sent["monthly_card_close"] += 1
-                        monthly_card_taps += 1
-                        monthly_card_claimed = True
-                        extra = f" · 数量 {qty}" if qty else ""
-                        self.log(f"已关闭月卡奖励弹窗（剩余 {days} 天{extra}）")
-                        self.wait(self.timing.post_tap_ms / 1000)
-                screen = self.until(
-                    valid | monthly_scenes,
-                    self.timeout,
-                    "领取月卡后未确认主界面",
-                    startup=True,
-                )
-            if self.last_state.key != "restart":
-                break
-            if attempt:
-                raise Manual("更新后再次出现重启提示，已停止以避免循环")
-            self._restart_updated_game(screen)
-        if screen.scene == "item_received" and self.options.claim_levels and (
-            next_task == "warrant" or before_warrant
-        ):
-            from . import warrant_rewards
-
-            previous = self.task
-            try:
-                self.task = "warrant"
-                if warrant_rewards.resume(self):
-                    self.level_reviewed = True
-                    screen = self.until(
-                        {"warrant_book"}, self.timing.page_seconds, "未确认返回行录"
-                    )
-            finally:
-                self.task = previous
-        if screen.scene == "item_received":
-            self.dismiss_award(screen, "已有物品结果", "previous")
-            screen = self.until(
-                valid - {"item_received"},
-                self.timing.page_seconds,
-                "关闭物品结果后未确认页面",
-            )
-        if screen.scene in ("reward", "item_detail"):
-            from . import warrant_rewards
-
-            if screen.scene == "reward" and not warrant_rewards.receipt_button(screen):
-                raise Manual("当前弹窗不是可核对的行录回执，未点击")
-            if not before_warrant:
-                return "done", "已确认物品画面，准备核对上次行录记录"
-            # A previous run can have stopped on the final receipt. Verify it
-            # before the first daily, without moving a new claim ahead of XP.
-            previous = self.task
-            try:
-                self.task = "warrant"
-                if not warrant_rewards.resume(self):
-                    raise Manual("当前物品画面没有对应的行录提交记录，未操作")
-                self.level_reviewed = True
-            finally:
-                self.task = previous
-            self.log("已核对上次行录奖励，继续本次队列")
-            screen = self.until(
-                {"warrant_book"}, self.timing.page_seconds, "核对后未确认行录"
-            )
-        if next_task:
-            screen = entry.unwind(self, screen, TASK_PAGES[next_task])
-        if screen.scene == "battle_stage" and next_task != "battle":
-            from .combat_nav import close_difficulty
-
-            stage, tier = screens.stage_name(screen), screens.tier(screen)
-            if not stage or not tier or not screens.entrance(screen, tier, stage):
-                raise Manual("未核实当前副本难度页，请手动返回主界面")
-            self.log(f"日常任务从「{stage}·{tier}」开始，核对后关闭难度页")
-            screen = close_difficulty(self, stage, tier)
-        if (
-            next_task
-            and screen.scene != "home"
-            and screen.scene not in TASK_PAGES[next_task]
-        ):
-            self.return_home(screen)
-        message = "已完成更新重启并确认游戏画面" if attempt else "已确认游戏画面"
-        if monthly_card_claimed:
-            message += "（已领取月卡奖励）"
-        return "done", message
 
     def _mailbox_ready(self, view):
         # A sliding panel can already identify as mail before the buttons
@@ -875,6 +537,7 @@ class Runner:
             )
         return screen
 
+
     def dismiss_award(self, view, name, scope, *, book=None):
         from .free_rewards import (
             close_button,
@@ -921,335 +584,6 @@ class Runner:
             )
         self.wait(self.timing.post_tap_ms / 1000)
 
-    def claim(self, view, key, label, empty_key):
-        if view.find(empty_key):
-            return "empty", "无需领取"
-        pending = view.single(key) if key == "sign_take" and view.pending_sign else None
-        self.press(view, key, label, bottom=0.42 if key == "mail_all" else 0)
-        deadline = self.clock() + (
-            max(20, self.timing.page_seconds) if pending else self.timing.page_seconds
-        )
-        settled_since = None
-        dismissed = False
-        while True:
-            result = self.observe()
-            if (
-                pending
-                and view.event_name == "fortnight"
-                and result.scene == "sign_showcase"
-            ):
-                self.press(
-                    result, "dismiss", "关闭馨西亚二世展示", scope="fortnight_showcase"
-                )
-                continue
-            if result.scene in ("reward", "item_received"):
-                if dismissed:
-                    if self.clock() > deadline:
-                        raise Manual("奖励提示尚未消失，不重复点击")
-                    self.wait(self.timing.poll_ms / 1000)
-                    continue
-                if result.scene == "item_received":
-                    scope = view.event_name or "mail"
-                    self.dismiss_award(
-                        result, EVENT_NAMES.get(scope, "邮件附件"), scope
-                    )
-                    dismissed = True
-                elif result.single("dismiss"):
-                    self.press(result, "dismiss", "关闭奖励提示", scope=view.event_name)
-                    dismissed = True
-                if dismissed:
-                    deadline = max(deadline, self.clock() + 5)
-                    continue
-            if (
-                key == "sign_take"
-                and result.scene == "signin"
-                and result.event_name == view.event_name
-                and (
-                    result.sign_status == "done"
-                    or (
-                        pending is not None
-                        and result.event_name == "opening"
-                        and result.sign_status == "other_week"
-                    )
-                )
-                and (
-                    not pending
-                    or any(
-                        max(abs(a - b) for a, b in zip(h.point, pending.point)) <= 23
-                        for h in result.find("taken")
-                    )
-                )
-            ):
-                if dismissed or not pending:
-                    return "done", "已确认今日签到完成"
-                # Some reward overlays appear after the card itself has changed.
-                if settled_since is None:
-                    settled_since = self.clock()
-                if self.clock() - settled_since >= 2.5:
-                    return "done", "已确认今日签到完成"
-            elif key == "sign_take":
-                settled_since = None
-            if (
-                key == "mail_all"
-                and result.scene == view.scene
-                and result.find(empty_key)
-            ):
-                if dismissed:
-                    return "done", "已确认奖励提示及邮箱无待领取附件"
-                # The receive-all button can dim before the result animation.
-                if settled_since is None:
-                    settled_since = self.clock()
-                    self.log("邮件领取已提交，等待物品结果")
-                if self.clock() - settled_since >= 3:
-                    return "done", "已确认邮箱无待领取附件，未读到物品明细"
-            elif key == "mail_all":
-                settled_since = None
-            if self.clock() > deadline:
-                raise Manual("领取结果未确认，不重复点击")
-            self.wait(self.timing.poll_ms / 1000)
-
-    def mail(self):
-        box = self.open_page("mail", "邮箱", {"mailbox"})
-        if not self.options.claim_mail:
-            if box.find("mail_empty"):
-                return "empty", "仅检查 · 无待领取附件"
-            if not box.single("mail_all", bottom=0.42):
-                raise Manual("未能确认邮件附件状态")
-            return "available", "仅检查 · 发现领取入口，未领取"
-        return self.claim(box, "mail_all", "领取全部邮件附件", "mail_empty")
-
-    def _fortnight(self, page):
-        # A week of future cards is a loaded page, not proof of today's claim.
-        # If resuming on that page, go back and verify the first week.
-        if page.sign_status not in {"other_week", "done"}:
-            return page
-        if page.single("fortnight_prev"):
-            if page.sign_status == "done":
-                return page
-            key, other, label = "fortnight_prev", "fortnight_next", "第 1 至 7 天"
-        elif page.single("fortnight_next"):
-            key, other, label = "fortnight_next", "fortnight_prev", "第 8 至 14 天"
-        else:
-            return page
-        self.press(page, key, "十四日推演" + label)
-        self.wait(.9)
-        fresh = self.until(
-            {"signin"}, self.timing.page_seconds, "未核实十四日推演" + label,
-            check=lambda v: v.event_name == "fortnight" and v.single(other)
-                and v.sign_status != "unknown",
-        )
-        if fresh.sign_status == "other_week":
-            if page.sign_status == "done" or fresh.find("tomorrow") or page.find("tomorrow"):
-                self.log("十四日推演 · 已检查两页，今天已领取")
-                return None
-            raise Manual("十四日推演两页都未确认今日可领奖励")
-        return fresh
-
-    def _opening(self, page):
-        # Opening sign-in displays 6 cards at once (Day 1-6) with Day 7 off to
-        # the right behind a decorative '>' indicator. Swipe horizontally only
-        # when all 6 visible cards are claimed/pending and an edge arrow exists.
-        if page.sign_status != "other_week":
-            return page
-        if page.single("opening_next"):
-            start, end, other, label = (
-                (1050, 500),
-                (450, 500),
-                "opening_prev",
-                "右侧卡片",
-            )
-            direction = "向右滑动查看"
-        elif page.single("opening_prev"):
-            start, end, other, label = (
-                (450, 500),
-                (1050, 500),
-                "opening_next",
-                "左侧卡片",
-            )
-            direction = "向左滑动查看"
-        else:
-            return page
-        self.wait(0.25)
-        fresh = self.observe()
-        if (
-            self.last_state.mode != "ready"
-            or fresh.scene != "signin"
-            or fresh.event_name != "opening"
-            or fresh.sign_status != "other_week"
-            or screens.overlay(fresh)
-        ):
-            raise Manual("开幕签到画面已变化，未滑动卡片")
-        self.device.gesture(*start, *end, 450)
-        self.log("开幕签到 · " + direction)
-        self.wait(0.9)
-        scrolled = self.until(
-            {"signin"},
-            self.timing.page_seconds,
-            "未核实开幕签到" + label,
-            check=lambda v: v.event_name == "opening"
-            and v.single(other)
-            and v.sign_status != "unknown",
-        )
-        if scrolled.sign_status == "other_week":
-            if scrolled.find("tomorrow") or page.find("tomorrow"):
-                self.log("开幕签到 · 已检查全部卡片，今天已领取")
-                return None
-            raise Manual("开幕签到滑动后仍未确认今日可领奖励")
-        return scrolled
-
-    def next_sign(self, page, pending, checked, *, invalidate=None):
-        """Recheck absent tabs on a loaded event page without claiming them."""
-        stable = 0
-        previous = None
-        for attempt in range(4):
-            name = (
-                page.event_name
-                if page.event_name in pending
-                else next((key for key in pending if page.single(key)), None)
-            )
-            if name:
-                return name, page
-            # A title alone can survive a tab animation. Require the active
-            # sidebar entry and an independent page anchor on fresh reads.
-            active = page.event_name
-            loaded = (
-                active and page.scene == "signin" and page.single(active)
-                and page.sign_status in ("done", "available", "other_week")
-                and not screens.overlay(page)
-                and not any(page.find(key) for key in pending)
-                and (
-                    page.single("close") or page.fortnight_grid or page.opening_grid
-                    or any(not h.icon and h.score >= 0.85 and 40 < h.point[0] < 300
-                           and 100 < h.point[1] < 660 and len(h.text) >= 3
-                           and h != page.single(active) for h in page.hits)
-                )
-            )
-            stable = (stable + 1 if active == previous else 1) if loaded else 0
-            previous = active
-            if attempt < 3:
-                self.wait(self.timing.poll_ms / 1000)
-                if invalidate:
-                    invalidate()
-                page = self.until(
-                    {"signin", "event_list"}, self.timing.page_seconds, "未确认活动列表"
-                )
-        missing = "、".join(EVENT_NAMES[k] for k in pending)
-        if stable >= 3:
-            self.log(f"{missing}入口未显示，可能已领完或活动结束，本次跳过")
-            return None, page
-        completed = "、".join(EVENT_NAMES[k] for k in checked)
-        prefix = f"已核对{completed} · " if completed else ""
-        raise Manual(f"{prefix}未确认{missing}，请核对活动列表或签到设置")
-
-    @staticmethod
-    def sign_result(checked, claimed, available, skipped=()):
-        summary = "、".join(EVENT_NAMES[k] for k in checked)
-        suffix = "、".join(EVENT_NAMES[k] for k in skipped)
-        if suffix:
-            suffix += "入口未显示，已跳过"
-        if not checked:
-            return "empty", suffix
-        if suffix:
-            suffix = " · " + suffix
-        if available:
-            return "available", "仅检查 · " + "、".join(available) + "可签，未领取" + suffix
-        if not claimed:
-            return "empty", summary + (
-                "今日均已领取" if len(checked) > 1 else "今日已领取"
-            ) + suffix
-        return "done", f"已检查{summary}，领取 {claimed} 项" + suffix
-
-    def sign(self):
-        if not self.options.sign_enabled:
-            return "skip", "签到已关闭"
-        page = self.open_page("events", "城中大事", {"event_list", "signin"})
-        # The left menu appears first. The reward grid and tomorrow/today
-        # ribbon animate in later, even when the correct event is selected.
-        if page.scene == "event_list":
-            self.log("等待活动列表和奖励卡片展开")
-            self.wait(1.05)
-            page = self.until(
-                {"event_list", "signin"}, self.timing.page_seconds, "未确认活动列表"
-            )
-        if page.event_name and page.sign_status == "unknown":
-            page = self.until(
-                {"signin"},
-                self.timing.page_seconds,
-                "签到卡片尚未加载完成",
-                check=lambda v: bool(v.event_name) and v.sign_status != "unknown",
-            )
-        # The left side lists events even while the previous event is fading out.
-        # Track the full selection, not just the labels visible on the first frame.
-        # A generic sign-in button cannot identify a missing event.
-        checked = list(self.confirmed_signs)
-        pending = [name for name in self.options.events if name not in checked]
-        claimed = len(checked)
-        available = []
-        while pending:
-            name, page = self.next_sign(page, pending, checked)
-            if not name:
-                break
-            pending.remove(name)
-            label = EVENT_NAMES[name]
-            if page.event_name != name:
-                self.press(page, name, label)
-            page = self.until(
-                {"signin"},
-                self.timing.page_seconds,
-                f"未确认{label}的今日奖励",
-                check=lambda v, expected=name: (
-                    v.event_name == expected and v.sign_status != "unknown"
-                ),
-            )
-            if name == "fortnight":
-                current = self._fortnight(page)
-                if current is None:
-                    checked.append(name)
-                    page = self.observe()
-                    continue
-                page = current
-            elif name == "opening":
-                current = self._opening(page)
-                if current is None:
-                    checked.append(name)
-                    page = self.observe()
-                    continue
-                page = current
-            if page.sign_status == "done":
-                self.log(
-                    label
-                    + (
-                        " · 已领取，明日可领"
-                        if page.find("tomorrow")
-                        else " · 今日已领取"
-                    )
-                )
-            elif page.sign_status == "available" and not self.options.claim_sign:
-                self.log(label + " · 今天可签，按设置跳过领取")
-                available.append(label)
-            elif page.sign_status == "available":
-                result, detail = self.claim(
-                    page, "sign_take", label + "今日免费奖励", "sign_done"
-                )
-                self.log(label + " · " + detail)
-                if result == "done":
-                    # The original card, not just an item popup, was verified.
-                    # If the app now crashes while switching events, skip this
-                    # card even if the restarted client first shows cached UI.
-                    self.confirmed_signs.append(name)
-                    self.claim_started = False
-                    claimed += 1
-                if pending:
-                    page = self.until(
-                        {"signin"},
-                        self.timing.page_seconds,
-                        "请先关闭奖励弹窗",
-                        check=lambda v, expected=name: v.event_name == expected,
-                    )
-            else:
-                raise Manual(label + "领取条件不明确，未点击")
-            checked.append(name)
-        return self.sign_result(checked, claimed, available, pending)
 
     def _wait_closed(self, label, hint):
         def sample():
@@ -1266,6 +600,7 @@ class Runner:
             self.until(
                 {"home"}, self.timing.page_seconds, hint, transition="关闭" + label
             )
+
 
     def return_home(self, screen=None):
         if self.pipeline_navigation is not None:
@@ -1331,172 +666,6 @@ class Runner:
                     transition="关闭" + label,
                 )
 
-    def _daily(self, task):
-        if task == "mail":
-            return self.mail()
-        if task == "sign":
-            return self.sign()
-        if task == "roam":
-            from .roam import collect
-            self.return_home()
-            note = collect(self)
-            self.return_home()
-            return "done", note
-        if task == "warrant":
-            return warrant.run_warrant(self)
-        if task == "estate":
-            from .estate import run
-
-            return run(self)
-        raise Manual("无法识别的日常任务")
-
-    def _resume_daily(self, task, next_task=None):
-        state = inactive(self.device)
-        self.report(state)
-        if state.key != "crash":
-            raise Manual(state.label + "，已停止操作")
-        if self.claim_started:
-            raise Manual(state.label + "，领取结果不明，不会重复点击")
-        # Android may publish the crash before it assigns focus to HOME.
-        # Never wait through a switch to another app or accept a missing focus.
-        deadline = self.clock() + 12
-        while True:
-            launcher = self.device.at_launcher()
-            if launcher is True:
-                break
-            if launcher is not None or self.clock() >= deadline:
-                raise Manual(state.label + "，未确认安卓桌面，已停止操作")
-            self.report(State("crash_wait_home", "游戏异常退出 · 等待安卓桌面", "wait"))
-            self.wait(0.5)
-        self.recovered = True
-        self.report(State("recover_daily", "游戏异常退出 · 准备恢复日常", "wait"))
-        self.log(f"将重启游戏并继续{NAMES[task]}，本轮仅恢复一次")
-        self.wait(1.5)
-        self.task = "enter"
-        try:
-            entry = self.enter(next_task if task == "enter" else task, recovering=True)
-        finally:
-            self.task = task
-        if task == "enter":
-            return entry
-        self.log(f"游戏已恢复，继续{NAMES[task]}")
-        return self._daily(task)
-
-    def _daily_handoff(self):
-        """Continue from two stable, known screens with no unresolved claim."""
-        def mode_ok():
-            return self.last_state is not None and (
-                self.last_state.mode == "ready"
-                or (self.task == "battle" and self.last_state.key == "battle_stage")
-            )
-
-        if (
-            self.claim_started
-            or not mode_ok()
-            or self.task not in (
-                "mail", "sign", "estate", "warrant", "roam", "battle", "gift", "coffee"
-            )
-        ):
-            return False
-
-        def anchor(view):
-            if view.size != screens.BASE or screens.overlay(view) or view.dark:
-                return None
-            if view.scene == "home":
-                if view.in_menu:
-                    for key in ("mail", "events", "warrant", "estate", "guide"):
-                        if hit := view.single(key):
-                            return hit
-                    if view.pc and pc_ui.menu(view):
-                        return screens.at(
-                            view, "城中大事|待办事项|侦探行令|地产", 640, 359, 500, 60
-                        )
-                return view.single("menu")
-            if view.scene not in TASK_PAGES[self.task]:
-                return None
-            if view.scene == "estate":
-                if not screens.income(view):
-                    return None
-                return screens.at(view, "城市地产", 103 if view.pc else 161, 43)
-            if view.scene in warrant.PAGES:
-                return warrant.exit_button(view)
-            if view.scene == "battle_stage":
-                name, tier = screens.stage_name(view), screens.tier(view)
-                start = screens.entrance(view, tier, name) if name else None
-                if not start:
-                    return None
-                if view.pc:
-                    return start
-                close = view.single("close")
-                if close and warrant.inside(close, (1185, 42), 12, 10):
-                    return close
-                return None
-            if view.scene in ("coffee_menu", "coffee_peak"):
-                if view.pc:
-                    return screens.at(view, "日常营业", 130, 92, 95, 36)
-                close = view.single("close")
-                if close and warrant.inside(close, (1185, 42), 12, 10):
-                    return close
-                return None
-            if view.scene in entry.LAYERS:
-                if view.pc and view.scene in entry.PC_BACK:
-                    # Never hand off from a bag, a pending selection or a dialog.
-                    return next((h for h in view.hits if not h.icon and h.score >= .92
-                                 and h.text in {"侧写", "角色身份", "角色列表", "选择角色", "万能事务",
-                                                "相关活动地点", "内幕交换"}), None)
-                point = entry.exit_point(view)
-                if isinstance(point, tuple):
-                    return Hit("exit", (point[0] - 4, point[1] - 4, 8, 8), 1, "exit")
-                return None
-            if view.pc:
-                return pc_ui.exit_anchor(view)
-            close = view.single("close")
-            if close and warrant.inside(close, (1185, 42)):
-                return close
-            return None
-
-        try:
-            first = self.observe()
-            hit = anchor(first)
-            if not hit or not mode_ok():
-                return False
-            self.wait(0.4)
-            fresh = self.observe()
-            if (
-                not mode_ok()
-                or first.pc != fresh.pc
-                or not stable(first, hit, fresh, anchor(fresh))
-                or bool(first.in_menu) != bool(fresh.in_menu)
-            ):
-                return False
-            previous = self.task
-            try:
-                self.task = f"handoff:{previous}"
-                if fresh.scene == "battle_stage":
-                    from . import combat_nav
-
-                    fresh = combat_nav.close_difficulty(
-                        self, screens.stage_name(fresh), screens.tier(fresh)
-                    )
-                if fresh.scene != "home":
-                    self.return_home(fresh)
-            finally:
-                self.task = previous
-            return True
-        except (Manual, DeviceError) as exc:
-            from .pipeline.context import is_stopped
-
-            if is_stopped(exc):
-                raise
-            # A failed navigation sub-graph records its own error first.
-            # Clear it so the original task failure, not the return failure,
-            # remains the reported reason when the caller re-raises.
-            if self.pipeline_navigation is not None:
-                session = self.pipeline_navigation[0]
-                if session.error is exc:
-                    session.clear_error()
-            self.log(f"未能安全返回，已停止 · {exc}")
-            return False
 
     def run(self, selected, *, battle=None, intent=None):
         from .pipeline import run_pipeline
@@ -1511,6 +680,7 @@ class Runner:
             },
         )
 
+
     def practice(self, settings, intent="lesson"):
         from .pipeline import run_pipeline
 
@@ -1524,12 +694,18 @@ class Runner:
         )
 
 
-def stable(old: View, a: Hit, new: View, b: Hit | None):
-    return (
-        old.scene == new.scene
-        and old.event_name == new.event_name
-        and old.size == new.size
-        and b is not None
-        and (a.text, a.icon) == (b.text, b.icon)
-        and max(abs(x - y) for x, y in zip(a.point, b.point)) <= 12
-    )
+__all__ = [
+    "ActivityLocked",
+    "EVENT_NAMES",
+    "GUIDE_PAGES",
+    "Hit",
+    "Manual",
+    "NAMES",
+    "Runner",
+    "TASK_PAGES",
+    "TaskOptions",
+    "Timing",
+    "paced_delay",
+    "plan",
+    "stable",
+]

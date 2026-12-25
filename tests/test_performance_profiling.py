@@ -5,7 +5,7 @@ import pytest
 
 from msa import combat, profiling
 from msa.flow import Manual, Runner, TaskOptions
-from msa.pipeline import handlers_enter
+from msa.pipeline import handlers_enter, nav_common
 from msa.pipeline.context import PipelineSession
 from msa.practice import Practice
 from msa.viewport import ScreenDevice
@@ -273,7 +273,7 @@ def test_nav_probe_frame_is_read_once_and_then_invalidated_by_input():
 def test_nav_empty_probe_or_failed_capture_leaves_no_frame_to_reuse(monkeypatch):
     with monkeypatch.context() as patch:
         session, raw, vision = _nav_session()
-        patch.setattr(handlers_enter, "wait_for_arrival", lambda *a, **k: None)
+        patch.setattr(nav_common, "wait_for_arrival", lambda *a, **k: None)
         assert handlers_enter._nav_wait_step(session, "nav.") is True
         assert session.cache.snapshot is None
         session.cache.begin_cycle()

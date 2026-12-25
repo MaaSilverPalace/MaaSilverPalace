@@ -349,8 +349,18 @@
                <ComboBox x:Name="GiftPicker" Width="168" DisplayMemberPath="Label" SelectedValuePath="Id"
                          ItemsSource="{x:Static local:Workspace.GiftChoices}" SelectedValue="{Binding GiftRecipient,Mode=TwoWay}" AutomationProperties.Name="收礼人"/>
               </StackPanel>
+              <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
+               <TextBlock Style="{StaticResource Sub}" Text="赠送数量" Width="72"/>
+               <ComboBox x:Name="GiftCountPicker" Width="100" ItemStringFormat="{}{0} 件"
+                         ItemsSource="{x:Static local:Workspace.GiftCounts}" SelectedItem="{Binding GiftCount,Mode=TwoWay}" AutomationProperties.Name="赠送数量"/>
+              </StackPanel>
+              <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
+               <TextBlock Style="{StaticResource Sub}" Text="礼物优先" Width="72"/>
+               <ComboBox x:Name="GiftRarityPicker" Width="168" DisplayMemberPath="Label" SelectedValuePath="Id"
+                         ItemsSource="{x:Static local:Workspace.GiftRarityChoices}" SelectedValue="{Binding GiftRarity,Mode=TwoWay}" AutomationProperties.Name="礼物优先"/>
+              </StackPanel>
               <TextBlock Style="{StaticResource Sub}" TextWrapping="Wrap" Margin="0,14,0,0" LineHeight="21"
-                         Text="按角色赠礼页的顺序一次选中当天可送的全部礼物并赠送。每人每天最多收 3 件，全账号每天最多送 12 件。"/>
+                         Text="按所选数量与品质优先赠送（优先同品质带爱心礼物，不足时顺移另一种品质）。每人每日最多收 3 件，账号共 12 件。安卓「当前角色」为侦探时跳过。"/>
              </StackPanel>
             </StackPanel>
            </ScrollViewer>

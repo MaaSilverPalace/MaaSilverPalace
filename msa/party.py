@@ -13,8 +13,8 @@ def reserves(image):
     if image.size != (1280, 720):
         return ()
     result = []
-    # The active character is on the field. Only the two reserve slots are controls.
-    for y in (157, 237):
+    # The active character is on the field. Up to three reserve slots can appear.
+    for y in (157, 237, 317):
         region = np.asarray(image.crop((1118, y - 22, 1170, y + 32)).convert("RGB"))
         portrait = region[:44]
         color = portrait.max(2) - portrait.min(2)
@@ -137,6 +137,7 @@ class Party:
         if y in (1, 2, 3, 4):  # Three- and four-member PC teams use fixed slots.
             self.next_slot = y % (4 if y == 4 or 4 in self.seen else 3) + 1
         else:
-            self.next_slot = 237 if y == 157 else 157
+            order = (157, 237, 317) if y == 317 or 317 in self.seen else (157, 237)
+            self.next_slot = order[(order.index(y) + 1) % len(order)] if y in order else 157
         self.requested = self.last_switch = elapsed
         self.interrupt()

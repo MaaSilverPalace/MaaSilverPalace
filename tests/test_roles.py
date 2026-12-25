@@ -65,6 +65,18 @@ def test_registry_capabilities_can_close_exclusive_actions():
     assert not spec.supports(roles.PC, roles.RECOGNIZE)
 
 
+@pytest.mark.parametrize("frame", [
+    Controls(DETECTIVE, pc=True, reload_attack=True),
+    Controls(CYNTHIA, pc=True, skill=True, fluff=2),
+])
+def test_pc_recognition_alone_cannot_trigger_reload_or_enhanced_skill(monkeypatch, frame):
+    spec = replace(roles.spec(frame.role), capabilities=((roles.PC, frozenset({roles.RECOGNIZE})),))
+    monkeypatch.setitem(roles.BY_NAME, frame.role, spec)
+    rotation = Rotation("burst")
+    assert act(rotation, frame, 0) == BASIC
+    assert act(rotation, frame, .3) == BASIC
+
+
 def test_trace_records_resources_action_wait_reason_and_sent():
     trace = []
     rotation = Rotation("burst", trace=trace)
@@ -97,3 +109,29 @@ def test_trace_marks_platform_and_switch(pc):
     assert trace[0]["urgent"] is True
     assert trace[0]["sent"] is True
     assert trace[0]["slot"] == (2 if pc else None)
+
+
+def test_detective_single_round_does_not_stall_and_yields_to_switch():
+    rotation = Rotation("party")
+    detective = Controls(DETECTIVE, skill=True, rounds=1)
+    assert act(rotation, detective, 0) == WAIT
+    assert act(rotation, detective, .5).name == "技能"
+    # With 1 round left, do not wait 1.5s for a follow-up skill; allow switch/basic.
+    assert act(rotation, detective, .9, switch=157).name == "切换角色"
+
+
+def test_detective_stalled_ammo_backs_off_to_allow_basic_and_switch():
+    rotation = Rotation("party")
+    detective = Controls(DETECTIVE, skill=True, rounds=4)
+    assert act(rotation, detective, 0) == WAIT
+    assert act(rotation, detective, .5).name == "技能"
+    # First stall falls back to basic, allowing one retry.
+    assert act(rotation, detective, 2.1).name == "普攻"
+    assert act(rotation, detective, 2.5).name == "技能"
+    # Second consecutive stall with unchanged ammo backs off for 2.5s.
+    assert act(rotation, detective, 4.1).name == "普攻"
+    assert act(rotation, detective, 4.5).name == "普攻"
+    assert act(rotation, detective, 4.9, switch=157).name == "切换角色"
+    # Once rounds change after returning, short skill resumes.
+    assert act(rotation, replace(detective, rounds=3), 5.3) == WAIT
+    assert act(rotation, replace(detective, rounds=3), 5.8).name == "技能"

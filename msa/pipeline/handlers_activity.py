@@ -7,7 +7,7 @@ from typing import Any
 from maa.context import Context
 from maa.custom_action import CustomAction
 
-from .. import coffee, gifting, jobs, mission, warrant, warrant_rewards
+from .. import coffee, gift_profile, gifting, jobs, mission, warrant, warrant_rewards
 from ..flow import ActivityLocked, Manual
 from ..ledger import Ledger, exclusive, needs_review
 from ..screens import ESTATE, REFILL, is_battle
@@ -264,7 +264,7 @@ def _run_selection(session, kind, task, options):
         return _execute_once(session, kind, task, options)
 
     count = spent = 0
-    limit = gifting.PERSON_MAX if fill else 150  # 300 行程，每份至少 2 点
+    limit = gifting.gift_count(options) if fill else 150  # 300 行程，每份至少 2 点
     while count < limit:
         runner.wait(0)
         session.scratch.pop("activity.receipt", None)
@@ -383,7 +383,7 @@ def _execute_once(session, kind, task, options):
                 raise Manual("未识别到操作结果，已停止")
             session.scratch["activity.receipt"] = book.save(row, "complete", row["message"])
             return row["message"]
-        except gifting.NoGiftsLeft as exc:
+        except (gifting.NoGiftsLeft, gift_profile.NoCompanion) as exc:
             session.scratch["activity.skipped"] = str(exc)
             runner.log(str(exc))
             return str(exc)

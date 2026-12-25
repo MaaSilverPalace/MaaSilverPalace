@@ -118,6 +118,13 @@ def claim_once(runner, view, button, taken):
     return key
 
 
+def tab_button(page, scene):
+    """The PC guide page exposes the roaming tab only next to its header."""
+    if page.pc and page.guide_header and page.scene == scene:
+        return screens.at(page, "城中漫游", 251, 158, 25, 12)
+    return None
+
+
 def collect(runner):
     if getattr(runner.device, "is_pc", False) is True:
         from .combat_nav import stable_tap
@@ -125,12 +132,12 @@ def collect(runner):
 
         view = runner.open_page("guide", "待办事项", GUIDE_PAGES)
         if view.scene != "guide":
-
-            def tab(page):
-                if page.pc and page.guide_header and page.scene == view.scene:
-                    return screens.at(page, "城中漫游", 251, 158, 25, 12)
-
-            stable_tap(runner, view, tab, "城中漫游")
+            stable_tap(
+                runner,
+                view,
+                lambda page: tab_button(page, view.scene),
+                "城中漫游",
+            )
     else:
         runner.open_page("guide", "待办事项", {"guide"})
     runner.wait(1.2)

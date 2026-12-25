@@ -169,8 +169,8 @@ def test_clipped_equipment_label_allows_one_tilt_but_never_authorizes_movement()
                     replace(v, hits=v.hits + [hit("滚石的炮火", 545, 60)])):
         r, taps = replay(changed)
         r.device.turn = Mock()
-        route.reveal_clock(r, v, "滚石的炮火")
-        route.reveal_clock(r, v, name)
+        route.reveal_clock(r, changed, "滚石的炮火")
+        route.reveal_clock(r, changed, name)
         r.device.turn.assert_not_called()
         assert not taps
 

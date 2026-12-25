@@ -114,25 +114,22 @@ def unwind(runner, view, destination=()):
         if not point:
             raise Manual("未找到可核实的返回入口，请关闭当前页面")
         # Animated subpages can drop one OCR label for a frame and flip the
-        # detected scene between two layered pages. Retry before deciding the
-        # exit control changed, while still requiring the same control point.
-        for attempt in range(4):
+        # detected scene between two layered pages. Retry briefly while
+        # requiring the same exit control point.
+        for _ in range(4):
             runner.wait(.3)
             fresh = runner.observe()
+            if fresh.guard or screens.overlay(fresh) or fresh.dark:
+                raise Manual("页面或返回按钮已变化，未点击")
             if (
                 fresh.scene in LAYERS
                 and fresh.scene not in destination
                 and fresh.pc == view.pc
                 and exit_point(fresh) == point
-                and fresh.single("inner_home") == view.single("inner_home")
+                and bool(fresh.single("inner_home")) == bool(view.single("inner_home"))
             ):
                 break
-            # A dialog or blocking prompt is a real page change, not an OCR flicker.
-            if fresh.guard or screens.overlay(fresh) or fresh.dark:
-                break
         else:
-            raise Manual("页面或返回按钮已变化，未点击")
-        if fresh.guard or screens.overlay(fresh) or fresh.dark:
             raise Manual("页面或返回按钮已变化，未点击")
         runner.wait(0)
         if point == "esc":

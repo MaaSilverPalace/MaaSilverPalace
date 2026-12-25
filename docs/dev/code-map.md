@@ -45,6 +45,16 @@
 
 读取以下文件前，**必须**先执行 `python tools/gen_symbol_map.py <文件名>` 或 `git grep -n "<符号>" <文件名>` 获取精确行号，再按 `StartLine` / `EndLine` 局部读取：
 
-- **Python 核心**：`msa/vision.py` (~1690L)、`msa/pipeline/handlers_enter.py` (~1530L)、`msa/flow.py` (~1510L)、`msa/combat.py` (~1440L)、`msa/pipeline/handlers_daily.py` (~1145L)、`msa/coffee.py` (~1140L)、`msa/pipeline/handlers_battle.py` (~940L)、`msa/combat_nav.py` (~930L)、`msa/screens.py` (~910L)
-- **WPF 桌面端**：`desktop/MainWindow.xaml.cs` (~1285L)、`desktop/MainWindow.xaml` (~990L)
+- **Python 核心**：`msa/combat_nav.py` (~950L)、`msa/combat.py` (~830L)、`msa/vision.py` (~785L)、`msa/warrant.py` (~740L)
+- **WPF 桌面端**：`desktop/MainWindow.xaml` (~990L)
 - **大型测试集**：`tests/test_combat.py` (~2060L)、`tests/test_msa.py` (~1910L)、`tests/DesktopLayout/Program.cs` (~1430L)、`tests/test_pipeline_daily.py` (~1345L)、`tests/test_pipeline_enter.py` (~1180L)、`tests/test_pipeline_battle.py` (~1165L)、`tests/test_pipeline_warrant.py` (~1075L)、`tests/test_pipeline_tools_activity.py` (~1065L)
+
+### 拆分后的模块协作（保持原导入路径兼容）
+
+- **视觉**：`vision.py`（`Vision` 引擎与 `save_icon`）聚合 `vision_data.py`（规则/场景常量）、`vision_view.py`（`Hit`/`View`）、`vision_helpers.py`（无状态识别辅助）、`vision_engine.py`（Maa 引擎构造）。
+- **流程**：`flow.py`（`Runner` 核心）继承 `flow_enter.py`（进入/重启）与 `flow_rewards.py`（邮件/签到/日常），配置类型在 `flow_types.py`；`msa.flow.uniform` 仍用于延迟抖动。
+- **战斗**：`combat.py`（战斗主循环与结算编排）聚合 `combat_read.py`（HUD 读取解析）与 `combat_settlement.py`（账本核对/领奖复核）；`combat_nav.py` 提供阶段定位原语，`pipeline/handlers_battle_nav.py` 仅做节点路由。
+- **面板**：`screens.py` 为门面，实现在 `screens_base.py` 与 `screens_battle.py`。
+- **咖啡/赠礼**：`coffee.py` + `coffee_view.py`、`gifting.py` + `gifting_view.py`，读取逻辑与流程逻辑分离。
+- **Pipeline 处理器**：`handlers_enter.py` 聚合 `nav_common.py` / `nav_pc.py` / `nav_android.py`；`handlers_daily.py` 聚合 `daily_common.py`、`handlers_daily_mail.py`、`handlers_daily_sign.py`、`handlers_daily_estate.py`。
+- **桌面端**：`MainWindow.xaml.cs` 拆为多个 `partial class` 文件（`MainWindow.Updates.cs`、`MainWindow.Settings.cs`、`MainWindow.Runner.cs`、`MainWindow.Diagnostics.cs`、`MainWindow.Capture.cs`）。
