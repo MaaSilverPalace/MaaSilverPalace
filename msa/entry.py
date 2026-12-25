@@ -84,8 +84,10 @@ def exit_point(view):
         back = view.single("profile_back")
         return back.point if back and warrant.inside(back, (1186, 41), 5, 5) else None
     if view.scene == "gift_talk":
-        leave = screens.at(view, "离开", 865, 507, 36, 15)
-        return leave.point if leave else None
+        from .gifting import talk_controls
+
+        controls = talk_controls(view)
+        return controls[1].point if controls else None
     if button := view.single("inner_home"):
         return button.point
     close = view.single("close")
@@ -111,10 +113,26 @@ def unwind(runner, view, destination=()):
         point = exit_point(view)
         if not point:
             raise Manual("未找到可核实的返回入口，请关闭当前页面")
-        runner.wait(.3)
-        fresh = runner.observe()
-        if (fresh.scene != scene or fresh.pc != view.pc or exit_point(fresh) != point
-                or fresh.single("inner_home") != view.single("inner_home")):
+        # Animated subpages can drop one OCR label for a frame and flip the
+        # detected scene between two layered pages. Retry before deciding the
+        # exit control changed, while still requiring the same control point.
+        for attempt in range(4):
+            runner.wait(.3)
+            fresh = runner.observe()
+            if (
+                fresh.scene in LAYERS
+                and fresh.scene not in destination
+                and fresh.pc == view.pc
+                and exit_point(fresh) == point
+                and fresh.single("inner_home") == view.single("inner_home")
+            ):
+                break
+            # A dialog or blocking prompt is a real page change, not an OCR flicker.
+            if fresh.guard or screens.overlay(fresh) or fresh.dark:
+                break
+        else:
+            raise Manual("页面或返回按钮已变化，未点击")
+        if fresh.guard or screens.overlay(fresh) or fresh.dark:
             raise Manual("页面或返回按钮已变化，未点击")
         runner.wait(0)
         if point == "esc":
@@ -123,8 +141,9 @@ def unwind(runner, view, destination=()):
             runner.device.tap(*point)
         runner.log("已退出 · " + runner.last_state.label)
         runner.wait(.6)
+        leaving = {scene, fresh.scene}
         view = runner.until(
-            (RETURN_PAGES | set(destination)) - {scene}, runner.timing.page_seconds,
+            (RETURN_PAGES | set(destination)) - leaving, runner.timing.page_seconds,
             "未确认返回后的页面，不重复点击",
         )
     return view

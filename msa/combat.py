@@ -6,9 +6,9 @@ import re
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 
-from . import energy, farming, game_day, pc_hud, pc_weekly, profiling, rewards
+from . import energy, farming, game_day, pc_hud, pc_weekly, profiling, rewards, roles
 from . import screens as s
-from .combat_hud import CINDER, Controls, mascot_attack, read_controls
+from .combat_hud import Controls, mascot_attack, read_controls
 from .dungeons import GROUPS, energy_cost
 from .flow import GUIDE_PAGES, Manual
 from .ledger import Ledger, exclusive, needs_review
@@ -489,7 +489,7 @@ def fight(runner, settings):
             if settings.mode == "skills"
             else f"按角色蓄力 {settings.burst_ms} 毫秒"
         )
-        runner.log("角色识别 · 侦探、灰姑娘、馨西亚二世 · " + guidance)
+        runner.log("角色识别 · " + "、".join(roles.supported_names(pc)) + " · " + guidance)
         runner.log("战斗优先级 · 技能 → 绝技 → 技能 → 普攻，资源不足时跳过")
     input_limit = max(300, settings.seconds * 2)
     profiling.combat_reset()
@@ -836,7 +836,7 @@ def fight(runner, settings):
             else None
         )
         urgent = bool(switch and int(hud.hp.split("/")[0]) * 10 <= party.maximum * 3)
-        move = rotation.choose(controls, elapsed, hud.seconds, switch, urgent)
+        move = rotation.choose(controls, elapsed, hud.seconds, switch, urgent, kills=prev)
         if move == WAIT:
             next_frame = runner.clock() + 0.1
             continue
@@ -876,7 +876,7 @@ def fight(runner, settings):
         # Leave time for the charged skill to resolve before a tap or swap.
         recovery = 0.7 if name == "技能长按" else 0.06
         interval = settings.interval_ms / 1000
-        if pc and controls.role == CINDER and name == "普攻":
+        if pc and controls.role == roles.CINDER and name == "普攻":
             interval = max(interval, .65)
         next_frame = max(tick + interval, runner.clock() + recovery)
     profiling.combat_flush(backend=getattr(runner.vision, "backend", ""))

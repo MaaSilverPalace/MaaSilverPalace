@@ -272,7 +272,7 @@ def _run_selection(session, kind, task, options):
         receipt = session.scratch.pop("activity.receipt", None)
         if not receipt:
             return message
-        count += 1
+        count += receipt["before"].get("cost", 1) if fill else 1
         after = receipt["after"]
         runner.log(message)
         if fill:

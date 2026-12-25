@@ -7,13 +7,21 @@ from functools import lru_cache
 
 import numpy as np
 
+from .roles import CINDER, CYNTHIA, DETECTIVE, SKILL, TINSLEY, ULTIMATE
 from .screens import BASE
 
-DETECTIVE = "侦探"
-CINDER = "灰姑娘"
-CYNTHIA = "馨西亚二世"
-SKILL = (895, 453)
-ULTIMATE = (893, 609)
+__all__ = [
+    "CINDER",
+    "CYNTHIA",
+    "DETECTIVE",
+    "SKILL",
+    "TINSLEY",
+    "ULTIMATE",
+    "Controls",
+    "mascot_attack",
+    "pc_controls",
+    "read_controls",
+]
 
 
 @dataclass(frozen=True)
@@ -31,6 +39,12 @@ class Controls:
     reload_attack: bool = False
     fluff: int | None = None
     pc: bool = False
+    # Tinsley readings. None means unreadable, never inferred from tap count.
+    form: str | None = None
+    steel: int | None = None
+    heavy: bool = False
+    stacks: int | None = None
+    target: str | None = None
 
 
 # Fraction of bright pixels (0–9) in each cell of the attack, skill and

@@ -63,20 +63,22 @@ def validate(before, options):
     return reserve
 
 
-def stable(runner, read):
+def stable(runner, read, *, attempts=6, keep=False):
     # A loading overlay can leave both the old balance and button visible.
     previous = None
-    for attempt in range(6):
+    for attempt in range(attempts):
         if attempt:
             runner.wait(0.3)
         view = runner.observe()
         if runner.last_state.mode != "ready":
-            previous = None
+            if not keep:
+                previous = None
             continue
         # A reader may request a fresh pair when its field has not rendered yet.
         result = read(view)
         if result is None:
-            previous = None
+            if not keep:
+                previous = None
             continue
         current, point = result
         if previous is not None:

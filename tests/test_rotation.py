@@ -40,7 +40,40 @@ def test_detective_ammo_short_combo_and_basic_followup():
     assert act(r, replace(d, rounds=0), 3) == BASIC
     assert act(r, replace(d, rounds=None), 4) == BASIC
     assert act(r, d, 5).point == SKILL
-    assert act(r, d, 5.5) == BASIC
+    # Unchanged ammo inside the readback window waits instead of clearing the combo.
+    assert act(r, d, 5.5) == WAIT
+
+
+def test_detective_waits_for_ammo_readback_within_combo_window():
+    r = Rotation("skills")
+    d = Controls(DETECTIVE, skill=True, rounds=3)
+    assert act(r, d, 0) == WAIT
+    assert act(r, d, .5).point == SKILL
+    assert act(r, d, .8) == WAIT
+    assert act(r, replace(d, rounds=None), 1.1) == WAIT
+    move = act(r, replace(d, rounds=2), 1.4)
+    assert move.point == SKILL and "第 2 次短按" in move.reason
+    # A contradictory reading ends the combo without another skill.
+    assert act(r, replace(d, rounds=0), 1.8) == BASIC
+    # The deadline ends the combo without re-firing the skill.
+    r = Rotation("skills")
+    act(r, d, 0)
+    act(r, d, .5)
+    assert act(r, d, 1.2) == WAIT
+    assert act(r, d, 2.1) == BASIC
+
+
+def test_detective_third_shot_confirmation_preempts_gravity_hold():
+    r = Rotation("burst")
+    d = Controls(DETECTIVE, skill=True, rounds=3)
+    act(r, d, 0)
+    assert act(r, d, .5).point == SKILL
+    assert act(r, replace(d, rounds=2), .9).point == SKILL
+    assert act(r, replace(d, rounds=1), 1.3).point == SKILL
+    assert act(r, replace(d, rounds=1), 1.6) == WAIT
+    full = replace(d, rounds=0, gravity_full=True)
+    follow = act(r, full, 1.9)
+    assert follow.name == "普攻" and not follow.hold and "第三段" in follow.reason
 
 
 def test_detective_follows_third_shot_before_spending_gravity():
@@ -93,6 +126,50 @@ def test_cinder_sweep_heat_and_quench():
     assert act(r, ult, 41, seconds=162, switch=157) == BASIC
     assert act(r, ult, 42, seconds=161).point == ULTIMATE
     assert act(r, ult, 43, seconds=160, switch=237, urgent=True).point == (1143, 237)
+
+
+def test_cinder_quench_protection_survives_paused_clock_and_unclear_frames():
+    r = Rotation("party")
+    ult = Controls(CINDER, ultimate=True)
+    dim = Controls(CINDER, ultimate=False)
+    assert act(r, ult, 0, seconds=180) == WAIT
+    assert act(r, ult, 1, seconds=179).point == ULTIMATE
+    # Unclear frame does not drop the protection or re-authorize the ultimate.
+    assert act(r, Controls(), 2, seconds=178) == BASIC
+    assert act(r, ult, 3, seconds=177) == BASIC
+    assert act(r, ult, 4, seconds=176) == BASIC
+    # Release the lit latch with two dark frames, still well inside 12 seconds.
+    assert act(r, dim, 5, seconds=175) == BASIC
+    assert act(r, dim, 6, seconds=174) == BASIC
+    # Countdown paused at the same second: protection still holds.
+    assert act(r, ult, 7, seconds=174, switch=157) == BASIC
+    assert act(r, ult, 8, seconds=174, switch=157) == BASIC
+    # Exactly 12 seconds of battle clock stays protected; 13 seconds ends it.
+    assert act(r, ult, 9, seconds=167) == BASIC
+    assert act(r, ult, 10, seconds=166).point == ULTIMATE
+
+
+def test_cinder_pc_quench_hold_needs_consecutive_prompts_and_android_stays_closed():
+    r = Rotation("party")
+    pc = Controls(CINDER, pc=True, ultimate=True, skill=True)
+    act(r, pc, 0)
+    assert act(r, pc, .7, seconds=180).point == ULTIMATE
+    hot = Controls(CINDER, pc=True, heat_full=True, attack_prompt=True)
+    cool = Controls(CINDER, pc=True, heat_full=True)
+    # Still inside quench: a single lit prompt frame is not enough.
+    assert act(r, cool, 3, seconds=178) == BASIC
+    assert act(r, hot, 3.5, seconds=177) == WAIT
+    assert act(r, cool, 4, seconds=177) == BASIC
+    assert act(r, hot, 4.5, seconds=176) == WAIT
+    assert act(r, hot, 5, seconds=175).name == "普攻长按"
+    # Android stays closed during quench even with consecutive prompts.
+    a = Rotation("party")
+    android = Controls(CINDER, ultimate=True)
+    act(a, android, 0, seconds=180)
+    assert act(a, android, .7, seconds=179).point == ULTIMATE
+    lit = Controls(CINDER, heat_full=True, attack_prompt=True)
+    assert act(a, lit, 3, seconds=177) == BASIC
+    assert act(a, lit, 3.5, seconds=176) == BASIC
 
 
 def test_cinder_never_charges_inside_quench_even_if_prompt_stays_visible():
@@ -163,6 +240,49 @@ def test_cynthia_needs_a_fresh_prompt_and_sugar_recovery_across_switches():
     act(r, ready, 11)
     assert not act(r, ready, 50, seconds=140).hold
     assert act(r, ready, 51, seconds=139).hold
+
+
+def test_cynthia_pc_half_stuck_does_not_repeat_followup_without_growth():
+    r = Rotation("party")
+    half = Controls(CYNTHIA, skill=True, pc=True, fluff=1)
+    assert act(r, half, 0) == WAIT
+    assert act(r, half, .6).name == "技能"  # jump, recorded tier half
+    assert act(r, half, 1.9) == WAIT
+    first = act(r, half, 2.4)
+    assert first.name == "技能" and "第一次派生" in first.reason
+    # The meter was already half before the follow-up and stays half.
+    # Neither a second follow-up nor an enhanced skill may be authorized.
+    stuck = act(r, half, 3.9)
+    assert stuck == WAIT
+    assert act(r, replace(half, fluff=None), 4.3) == WAIT
+    # Once the follow-up window expires the round is abandoned.
+    assert act(r, half, 4.7) == BASIC
+    assert not r.bounces
+
+
+def test_cynthia_pc_missing_fluff_never_fabricates_growth():
+    r = Rotation("party")
+    zero = Controls(CYNTHIA, skill=True, pc=True, fluff=0)
+    act(r, zero, 0)
+    act(r, zero, .6)  # jump with empty meter
+    first = act(r, zero, 2.4)
+    assert "第一次派生" in first.reason
+    unknown = replace(zero, fluff=None)
+    assert act(r, unknown, 3.9) == WAIT
+    # Half appears after a missing reading; the recorded tier was empty, so
+    # the growth is confirmed and the second follow-up is allowed.
+    assert "第二次派生" in act(r, replace(zero, fluff=1), 4.5).reason
+
+
+def test_cynthia_pc_full_needs_two_consecutive_frames():
+    r = Rotation("party")
+    ready = Controls(CYNTHIA, skill=True, pc=True, fluff=1)
+    act(r, ready, 0)
+    act(r, ready, .6)
+    act(r, ready, 2.4)  # first follow-up while half
+    full = replace(ready, fluff=2)
+    assert act(r, full, 3.9) == WAIT
+    assert "强化技能" in act(r, full, 4.1).reason
 
 
 @pytest.mark.parametrize("mode, switch", [("party", 157), ("burst", None)])

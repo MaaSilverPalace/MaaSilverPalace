@@ -429,14 +429,42 @@ def open_profile(runner, first, target):
             runner.log("赠礼 · 已定位当前选框，返回身份页核对姓名")
 
         def selected(view):
-            if card(view, require_portrait=active != point) != (point, point):
-                raise Manual("头像和选框不一致，未进入同谋")
+            if view.scene != "gift_roles" or screens.overlay(view):
+                return None
+            found = [
+                h
+                for h in view.hits
+                if h.icon == "profile_candidate" and h.text == target
+            ]
+            marker = view.single("profile_selected")
+            if target and len(found) > 1:
+                raise Manual(f"「{target}」的头像有多个匹配，未切换角色")
+            if (
+                not marker
+                or marker.point[0] not in (124, 244, 364, 484)
+                or marker.point[1] not in (142, 280, 418, 556)
+                or marker.point != point
+            ):
+                return None
+            if active != point and not any(h.point == point for h in found):
+                return None
             # Tapping the empty area outside the list reveals the identity and name.
             return target, (666, 160)
 
-        _, outside = stable(runner, selected)
+        _, outside = stable(runner, selected, attempts=16, keep=True)
+        runner.wait(1.0)
         runner.device.tap(*outside)
-        first = runner.until({"gift_identity"}, 18, "未返回角色身份页")
+        try:
+            first = runner.until({"gift_identity"}, 5, "未返回角色身份页")
+        except Manual:
+            current = runner.observe()
+            if current.scene != "gift_roles" or screens.overlay(current):
+                raise
+            if stable(runner, selected, attempts=4, keep=True)[1] != outside:
+                raise
+            runner.wait(0.5)
+            runner.device.tap(*outside)
+            first = runner.until({"gift_identity"}, 12, "未返回角色身份页")
         current_name = identity_name(first)
         if target and current_name and current_name != target:
             raise Manual(f"当前角色为「{current_name}」，未确认「{target}」，未赠礼")

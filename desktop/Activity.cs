@@ -142,9 +142,28 @@ public sealed record ActivityEntry(string Kind, string Id, string Serial, DateTi
         if (Kind=="gift")
         {
             var stock = Read(Before,"have");
-            var inferred = Read(After,"have")=="" && Read(After,"today")!="" && Read(After,"limit")!=""
-                && int.TryParse(stock,out var available) && available>0 && Read(Before,"cost")=="1";
-            yield return Line(item,stock,inferred ? (int.Parse(stock)-1).ToString() : Read(After,"have"),inferred);
+            var cost = int.TryParse(Read(Before,"cost"), out var parsedCost) && parsedCost>0 ? parsedCost : 1;
+            var inferred = Read(After,"have")=="" && Read(After,"today")!="" && Read(After,"limit")!="";
+            var itemRows = Before.ValueKind==JsonValueKind.Object && Before.TryGetProperty("items", out var picks) &&
+                picks.ValueKind==JsonValueKind.Array ? picks : default;
+            if (itemRows.ValueKind==JsonValueKind.Array)
+            {
+                foreach (var pick in itemRows.EnumerateArray())
+                {
+                    if (pick.ValueKind!=JsonValueKind.Object || Read(pick,"item") is not { Length: >0 } name) continue;
+                    var have = Read(pick,"have");
+                    var take = int.TryParse(Read(pick,"count"), out var amount) && amount>0 ? amount : 1;
+                    var left = inferred && int.TryParse(have, out var available) && available>=take
+                        ? (available-take).ToString() : "";
+                    yield return Line(name,have,left,inferred);
+                }
+            }
+            else
+            {
+                var left = inferred && int.TryParse(stock, out var available) && available>=cost
+                    ? (available-cost).ToString() : Read(After,"have");
+                yield return Line(item,stock,left,inferred);
+            }
             yield return Pair("今日可赠送","today");
             yield return Pair(Read(Before,"person")+" · 可收礼","limit");
             yield return Pair("默契","trust");

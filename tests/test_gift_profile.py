@@ -562,3 +562,255 @@ def test_preview_panel_cannot_open_companion():
     )
     assert not gift_profile.identity(view)
     assert view.scene != "gift_identity"
+
+
+def test_android_bag_normalizes_zero_quota_and_widens_trust():
+    view = bag(GUEST, after=True)
+    view.hits = [
+        h
+        for h in view.hits
+        if h.icon not in ("gift_limit", "trust", "gain") and h.text != GUEST
+    ]
+    reads = {
+        (1094, 454, 26, 40): "O",
+        (1110, 218, 51, 28): "30/2000",
+        (1099, 217, 80, 30): "730/2000",
+        (1100, 218, 78, 28): "730/2000",
+    }
+    gifting.add_fields(view, Image.new("RGB", BASE), lambda rect: reads.get(rect, ""))
+    assert gifting.icon(view, "gift_limit") == "0"
+    assert gifting.icon(view, "trust") == "730/2000"
+    assert gifting.person(view) == GUEST
+
+    # A readable but truncated value is replaced by the full-width crop.
+    full = bag(GUEST, after=True)
+    full.hits = [
+        h for h in full.hits if h.icon not in ("gift_limit", "trust", "gain")
+    ]
+    full_reads = {
+        (1094, 454, 26, 40): "0",
+        (1110, 218, 51, 28): "185/120",
+        (1099, 217, 80, 30): "985/1200",
+        (1100, 218, 78, 28): "985/1200",
+    }
+    gifting.add_fields(full, Image.new("RGB", BASE), lambda rect: full_reads.get(rect, ""))
+    assert gifting.icon(full, "trust") == "985/1200"
+
+    dropped = bag(GUEST, after=True)
+    dropped.hits = [h for h in dropped.hits if h.icon != "gift_limit"]
+    alt = {
+        (1093, 453, 28, 42): "O",
+        (1092, 452, 30, 44): "O",
+    }
+    gifting.add_fields(
+        dropped, Image.new("RGB", BASE), lambda rect: alt.get(rect, "")
+    )
+    assert gifting.icon(dropped, "gift_limit") == "0"
+
+
+def test_android_bag_reads_multiple_selected_quantities():
+    view = bag(GUEST, selected=True)
+    view.hits = [
+        h
+        for h in view.hits
+        if h.icon not in (
+            "gift_mark", "gift_amount", "gain", "gift_pick", "gift_limit", "trust"
+        )
+    ]
+    image = Image.new("RGB", BASE)
+    draw = ImageDraw.Draw(image)
+    for x in (90, 169):
+        draw.point(
+            [(x + 59, 554), (x + 59, 569), (x + 48, 562), (x + 70, 562)],
+            fill="white",
+        )
+        draw.point((x + 59, 562), fill="black")
+    reads = {
+        (1094, 454, 26, 40): "3",
+        (1110, 218, 51, 28): "385/800",
+        (1068, 219, 43, 28): "+1400",
+        (118, 590, 41, 25): "1/1",
+        (197, 590, 41, 25): "2/9",
+    }
+    gifting.add_fields(view, image, lambda rect: reads.get(rect, ""))
+    picks = [(h.text, h.point) for h in view.hits if h.icon == "gift_pick"]
+    assert picks == [("1/1", (138, 602)), ("2/9", (217, 602))]
+    assert gifting.icon(view, "gift_amount") == ""
+    state = gifting._selection_state(view)
+    assert state["total"] == 3
+    assert state["picks"] == [
+        {"card": 1, "slot": 123, "count": 1, "have": 1},
+        {"card": 2, "slot": 202, "count": 2, "have": 9},
+    ]
+
+
+def test_android_bag_recovers_recipient_from_label_crops():
+    view = bag(GUEST)
+    view.hits = [
+        h for h in view.hits if h.text != GUEST and "今日可接受" not in h.text
+    ]
+    reads = {
+        (1045, 424, 150, 36): GUEST + "今日可接受",
+        (1046, 425, 148, 34): GUEST + "今日可接受",
+    }
+    gifting.add_fields(view, Image.new("RGB", BASE), lambda rect: reads.get(rect, ""))
+    assert gifting.person(view) == GUEST
+    assert gifting.candidate(view)[0] == GUEST
+
+
+def test_android_selected_uses_accept_label_when_name_is_blurred():
+    for view, read in (
+        (bag(GUEST), gifting.candidate),
+        (bag(GUEST, selected=True), gifting.selected),
+    ):
+        hits = [
+            h
+            for h in view.hits
+            if not (
+                h.text == GUEST
+                and abs(h.point[0] - 974) <= 85
+                and abs(h.point[1] - 180) <= 16
+            )
+        ]
+        blurred = View(BASE, hits)
+        assert blurred.scene == view.scene
+        result = read(blurred)
+        assert (result[0] if isinstance(result[0], str) else result[0]["person"]) == GUEST
+
+
+def test_android_doorstep_talk_menu_is_recognized():
+    from msa import entry
+
+    view = View(
+        BASE,
+        [
+            hit("汀思黎", 945, 181),
+            hit("赠送礼物", 891, 414),
+            hit("离开", 874, 476),
+            hit("默契等级", 1136, 127),
+        ],
+    )
+    assert view.scene == "gift_talk"
+    assert gifting.person(view) == "汀思黎"
+    controls = gifting.talk_controls(view)
+    assert controls[0].point == (891, 414)
+    assert entry.exit_point(view) == (874, 476)
+
+
+def test_android_office_accepts_icon_joined_dialogue_caption(tmp_path):
+    home = [icon("home_anchor", 1137, 49), icon("menu", 1188, 47)]
+    ready = View(
+        BASE,
+        [
+            *home,
+            hit("百动", 742, 347, 0.64),
+            hit("回对话", 722, 410, 0.81),
+        ],
+    )
+    routes = [
+        ((782, 442), [ready]),
+        ((722, 410), [talk(OTHER)]),
+        ((886, 383), [bag(OTHER)]),
+        ((123, 583), [bag(OTHER, selected=True)]),
+    ]
+
+    class Office(Replay):
+        def tap(self, x, y):
+            expected, self.frames = routes.pop(0)
+            assert (x, y) == expected
+            super().tap(x, y)
+
+    dev = Office(visit(OTHER))
+    request = dict(PREVIEW, activityOptions=dict(OPTIONS, recipient=OTHER))
+    runner = client(dev)
+    jobs.run(runner, request, tmp_path)
+    assert not routes and (1107, 663) not in dev.inputs
+    assert Ledger("test", runner.emit, tmp_path).latest("gift")["state"] == "preview"
+
+
+def test_role_selection_waits_for_moving_highlight_animation():
+    from msa import gift_profile
+
+    blank = View(
+        BASE,
+        [
+            hit("角色列表", 116, 30),
+            hit("等级", 152, 662),
+            icon("profile_candidate", 364, 418, "尔阁"),
+            icon("profile_candidate", 364, 556, "法索"),
+            icon("close", 1185, 42),
+        ],
+    )
+
+    class Animated(Replay):
+        def __init__(self, *frames):
+            super().__init__(*frames)
+            self.outside_taps = 0
+
+        def tap(self, x, y):
+            self.inputs.append((x, y))
+            if (x, y) == (364, 418):
+                self.frames = [roles(False), blank, roles(True)]
+            elif (x, y) == (666, 160):
+                self.outside_taps += 1
+                if self.outside_taps > 1:
+                    self.frames = [identity("尔阁")]
+            elif (x, y) == (1007, 662):
+                self.frames = [profile("尔阁")]
+
+    d = Animated(roles(False))
+    result = gift_profile.open_profile(client(d), roles(False), "尔阁")
+    assert result.scene == "profile_gift"
+    assert d.inputs == [
+        (364, 418), (666, 160), (666, 160), (1007, 662)
+    ]
+
+
+def test_android_profile_tolerates_a_transiently_unlabelled_frame():
+    flicker = View(BASE, [hit(GUEST, 353, 162), hit("默契等级", 599, 123)])
+    d = Journey(False)
+    d.frames = [profile(GUEST), profile(GUEST), flicker, profile(GUEST), profile(GUEST)]
+    d.routes = [((732, 96), visit(OTHER))]
+    with pytest.raises(Manual, match="角色与预览不符"):
+        gifting.prepare(client(d), "")
+    assert d.inputs == [(732, 96)]
+
+
+def test_unwind_retries_a_transiently_lost_exit_control():
+    from msa import entry
+
+    view = profile(GUEST)
+    view.hits.append(icon("close", 1185, 42))
+    flicker = View(BASE, [icon("close", 1185, 42)])
+    home = View(BASE, [icon("mail", 1019, 188), hit("角色", 396, 315)])
+    d = Replay(flicker, view, home)
+    r = client(d)
+    assert entry.unwind(r, view).scene == "home"
+    assert d.inputs == [(1185, 42)]
+
+
+def test_daily_handoff_failure_does_not_mask_the_original_error():
+    from msa.states import State
+
+    runner = client(Replay(bag(GUEST)))
+    runner.task = "gift"
+    runner.last_state = State("gift_bag", "赠礼", "ready")
+
+    class Session:
+        error = None
+        cleared = 0
+
+        def clear_error(self):
+            self.error = None
+            self.cleared += 1
+
+    session = Session()
+    runner.pipeline_navigation = (session, None)
+
+    def failed_return(screen=None):
+        session.error = Manual("页面或返回按钮已变化，未点击")
+        raise session.error
+
+    runner.return_home = failed_return
+    assert runner._daily_handoff() is False
+    assert session.error is None and session.cleared == 1

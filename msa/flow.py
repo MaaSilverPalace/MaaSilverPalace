@@ -1488,6 +1488,13 @@ class Runner:
 
             if is_stopped(exc):
                 raise
+            # A failed navigation sub-graph records its own error first.
+            # Clear it so the original task failure, not the return failure,
+            # remains the reported reason when the caller re-raises.
+            if self.pipeline_navigation is not None:
+                session = self.pipeline_navigation[0]
+                if session.error is exc:
+                    session.clear_error()
             self.log(f"未能安全返回，已停止 · {exc}")
             return False
 

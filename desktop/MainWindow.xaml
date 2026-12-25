@@ -350,7 +350,7 @@
                          ItemsSource="{x:Static local:Workspace.GiftChoices}" SelectedValue="{Binding GiftRecipient,Mode=TwoWay}" AutomationProperties.Name="收礼人"/>
               </StackPanel>
               <TextBlock Style="{StaticResource Sub}" TextWrapping="Wrap" Margin="0,14,0,0" LineHeight="21"
-                         Text="按角色赠礼页的顺序送第一件礼物。每人每天最多收 3 件，全账号每天最多送 12 件。"/>
+                         Text="按角色赠礼页的顺序一次选中当天可送的全部礼物并赠送。每人每天最多收 3 件，全账号每天最多送 12 件。"/>
              </StackPanel>
             </StackPanel>
            </ScrollViewer>
