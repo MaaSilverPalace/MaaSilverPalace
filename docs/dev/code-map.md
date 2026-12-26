@@ -42,6 +42,28 @@
 
 ---
 
+## PC 国服实测
+
+后续 PC 测试优先用同一个入口 `tools/pc_probe.ps1`。在仓库根目录运行。先用 `status` 检查客户端和工具权限。游戏以管理员运行时，实测命令在脚本名后加 `-Admin`，按 Windows 提示授权。测试时保持游戏在前台，按 F10 停止。不要同时启动桌面任务。
+
+```powershell
+.\tools\pc_probe.ps1 status
+.\tools\pc_probe.ps1 observe --frames 2
+.\tools\pc_probe.ps1 replay .\pause.png .\confirm.png .\score.png
+```
+
+`replay` 只读本地截图，多张图共用一次 OCR 初始化。实测时用 `--data` 指定正在使用的助手的 user 目录，让设备锁和账本与桌面端一致。省略时沿用 `MSA_DATA` 或项目自己的 user 目录。以下示例使用桌面 PC 安装版。
+
+```powershell
+$data = Join-Path $env:LOCALAPPDATA 'Programs\MaaSilverPalace-PC\user'
+.\tools\pc_probe.ps1 -Admin --data $data peak --points 500
+```
+
+- 从「峰值营业」开始制作页开一局。首次达到或超过目标后核实营收，依次点暂停、退出经营、确认和评分页。客户端确认框可能写「日常营业关卡」。到领奖页停下，失败时只退出，不重开。要按单数测试，把 `--points 500` 换成 `--orders 1`。
+- 已经停在暂停、结束经营、评分或结算页时，可用 `peak-exit --revenue 600 --orders 5` 接续退出。只填写本局真实读数。这个命令不会开新局，评分或订单不符时会停止。
+- 使用 `request .\task.json` 预览现有执行器请求，支持 `run`、`practice`、`growth`、`locate`、`activity`。预览只核对操作类型、设备绑定和启动选项。明确授权后加 `--execute` 才会执行任务，执行可能消耗游戏资源。不要包含自动启动、关闭或分辨率修改指令。
+- `-Admin` 的日志保存在 `.local/pc-probe/`。普通模式输出到终端，子命令前可以传 `--log` 指定新的日志文件。没有 PowerShell 时可在项目虚拟环境里使用 `python -m tools.pc_probe --help`。
+
 ## 3. 超长文件清单（>800 行，严禁整篇 `read_file`）
 
 读取以下文件前，**必须**先执行 `python tools/gen_symbol_map.py <文件名>` 或 `git grep -n "<符号>" <文件名>` 获取精确行号，再按 `StartLine` / `EndLine` 局部读取：
