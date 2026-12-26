@@ -81,30 +81,34 @@ class Ledger:
         self.path = root / "actions.jsonl"
 
     def latest(self, kind):
-        row = None
-        if self.path.exists():
-            for line in self.path.read_text("utf-8").splitlines():
-                try:
+        return self.latest_many((kind,))[kind]
+
+    def latest_many(self, kinds):
+        """Read one snapshot for this device, keeping only the requested kinds."""
+        latest = dict.fromkeys(kinds)
+        if not latest or not self.path.exists():
+            return latest
+        try:
+            with self.path.open(encoding="utf-8") as stream:
+                for line in stream:
                     data = json.loads(line)
-                    if data["serial"] == self.serial and data["kind"] == kind:
-                        if (
-                            kind in ACTIVITIES
-                            and not data.get("replay")
-                            and "window" not in data
-                        ):
-                            # Older logs record a preview followed by updates.
-                            # Never infer the original period from a late update.
-                            if data["state"] == "preview":
-                                data["window"] = game_day.window(
-                                    data["task"]["tab"],
-                                    datetime.fromisoformat(data["at"]),
-                                )
-                            elif row and row["id"] == data["id"] and "window" in row:
-                                data["window"] = row["window"]
-                        row = data
-                except (ValueError, KeyError, TypeError) as exc:
-                    raise Manual("操作记录读取失败，已停止") from exc
-        return row
+                    if data["serial"] != self.serial or data["kind"] not in latest:
+                        continue
+                    kind = data["kind"]
+                    if kind in ACTIVITIES and not data.get("replay") and "window" not in data:
+                        # Older logs record a preview followed by updates.
+                        # Never infer the original period from a late update.
+                        row = latest[kind]
+                        if data["state"] == "preview":
+                            data["window"] = game_day.window(
+                                data["task"]["tab"], datetime.fromisoformat(data["at"])
+                            )
+                        elif row and row["id"] == data["id"] and "window" in row:
+                            data["window"] = row["window"]
+                    latest[kind] = data
+        except (ValueError, KeyError, TypeError) as exc:
+            raise Manual("操作记录读取失败，已停止") from exc
+        return latest
 
     def save(self, row, state, message, **fields):
         now = datetime.now()
@@ -129,8 +133,7 @@ class Ledger:
 
     def end_interrupted(self, kinds):
         """Close interrupted actions at a request boundary, never while issuing input."""
-        for kind in sorted(kinds):
-            row = self.latest(kind)
+        for kind, row in self.latest_many(sorted(kinds)).items():
             if not row or not needs_review(row):
                 continue
             # Only the victory panel proves a payout. Keep attempted submissions
@@ -200,8 +203,7 @@ class Ledger:
 
     def reconcile(self, items):
         """A fresh, independently scanned counter can finish an interrupted job."""
-        for kind in ACTIVITIES:
-            old = self.latest(kind)
+        for old in self.latest_many(ACTIVITIES).values():
             if not old or old.get("replay") or not needs_review(old):
                 continue
             task = old["task"]

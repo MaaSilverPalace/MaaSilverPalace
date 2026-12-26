@@ -61,6 +61,22 @@ def test_states(label, key, mode):
     assert (state.key, state.mode) == (key, mode)
 
 
+def test_loading_journal_ignores_flicker_until_the_scene_changes(tmp_path):
+    journal = Journal("device", path=tmp_path / "state.jsonl")
+
+    def loading(value):
+        return journal.observe(State("world_loading", "加载游戏场景", "wait", value))
+
+    assert loading("90%")
+    for value in ("6%", "", "60%", "90%"):
+        assert not loading(value)
+    assert loading("96%")
+    assert loading("100%")
+    journal.observe(State("home", "主界面"))
+    assert loading("6%")
+    assert journal.previous.progress == "6%"
+
+
 def test_progress_journal(tmp_path):
     instant = [5.0]
     journal = Journal("device", path=tmp_path / "state.jsonl", clock=lambda: instant[0])
@@ -568,13 +584,13 @@ def test_focus_must_be_own_android_launcher(monkeypatch):
             return (
                 "priority=0\n" + package
                 if "resolve-activity" in command
-                else "mCurrentFocus=Window{abc u0 " + focus + "}"
+                else f"displayId=0, name='abc {focus}'"
             )
 
         monkeypatch.setattr(phone, "shell", shell)
         assert phone.at_launcher() == expect
 
-    for focus in ("", "mCurrentFocus=null", "mCurrentFocus=  "):
+    for focus in ("", "FocusedWindow: <null>", "  <none>"):
         monkeypatch.setattr(
             phone,
             "shell",
@@ -1920,6 +1936,23 @@ def test_pale_sky_requires_five_anchors_and_no_confirmation():
         assert not vision.bright_sky_home(image, {**scores, key: 0.3}, page)
     overlay = View(image.size, [Hit("确认", (640, 410, 60, 20))])
     assert not vision.bright_sky_home(image, scores, overlay)
+    wall = {"home_anchor": .77, "bag": .80, "menu": .49}
+    gate = Hit("开启历练", (722, 367, 74, 23))
+    assert vision.bright_sky_home(image, wall, View(image.size, [gate]))
+    for labels in ([], [gate, gate], [gate, Hit("领取奖励", (720, 367, 75, 22))],
+                   [Hit("开启历练", (600, 367, 74, 23))], [gate, *overlay.hits]):
+        assert not vision.bright_sky_home(image, wall, View(image.size, labels))
+    for key in wall:
+        assert not vision.bright_sky_home(
+            image, {**wall, key: .38}, View(image.size, [gate])
+        )
+    # On pale paving the sprint button's translucent background reaches 180,
+    # above the ordinary white-pixel cutoff. Both shapes must still match.
+    bright = image.point(lambda v: 235 if v else 180)
+    assert vision.bright_sky_home(bright, scores, page)
+    assert not vision.bright_sky_home(bright, scores, overlay)
+    bright.paste((235, 235, 235), (1116, 585, 1180, 649))
+    assert not vision.bright_sky_home(bright, scores, page)
     image.paste("white", (980, 500, 1060, 580))
     assert not vision.bright_sky_home(image, scores, page)
 

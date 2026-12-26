@@ -408,6 +408,21 @@ def _v2_packet(pkt_id: int, data: bytes) -> bytes:
     return struct.pack("<BI", pkt_id, len(data)) + data
 
 
+@pytest.mark.parametrize("line,expected", [
+    ("    displayId=0, name='d52708c app.lawnchair/app.lawnchair.LawnchairLauncher'", "app.lawnchair"),
+    (f"displayId=0, name='2e4a5e4 {adb.PACKAGE}/com.epicgames.unreal.GameActivity'", adb.PACKAGE),
+    (f"FocusedWindow: name='Window{{a12 u0 {adb.PACKAGE}/.Game}}'", adb.PACKAGE),
+    (f"displayId=1, name='12 {adb.PACKAGE}/.Game'", None),
+    (f"displayId=0, name='12 Application Error: {adb.PACKAGE}/.Game'", None),
+    (f"displayId=0, name='ActivityRecord{{123 u0 {adb.PACKAGE}/.Game t2}}'", None),
+    (f"displayId=0, name='12 {adb.PACKAGE}/.Game'\n    displayId=1, name='23 other/.App'", None),
+    ("  <none>", None),
+])
+def test_input_focus_only_uses_current_default_display_window(line, expected):
+    assert adb._focus_package(line) == expected
+    assert "dumpsys input" in adb.DISPLAY_FOCUS and "dumpsys window" not in adb.DISPLAY_FOCUS
+
+
 def test_focus_channel_rejects_out_of_order_reply_and_ignores_stderr():
     def respond(conn, recv_cmd, log):
         log.append(recv_cmd(conn))
@@ -417,7 +432,7 @@ def test_focus_channel_rejects_out_of_order_reply_and_ignores_stderr():
         for _ in range(2):
             packet = adb._recv_exact(conn, 7)
             log.append(packet)
-            line = f"mCurrentFocus=Window{{2 u0 {adb.PACKAGE}/.Game}}\n".encode()
+            line = f"    displayId=0, name='2 {adb.PACKAGE}/.Game'\n".encode()
             conn.sendall(
                 _v2_packet(1, line[:10])
                 + _v2_packet(1, line[10:])
@@ -452,8 +467,8 @@ def test_adb_socket_shell_v2_focus_and_errors(monkeypatch):
         assert cmd.startswith("shell,v2:")
         body = cmd[len("shell,v2:") :]
         conn.sendall(b"OKAY")
-        if "mCurrentFocus" in body:
-            out = f"  mCurrentFocus=Window{{123 u0 {adb.PACKAGE}/.Main}}\r\n".encode()
+        if body == adb.DISPLAY_FOCUS:
+            out = f"  displayId=0, name='123 {adb.PACKAGE}/.Main'\r\n".encode()
             conn.sendall(_v2_packet(1, out) + _v2_packet(3, bytes([0])))
         elif body == "fail_cmd":
             conn.sendall(
@@ -514,7 +529,7 @@ def test_partial_focus_cannot_authorize_input(monkeypatch):
         log.append(recv_cmd(conn))
         conn.sendall(b"OKAY")
         log.append(recv_cmd(conn))
-        line = f"mCurrentFocus=Window{{1 u0 {adb.PACKAGE}/.Game}}".encode()
+        line = f"displayId=0, name='1 {adb.PACKAGE}/.Game'".encode()
         conn.sendall(b"OKAY" + _v2_packet(1, line))
 
     monkeypatch.setattr(adb, "adb_path", lambda: "fake_adb")
@@ -540,7 +555,7 @@ def test_adb_socket_fallback_to_v1_and_cli(monkeypatch):
             return
         assert cmd.startswith("shell:")
         conn.sendall(b"OKAY")
-        conn.sendall(f"mCurrentFocus=Window{{1 u0 {adb.PACKAGE}/.Game}}\r\n".encode())
+        conn.sendall(f"FocusedWindow: name='1 {adb.PACKAGE}/.Game'\r\n".encode())
 
     monkeypatch.setattr("msa.adb.adb_path", lambda: "fake_adb")
     cli_calls = []

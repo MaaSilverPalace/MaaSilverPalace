@@ -464,7 +464,7 @@ def test_both_capture_checks_required_and_tap_checks_focus_separately(monkeypatc
     phone._capture = frame
     phone._reuse_focus = True
     replies = iter(
-        [f"mCurrentFocus=Window{{1 u0 {adb.PACKAGE}/.Game}}", "mCurrentFocus=null"]
+        [f"displayId=0, name='1 {adb.PACKAGE}/.Game'", "  <none>"]
     )
     phone._focus_reader = SimpleNamespace(read=lambda: next(replies))
     phone.foreground = lambda: False

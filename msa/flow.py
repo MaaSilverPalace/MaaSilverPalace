@@ -24,6 +24,7 @@ from .flow_types import (
 )
 from .probes import home_visible, menu_visible, wait_for_arrival
 from .states import State, identify
+from .ui_stability import stable_pair
 from .vision import EVENT_NAMES, Hit, View, Vision
 
 
@@ -309,11 +310,13 @@ class Runner(EnterTasks, RewardTasks):
         origin = view
         if screens.overlay(origin):
             raise Manual(error)
-        initial = target = button(view)
+        initial = button(view)
         tab = view.active_warrant
-        # As in jobs.stable, allow up to six observations including the first.
-        for _ in range(5):
-            self.wait(interval)
+
+        def observe(index):
+            nonlocal tab
+            if index == 0:
+                return (origin, initial) if initial else None
             fresh = self.observe()
             if (fresh.pc != origin.pc or fresh.size != origin.size
                     or fresh.scene not in (origin.scene, "unknown")
@@ -327,14 +330,18 @@ class Runner(EnterTasks, RewardTasks):
             if (self.last_state.mode != "ready" or fresh.scene != origin.scene
                     or fresh.event_name != origin.event_name or fresh.active_warrant != tab
                     or (origin.scene == "home" and bool(fresh.in_menu) != bool(origin.in_menu))):
-                target = None
-                continue
+                return None
             # Only explicitly animated controls may settle at a different position.
             if initial and verify and not sliding and not stable(origin, initial, fresh, verify):
                 raise Manual(error)
-            if target and view.active_warrant == tab and stable(view, target, fresh, verify):
-                return view, fresh, verify
-            view, target = fresh, verify
+            return (fresh, verify) if verify else None
+
+        def matches(previous, current):
+            return previous[0].active_warrant == tab and stable(*previous, *current)
+
+        pair = stable_pair(self.wait, observe, matches, interval=interval)
+        if pair:
+            return pair[0][0], pair[1][0], pair[1][1]
         raise Manual(error)
 
     def press(self, view: View, key: str, label: str, *, bottom=0.0, scope=""):
@@ -357,7 +364,7 @@ class Runner(EnterTasks, RewardTasks):
             ):
                 raise Manual("行令检查仅允许切换页面")
 
-        group_tab = key in GROUPS and view.pc and view.scene == "training"
+        group_tab = key in GROUPS and view.scene == "training"
         if group_tab:
             group = identify(view).key
 

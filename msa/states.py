@@ -343,8 +343,15 @@ class Journal:
             self.previous
             and self.previous.key == state.key
             and self.previous.progress
-            and not state.progress
+            and (
+                not state.progress
+                or (
+                    state.key == "world_loading"
+                    and int(state.progress.rstrip("%")) < int(self.previous.progress.rstrip("%"))
+                )
+            )
         ):
+            # The rotating progress ring can briefly obscure a digit (96% → 6%).
             state = replace(state, progress=self.previous.progress)
         if self.previous is None or (self.previous.key, self.previous.label) != (
             state.key,

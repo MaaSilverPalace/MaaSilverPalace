@@ -21,7 +21,21 @@ from .capture import connect_mumu
 PACKAGE = "com.happyelements.silverpalace"
 MUMU = Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "Netease/MuMu/nx_main"
 HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-DISPLAY_FOCUS = "dumpsys window displays | grep -m1 mCurrentFocus"
+# MuMu Android 15 can crash in WindowManagerService.dumpDisplayContents.
+# Read the actual input target, not the resumed activity behind a dialog.
+DISPLAY_FOCUS = (
+    "dumpsys input | sed -n -e '/^[[:space:]]*FocusedWindows:/{n;p;}' "
+    "-e '/^[[:space:]]*FocusedWindow:/p'"
+)
+
+
+def _focus_package(line: str) -> str | None:
+    match = re.fullmatch(
+        r"(?:displayId=0,\s*|FocusedWindow:\s*)name='(?:Window\{)?"
+        r"(?:[0-9a-fA-F]+\s+)?(?:u\d+\s+)?([\w.]+)/[^'\r\n]+'",
+        line.strip(),
+    )
+    return match[1] if match else None
 
 
 class DeviceError(RuntimeError):
@@ -321,14 +335,14 @@ class _FocusReader:
                 break
             payload = _recv_exact(self.sock, size)
             if kind == 2:
-                # grep -m1 closes its input early. Never parse stderr as focus.
+                # Never parse stderr as focus.
                 continue
             output.extend(payload)
             if output.endswith(b"\n") and b"MSA:" in output:
                 lines = output.splitlines()
                 if lines[-1] != b"MSA:" + token.rstrip():
                     break
-                if len(lines) == 2 and b"mCurrentFocus=" in lines[0]:
+                if len(lines) == 2:
                     return lines[0].decode("utf-8", "replace")
                 break
         raise OSError("incomplete or stale focus reply")
@@ -397,9 +411,7 @@ class Android:
         return execute([*self.args, "shell", *args], **kwargs)
 
     def foreground(self) -> bool:
-        windows = self.shell("dumpsys window | grep -m1 mCurrentFocus", allow_fail=True)
-        line = next((s for s in windows.splitlines() if "mCurrentFocus=" in s), "")
-        return bool(re.search(r"\s" + re.escape(PACKAGE) + r"/", line))
+        return _focus_package(self.shell(DISPLAY_FOCUS, allow_fail=True)) == PACKAGE
 
     def _capture_focus(self):
         # Keep input authorization on the independent, one-shot foreground check.
@@ -410,11 +422,10 @@ class Android:
                     self._focus_reader = _FocusReader(address, self.serial)
                 line = self._focus_reader.read()
             except (OSError, EOFError, ValueError):
-                # Missing the displays subsection, partial reply or disconnected.
-                # Start a new full query; never use an earlier focus decision.
+                # Start a fresh query after a partial reply or disconnect.
                 self.close_focus_reader()
             else:
-                if not re.search(r"\s" + re.escape(PACKAGE) + r"/", line):
+                if _focus_package(line) != PACKAGE:
                     raise FocusLost("《白银之城》未在前台，已停止读取画面和操作。")
                 return
         self.require_focus()
@@ -429,12 +440,8 @@ class Android:
         launcher = result.splitlines()[-1].split("/")[0] if "/" in result else ""
         if not re.fullmatch(r"[\w.]+", launcher) or launcher == "android":
             return False
-        windows = self.shell("dumpsys window | grep -m1 mCurrentFocus", allow_fail=True)
-        if not windows.strip() or re.search(r"mCurrentFocus=\s*(?:null)?\s*$", windows):
-            return None
-        return bool(
-            re.search(r"mCurrentFocus=.*\s" + re.escape(launcher) + r"/", windows)
-        )
+        focused = _focus_package(self.shell(DISPLAY_FOCUS, allow_fail=True))
+        return None if focused is None else focused == launcher
 
     def require_focus(self):
         if not self.foreground():

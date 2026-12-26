@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from . import warrant
+from .ui_stability import near
 from .vision import EVENT_NAMES, Hit, View
 
 NAMES = {
@@ -164,5 +165,5 @@ def stable(old: View, a: Hit, new: View, b: Hit | None):
         and old.size == new.size
         and b is not None
         and (a.text, a.icon) == (b.text, b.icon)
-        and max(abs(x - y) for x, y in zip(a.point, b.point)) <= 12
+        and near(a.point, b.point, 12)
     )

@@ -11,6 +11,7 @@ from . import mission, pc_ui, screens, warrant
 from .dungeons import GROUPS
 from .vision_data import EVENT_NAMES, ICONS, RULES
 
+
 @dataclass(frozen=True)
 class Hit:
     text: str
@@ -46,6 +47,8 @@ class View:
     detail_icons: tuple[bytes, ...] = field(default=(), repr=False, compare=False)
     pc: bool = False
     gift_roster: Image.Image | None = field(default=None, repr=False, compare=False)
+    gift_origin: int = 123
+    refill_plus: tuple[int, int] | None = None
 
     def find(self, key: str, *, partial=False, bottom=0.0) -> list[Hit]:
         test = re.search if partial else re.fullmatch

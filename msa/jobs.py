@@ -6,6 +6,7 @@ from dataclasses import asdict
 from . import gifting, mission, warrant
 from .flow import Manual
 from .ledger import Ledger, exclusive, needs_review
+from .ui_stability import near, stable_pair
 from .vision import USER
 from .warrant import inside, unique
 
@@ -65,31 +66,18 @@ def validate(before, options):
 
 def stable(runner, read, *, attempts=6, keep=False):
     # A loading overlay can leave both the old balance and button visible.
-    previous = None
-    for attempt in range(attempts):
-        if attempt:
-            runner.wait(0.3)
+    def observe(_index):
         view = runner.observe()
-        if runner.last_state.mode != "ready":
-            if not keep:
-                previous = None
-            continue
-        # A reader may request a fresh pair when its field has not rendered yet.
-        result = read(view)
-        if result is None:
-            if not keep:
-                previous = None
-            continue
-        current, point = result
-        if previous is not None:
-            before, old_point = previous
-            if before != current:
-                raise Manual("目标或库存正在变化，已停止")
-            if any(abs(x - y) > 4 for x, y in zip(old_point, point)):
-                previous = current, point
-                continue
-            return current, point
-        previous = current, point
+        return read(view) if runner.last_state.mode == "ready" else None
+
+    def matches(previous, current):
+        if previous[0] != current[0]:
+            raise Manual("目标或库存正在变化，已停止")
+        return near(previous[1], current[1], 4)
+
+    pair = stable_pair(runner.wait, observe, matches, attempts=attempts, interval=.3, keep=keep)
+    if pair:
+        return pair[1]
     raise Manual("页面仍在加载，未连续确认目标和库存，已停止")
 
 
