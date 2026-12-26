@@ -173,15 +173,12 @@ def _verify_pc_stock(runner, page, before):
     runner.wait(0)
     runner.device.tap(*point)
     runner.wait(1)
-    first = _wait_refill_state(runner, {"energy_refill"}, read(runner), 5)
-    runner.wait(.25)
-    second = read(runner)
-    previous, cancel = s.refill_cancel(first), s.refill_cancel(second)
-    if (not first.pc or not second.pc or not cancel or not previous
-            or not _same_button(previous.point, cancel.point)):
-        raise Manual("无法核对补充后的取消按钮，未再次操作")
+    selector = _wait_refill_state(runner, {"energy_refill"}, read(runner), 5)
+    if not selector.pc:
+        raise Manual("补充窗口平台已变化，未再次操作")
+    first, second, cancel = _selector_pair(runner, selector, closing=True)
     runner.wait(0)
-    runner.device.tap(*cancel.point)
+    runner.device.tap(*cancel)
     wait_for(runner, {"battle_stage"}, 10)
     expected = before["held"] - 1, before["crystals"]
     if any(inventory(v) != expected or s.energy(v) != s.energy(page) for v in (first, second)):

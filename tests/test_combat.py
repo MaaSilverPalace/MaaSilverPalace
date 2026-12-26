@@ -2547,3 +2547,21 @@ def test_local_stage_waits_for_home_after_victory_transition():
     runner.repeat_stage = True
     assert "实战锻炼一阶" in combat_nav.locate(runner)
     assert replay.actions == [("tap", 756, 379)]
+
+
+@pytest.mark.parametrize("prompt", [True, False])
+def test_pc_missed_final_count_requires_two_fresh_field_frames(monkeypatch, prompt):
+    menu = ("菜单", 1188, 47, "menu")
+    labels = [("F", 682, 374), ("领取奖励", 733, 374)] if prompt else []
+    field = replace(panel(menu, *labels), pc=True)
+    blank = replace(panel(), pc=True, dark=True)
+    # After a black frame the full-screen classifier is debounced again.
+    replay = field_after_combat(monkeypatch, field, blank, field, field, field)
+    replay.is_pc = True
+    replay.combat_action = lambda move, duration: replay.actions.append(move.name)
+    monkeypatch.setattr(combat_nav, "marker", lambda *_: (530, 160))
+    runner = replay.runner()
+    combat.fight(runner, Practice(mode="basic"))
+    assert runner.last_state.key == "battle_finished"
+    assert replay.actions == ["普攻"]
+    assert next(replay.frames, None) is None

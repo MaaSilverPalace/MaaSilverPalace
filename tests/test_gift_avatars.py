@@ -340,3 +340,18 @@ def test_no_templates_uses_existing_picker(monkeypatch):
     device = ScrollJourney(first, first, [((238, 274), grid(True)), ((1186, 41), profile(GUEST))])
     assert gift_profile.name(gift_profile.choose(client(device), first, GUEST)) == GUEST
     assert device.inputs == [(238, 274), (1186, 41)]
+
+
+def test_pc_template_uses_scaled_visible_grid_and_rejects_conflicting_palette(locate, monkeypatch):
+    from tests.test_pc_layout import hit as pc_hit, page
+
+    target = avatar(GUEST, "default", 73)
+    monkeypatch.setattr(gift_profile, "portrait_templates", lambda: (target,))
+    view = page(("选择角色", 67, 31), ("默契度", 103, 657))
+    screen = Image.new("RGB", (1280, 720), (30, 29, 28))
+    tile = target.image.resize((38, 38), Image.Resampling.LANCZOS)
+    screen.paste(tile, (164 - 19, 228 - 19))
+    gift_profile.enrich(view, screen, lambda *_: "")
+    assert gift_profile._pc_portrait(view, GUEST) == (164, 228)
+    view.hits.append(pc_hit(OTHER, 164, 228, "profile_candidate"))
+    assert gift_profile._pc_portrait(view, GUEST) is None

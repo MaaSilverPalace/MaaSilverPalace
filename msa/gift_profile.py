@@ -10,6 +10,7 @@ import numpy as np
 from PIL import Image
 
 from . import screens
+from .ui_stability import near
 from .warrant import inside
 
 # Colour samples are used only to locate a candidate on the visible grid.
@@ -147,14 +148,30 @@ def _pc_profile(view, read):
             view.hits.append(Hit("赠礼", (542, 150, 43, 25)))
 
 
+PC_COLUMNS = (68, 164, 260, 356)
+PC_ROWS = (118, 228, 339, 449)
+
+
 def _pc_grid(view, rgb):
 
     from .vision import Hit
 
     # The portraits have the same artwork as mobile, at 80% scale. The
     # offsets are measured from the artwork, excluding the level footer.
-    for y in (118, 228, 339, 449):
-        for x in (68, 164, 260, 356):
+    # Map the visible PC grid into the existing profile template space.
+    # PC (68,118) maps to (59,68) at 640x360, with row pitch 69.
+    x0, y0, x1, y1 = PANEL
+    scale = .8 * 2
+    box = tuple(round(origin + (edge - anchor) * scale) for origin, edge, anchor in (
+        (PC_COLUMNS[0], x0, COLUMNS["profile"][0]), (PC_ROWS[0], y0, 68),
+        (PC_COLUMNS[0], x1, COLUMNS["profile"][0]), (PC_ROWS[0], y1, 68),
+    ))
+    left, top, right, bottom = box
+    view.gift_roster = Image.fromarray(rgb[top:bottom, left:right]).resize(
+        (x1 - x0, y1 - y0), Image.Resampling.LANCZOS
+    )
+    for y in PC_ROWS:
+        for x in PC_COLUMNS:
             points = [(x + round(.8 * dx), y + round(.8 * dy)) for dx, dy in SAMPLES]
             samples = np.array([rgb[j-4:j+4, i-4:i+4].mean((0, 1)) for i, j in points])
             box = (x - 40, y - 40, 80, 80)
@@ -259,6 +276,20 @@ def enrich(view, screen, read):
                 view.hits.append(
                     Hit("选中", (x - 50, y - 50, 100, 100), 1, "profile_selected")
                 )
+
+
+def pc_gift_entry(view, target):
+    """The small button is below the OCR label, inside the same profile tile."""
+    from .flow import Manual
+
+    title = screens.value(view, r"[\u4e00-\u9fff·]{1,10}", 128, 52, 55, 10, .94)
+    body = screens.value(view, r"[\u4e00-\u9fff·]{1,10}", 265, 214, 82, 13, .90)
+    if (title and title != target) or (body and body != target):
+        raise Manual("侧写与指定收礼人不符，未打开赠礼")
+    button = screens.at(view, "赠礼", 557, 162, 18, 12, .92)
+    if title and body and button:
+        x, y = button.point
+        return target, (x - 10, y + 29)
 
 
 def name(view):
@@ -801,6 +832,25 @@ def open_profile_recipient(runner, first, target):
     return profile, who
 
 
+def _pc_portrait(view, target):
+    """Use templates for missing palettes only, never to override a different name."""
+    if view.gift_roster is None or not (templates := templates_for(target)):
+        return None
+    hits = [c for c in locate_panel(view.gift_roster, templates, "profile")
+            if c.character == target]
+    if len(hits) != 1:
+        return None
+    hit = hits[0]
+    row = round((hit.center[1] - 68) / ROW_PITCH)
+    if not 0 <= row < len(PC_ROWS) or abs(hit.center[1] - 68 - row * ROW_PITCH) > ROW_TOLERANCE:
+        return None
+    point = PC_COLUMNS[hit.column], PC_ROWS[row]
+    if any(h.icon == "profile_candidate" and h.text != target and near(h.point, point, 4)
+           for h in view.hits):
+        return None
+    return point
+
+
 def choose(runner, first, target):
     from .flow import Manual
     from .jobs import stable
@@ -808,6 +858,12 @@ def choose(runner, first, target):
     def profile(view):
         who = name(view)
         mark = view.single("profile_grid")
+        if view.pc != first.pc or screens.overlay(view):
+            raise Manual("侧写页面已变化，未切换")
+        if view.pc and view.scene == "profile_gift" and not who:
+            return None
+        if view.pc and who == name(first) and not mark:
+            return None
         if (
             not who
             or who != name(first)
@@ -834,14 +890,37 @@ def choose(runner, first, target):
         xy = (1118, 568) if view.pc else (1030, 550)
         return screens.value(view, pattern, *xy, 60, 18, .92)
 
+    def pc_cell(point):
+        return next(((i, j) for i, x in enumerate(PC_COLUMNS) for j, y in enumerate(PC_ROWS)
+                     if near(point, (x, y), 4)), None)
+
+    expected_cell = previous_cell = None
+
     def card(view):
         candidates = [
             h for h in view.hits if h.icon == "profile_candidate" and h.text == target
         ]
         selected = view.single("profile_selected")
         back = grid_back(view)
-        xs = (68, 164, 260, 356) if view.pc else (118, 238, 358, 478)
-        ys = (118, 228, 339, 449) if view.pc else (136, 274, 412, 550)
+        if view.pc:
+            if not first.pc or view.scene != "gift_grid" or screens.overlay(view) or len(candidates) > 1:
+                raise Manual(f"未唯一识别「{target}」，请在侧写中选好角色")
+            if not selected or not back:
+                return None
+            point = candidates[0].point if candidates else _pc_portrait(view, target)
+            if not point:
+                return None
+            active = pc_cell(selected.point)
+            cell = pc_cell(point)
+            if not active or not cell or (expected_cell and cell != expected_cell):
+                raise Manual("角色列表位置已变化，未切换")
+            if expected_cell and active != expected_cell:
+                if active == previous_cell:
+                    return None  # The selection border has not moved yet.
+                raise Manual("选中的角色已变化，未继续操作")
+            return (active, cell), point
+        xs = (118, 238, 358, 478)
+        ys = (136, 274, 412, 550)
         if (
             view.scene != "gift_grid"
             or view.pc != first.pc
@@ -856,6 +935,8 @@ def choose(runner, first, target):
             raise Manual(f"未唯一识别「{target}」，请在侧写中选好角色")
         return selected.point, candidates[0].point
 
+    if first.pc and first.scene == "profile_gift" and not name(first):
+        first = runner.until({"profile_gift"}, 10, "未确认当前角色侧写姓名", check=name)
     switched = first.scene == "profile_gift" and bool(target) and name(first) != target
     if switched:
         _, pt = stable(runner, profile)
@@ -867,12 +948,18 @@ def choose(runner, first, target):
             selected = view.single("profile_selected")
             back = grid_back(view)
             who = grid_name(view, r"[\u4e00-\u9fff·]{1,10}")
+            if (view.pc and first.pc and view.scene == "gift_grid" and not screens.overlay(view)
+                    and (not selected or not who or not back)):
+                return None
             if (
                 view.scene != "gift_grid" or screens.overlay(view) or not selected
                 or not who or not back or view.pc != first.pc
             ):
                 raise Manual("未确认侧写列表的选框和姓名，未赠礼")
-            return (who, selected.point), back.point
+            slot = pc_cell(selected.point) if view.pc else selected.point
+            if slot is None:
+                raise Manual("未确认选中的角色位置")
+            return (who, slot), back.point
 
         (who, _), back = stable(runner, current)
         leave_grid(back)
@@ -882,7 +969,11 @@ def choose(runner, first, target):
         )
     elif first.scene == "gift_grid":
         portrait = _select_portrait(runner, first, target)
-        if portrait is None:
+        if first.pc:
+            (previous_cell, expected_cell), pt = stable(runner, card)
+            if previous_cell != expected_cell:
+                runner.device.tap(*pt)
+        elif portrait is None:
             active, pt = stable(runner, card)
             if active != pt:
                 runner.device.tap(*pt)
@@ -895,6 +986,15 @@ def choose(runner, first, target):
             return grid_name(view, r"[\u4e00-\u9fff·]{1,10}") == target
 
         def checked_back(view):
+            if first.pc:
+                if not view.pc:
+                    raise Manual("角色列表平台已变化")
+                who = grid_name(view, r"[\u4e00-\u9fff·]{1,10}")
+                if who and who != target:
+                    raise Manual("选中头像与角色名不符")
+                if not who or card(view) is None:
+                    return None
+                return target, grid_back(view).point
             selected = (_portrait_selected(view, "gift_grid", portrait) if portrait is not None
                         else card(view) == (pt, pt))
             back = grid_back(view)

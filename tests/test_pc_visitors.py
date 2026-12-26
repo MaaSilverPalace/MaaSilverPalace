@@ -321,3 +321,49 @@ def test_compact_inventory_requires_slot_quota_and_both_counter_crops(change):
     assert gifting.icon(view, "gain") == "+400"
     with pytest.raises(Manual):
         gifting.selected(view, 0)  # A gold item cannot substitute for preferred purple.
+
+
+def _profile_frame(offset=0, body=WHO):
+    return page(("侧写", 85, 32), (WHO, 97, 50), (body, 237, 214),
+                ("默契等级", 455, 182), ("赠礼", 557 + offset, 162))
+
+
+def test_pc_profile_discards_old_entry_after_gap_and_uses_latest_label():
+    bag = inventory()
+    runner, taps = replay(_profile_frame(), _profile_frame(), page(), _profile_frame(2),
+                          _profile_frame(4), bag)
+    assert gifting._open_bag(runner, WHO) == (bag, WHO)
+    assert taps == [(551, 191)]
+
+
+@pytest.mark.parametrize("case", ["motion", "different"])
+def test_pc_profile_rejects_unstable_or_changed_name(case):
+    frames = [_profile_frame(8 if n % 2 else -8) for n in range(10)]
+    if case == "different":
+        frames[1] = _profile_frame(body="法索")
+    runner, taps = replay(_profile_frame(), *frames)
+    with pytest.raises(Manual):
+        gifting._open_bag(runner, WHO)
+    assert not taps
+
+
+def test_pc_dialogue_waits_out_the_wheel_animation_and_missing_key():
+    before, after = office(350), office(400)
+    missing = replace(after, hits=[h for h in after.hits if h.text != "F"])
+    runner, taps = replay(before, before, before, after, missing, after, after)
+    runner.device.next_interaction = lambda: taps.append("wheel")
+    pc_gift.open_dialogue(runner)
+    assert taps == ["wheel", "F"]
+
+
+def test_pc_grid_selects_once_then_waits_for_matching_border_and_name():
+    def grid(active, offset):
+        return page(("选择角色", 67, 31), ("默契度", 103, 657), (WHO, 1118, 568),
+                    (WHO, 164 + offset, 118, "profile_candidate"),
+                    ("选中", (164 if active else 68) + offset, 118, "profile_selected"))
+
+    first = grid(False, 0)
+    runner, taps = replay(first, page(), grid(False, 1), grid(False, 3),
+                          first, first, grid(True, 1), grid(True, 2), _profile_frame())
+    assert gift_profile.name(gift_profile.choose(runner, first, WHO)) == WHO
+    assert taps == [(167, 118), "Esc"]

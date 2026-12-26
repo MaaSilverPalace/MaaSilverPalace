@@ -9,6 +9,7 @@ from . import energy
 from . import screens as s
 from .flow import Manual
 from .states import identify
+from .ui_stability import near, stable_pair
 
 COST = {"single": 30, "double": 60, "weekly": 60}
 LABEL = {"single": "单倍", "double": "双倍", "weekly": "周奖励"}
@@ -46,6 +47,11 @@ class Offer:
     choice: str
     energy: str
     point: tuple[int, int] | None
+    after_gap: bool = False
+
+
+def _blank(view):
+    return not view.guard and not view.hits and (view.dark or view.transition or view.scene == "unknown")
 
 
 def inspect(runner):
@@ -55,6 +61,10 @@ def inspect(runner):
         view = runner.vision.read(image)
         state = identify(view)
         runner.report(state)
+        if view.pc != (getattr(runner.device, "is_pc", False) is True):
+            raise Manual("领奖平台已变化，未提交")
+        if _blank(view):
+            return None
         if state.key != "battle_claim" or not s.reward_prompt(view):
             raise Manual("未核实单倍、双倍和领取按钮，未提交")
         choice = selected(image, pc=True) if view.pc else selected(image)
@@ -63,7 +73,7 @@ def inspect(runner):
             energy.balance(have)
         if choice and have and runner.clock() - start <= 3:
             return Offer(
-                choice, have, s.claim_button(view).point
+                choice, have, s.claim_button(view).point, after_gap=attempt > 0
             )
         if attempt < 2:
             detail = "精力余额" if not have else "选中档位" if not choice else "截图"
@@ -76,25 +86,47 @@ def inspect(runner):
     raise Manual("领奖画面读取超时，未提交")
 
 
+def _stable_offer(runner, read, error, interval):
+    """Keep the authorization across gaps, never the previous button position."""
+    baseline = None
+    ticked = False
+
+    def observe(_):
+        nonlocal baseline, ticked
+        current = read()
+        if current is None:
+            return None
+        if baseline is None:
+            baseline = current
+        if (current.choice != baseline.choice
+                or (current.point is None) != (baseline.point is None)):
+            raise Manual(error)
+        if current.energy != baseline.energy:
+            if ticked or not energy.gained_one(baseline.energy, current.energy):
+                raise Manual(error)
+            runner.log("精力增加 1 点，重新确认原档位和余额")
+            baseline, ticked = current, True
+        return current
+
+    def matches(previous, current):
+        if current.after_gap or previous.energy != current.energy:
+            return False
+        if current.point is None:
+            return True
+        # claim_button admits a box of +/-18 px horizontally and +/-9 vertically.
+        if (abs(previous.point[0] - current.point[0]) > 36
+                or abs(previous.point[1] - current.point[1]) > 18):
+            raise Manual(error)
+        return near(previous.point, current.point, 5)
+
+    pair = stable_pair(runner.wait, observe, matches, interval=interval)
+    if not pair:
+        raise Manual(error)
+    return pair[1]
+
+
 def stable(runner, settings):
-    first = inspect(runner)
-    runner.wait(0.22)
-    second = inspect(runner)
-    if (
-        first.choice == second.choice
-        and first.point == second.point
-        and energy.gained_one(first.energy, second.energy)
-    ):
-        runner.log("精力增加 1 点，重新确认原档位和余额")
-        first = second
-        runner.wait(0.22)
-        second = inspect(runner)
-    if (
-        first.choice != second.choice
-        or first.energy != second.energy
-        or max(abs(a - b) for a, b in zip(first.point, second.point)) > 5
-    ):
-        raise Manual("领奖页面正在变化，未提交")
+    second = _stable_offer(runner, lambda: inspect(runner), "领奖页面正在变化，未提交", .22)
     if (
         not COST[settings.reward] + settings.reserve
         <= int(second.energy.split("/")[0])
@@ -142,6 +174,10 @@ def weekly_result(runner, row, settings):
         view = runner.vision.read(image)
         state = identify(view)
         runner.report(state)
+        if view.pc != (getattr(runner.device, "is_pc", False) is True):
+            raise Manual("周本领奖平台已变化，未提交")
+        if _blank(view):
+            return None
         if state.key == "battle_success" and s.victory(view):
             return Offer("weekly", row["before"]["have"], None)
         button = s.weekly_offer(view)
@@ -172,17 +208,7 @@ def weekly_result(runner, row, settings):
             raise Manual("未核对周奖励、60 精力和本周次数，未点击领取")
         return Offer("weekly", have, button.point)
 
-    first = verify()
-    runner.wait(0.25)
-    offer = verify()
-    if (offer.point and first.point == offer.point
-            and energy.gained_one(first.energy, offer.energy)):
-        first = offer
-        runner.wait(.25)
-        offer = verify()
-    if offer != first:
-        raise Manual("周本结算画面发生变化，未提交")
-    return offer
+    return _stable_offer(runner, verify, "周本结算画面发生变化，未提交", .25)
 
 
 def submit(runner, book, row, settings):
@@ -391,9 +417,10 @@ def finish(runner, book, pending, *, review=False):
         if (
             previous is None
             or previous[0] != items
-            or max(abs(a - b) for a, b in zip(previous[1], button.point)) > 5
+            or not near(previous[1], button.point, 5)
+            or previous[2] != button.text
         ):
-            previous = (items, button.point)
+            previous = (items, button.point, button.text)
             continue
         message = "历练成功 · " + (
             "、".join(f"{k} +{n}" for k, n in items.items()) or "已获得奖励"

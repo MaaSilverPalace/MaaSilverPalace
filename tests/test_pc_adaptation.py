@@ -651,3 +651,15 @@ def test_pc_process_exit_distinguishes_close_from_crash(code, result):
     with pytest.raises(FocusLost):
         device.recover_client(Mock())
     device.prepare.assert_not_called()
+
+
+def test_pc_difficulty_escape_rechecks_after_gap_and_stops_on_change():
+    first = stage()
+    moved = replace(first, hits=[*first.hits[:4], hit("进入历练", 1115, 659), *first.hits[5:]])
+    runner, taps = replay(first, page(), first, moved, training())
+    assert combat_nav.close_difficulty(runner, "实战锻炼", "三阶").scene == "training"
+    assert taps == ["Esc"]
+    runner, taps = replay(first, stage(weekly=True))
+    with pytest.raises(Manual):
+        combat_nav.close_difficulty(runner, "实战锻炼", "三阶")
+    assert not taps

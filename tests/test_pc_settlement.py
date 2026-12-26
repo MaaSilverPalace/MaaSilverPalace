@@ -257,3 +257,38 @@ def test_receipt_checks_both_counters_without_resubmitting(
             combat.reconcile(runner, book, row)
     assert book.latest("battle")["matched"] is valid
     assert not taps
+
+
+@pytest.mark.parametrize("case", ["jitter", "tick", "motion", "extra", "changed"])
+def test_pc_reward_confirmation_revalidates_after_gap(tmp_path, case):
+    def frame(x, have=95):
+        view = pc_offer()
+        view.hits[4] = hit("领取奖励", x, 507)
+        view.hits.append(hit(f"{have}/240+", 1193, 38))
+        return view
+
+    have = 96 if case == "tick" else 95
+    frames = [frame(753), page(), frame(755, have), frame(758, have)]
+    if case == "motion":
+        frames = [frame(742 if n % 2 else 765) for n in range(6)]
+    elif case == "extra":
+        frames[2].hits.append(hit("消耗晶体10", 530, 367))
+    elif case == "changed":
+        frames[2] = frame(755, 92)
+    image = Image.new("RGB", screens.BASE)
+    image.paste((240, 215, 106), (870, 312, 882, 324))
+    runner, taps = replay(*[image] * len(frames))
+    runner.vision.read = lambda _: frames.pop(0)
+    book = Ledger(runner.serial, runner.emit, tmp_path)
+    row = book.save({
+        "kind": "battle", "id": "pc", "task": screens.BATTLE, "progress": "1/1",
+        "before": {"cost": 30, "have": "95/240"}, "options": {},
+    }, "verified", "胜利")
+    if case in ("jitter", "tick"):
+        result = rewards.submit(runner, book, row, Practice(reward="single"))
+        assert result["before"]["have"] == f"{have}/240"
+        assert taps == [(758, 507)] and not frames
+    else:
+        with pytest.raises(Manual):
+            rewards.submit(runner, book, row, Practice(reward="single"))
+        assert not taps and book.latest("battle") == row

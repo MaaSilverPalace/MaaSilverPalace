@@ -28,19 +28,22 @@ def open_dialogue(runner):
     from .jobs import stable
 
     def read(view):
-        action = office_action(view)
-        if not action:
+        if (not view.pc or view.scene != "home" or view.in_menu or screens.overlay(view)
+                or any(h.text in {"开启历练", "领取奖励", "咖啡工坊"} for h in view.hits)):
             raise Manual("未核实事务所的对话按键，未操作")
-        return action
+        return office_action(view)
 
     action, _ = stable(runner, read)
     if action == "wheel":
         runner.log("赠礼 · 用滚轮切换到对话")
         runner.device.next_interaction()
         runner.wait(.45)
-        action, _ = stable(runner, read)
-    if action != "F":
-        raise Manual("未确认 F 已切换到对话，未按键")
+
+        def switched(view):
+            action = read(view)
+            return action if action and action[0] == "F" else None
+
+        stable(runner, switched)
     runner.device.interact()
 
 

@@ -11,7 +11,7 @@ from .dungeons import GROUP_BY_NAME, GROUPS, card_controls, catalogue, energy_co
 from .flow import GUIDE_PAGES, Manual
 from .probes import world_controls_absent
 from .states import State, identify
-from .ui_stability import near
+from .ui_stability import near, stable_pair
 from .vision import as_bgr
 
 REPEAT_GATE_SECONDS = 5
@@ -64,7 +64,7 @@ def wait_for(runner, keys, seconds=15, *, check=None, transient=()):
 
 def stable_tap(runner, first, which, label, *, settling=None, settle_until=None):
     def checked(view):
-        if view.size != s.BASE or view.dark or view.guard or s.overlay(view):
+        if view.pc != first.pc or view.size != s.BASE or view.dark or view.guard or s.overlay(view):
             raise Manual("未确认" + label + "，没有点击")
         return which(view)
 
@@ -90,7 +90,7 @@ def stable_tap(runner, first, which, label, *, settling=None, settle_until=None)
         runner.wait(0.22)
         view = read(runner)
         b = checked(view)
-        if a and b and max(abs(x - y) for x, y in zip(a.point, b.point)) <= 8:
+        if a and b and near(a.point, b.point, 8):
             runner.wait(0)
             if which is open_gate and getattr(runner.device, "is_pc", False) is True:
                 runner.device.interact()
@@ -269,13 +269,14 @@ def travel_to(runner, view, name):
 
 
 def open_gate(view):
-    if identify(view).key == "home" and view.single("menu"):
-        if getattr(view, "pc", False):
-            from .pc_hud import interaction
+    if (identify(view).key != "home" or not view.single("menu") or s.overlay(view)
+            or any(h.text in ("对话", "领取奖励", "咖啡工坊") for h in view.hits)):
+        return None
+    if view.pc:
+        from .pc_hud import interaction
 
-            return interaction(view, "开启历练")
-        if not s.overlay(view) and not any(h.text in ("对话", "领取奖励", "咖啡工坊") for h in view.hits):
-            return s.at(view, "开启历练", 756, 379, 14, 9, 0.95)
+        return interaction(view, "开启历练")
+    return s.at(view, "开启历练", 756, 379, 14, 9, 0.95)
 
 
 def gate_step(runner, image, view):
@@ -654,11 +655,22 @@ def close_difficulty(runner, stage=None, tier=None):
 
     first = read(runner)
     if first.pc:
-        # Escape is independent of any personal close-button template.
-        runner.wait(.25)
-        second = read(runner)
-        if not all(v.pc and v.scene == "battle_stage" and s.entrance(v, selected, name)
-                   for v in (first, second)):
+        # Escape does not depend on the user's close-button template.
+        def entrance(index):
+            page = read(runner) if index else first
+            if not page.pc or page.size != first.size or s.overlay(page):
+                raise Manual("副本页面发生变化，未退出")
+            if page.dark or (page.scene == "unknown" and not page.hits):
+                return None
+            if (page.scene != "battle_stage" or s.stage_name(page) not in ("", name)
+                    or s.tier(page) not in ("", selected)):
+                raise Manual("副本或难度发生变化，未退出")
+            if page.transition:
+                return None
+            control = s.entrance(page, selected, name)
+            return control.point if control else None
+
+        if not stable_pair(runner.wait, entrance, lambda a, b: near(a, b, 6)):
             raise Manual("未能再次确认副本和难度，未退出")
         runner.wait(0)
         runner.device.back()
@@ -825,7 +837,18 @@ def reward_field(view):
                    for h in view.hits)):
         return False
     if view.pc:
-        return bool(view.single("menu") and identify(view).key == "home" and not s.overlay(view))
+        # An F prompt takes priority over 'home' in identify(). A partial
+        # reward prompt must not fall through to steering by a pin.
+        if not view.single("menu") or s.overlay(view) or any(
+            s.GOAL.fullmatch(h.text) or s.CLOCK.fullmatch(h.text)
+            or re.search("击败|放弃|支付|购买|消耗|补充精力|是否|重试", h.text)
+            for h in view.hits if not h.icon and h.score >= .60
+        ):
+            return False
+        state = identify(view).key
+        if state == "battle_arrived":
+            return bool(s.reward_button(view))
+        return state == "home" and not any(h.text == "领取奖励" for h in view.hits)
     # A washed-out compass can leave the entire image unclassified. Only
     # veto other pages; never require an Android menu icon or a quest label.
     if identify(view).key not in ("unknown", "home", "battle_arrived"):
@@ -843,16 +866,11 @@ def field_reward_button(view):
 
 
 def waypoint(vision, img, view):
-    if getattr(view, "pc", False):
-        from .pc_hud import interaction
-
-        button = interaction(view, "领取奖励")
-    else:
-        button = field_reward_button(view)
-    if button:
-        return ("arrived", *button.point)
     if not reward_field(view):
         return None
+    button = s.reward_button(view) if view.pc else s.world_reward_label(view)
+    if button:
+        return ("arrived", *button.point)
     center = marker(vision, img)
     if not center:
         return None
@@ -1067,7 +1085,8 @@ def confirm_field_reward(runner, image, view, deadline, *, gap):
     # An unclassified skill cut-in can hide the HUD for over five seconds.
     # A real pin or prompt can still be paired, but never turn on that frame.
     obscured = view.scene == "unknown" and (gap < 6 or not view.hits)
-    goal = search.observe(runner, image, view, deadline, allow_turn=not obscured)
+    # The PC mouse is only steered towards a verified pin during approach.
+    goal = search.observe(runner, image, view, deadline, allow_turn=not (obscured or view.pc))
     if goal:
         label = "现场领取提示" if goal[0] == "arrived" else "历练奖励标记"
         runner.log(f"未读到最终击败数 · 已连续两帧确认{label} {goal[1:]}")

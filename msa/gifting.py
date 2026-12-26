@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 
 from . import gift_profile, pc_gift, screens
+from .ui_stability import near
 from .gifting_view import (
     DAILY_MAX,
     PERSON_MAX,
@@ -168,28 +169,28 @@ def _open_bag(runner, target):
         def profile(f):
             # A single animated frame can drop the page labels even though the
             # same profile remains on screen. Wait for legible frames instead.
-            if f.pc != first.pc or screens.overlay(f) or f.scene != "profile_gift":
+            if f.pc != first.pc or screens.overlay(f) or f.size != first.size:
+                raise Manual("侧写界面发生变化，未打开赠礼")
+            if f.scene != "profile_gift":
+                if f.pc and f.scene not in {"unknown", "black"}:
+                    raise Manual("已离开侧写，未打开赠礼")
                 return None
+            if f.pc:
+                return gift_profile.pc_gift_entry(f, target)
             who = gift_profile.name(f)
             if who and who != target:
                 raise Manual("侧写与指定收礼人不符，未打开赠礼")
-            if not f.pc:
-                body = gift_profile.android_body(f)
-                if body and body.text != target:
-                    raise Manual("侧写标题和角色名未同时确认，未打开赠礼")
-                if not who or not body:
-                    return None  # Wait for two fresh, legible frames after the animation.
-            elif not who or not gift_profile.matching_body(f, target):
+            body = gift_profile.android_body(f)
+            if body and body.text != target:
                 raise Manual("侧写标题和角色名未同时确认，未打开赠礼")
-            if f.pc:
-                button(f, "赠礼", 557, 162, 18, 12)
-                return who, (547, 191)
+            if not who or not body:
+                return None
             # The portrait animation can obscure the label after the other
             # profile fields appear. An absent or ambiguous label isn't a tap.
             control = screens.at(f, "赠礼", 732, 96, 42, 16, .92)
             return (who, control.point) if control else None
 
-        name, pt = stable(runner, profile, attempts=10, keep=first.pc)
+        name, pt = stable(runner, profile, attempts=10)
         runner.device.tap(*pt)
         first = runner.until(
             {"gift_visit", "gift_talk", "gift_bag"}, 12, "请进入事务所的赠礼页"
@@ -262,15 +263,13 @@ def _open_bag(runner, target):
     if first.scene == "gift_talk":
 
         def option(f):
-            controls = talk_controls(f)
+            controls = pc_gift.talk_options(f) if f.pc else talk_controls(f)
             who = person(f)
             if screens.overlay(f) or (name and who and who != name):
                 raise Manual("访客身份未确认，停止赠礼")
-            if f.scene != "gift_talk" or not who or (not f.pc and not controls):
+            if f.scene != "gift_talk" or not who or not controls:
                 return None  # The menu and visitor title fade in separately.
-            return who, (
-                pc_gift.talk_options(f)[0].point if f.pc else controls[0].point
-            )
+            return who, controls[0].point
 
         visitor, pt = stable(runner, option)
         name = visitor
@@ -293,6 +292,34 @@ def prepare(runner, target="", slot=0, *, select=True, rarity=""):
             runner.device.tap(*pt)
             runner.until({"gift_selected"}, 8, "未确认礼物选择，只选取一次")
     return name
+
+
+def _single_selection(runner, slot, rarity, expected, preview):
+    from .flow import Manual
+    from .jobs import stable
+
+    # On PC the slot field stores the detected card's x coordinate. Keep the
+    # ledger identity fixed while the card edges move a few normalized pixels.
+    reference = preview
+
+    def read(view):
+        nonlocal reference
+        before, point = selected(view, slot, rarity)
+        if expected and before["person"] != expected:
+            raise Manual("赠礼对象已变化")
+        if view.pc:
+            before["gain"] = icon(view, "gain")
+            if reference is None:
+                reference = before
+            elif not near((before["slot"],), (reference["slot"],), 4):
+                raise Manual("礼物选框已移动，未赠送")
+            else:
+                before["slot"] = reference["slot"]
+                if before != reference:
+                    raise Manual("礼物、数量、加成或剩余额度已变化，未赠送")
+        return before, point
+
+    return stable(runner, read)
 
 
 def run(runner, book, task, mode, options, row):
@@ -330,9 +357,8 @@ def run(runner, book, task, mode, options, row):
             expected = row["before"]["person"]
         else:
             expected = target
-        before, point = stable(runner, lambda view: selected(view, slot, rarity))
-        if expected and before["person"] != expected:
-            raise Manual("赠礼对象已变化")
+        preview = row["before"] if mode == "execute" and row else None
+        before, point = _single_selection(runner, slot, rarity, expected, preview)
         validate(before, {"reserve": reserve})
         detail = f"{before['item']} × 1 · 库存 {before['have']} → {before['have'] - 1}"
     if mode in ("run", "preview"):

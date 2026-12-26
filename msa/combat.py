@@ -239,8 +239,8 @@ def fight(runner, settings):
             if searching or (now - last_seen >= 0.65 and now - last_full >= 0.85):
                 profiling.bump("combat.recheck_branch")
                 if frame_view is not None:
-                    # pc_hud.scan already read this exact frame. Reuse that
-                    # View for anomaly classification only; never for input.
+                    # Reuse the PC observation for classification and passive
+                    # reward checks. Approach always acquires a fresh pair.
                     fr = frame_view
                     profiling.bump("combat.full_read_reused")
                 else:
@@ -249,7 +249,7 @@ def fight(runner, settings):
                 last_full = runner.clock()
                 # Look for the field prompt or pin if the final count vanished.
                 # A missing HUD on its own never completes a fight.
-                if can_search and not hud and reward_field(fr):
+                if can_search and not hud and fr.pc == pc and reward_field(fr):
                     confirmed = confirm_field_reward(
                         runner, image, fr, min(start + settings.seconds, last_seen + 35), gap=gap
                     )
@@ -489,7 +489,8 @@ def fight(runner, settings):
                 f"{runner.battle_name} · 已击败 {prev}/{hud.total} · 剩余 {hud.seconds} 秒"
             )
         remaining = hud.seconds
-        can_search = not pc and (not weekly or getattr(runner, "allow_weekly", False))
+        # PC weekly arenas have their own objective and orb, never a normal pin.
+        can_search = not weekly or (not pc and getattr(runner, "allow_weekly", False))
         runner.report(
             State(
                 "battle_active",

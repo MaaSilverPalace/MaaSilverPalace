@@ -453,7 +453,10 @@ def reward_prompt(view):
             and at(view, "消耗[x×X]60获取2倍奖励", 547, 408, 20, 10, .94)
             and at(view, "放弃奖励", 525, 507)
             and claim_button(view)
-            and not any(re.search("补充|购买|支付|充值|不足", h.text) for h in view.hits)
+            and sum("消耗" in h.text and bool(re.search(r"\d", h.text))
+                    for h in view.hits if not h.icon) == 2
+            and not any(re.search("补充|购买|支付|充值|不足|晶体|稳定剂|额外|取消", h.text)
+                        for h in view.hits)
         )
     return bool(
         not view.guard
