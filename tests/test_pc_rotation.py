@@ -121,6 +121,76 @@ def test_pc_cinder_allows_lit_heavy_but_never_repeats_q_in_quench():
         assert not play(r, hot, 1).hold
 
 
+def test_adaptive_pc_cinder_sweep_rechecks_fuel_and_skill_after_animation():
+    r = Rotation("adaptive")
+    empty = frame(CINDER)
+    ready = empty.copy()
+    ready[649:656, 564:610] = [246, 149, 52]
+    faded = ready.copy()
+    faded[faded == 255] = 129
+    shifted = frame(CINDER, shift=40)
+    shifted[650:657, 566:612] = [246, 149, 52]
+    assert not read(faded).role
+    frames = (empty, ready, empty, ready, faded, ready, shifted)
+    moves = [play(r, read(a), i * .5) for i, a in enumerate(frames)]
+    assert [i for i, move in enumerate(moves) if move.name == "技能"] == [6]
+    assert not any(move.hold for move in moves)
+
+
+def test_adaptive_pc_cinder_full_heat_skips_sweep_and_rearms_only_after_heat_spent():
+    r = Rotation("adaptive")
+    a = frame(CINDER)
+    a[613:655, 545:737] = [246, 149, 52]
+    full = replace(read(a), ultimate=True)
+    assert full.fuel_ready and full.heat_full and not full.attack_prompt
+    # Existing skill modes still open with a sweep when the fuel bar is lit.
+    for mode in ("skills", "burst", "party"):
+        original = Rotation(mode)
+        assert play(original, full, 0) == WAIT
+        assert play(original, full, .5).name == "技能"
+    assert play(r, full, 0) == WAIT
+    assert play(r, full, .5).name == "绝技"
+    a[555:565, 1072:1083] = 245
+    lit = read(a)
+    a[555:565, 1072:1083] = 0
+    a[557:567, 1075:1086] = 245
+    moved = read(a)
+    assert play(r, lit, 2, 139) == WAIT
+    assert play(r, full, 2.5, 139) == BASIC
+    assert play(r, lit, 3, 138) == WAIT
+    assert play(r, moved, 3.5, 138, switch=2).name == "普攻长按"
+    # A blinking prompt is not evidence that the previous attack spent heat.
+    for i, c in enumerate((full, full, lit, moved)):
+        assert play(r, c, 5 + i * .5, 136) == BASIC
+    cold = read(frame(CINDER))
+    assert play(r, cold, 7, 135) == play(r, cold, 7.5, 135) == BASIC
+    assert play(r, lit, 8, 134) == WAIT
+    assert play(r, moved, 8.5, 134).name == "普攻长按"
+    assert play(r, moved, 10, 133, switch=2, urgent=True) == BASIC
+
+
+def test_adaptive_fight_uses_current_character_and_configured_durations(monkeypatch):
+    now = [0.]
+    runner = Mock(battle_name="狼王的狩猎", battle_tier="三阶")
+    runner.clock = lambda: now[0]
+    runner.wait = lambda seconds=0: now.__setitem__(0, now[0] + seconds)
+    runner.device.is_pc = True
+    active = combat.Hud(0, 174, (640, 360), "8200/9028", 1)
+    finished = combat.Hud(1, 170, (640, 360), "8200/9028", 1)
+    # The rotation must recompute from the current character even at equal HP.
+    hot = Controls(CINDER, pc=True, skill=True, heat_full=True, attack_prompt=True)
+    full = Controls(DETECTIVE, pc=True, skill=True, gravity_full=True, rounds=4)
+    unknown = Controls(pc=True)
+    frames = [hot, hot, full, full, unknown, unknown]
+    monkeypatch.setattr(hud, "pc_controls", Mock(side_effect=frames))
+    monkeypatch.setattr(combat, "scan", Mock(side_effect=[active] * len(frames) + [finished]))
+    settings = Practice(mode="adaptive", burst_ms=900, hold_ms=80)
+    combat.fight(runner, settings)
+    assert [(move.name, ms) for (move, ms), _ in runner.device.combat_action.call_args_list] == [
+        ("普攻长按", 900), ("技能长按", 900), ("普攻", 80),
+    ]
+
+
 def test_pc_wheel_recognizes_lead_and_rotates_past_unknown_roles(monkeypatch):
     a = np.zeros((720, 1280, 3), dtype=np.uint8)
     a[521:551, 117:147] = [220, 128, 50]

@@ -6,6 +6,7 @@ from dataclasses import asdict
 from unittest.mock import patch
 
 from msa import screens
+from msa.combat_modes import MODE_LABELS, SINGLE_MODES
 from msa.ui_stability import near, stable_pair
 
 # Keep CLI choices importable before --data selects the user directory.
@@ -13,21 +14,50 @@ TRIAL_STAGES = ("证人的裁决", "狼王的狩猎", "逃犯的计谋", "英雄
 TRIAL_ROUNDS = (1, 2, 3)
 
 
-def play_trials(worker, serial, name, rounds, log):
+def trial_settings(book, name, mode=None):
+    """Read the desktop's combat inputs, keeping all spending terms isolated."""
+    from msa import farming
+    from msa.practice import Practice
+
+    path = book.root / "settings.json"
+    saved = Practice(mode="skills")
+    if path.exists():
+        try:
+            saved = Practice.parse(json.loads(path.read_text(encoding="utf-8-sig"))["Practice"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError("settings.json 中的战斗设置无法核实，未开始实测") from exc
+
+    path = book.root / "battle-plans.json"
+    plans = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    if not isinstance(plans, dict) or not isinstance(plans.get(book.serial, {}), dict):
+        raise ValueError("刷本计划格式异常，未开始实测")
+    revision = plans.get(book.serial, {}).get("Revision")
+    plan = farming.read_plan(book, revision, include_complete=True)
+    if mode is None:
+        mode = plan[name].apply(saved).mode if plan and name in plan else saved.mode
+    if mode not in SINGLE_MODES:
+        choices = "、".join(MODE_LABELS[key] for key in SINGLE_MODES)
+        raise ValueError(f"实测仅支持{choices}，请核对已选模式")
+    settings = Practice(
+        mode=mode, seconds=saved.seconds, interval_ms=saved.interval_ms,
+        hold_ms=saved.hold_ms, burst_ms=saved.burst_ms,
+        tier=0, rounds=1, reward="single", cap=30, refill=False,
+    )
+    return settings, revision
+
+
+def play_trials(worker, serial, name, rounds, log, *, mode=None):
     """Run isolated single challenges. Only a verified exit advances the count."""
     from msa import daily, energy, rewards
     from msa.dungeons import energy_cost
     from msa.flow import Manual
-    from msa.practice import Practice
+    from msa.ledger import Ledger
     from msa.vision import USER
 
     if (name not in TRIAL_STAGES or energy_cost(name) != 30
             or type(rounds) is not int or rounds not in TRIAL_ROUNDS):
         raise ValueError("实测仅支持指定普通本 1 至 3 局")
-    path = USER / "battle-plans.json"
-    plans = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    revision = plans.get(serial, {}).get("Revision")
-    settings = Practice(mode="skills", tier=0, rounds=1, cap=30, refill=False)
+    settings, revision = trial_settings(Ledger(serial, worker.emit, USER), name, mode)
     run_request = worker._run_request
     returned_stage = ""
 
@@ -69,7 +99,9 @@ def play_trials(worker, serial, name, rounds, log):
             worker.wait()
             exited = False
             label = f"「{name}」第 {number}/{rounds} 局"
-            log(f"{label} · 开始 · 最高已解锁 · 技能战斗 · 不领奖、不补充")
+            log(f"{label} · 开始 · 最高已解锁 · {MODE_LABELS[settings.mode]} · 时限 {settings.seconds} 秒"
+                f" · 间隔 {settings.interval_ms} 毫秒 · 短按 {settings.hold_ms} 毫秒"
+                f" · 长按 {settings.burst_ms} 毫秒 · 不领奖、不补充")
             status = worker.handle(dict(
                 op="run", tasks=["enter", "battle"], serial=serial, pc=True,
                 intent="stage_single", singleStage=name, farmTargets=[name],

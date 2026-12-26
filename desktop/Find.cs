@@ -21,7 +21,8 @@ public partial class MainWindow
         yield return new("咖啡工坊 · 普通关卡", "通关", "\uEC32", "日常营业 通关 普通关卡", () => CoffeeNav.IsChecked=true);
         yield return new("单次挑战", "体力计划", "\uE73A", "指定副本 单倍 一局 打一局 燃烧实验", OpenSingleStage);
         yield return new("今日简报", "总览", "\uE9D5", "每日 日常 今日执行 结果 收支 汇总 消耗 掉落 核实", () => OnOverview("report", null));
-        yield return new("刷本与体力", "体力计划", "\uE945", "自动战斗 常规战斗 日常清体力 一阶 普攻 技能 单倍 双倍 多角色轮换 切人 换人 角色蓄力 侦探 灰姑娘 馨西亚二世 刷本计划 副本规划 难度 自动 智能 预留 预约 稳定剂 用药 补充精力 局数 消耗上限 精力上限 倍率 战斗策略 长按 蓄力时长 刷本上限 次数 进度 打本 快速移动 周本 " +
+        yield return new("刷本与体力", "体力计划", "\uE945", "自动战斗 常规战斗 日常清体力 一阶 普攻 技能 单倍 双倍 切人 换人 连招 侦探 灰姑娘 馨西亚二世 刷本计划 副本规划 难度 自动 智能 预留 预约 稳定剂 用药 补充精力 局数 消耗上限 精力上限 倍率 战斗策略 长按 蓄力时长 刷本上限 次数 进度 打本 快速移动 周本 " +
+            string.Join(" ",PracticeSettings.Modes.Select(mode => mode.Label)) + " " +
             string.Join(" ",vm.FarmStages.Select(stage => stage.Name)), OpenCharge);
         yield return new("战斗时限、按键与测试", "体力计划", "\uE7FC", "每局时限 普攻间隔 短按时长 仅定位难度页 精力补充 补充预览", () =>
         {

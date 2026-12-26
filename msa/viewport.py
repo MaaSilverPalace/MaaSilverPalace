@@ -99,6 +99,38 @@ class Viewport:
         ]
 
 
+class PCFrame:
+    """Lazily normalize a bound 1080p combat capture, keeping every source pixel."""
+
+    size = BASE
+    viewport = Viewport((1920, 1080), 0, 0, 1920, 1080)
+
+    def __init__(self, image):
+        if image.size != self.viewport.frame:
+            raise ValueError("画面大小发生变化")
+        self._source = image
+        self._full = None
+
+    def crop(self, box):
+        if self._full is not None:
+            return self._full.crop(box)
+        left, top, right, bottom = map(round, box)
+        if not (0 <= left < right <= BASE[0] and 0 <= top < bottom <= BASE[1]):
+            return self.full().crop(box)
+        # Resize from the intact frame, not a clipped source rectangle. The
+        # Lanczos filter needs pixels beyond the crop, including at half pixels.
+        source = tuple(v * 1.5 for v in (left, top, right, bottom))
+        return self._source.resize(
+            (right - left, bottom - top), Image.Resampling.LANCZOS, box=source
+        )
+
+    def full(self):
+        if self._full is None:
+            self._full = self.viewport.image(self._source)
+            self._source = None
+        return self._full
+
+
 class ScreenDevice:
     """All runner input uses the exact transform of the most recent capture."""
 
@@ -148,7 +180,7 @@ class ScreenDevice:
                 action=name,
             )
 
-    def screenshot(self, *, fast_pc=False, fast_android=False):
+    def screenshot(self, *, fast_pc=False, fast_android=False, pc_crops=False):
         self.invalidate()
         self.current = None
         raw = self.raw
@@ -171,16 +203,18 @@ class ScreenDevice:
             self.current = None
             raise DeviceError("运行中分辨率发生变化，已停止输入。请重新运行。")
         if self.current:
+            deferred = pc_crops and platform == "PC" and self.bound == PCFrame.viewport
             self.bound = self.current
             fast = image.size == (1920, 1080) and (fast_pc if platform == "PC" else fast_android)
-            result = self.current.image(image, fast_resize=fast)
+            result = PCFrame(image) if deferred else self.current.image(image, fast_resize=fast)
             if profiled:
+                resample = "INTER_AREA" if fast else "LANCZOS" if image.size != BASE else "none"
                 profiling.record(
                     "capture.normalize",
                     (perf_counter() - normalizing) * 1000,
                     platform=platform,
                     capture=profiling.capture_source(raw, fast_pc),
-                    resample="INTER_AREA" if fast else "LANCZOS" if image.size != BASE else "none",
+                    resample="deferred" if deferred else resample,
                 )
             return result
         return image

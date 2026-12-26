@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .capabilities import PC_LESSON_HINT
+from .combat_modes import COMBAT_MODES
 from .states import State, identify
 from .vision import Hit, View, as_bgr
 
@@ -79,8 +80,7 @@ class Practice:
             or any(
                 type(data[k]) is not int or data[k] not in choices[k] for k in choices
             )
-            or data.get("mode", "lesson")
-            not in ("lesson", "basic", "skills", "burst", "party")
+            or data.get("mode", "lesson") not in ("lesson", *COMBAT_MODES)
             or data.get("reward", "single") not in ("single", "double", "auto")
             or type(data.get("tier", 0)) is not int
             or data.get("tier", 0) not in range(7)

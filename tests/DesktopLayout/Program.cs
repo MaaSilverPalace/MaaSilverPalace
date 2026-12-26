@@ -333,6 +333,12 @@ internal static class Program
             throw new InvalidOperationException("Plan overrides should explain the next battle without changing the defaults.");
         if (FirstFarm<TextBlock>("Rules").Text != "二阶 · 多角色轮换" || vm.FarmLines[0].Done != 1)
             throw new InvalidOperationException("Failed to configure a single dungeon.");
+        SelectRule(1, 1 + Array.FindIndex(PracticeSettings.Modes, m => m.Id == "adaptive"));
+        var reloadedFarm = new Workspace { DeviceAddress=vm.DeviceAddress, Online=true };
+        if (FirstFarm<TextBlock>("Rules").Text != "二阶 · 角色适配" || vm.BattleMode!="skills" ||
+            !vm.ShowChargeTime || !vm.NextRoleHint.Contains("不主动换人") ||
+            reloadedFarm.FarmLines[0].Goal.Mode!="adaptive" || reloadedFarm.BattleMode!="skills")
+            throw new InvalidOperationException("Adaptive dungeon override lost its hint or changed the default strategy.");
         var menu = RowMenu();
         menu.Measure(new Size(340, 400));
         menu.Arrange(new Rect(menu.DesiredSize));
@@ -390,10 +396,12 @@ internal static class Program
             throw new InvalidOperationException("Single challenge choices are clipped or disabled in compact mode.");
         ((ComboBox)planner.FindName("DailyStageBox")).SelectedItem="实战锻炼";
         ((ComboBox)planner.FindName("DailyTierBox")).SelectedIndex=1;
-        if(new Workspace() is not {DailyStage:"实战锻炼",DailyTier:1, ClaimWarrant:true} ||
+        ((ComboBox)planner.FindName("DailyModeBox")).SelectedValue="adaptive";
+        if(new Workspace() is not {DailyStage:"实战锻炼",DailyTier:1, DailyMode:"adaptive", ClaimWarrant:true} ||
+            !DailyProfile.Compatible(vm.DailyStage, vm.SingleBattle) || !vm.DailyRoleHint.Contains("未适配") ||
             vm.Practice!=originalPractice || !vm.SelectedQueue.SequenceEqual(normalQueue))
             throw new InvalidOperationException("Daily settings not restored or modified original queue");
-        vm.DailyStage="燃烧实验"; vm.DailyTier=2;
+        vm.DailyStage="燃烧实验"; vm.DailyTier=2; vm.DailyMode="party";
         ((Expander)planner.FindName("SingleChallenge")).IsExpanded=false;
         ((Button)planner.FindName("DailyClaimsLink")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         if(Named<RadioButton>("HomeNav").IsChecked!=true || !vm.EditingWarrant || Named<RadioButton>("OptionsTab").IsChecked!=true)
@@ -424,6 +432,10 @@ internal static class Program
         Charge<ComboBox>("Charge4").SelectedValue="party";
         if(!Charge<TextBlock>("RoleHintLabel").Text.Contains("换人"))
             throw new InvalidOperationException("Switching strategy did not refresh the role instructions.");
+        Charge<ComboBox>("Charge4").SelectedValue="adaptive";
+        if(new Workspace().Practice is not {Mode:"adaptive",Valid:true,Strategy:"角色适配"} || !vm.ShowChargeTime ||
+           !Charge<TextBlock>("RoleHintLabel").Text.Contains("仅短按普攻"))
+            throw new InvalidOperationException("Adaptive strategy must persist and describe the unrecognized-role fallback.");
         Charge<ComboBox>("Charge4").SelectedValue="burst";
         Save("battle-compact",874,523);
         if(Charge<ComboBox>("Charge1").ActualWidth<100)

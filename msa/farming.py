@@ -7,6 +7,7 @@ from datetime import datetime
 from uuid import UUID
 
 from . import game_day, screens
+from .combat_modes import COMBAT_MODES
 from .dungeons import GROUPS, energy_cost
 from .flow import Manual
 
@@ -120,7 +121,7 @@ def read_plan(book, revision, now=None, *, include_complete=False):
                     tier is not None
                     and (type(tier) is not int or not 0 <= tier < len(screens.TIERS))
                 )
-                or mode not in (None, "basic", "skills", "burst", "party")
+                or (mode is not None and mode not in COMBAT_MODES)
                 or not isinstance(goal["Marks"], list)
             ):
                 raise ValueError

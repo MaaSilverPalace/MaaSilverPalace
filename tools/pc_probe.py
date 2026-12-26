@@ -17,6 +17,7 @@ def positive(value):
 
 
 def parser():
+    from msa.combat_modes import SINGLE_MODES
     from msa.dungeons import GROUPS
     from tools.pc_probe_battle import TRIAL_ROUNDS, TRIAL_STAGES
 
@@ -28,6 +29,8 @@ def parser():
     trial = commands.add_parser("trial", help="最高已解锁难度，逐局放弃奖励并退出，不补充精力")
     trial.add_argument("--stage", default=TRIAL_STAGES[0], choices=TRIAL_STAGES)
     trial.add_argument("--rounds", type=int, choices=TRIAL_ROUNDS, default=1)
+    trial.add_argument("--mode", choices=SINGLE_MODES,
+                       help="仅本次覆盖战斗模式，默认沿用本机副本计划和战斗设置")
     find = commands.add_parser("find-card", help="仅在行装整顿列表查找目标卡，核实后停止，不点前往")
     find.add_argument("--stage", choices=tuple(GROUPS["equipment"]["stages"]), default="逃犯的计谋")
     find.add_argument("--mode", choices=("wheel", "drag", "auto"), default="auto")
@@ -200,7 +203,7 @@ def run(args, log):
         if args.command == "trial":
             from tools.pc_probe_battle import play_trials
 
-            play_trials(worker, serial, args.stage, args.rounds, log)
+            play_trials(worker, serial, args.stage, args.rounds, log, mode=args.mode)
             return
         if args.command == "request":
             # Let the existing worker own locks, ledger and task authorization.

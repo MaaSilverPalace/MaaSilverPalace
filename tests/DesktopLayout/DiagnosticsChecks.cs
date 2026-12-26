@@ -210,7 +210,7 @@ internal static class DiagnosticsChecks
         DiagnosticPreferences live = new()
         {
             TaskOrder = ["enter", "invented"], SelectedQueue = ["mail", "resources"], Events = ["opening", "secret"],
-            PracticeMode = "party", Reward = "double", EmulatorExecutable = $@"{user}\MuMuPlayer.exe",
+            PracticeMode = "adaptive", DailyMode = "adaptive", Reward = "double", EmulatorExecutable = $@"{user}\MuMuPlayer.exe",
             LauncherExecutable = $@"{user}\Launcher.exe"
         };
         byte[] customZip = DiagnosticBundle.Build(root, environment, records, live, null, now);
@@ -220,6 +220,8 @@ internal static class DiagnosticsChecks
                 custom.RootElement.GetProperty("selected_queue")[0].GetString() == "mail" &&
                 custom.RootElement.GetProperty("selected_queue")[1].GetString() == "resources", "live preferences not allowlisted");
             Require(custom.RootElement.GetProperty("startup").GetProperty("emulator_executable").GetString() == "MuMuPlayer.exe", "filename extraction");
+            Require(custom.RootElement.GetProperty("practice").GetProperty("mode").GetString() == "adaptive" &&
+                custom.RootElement.GetProperty("daily").GetProperty("mode").GetString() == "adaptive", "adaptive mode lost in diagnostics");
             Require(!custom.RootElement.GetRawText().Contains("secret", StringComparison.OrdinalIgnoreCase), "unknown enum emitted");
         }
 

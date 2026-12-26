@@ -1,6 +1,7 @@
 """Daily Chronicle drill. The cost is one single payout or zero."""
 
 from . import combat, energy, farming, game_day, warrant
+from .combat_modes import SINGLE_MODES
 from .flow import Manual
 from .ledger import Ledger
 from .practice import Practice
@@ -65,7 +66,7 @@ def _terms(runner, settings, stage, *, allow_refill=False):
         or getattr(runner, "farm_targets", None) != [stage]
         or getattr(runner, "allow_weekly", False)
         or not isinstance(settings, Practice)
-        or settings.mode not in ("skills", "burst", "party")
+        or settings.mode not in SINGLE_MODES
         or (settings.refill and not allow_refill)
         or settings.rounds != 1
         or settings.cap != 30

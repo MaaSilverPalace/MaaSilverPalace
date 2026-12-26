@@ -3,6 +3,7 @@
 import re
 
 from . import screens
+from .viewport import PCFrame
 from .vision import Hit
 
 CHAT = r"(?i)(?:…|\.{3})?enter"
@@ -328,19 +329,24 @@ def arena_ended(vision, image, view):
     return not (_clock(vision, image) or _controls(vision, image) or _health(vision, image))
 
 
-def _live_hud(vision, image, expected_total):
-    """Check the active PC arena before paying for a full scene read."""
+def visible_timer(image):
+    """Brightness gate for observation only. It cannot authorize input."""
     import numpy as np
 
-    from .combat import Hud, line
-
     if image.size != screens.BASE:
-        return None
+        return False
     # A modal dims the timer. Require separate bright strokes spanning at
     # least two character widths in the 54 px clock, not a glint or a flash.
     timer = np.asarray(image.crop((622, 112, 676, 125)).convert("L"))
     strokes = np.flatnonzero((timer >= 210).sum(axis=0) >= 2)
-    if len(strokes) < 4 or strokes[-1] - strokes[0] < 14 or np.diff(strokes).max() < 2:
+    return len(strokes) >= 4 and strokes[-1] - strokes[0] >= 14 and np.diff(strokes).max() >= 2
+
+
+def _live_hud(vision, image, expected_total):
+    """Check the active PC arena before paying for a full scene read."""
+    from .combat import Hud, line
+
+    if not visible_timer(image):
         return None
     seconds = _clock(vision, image)
     if not seconds or seconds > 300:
@@ -365,9 +371,10 @@ def scan(vision, image, expected_total, *, weekly=False, stage="", view_out=None
     read for this frame, so callers can classify the same frame without a
     second full-screen recognition.
     """
-    if not weekly and view_out is not None:
-        if hud := _live_hud(vision, image, expected_total):
-            return hud
+    if not weekly and view_out is not None and (hud := _live_hud(vision, image, expected_total)):
+        return hud
+    if isinstance(image, PCFrame):
+        image = image.full()
     view = vision.read(image)
     if view_out is not None:
         view_out["view"] = view

@@ -29,7 +29,7 @@ public sealed record DailyReceipt(int Met, int Claimed, int Energy)
 public sealed record DailyProfile(string Stage="燃烧实验", int Tier=2, string Mode="party")
 {
     public static string[] Stages { get; } = ["燃烧实验","实战锻炼","英雄的道路","重力实验"];
-    public static TaskChoice[] Modes { get; } = PracticeSettings.Modes.Where(m=>m.Id!="basic").ToArray();
+    public static BattleStrategy[] Modes { get; } = PracticeSettings.Modes.Where(m=>m.Id!="basic").ToArray();
 
     [JsonIgnore] public bool Valid => Stages.Contains(Stage) &&
         Tier>=0 && Tier<PracticeSettings.Tiers.Length && Modes.Any(m=>m.Id==Mode);

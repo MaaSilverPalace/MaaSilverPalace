@@ -171,9 +171,10 @@ def test_revision_and_damaged_plan_fail_closed(route):
             route.left()
 
 
-def test_named_credits_and_confirmed_route(route, monkeypatch):
+@pytest.mark.parametrize("mode", ["party", "adaptive"])
+def test_named_credits_and_confirmed_route(route, monkeypatch, mode):
     route.plan["Goals"] = [
-        dict(goal("资金筹集", 2), Tier=2, Mode="party"),
+        dict(goal("资金筹集", 2), Tier=2, Mode=mode),
         dict(goal("动机分析", 1), Tier=0),
         goal("实战锻炼", 3),
     ]
@@ -219,7 +220,7 @@ def test_named_credits_and_confirmed_route(route, monkeypatch):
     monkeypatch.setattr(combat, "once", run)
     assert combat.run_battles(runner, settings, route.book.root)[0] == "done"
     assert seen == runner.farm_targets and route.left() == 2
-    assert applied == [(2, "party"), (0, "skills"), (1, "skills")]
+    assert applied == [(2, mode), (0, "skills"), (1, "skills")]
 
 
 def test_locate_uses_first_unfinished_stage_override(route, monkeypatch):

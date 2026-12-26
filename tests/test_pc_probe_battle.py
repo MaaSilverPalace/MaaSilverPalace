@@ -1,19 +1,22 @@
 """Replay the observed PC decline and exit controls without a client."""
 
 import json
-from dataclasses import replace
+from dataclasses import asdict, replace
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
 from msa import daily, energy, rewards, screens, vision
+from msa.combat_modes import SINGLE_MODES
 from msa.flow import Manual
+from msa.ledger import Ledger
 from msa.practice import Practice
 from tests.test_pc_adaptation import replay, stage
 from tests.test_pc_layout import hit, page
 from tests.test_pc_settlement import pc_offer
-from tools.pc_probe_battle import confirm_exit, decline_reward, play_trials
+from tools.pc_probe import parser
+from tools.pc_probe_battle import confirm_exit, decline_reward, play_trials, trial_settings
 
 
 def offer(dx=0, *, have=60):
@@ -83,12 +86,80 @@ def test_natural_tick_requires_new_pair_before_decline():
     assert taps == [(529, 507), (754, 425)]
 
 
-@pytest.mark.parametrize("failure", [None, "wrong_stage", "refill", "already_claimed", "revision"])
-def test_trial_handoff_requires_cancelled_exit_and_preserves_plan(tmp_path, monkeypatch, failure):
-    name, serial = "逃犯的计谋", "pc-cn-test"
+REVISION = "6fc42847-71cb-47f8-b9e9-41906cc82721"
+
+
+def save_plan(root, serial, *, enabled=True, mode="burst"):
+    goal = dict(Category="行装整顿", Name="狼王的狩猎", Limit=3, Marks=[], Tier=2, Mode=mode)
+    plan = dict(Revision=REVISION, Enabled=enabled, Daily=False, Since="2025-01-01", Goals=[goal])
+    raw = json.dumps({serial: plan})
+    (root / "battle-plans.json").write_text(raw, encoding="utf-8")
+    return raw
+
+
+def test_trial_mode_options_reject_invalid_mode_before_running(tmp_path, monkeypatch):
+    monkeypatch.setattr(vision, "USER", tmp_path)
+    cli = parser()
+    assert cli.parse_args(["trial"]).mode is None
+    for mode in SINGLE_MODES:
+        assert cli.parse_args(["trial", "--mode", mode]).mode == mode
+    with pytest.raises(SystemExit) as error:
+        cli.parse_args(["trial", "--mode", "basic"])
+    assert error.value.code == 2
+    worker = Mock()
+    with pytest.raises(ValueError, match="实测仅支持技能轮换"):
+        play_trials(worker, "pc-cn-test", "狼王的狩猎", 1, Mock(), mode="basic")
+    worker.handle.assert_not_called()
+
+
+def test_trial_inherits_only_combat_inputs_and_resolves_matching_stage(tmp_path):
+    book = Ledger("local", Mock(), tmp_path)
+    target = "狼王的狩猎"
+    assert trial_settings(book, target) == (Practice(mode="skills", cap=30), None)
+    saved = Practice(mode="adaptive", seconds=300, hold_ms=80, interval_ms=400, burst_ms=900,
+                     presses=5, reward="double", refill=True, refill_limit=-1,
+                     reserve=90, tier=4, rounds=4, cap=240)
+    path = tmp_path / "settings.json"
+    raw = json.dumps({"Practice": asdict(saved)})
+    path.write_text(raw, encoding="utf-8-sig")
+    expected = Practice(mode="adaptive", seconds=300, hold_ms=80, interval_ms=400, burst_ms=900, cap=30)
+    assert trial_settings(book, target) == (expected, None)
+    save_plan(tmp_path, "another")
+    assert trial_settings(book, target) == (expected, None)
+    save_plan(tmp_path, book.serial, enabled=False)
+    assert trial_settings(book, target) == (expected, REVISION)
+    save_plan(tmp_path, book.serial)
+    assert trial_settings(book, "逃犯的计谋") == (expected, REVISION)
+    assert trial_settings(book, target) == (replace(expected, mode="burst"), REVISION)
+    assert trial_settings(book, target, "skills") == (replace(expected, mode="skills"), REVISION)
+    assert path.read_text(encoding="utf-8-sig") == raw
+    save_plan(tmp_path, book.serial, mode="basic")
+    with pytest.raises(ValueError, match="实测仅支持"):
+        trial_settings(book, target)
+
+
+@pytest.mark.parametrize("raw", [
+    "{", "{}", '{"Practice":null}',
+    json.dumps({"Practice": asdict(Practice(mode="basic"))}),
+    json.dumps({"Practice": asdict(Practice(mode="party", hold_ms=2))}),
+])
+def test_trial_rejects_broken_or_unsupported_settings(tmp_path, monkeypatch, raw):
+    monkeypatch.setattr(vision, "USER", tmp_path)
+    (tmp_path / "settings.json").write_text(raw, encoding="utf-8")
+    worker = Mock()
+    with pytest.raises(ValueError, match="战斗设置无法核实|实测仅支持"):
+        play_trials(worker, "local", "狼王的狩猎", 1, Mock())
+    worker.handle.assert_not_called()
+
+
+@pytest.mark.parametrize("mode", [None, "burst", "party", "adaptive"])
+@pytest.mark.parametrize("failure", [None, "wrong_stage", "refill", "already_claimed", "revision", "changed_mode"])
+def test_trial_handoff_requires_cancelled_exit_and_preserves_plan(tmp_path, monkeypatch, failure, mode):
+    options = {} if mode in (None, "adaptive") else {"mode": mode}
+    name = "狼王的狩猎" if mode else "逃犯的计谋"
+    serial = "pc-cn-test"
     plan = tmp_path / "battle-plans.json"
-    saved = json.dumps({serial: {"Revision": "original", "Goals": [{"Name": "实战锻炼"}]}})
-    plan.write_text(saved, encoding="utf-8")
+    saved = save_plan(tmp_path, serial, mode="adaptive")
     monkeypatch.setattr(vision, "USER", tmp_path)
     original = daily.STAGES, rewards.submit, energy.restore
     book = Mock()
@@ -96,7 +167,7 @@ def test_trial_handoff_requires_cancelled_exit_and_preserves_plan(tmp_path, monk
 
     def run_request(runner, request):
         returned.append(getattr(runner, "pc_returned_stage", ""))
-        assert request["battle"] == Practice(mode="skills", tier=0, cap=30, refill=False)
+        assert request["battle"] == Practice(mode=mode or "skills", tier=0, cap=30, refill=False)
         if failure == "refill":
             energy.restore(runner, book, "10/240", request["battle"])
             pytest.fail("trial accepted a refill")
@@ -109,7 +180,7 @@ def test_trial_handoff_requires_cancelled_exit_and_preserves_plan(tmp_path, monk
 
     def handle(data):
         assert data["intent"] == "stage_single" and data["farmTargets"] == [name]
-        assert not data["allowWeekly"] and data["farmRevision"] == "original"
+        assert not data["allowWeekly"] and data["farmRevision"] == REVISION
         target = stage(have=60)
         if failure != "wrong_stage":
             target.hits[:2] = [hit(name, 113, 43), hit(name + "·三阶", 1035, 80)]
@@ -117,21 +188,26 @@ def test_trial_handoff_requires_cancelled_exit_and_preserves_plan(tmp_path, monk
         inputs.append(taps)
         runner.single_stage = runner.battle_name = data["singleStage"]
         runner.farm_targets = data["farmTargets"]
-        runner.farm_revision = "changed" if failure == "revision" and len(inputs) == 2 else "original"
+        runner.farm_revision = "changed" if failure == "revision" and len(inputs) == 2 else REVISION
         runner.battle_tier = "三阶"
+        if failure == "changed_mode":
+            data["battle"]["mode"] = "skills" if mode else "party"
         try:
             return worker._run_request(runner, dict(data, battle=Practice.parse(data["battle"])))
         except Manual:
             return "manual"
 
-    worker = SimpleNamespace(handle=handle, _run_request=run_request, wait=lambda: None)
+    worker = SimpleNamespace(handle=handle, _run_request=run_request, wait=lambda: None, emit=Mock())
     if failure:
         with pytest.raises(RuntimeError, match="停止后续实测"):
-            play_trials(worker, serial, name, 3, Mock())
+            play_trials(worker, serial, name, 3, Mock(), **options)
     else:
-        play_trials(worker, serial, name, 3, Mock())
+        play_trials(worker, serial, name, 3, Mock(), **options)
     completed = 3 if not failure else int(failure == "revision")
-    assert returned == (["", name, name] if not failure else [""])
+    if failure == "changed_mode":
+        assert not returned
+    else:
+        assert returned == (["", name, name] if not failure else [""])
     assert book.save.call_count == completed
     assert all(call.args[1] == "cancelled" for call in book.save.call_args_list)
     decline_only = [(527, 507), (754, 425)]

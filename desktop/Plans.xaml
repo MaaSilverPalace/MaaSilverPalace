@@ -110,7 +110,7 @@
         <DockPanel Style="{StaticResource BattleField}" Visibility="{Binding ShowChargeTime,Converter={StaticResource VisibleWhenTrue}}">
         <TextBlock Text="蓄力时长" Style="{StaticResource BattleLabel}"/>
         <ComboBox x:Name="ChargeTime" ItemsSource="{x:Static local:PracticeSettings.Holds}" VerticalAlignment="Center"
-                  ItemStringFormat="{}{0} 毫秒" SelectedItem="{Binding BurstMs,Mode=TwoWay}" AutomationProperties.Name="角色蓄力时长" ToolTip="角色蓄力、多角色轮换共用长按时长。"/>
+                  ItemStringFormat="{}{0} 毫秒" SelectedItem="{Binding BurstMs,Mode=TwoWay}" AutomationProperties.Name="角色蓄力时长" ToolTip="所有支持蓄力的策略共用此长按时长。"/>
        </DockPanel>
        </UniformGrid>
        <TextBlock x:Name="RoleHintLabel" Text="{Binding NextRoleHint}" Style="{StaticResource ChargeHelp}" Margin="0,1,0,5"/>
@@ -147,7 +147,7 @@
          </DockPanel>
          <DockPanel Style="{StaticResource BattleField}">
           <TextBlock Text="策略" Style="{StaticResource BattleLabel}"/>
-          <ComboBox ItemsSource="{x:Static local:DailyProfile.Modes}" SelectedValuePath="Id" DisplayMemberPath="Label" SelectedValue="{Binding DailyMode,Mode=TwoWay}" AutomationProperties.Name="单次挑战策略"/>
+          <ComboBox x:Name="DailyModeBox" ItemsSource="{x:Static local:DailyProfile.Modes}" SelectedValuePath="Id" DisplayMemberPath="Label" SelectedValue="{Binding DailyMode,Mode=TwoWay}" AutomationProperties.Name="单次挑战策略" ToolTip="{Binding DailyRoleHint}"/>
          </DockPanel>
         </UniformGrid>
         <DockPanel Margin="0,3,0,4">

@@ -8,6 +8,7 @@ from dataclasses import asdict, replace
 from . import energy, farming, pc_hud, pc_weekly, profiling, rewards, roles
 from . import screens as s
 from .combat_hud import Controls, read_controls
+from .combat_modes import COMBAT_MODES
 from .combat_read import (
     BUTTONS,
     Hud,
@@ -43,6 +44,7 @@ from .party import Party
 from .practice import local_view
 from .rotation import WAIT, Rotation
 from .states import State, identify
+from .viewport import PCFrame
 from .vision import USER, as_bgr
 
 __all__ = [
@@ -114,6 +116,7 @@ def fight(runner, settings):
     last_seen = last_change = start
     last_full = start
     next_frame = start
+    next_input = start
     prev = -1
     pending_jump = None
     finishing = False
@@ -138,8 +141,9 @@ def fight(runner, settings):
     last_role = ""
     party = Party()
     pc = getattr(runner.device, "is_pc", False) is True
+    adaptive_pc = pc and settings.mode == "adaptive"
     if settings.mode == "basic":
-        runner.log("实战普攻 · 仅短按普攻。自动蓄力可选「角色蓄力」或「多角色轮换」")
+        runner.log("实战普攻 · 仅短按普攻。自动蓄力可选「角色蓄力」「多角色轮换」或「角色适配」")
     else:
         guidance = (
             "仅短按"
@@ -147,7 +151,10 @@ def fight(runner, settings):
             else f"按角色蓄力 {settings.burst_ms} 毫秒"
         )
         runner.log("角色识别 · " + "、".join(roles.supported_names(pc)) + " · " + guidance)
-        runner.log("战斗优先级 · 技能 → 绝技 → 技能 → 普攻，资源不足时跳过")
+        if settings.mode == "adaptive":
+            runner.log("角色适配 · 按当前角色和资源选择连招，未匹配时仅短按普攻")
+        else:
+            runner.log("战斗优先级 · 技能 → 绝技 → 技能 → 普攻，资源不足时跳过")
     input_limit = max(300, settings.seconds * 2)
     profiling.combat_reset()
     while (
@@ -158,7 +165,24 @@ def fight(runner, settings):
         profiling.combat_frame_mark(
             tick, backend=getattr(runner.vision, "backend", "")
         )
-        image = runner.device.screenshot()
+        # Once a supported role is on screen, the normal live HUD checks and
+        # its meters all read crops. An inconclusive scan expands this frame.
+        local_hud = adaptive_pc and not weekly and rotation.previous.role in roles.PC_ADAPTIVE
+        image = runner.device.screenshot(pc_crops=True) if local_hud else runner.device.screenshot()
+        feedback = rotation.feedback if local_hud else None
+        sampled = None
+        if feedback is not None:
+            from .combat_hud import pc_controls
+
+            # Inspect only the changing meter while waiting for a shot to land.
+            # Even a perfect match must go around the loop for a new capture
+            # and the normal target, clock, life, control and freshness checks.
+            seen = runner.clock()
+            if seen - tick <= .8 and pc_hud.visible_timer(image):
+                sampled = pc_controls(image, adaptive=True)
+                if feedback.preview(sampled, seen - active_since):
+                    next_frame = seen + .04
+                    continue
         view_out = {} if pc else None
         hud = scan(
             runner.vision,
@@ -171,6 +195,8 @@ def fight(runner, settings):
         )
         frame_view = view_out.get("view") if view_out is not None else None
         now = runner.clock()
+        if isinstance(image, PCFrame) and (not hud or frame_view is not None or now - tick > .8):
+            image = image.full()
         if now - start >= settings.seconds:
             break
         if hud and runner.battle_total and runner.battle_total != hud.total:
@@ -207,6 +233,8 @@ def fight(runner, settings):
             raise Manual("战斗控件消失后未能核实历练奖励，已停止移动，不会重开")
         if not searching and gap > (42 if prev < 0 or (pc and weekly) else 18 if grace or (pc and can_search) else 10):
             if prev >= 0:
+                if isinstance(image, PCFrame):
+                    image = image.full()
                 fr = frame_view if frame_view is not None else runner.vision.read(image)
                 state = identify(fr)
                 if state.key == "battle_defeat":
@@ -523,12 +551,17 @@ def fight(runner, settings):
             runner.log("已识别新上场角色 · 生命 " + hud.hp + " · 重新判断技能")
         if settings.mode == "basic":
             controls = Controls()
+        elif sampled is not None:
+            # The very same capture has now passed the full HUD checks.
+            controls = sampled
         elif pc:
             from .combat_hud import pc_controls
 
-            controls = pc_controls(image)
+            controls = pc_controls(image, adaptive=True) if settings.mode == "adaptive" else pc_controls(image)
         else:
             controls = read_controls(image)
+        if adaptive_pc:
+            controls = replace(controls, health=s.health(hud.hp))
         if settings.mode != "basic" and controls.role == rotation.previous.role:
             label = controls.role or "未匹配手法，保留普攻"
             if label != last_role:
@@ -544,6 +577,11 @@ def fight(runner, settings):
         if move == WAIT:
             next_frame = runner.clock() + 0.1
             continue
+        if now < next_input:
+            # On fast machines never act early or sleep on the verified image.
+            # Discard it and verify a fresh frame when the interval has elapsed.
+            next_frame = next_input
+            continue
         name, point = move.name, move.point or hud.attack
         runner.wait(0)
         frame_age = runner.clock() - tick
@@ -555,6 +593,7 @@ def fight(runner, settings):
             rotation.interrupt()
             continue
         duration = settings.burst_ms if move.hold else settings.hold_ms
+        input_started = runner.clock()
         if pc:
             runner.device.combat_action(move, duration)
         elif move.hold:
@@ -581,6 +620,11 @@ def fight(runner, settings):
         # Leave time for the charged skill to resolve before a tap or swap.
         recovery = 0.7 if name == "技能长按" else 0.06
         interval = settings.interval_ms / 1000
+        if pc and not weekly and rotation.feedback is not None:
+            # A pending combo observes the meter during the attack animation.
+            # Ordinary basic attacks still use the configured attack interval.
+            next_input = input_started + interval
+            interval = 0
         if pc and controls.role == roles.CINDER and name == "普攻":
             interval = max(interval, .65)
         next_frame = max(tick + interval, runner.clock() + recovery)
@@ -832,12 +876,7 @@ def finish_round(runner, book, row, settings):
 def validate(settings, intent):
     from .practice import Practice
 
-    if not isinstance(settings, Practice) or settings.mode not in (
-        "basic",
-        "skills",
-        "burst",
-        "party",
-    ):
+    if not isinstance(settings, Practice) or settings.mode not in COMBAT_MODES:
         raise ValueError("自动战斗需要实战策略")
     Practice.parse(asdict(settings))
     if energy.budget(settings) < energy.minimum(settings):
@@ -943,7 +982,7 @@ def run_battles(runner, settings, root=USER):
 
 
 def operate(runner, settings, intent, root=USER):
-    if settings.mode not in ("basic", "skills", "burst", "party"):
+    if settings.mode not in COMBAT_MODES:
         raise Manual("请先选择实战策略")
     if intent in ("locate", "refill"):
         from .combat_nav import locate, refill

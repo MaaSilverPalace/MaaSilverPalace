@@ -29,7 +29,8 @@
 | **邮件 / 活动签到 / 免费奖励弹窗** | `pipeline/handlers_daily.py`、`free_rewards.py`、`flow.py` (`Runner`) | `mail.json`、`sign.json` | `Daily.cs`、`TaskQueue.cs` | `test_pipeline_daily.py`、`test_free_rewards.py`、`test_daily_cycle.py` |
 | **庄园 / 资产收取与协助** | `estate.py`、`pc_ui.py` (`estate_fields`)、`pipeline/handlers_daily.py` | `estate.json` | `TaskOptions.cs` | `test_pipeline_daily.py` |
 | **侦探行令（纪事 / 行录 / 等级奖励）** | `warrant.py`、`warrant_claim.py`、`warrant_rewards.py`、`warrant_items.py`、`pc_warrant.py`、`pipeline/handlers_warrant.py` | `warrant.json`、`assets/warrant_guides.json` | `Warrant.cs`、`Warrant.xaml` | `test_pipeline_warrant.py`、`test_chronicle.py`、`test_level_rewards.py` |
-| **自动战斗 / 角色轮换 / HUD 血量技能** | `combat.py` (`Hud`, `scan`, `fight`)、`combat_hud.py`、`pc_hud.py`、`rotation.py` (`Rotation`)、`party.py` | `battle.json` | `BattlePlan.cs`、`BattleQuotas.cs` | `test_combat.py`、`test_rotation.py`、`test_pc_rotation.py`、`test_pipeline_battle.py` |
+| **自动战斗 / 角色适配 / 角色轮换 / HUD 血量技能** | `combat.py` (`Hud`, `scan`, `fight`)、`combat_modes.py`、`roles.py` (`tactics_for`)、`rotation.py` (`Rotation`)、`combat_hud.py`、`pc_hud.py`、`party.py` | `battle.json` | `TaskOptions.cs`、`BattlePlan.cs`、`BattleQuotas.cs` | `test_combat.py`、`test_rotation.py`、`test_pc_rotation.py`、`test_detective_pc_combo.py`、`test_pipeline_battle.py` |
+| **PC 侦探连招与弹量复核** | `roles.py` (`AdaptiveDetective`, `AmmoFeedback`)、`viewport.py` (`PCFrame`)、`combat_hud.py` (`pc_controls`)、`pc_hud.py`、`combat.py` (`fight`) | `battle.json` | 同上 | `test_pc_detective_feedback.py`、`test_pc_detective_hud.py`、`test_pc_detective_empty.py`、`test_pc_hud_crops.py` |
 | **刷本寻路 / 传送门 / 关卡目录 / 周本** | `combat_nav.py`、`route.py`、`dungeons.py`、`farming.py`、`pc_weekly.py` | `locate.json`、`battle.json`、`assets/dungeons.json` | `FarmPlanner.xaml*`、`Planning.cs`、`Plans.xaml*` | `test_farming.py`、`test_pc_weekly.py`、`test_pipeline_battle.py` |
 | **体力（精力）计算 / 恢复剂 / 战后结算** | `energy.py`、`energy_clock.py`、`rewards.py`、`recovery.py`、`daily.py` | `battle.json` | `Today.cs`、`TodayReport.xaml*` | `test_energy.py`、`test_pc_settlement.py`、`test_recovery.py`、`test_daily.py` |
 | **资源检查 / 回满时间 / 关闭游戏** | `pipeline/runtime.py`、`energy_clock.py`、`leisure.py` | 队列成功后按 `reportSchedule`、`closeAfterRun` 顺序执行 | `TaskQueue.cs`、`MainWindow.Runner.cs` | `test_leisure.py`、`test_pipeline_runtime.py`、`DesktopLayout/Program.cs` |
@@ -56,10 +57,12 @@
 
 ```powershell
 $data = Join-Path $env:LOCALAPPDATA 'Programs\MaaSilverPalace-PC\user'
-.\tools\pc_probe.ps1 -Admin --data $data peak --points 500
+.\tools\pc_probe.ps1 -Admin --data $data trial --stage 狼王的狩猎
 ```
 
-- 从「峰值营业」开始制作页开一局。首次达到或超过目标后核实营收，依次点暂停、退出经营、确认和评分页。客户端确认框可能写「日常营业关卡」。到领奖页停下，失败时只退出，不重开。要按单数测试，把 `--points 500` 换成 `--orders 1`。
+- `trial` 沿用当前队伍，默认打 1 局最高已解锁难度。上例选择「行装整顿」首个副本。进本前仍需核实至少 30 精力和计划余量。战后核对奖励页，放弃奖励并退出，不领奖、不补充精力。
+- 默认读取 `settings.json` 的战斗模式、时限、按键间隔和长短按时长。当前设备已启用的计划若单独指定该关卡模式，以关卡设置为准。两者都未设置时默认「技能轮换」。单局不支持「实战普攻」。末尾加 `--mode adaptive` 可仅本次使用「角色适配」，不改保存的设置。实测与正式流程共用角色手法，见 `tools/pc_probe_battle.py`、`tests/test_pc_probe_battle.py`。
+- `.\tools\pc_probe.ps1 -Admin --data $data peak --points 500` 从「峰值营业」开始制作页开一局。首次达到或超过目标后核实营收，依次点暂停、退出经营、确认和评分页。客户端确认框可能写「日常营业关卡」。到领奖页停下，失败时只退出，不重开。要按单数测试，把 `--points 500` 换成 `--orders 1`。
 - 已经停在暂停、结束经营、评分或结算页时，可用 `peak-exit --revenue 600 --orders 5` 接续退出。只填写本局真实读数。这个命令不会开新局，评分或订单不符时会停止。
 - 使用 `request .\task.json` 预览现有执行器请求，支持 `run`、`practice`、`growth`、`locate`、`activity`。预览只核对操作类型、设备绑定和启动选项。明确授权后加 `--execute` 才会执行任务，执行可能消耗游戏资源。不要包含自动启动、关闭或分辨率修改指令。
 - `-Admin` 的日志保存在 `.local/pc-probe/`。普通模式输出到终端，子命令前可以传 `--log` 指定新的日志文件。没有 PowerShell 时可在项目虚拟环境里使用 `python -m tools.pc_probe --help`。

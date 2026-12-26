@@ -895,7 +895,8 @@ def test_android_location_plan_can_leave_prior_stage(tmp_path, pipeline, source)
     assert not (tmp_path / "actions.jsonl").exists()
 
 
-def test_practice_locate_resolves_plan_and_never_enters_battle(tmp_path):
+@pytest.mark.parametrize("mode", ["skills", "adaptive"])
+def test_practice_locate_resolves_plan_and_never_enters_battle(tmp_path, mode):
     pipe_dir = _isolated_pipeline_dir(tmp_path)
     reg = _battle_registry()
 
@@ -914,7 +915,7 @@ def test_practice_locate_resolves_plan_and_never_enters_battle(tmp_path):
         runner,
         {
             "op": "practice",
-            "practice": Practice(mode="skills", tier=1),
+            "practice": Practice(mode=mode, tier=1),
             "intent": "locate",
         },
         root=tmp_path,
@@ -946,7 +947,8 @@ def test_practice_locate_resolves_plan_and_never_enters_battle(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def test_practice_refill_preview_verifies_options_and_never_clicks_confirm(tmp_path):
+@pytest.mark.parametrize("mode", ["skills", "adaptive"])
+def test_practice_refill_preview_verifies_options_and_never_clicks_confirm(tmp_path, mode):
     pipe_dir = _isolated_pipeline_dir(tmp_path)
     reg = _battle_registry()
 
@@ -960,7 +962,7 @@ def test_practice_refill_preview_verifies_options_and_never_clicks_confirm(tmp_p
         runner,
         {
             "op": "practice",
-            "practice": Practice(mode="skills"),
+            "practice": Practice(mode=mode),
             "intent": "refill",
         },
         root=tmp_path,

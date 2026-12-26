@@ -45,6 +45,9 @@ class Controls:
     heavy: bool = False
     stacks: int | None = None
     target: str | None = None
+    smoke_ready: bool | None = None
+    gravity: int | None = None
+    health: tuple[int, int] | None = None
 
 
 # Fraction of bright pixels (0–9) in each cell of the attack, skill and
@@ -261,7 +264,7 @@ def _pc_rounds(bar):
     if any(64 < n < 186 for n in levels):
         return None
     filled = [n >= 186 for n in levels]
-    return sum(filled) if filled == sorted(filled, reverse=True) else None
+    return int(sum(filled)) if filled == sorted(filled, reverse=True) else None
 
 
 def _pc_sugar(bar):
@@ -305,22 +308,211 @@ def _pc_heat(image, shift):
     return full, bool(42 <= arrow.sum() <= 360)
 
 
-def pc_controls(image):
+def _pc_smoke(bar):
+    """Only a quench bar with a visibly empty tail can re-arm the skill."""
+    r, g, b = bar.transpose(2, 0, 1)
+    gold = (r > 191) & (g > 150) & (r - b > 67)
+    # Both ends of the weapon light up during quench, even with a cold sword.
+    if gold[37:51, :36].mean() < .30 or gold[37:51, 233:246].mean() < .30:
+        return None
+    tail = bar[40:45, 213:232]
+    if (tail.max(2) < 125).mean() > .7:
+        return False
+    # Check each section, including the last tenth. A normal full fuel bar
+    # or a stray flash over the prompt alone is not an enhanced skill.
+    if gold[40:45, 52:232].reshape(5, 10, 18).mean((0, 2)).min() < .75:
+        return None
+    # The E keycap around (799, 657) shakes slightly. Require its vertical
+    # stroke, the ends of all three arms and the gaps between them.
+    for x in range(282, 287):
+        for y in range(41, 46):
+            key = g[y:y+9, x:x+5]
+            if ((key[:, 0] > 150).sum() >= 7
+                    and key[:2, 4].max() > 140 and key[3:6, 3].max() > 140
+                    and key[7:, 4].max() > 140 and (key[:, 2] < 85).sum() >= 5):
+                return True
+    return None
+
+
+def _pc_ammo_pattern(bar):
+    # _pc_rounds alone reads a flat black background as zero ammo. Verify
+    # the six diagonals against the gaps before searching for a moving pistol.
+    rounds = _pc_rounds(bar)
+    if rounds is None:
+        # During the fifth hit, two adjacent empty slots turn blue together
+        # before they turn white. This identifies the moving pistol layout
+        # only. _pc_rounds still reports no count until the animation ends.
+        y = np.arange(-2, 1)[:, None]
+        x = np.arange(26, 98, 12) - y
+        strokes = bar[34 + y, x]
+        gaps = bar[34 + y, x + 6]
+        blue = ((strokes[:, :, 2] > 205)
+                & (strokes[:, :, 2] - strokes[:, :, 0] > 100)
+                & (strokes[:, :, 2] - gaps[:, :, 2] > 65)).all(0)
+        pair = np.flatnonzero(blue)
+        if len(pair) != 2 or pair[1] != pair[0] + 1:
+            return False
+        light = strokes.min(2)
+        return ((light[:, :pair[0]] >= 186).all() and (light[:, pair[1] + 1:] <= 64).all()
+                and (np.abs(light - gaps.min(2))[:, ~blue] > 15).all())
+    # Use the same diagonals as the count. A single dark pixel behind the
+    # translucent gap can otherwise hide an entire slot while the icon moves.
+    y = np.arange(-2, 3)[:, None]
+    x = np.arange(26, 98, 12) - y
+    centers = bar[34 + y, x].min(2)
+    gaps = bar[34 + y, x + 6].min(2)
+    contrast = (centers - gaps) * np.where(np.arange(6) < rounds, 1, -1)
+    median = np.median(contrast, axis=0)
+    # Grass behind the transparent meter sometimes shades two gaps. Accept
+    # the centre line only if all six diagonals still have visible contrast.
+    return ((median.min() > 6 and (median > 25).sum() >= 5)
+            or (median.min() >= 18 and contrast[2].min() > 25))
+
+
+def _pc_skill_shift(image, role):
+    # Only the E glyph moves. Keep the original layout for Q and the mouse.
+    # The pistol shifted up to 3px horizontally in the PC wolf trial.
+    rows = (1,) if role == DETECTIVE else (1, 0, 2)
+    for shift in (0, 40):
+        patch = np.asarray(image.crop((1185 + shift, 569, 1223 + shift, 603)))
+        if patch.min(2).max() < 173:
+            continue
+        for y in rows:
+            for x in (3, 2, 4, 1, 5, 0, 6):
+                if _pc_skill(patch[y:y+32, x:x+32]) == role:
+                    return shift
+    return None
+
+
+def _pc_gravity_full(bar):
+    r, g, b = bar[44:48, 20:231].transpose(2, 0, 1)
+    lit = (b > 214) & (r > 125) & (g > 128) & (b - r > 6) & (b - g > 7)
+    return bool(lit.mean() > 0.7 and lit[:, -18:].mean() > 0.65)
+
+
+def _pc_gravity(bar):
+    """Estimate progress for recovery. The full-bar check remains independent."""
+    columns = np.median(bar[44:48, 18:234], axis=0)
+    lit = (columns.min(1) > 130) & (columns[:, 2] > 212)
+    dark = columns.max(1) < 52
+    width = int(lit.sum())
+    # An empty gravity track remains blue-grey after a cast. A black mask
+    # during a hit cannot count as a spent bar and re-arm the beam.
+    if width < 11 and ((columns[:, 2] - columns[:, 1] >= 3) & dark).mean() < .7:
+        return None
+    # A filled head and a dark tail, with space for the moving luminous tip.
+    if ((lit | dark).sum() < 205 or (~lit[:max(0, width - 8)]).sum() > 4
+            or (~dark[width + 11:]).sum() > 4):
+        return None
+    # At the cap the 5 px glowing tip is clipped by the right edge.
+    if width >= 211:
+        return 100
+    # Measured at 720p: 10 points ends near column 27, 60 near 133.
+    return max(0, round((width - 5.5) / 10.65) * 5)
+
+
+# Keep disabled glyphs out of _PC_SKILLS. A match can verify resource
+# consumption, but must never make an action button ready.
+def _dim_glyph(layout):
+    glyph = _glyph(layout)
+    edges = glyph - glyph.mean()
+    return glyph, edges / np.linalg.norm(edges)
+
+
+_EMPTY_PISTOL = _dim_glyph(
+    "00000000 03422022 21001332 10124132 13332101 04320110 15100001 34100110"
+)
+# Local edges after the enhanced sweep, aligned across wolf frames 029–030.
+_SPENT_SWEEP = _dim_glyph(
+    "00100000 01302131 12202432 00003221 00123131 02321131 23134401 00010021"
+)
+
+
+def _pc_empty_pistol(image, bar):
+    # Require all six blue-black diagonals, each distinct from its own gap.
+    dy = np.array([-3, 0, 3])[:, None]
+    x = np.arange(26, 98, 12) - dy
+    strokes = bar[34 + dy, x]
+    gaps = bar[34 + dy, x + 6]
+    dark = strokes.min(2)
+    blue = strokes[:, :, 2] - strokes[:, :, 0]
+    if not ((dark <= 60) & (blue >= 12) & (gaps.min(2) - dark > 30)).all():
+        return False
+    return _pc_dim_skill_shift(image, _EMPTY_PISTOL) is not None
+
+
+def _pc_spent_sweep(image, bar):
+    # By the time E darkens the first fifth can already be refilling. The
+    # rest must still show the dark red trough, not a black mask or a gap.
+    r, g, b = bar[40:45, 88:232].transpose(2, 0, 1)
+    if ((r < 125) & (r - g > 30) & (r - b > 30)).mean() < .75:
+        return False
+    shift = _pc_dim_skill_shift(image, _SPENT_SWEEP)
+    # Two cold readings also re-arm the sword. Never hide a lit sword by
+    # reporting this restricted, consumption-only reading.
+    return shift is not None and not _pc_heat(image, shift)[0]
+
+
+def _pc_dim_skill_shift(image, template):
+    from PIL import Image, ImageFilter
+
+    # The grey outline has little contrast against the arena behind it.
+    # Subtract the local background before matching across the same ±3 px.
+    glyph, pattern = template
+    for shift in (0, 40):
+        value = np.asarray(image.crop((1185 + shift, 570, 1223 + shift, 602))).min(2)
+        if value.max() >= 173:
+            continue
+        # A flat or blurred button can have low absolute error. Require
+        # crisp edges and the same spatial pattern through the red flash.
+        signed = value.astype(np.int16)
+        sharpness = sum(np.abs(np.diff(signed, n=2, axis=i)).mean() for i in (0, 1))
+        if sharpness < 13.5:
+            continue
+        background = Image.fromarray(value).filter(ImageFilter.GaussianBlur(2))
+        edges = signed - np.asarray(background) > 8
+        for dx in range(7):
+            shape = edges[:, dx:dx+32].reshape(8, 4, 8, 4).mean((1, 3))
+            if np.abs(shape - glyph).mean() >= .055:
+                continue
+            centered = shape - shape.mean()
+            norm = np.linalg.norm(centered)
+            if norm and (centered * pattern).sum() >= .89 * norm:
+                return shift
+    return None
+
+
+def pc_controls(image, *, adaptive=False):
     """Decode the PC skill layout and character-specific resources."""
     if image.size != BASE:
         return Controls()
+    bar = np.asarray(image.crop((515, 610, 840, 668)), dtype=np.int16)
     for x in (0, 40):
         skill = np.asarray(image.crop((1188 + x, 570, 1220 + x, 602)))
         role = _pc_skill(skill)
         if role:
             break
     else:
-        return Controls()
+        if not adaptive:
+            return Controls()
+        smoke = _pc_smoke(bar)
+        if smoke is not None:
+            role = CINDER
+        elif _pc_ammo_pattern(bar):
+            role = DETECTIVE
+        else:
+            return Controls()
+        x = _pc_skill_shift(image, role)
+        if x is None:
+            if smoke is False and _pc_spent_sweep(image, bar):
+                return Controls(CINDER, pc=True, smoke_ready=False)
+            if role == DETECTIVE and not _pc_gravity_full(bar) and _pc_empty_pistol(image, bar):
+                return Controls(DETECTIVE, rounds=0, reload_attack=True, pc=True, gravity=_pc_gravity(bar))
+            return Controls()
     ultimate = np.asarray(
         image.crop((1109 + x, 628, 1151 + x, 670)).resize((80, 80)), dtype=np.int16
     )
     ready = _ultimate(ultimate, role)
-    bar = np.asarray(image.crop((515, 610, 840, 668)), dtype=np.int16)
     if role == CYNTHIA:
         return Controls(
             role,
@@ -332,15 +524,17 @@ def pc_controls(image):
         )
     if role == DETECTIVE:
         rounds = _pc_rounds(bar)
-        r, g, b = bar[44:48, 20:231].transpose(2, 0, 1)
-        lit = (b > 214) & (r > 125) & (g > 128) & (b - r > 6) & (b - g > 7)
-        full = bool(lit.mean() > 0.7 and lit[:, -18:].mean() > 0.65)
+        if adaptive and rounds == 0 and not _pc_ammo_pattern(bar):
+            # A black mask behind a stationary E is not an empty magazine.
+            rounds = None
+        full = _pc_gravity_full(bar)
         return Controls(
             role,
             True,
             ready,
             rounds=rounds,
             gravity_full=full,
+            gravity=_pc_gravity(bar) if adaptive else None,
             reload_attack=rounds in (0, 1) and not full,
             pc=True,
         )
@@ -354,6 +548,7 @@ def pc_controls(image):
         fuel_ready=bool(fuel),
         heat_full=heat,
         attack_prompt=prompt,
+        smoke_ready=_pc_smoke(bar) if role == CINDER else None,
         pc=True,
     )
 

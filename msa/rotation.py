@@ -21,6 +21,7 @@ class History:
     ultimate_timer: int = 1000
     locked: bool = False
     spent: bool = False
+    smoke_spent: bool = False
 
 
 class Rotation:
@@ -32,12 +33,14 @@ class Rotation:
         self.history = {role: History() for role in roles.history_names()}
         self.last_wait = ""
         self.kills = None
+        self.ultimate_role = ""
         self.interrupt()
 
     def interrupt(self):
         self.previous = Controls()
         self.chain = 0
         self.ammo_before = None
+        self.feedback = None
         self.bounces = 0
         self.bounce_fluff = None
         self.follow_up = ""
@@ -50,6 +53,8 @@ class Rotation:
     def choose(self, c, now, seconds, switch=None, urgent=False, kills=None):
         """Two consecutive role observations, then at most one action per frame."""
         self.last_wait = ""
+        if self.feedback is not None and self.kills != kills:
+            self.interrupt()
         self.kills = kills
         move = self._choose(c, now, seconds, switch, urgent)
         self._record(move, c, now, seconds, switch, urgent)
@@ -66,12 +71,15 @@ class Rotation:
                 "elapsed": round(now, 3),
                 "seconds": seconds,
                 "resources": {
+                    "health": c.health,
                     "skill": c.skill,
                     "ultimate": c.ultimate,
                     "rounds": c.rounds,
+                    "gravity": c.gravity,
                     "gravity_full": c.gravity_full,
                     "fuel_ready": c.fuel_ready,
                     "heat_full": c.heat_full,
+                    "smoke_ready": c.smoke_ready,
                     "attack_prompt": c.attack_prompt,
                     "reload_attack": c.reload_attack,
                     "fluff": c.fluff,
@@ -97,7 +105,7 @@ class Rotation:
     def _choose(self, c, now, seconds, switch=None, urgent=False):
         if self.mode == "basic":
             return BASIC
-        strategy = roles.tactics_for(c)
+        strategy = roles.tactics_for(c, self.mode)
         if self.mode != "party":
             switch = None
         if switch:
@@ -113,6 +121,8 @@ class Rotation:
         if strategy is None or c.role != prev.role:
             self.interrupt()
             self.previous = c
+            if self.mode == "adaptive" and prev.role and not c.role:
+                return self.wait("角色图标暂时消失，重新确认")
             if switch and not c.role and not prev.role:
                 return swap
             if strategy is not None:
@@ -121,6 +131,10 @@ class Rotation:
                     return self.wait("进入战斗后等待角色确认")
             return BASIC
         self.previous = c
+        # Animation gaps discard frame evidence, but only two sightings of a
+        # different character cancel the previous on-field ultimate.
+        if self.ultimate_role != c.role:
+            self.ultimate_role = ""
         h = self.history[c.role]
         strategy.observe(self, c, prev, h, now, seconds)
         # A bright button that never went dim must not be pressed on repeat.
@@ -130,7 +144,7 @@ class Rotation:
             and now - h.last_ultimate >= 1.5
         ):
             h.locked = False
-        if not strategy.charge(c) and not strategy.charge(prev):
+        if strategy.charge_spent(c) and strategy.charge_spent(prev):
             h.spent = False
         quenching = strategy.quenching(self, c, h, seconds)
         skill = strategy.short_skill(self, c, h, now)
@@ -179,7 +193,7 @@ class Rotation:
             return move
 
         if (
-            self.mode in ("party", "burst")
+            self.mode in ("party", "burst", "adaptive")
             and (not quenching or c.pc)
             and strategy.charge(c)
             and not h.spent
@@ -200,17 +214,19 @@ class Rotation:
         return BASIC
 
     def sent(self, move, c, now, seconds):
+        self.feedback = None
         if self.trace:
             self.trace[-1]["sent"] = True
         if move.name == "切换角色":
             self.interrupt()
             return
-        strategy = roles.tactics_for(c)
+        strategy = roles.tactics_for(c, self.mode)
         if strategy is None or c.role not in self.history:
             return
         h = self.history[c.role]
         if move.name == "绝技":
             self.follow_up = "skill"
+            self.ultimate_role = c.role
         elif self.follow_up == "skill" and move.name == "技能":
             self.follow_up = "basic"
         else:

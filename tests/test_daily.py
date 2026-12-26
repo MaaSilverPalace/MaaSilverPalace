@@ -94,6 +94,17 @@ def single():
     return r
 
 
+def test_adaptive_preserves_daily_and_single_stage_authorization():
+    settings = replace(BATTLE, mode="adaptive")
+    daily.validate(setup(page()), TASKS, settings, "daily_single")
+    daily.validate_single(single(), ["enter", "battle"], settings, "stage_single")
+    with pytest.raises(ValueError):
+        daily.validate(setup(page()), TASKS, replace(settings, refill=True), "daily_single")
+    with pytest.raises(ValueError):
+        daily.validate_single(single(), ["enter", "battle"],
+                              replace(settings, reward="double"), "stage_single")
+
+
 @pytest.mark.parametrize(
     "intent,tasks,change",
     [
