@@ -270,7 +270,7 @@ def run_pipeline(
         succeeded, session = execute_graph(
             session, entry, override, active_registry, pipeline_dir=target_dir
         )
-        return _report_schedule(session, _finalize_outcome(session, succeeded))
+        return _finalize_outcome(session, succeeded)
 
     # For `run`, execute the full compiled queue in a single top-level task,
     # resuming on eligible single-shot crash recovery or after a failed task.
@@ -283,8 +283,11 @@ def run_pipeline(
         )
         exc = session.error
         if exc is None:
-            result = _report_schedule(session, _finalize_outcome(session, succeeded))
-            if result == "done" and len(session.queue) > 1 and data.get("closeAfterRun") is True:
+            result = _finalize_outcome(session, succeeded)
+            check_resources = data.get("reportSchedule") is True
+            if result == "done" and check_resources:
+                result = _check_resources(runner)
+            if result == "done" and (len(session.queue) > 1 or check_resources) and data.get("closeAfterRun") is True:
                 return _close_after_run(runner)
             return result
         if is_stopped(exc):
@@ -378,19 +381,20 @@ def run_pipeline(
         return _finalize_outcome(session)
 
 
-def _report_schedule(session: PipelineSession, result: str) -> str:
-    if result == "done" and session.request.get("reportSchedule") is True and (
-        session.op in ("run", "practice")
-        or (session.op == "activity" and session.request.get("mode") == "run")
-    ):
-        from ..leisure import report
+def _check_resources(runner: Runner) -> str:
+    from .. import energy_clock, leisure
 
-        if session.op == "run" and "battle" in session.request.get("tasks", ()):
-            from .. import energy_clock
-
-            energy_clock.report(session.runner)
-        report(session.runner)
-    return result
+    runner.emit("task", task="resources", status="running", message="正在检查精力和空闲行程")
+    missing = []
+    if not energy_clock.report(runner):
+        missing.append("精力")
+    if not leisure.report(runner):
+        missing.append("空闲行程")
+    if missing:
+        runner.emit("task", task="resources", status="manual", message="未能核实" + "和".join(missing))
+        return "manual"
+    runner.emit("task", task="resources", status="done", message="已核实精力和空闲行程")
+    return "done"
 
 
 def _close_after_run(runner: Runner) -> str:

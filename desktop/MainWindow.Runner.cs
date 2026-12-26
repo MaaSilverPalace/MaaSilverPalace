@@ -157,13 +157,13 @@ public partial class MainWindow : Window
         LogTab.IsChecked = true;
         options ??= vm.Options;
         var noWarrant = !options.ClaimWarrant && !options.ClaimLevels;
-        var runTasks=tasks.Where(t=>(t!="battle" || skipBattle==null) && (t!="warrant" || !noWarrant)).ToArray();
+        var reportSchedule=tasks.Contains(vm.ResourceTask.Id);
+        var runTasks=tasks.Where(t=>t!=vm.ResourceTask.Id && (t!="battle" || skipBattle==null) && (t!="warrant" || !noWarrant)).ToArray();
         if(!options.ClaimWarrant) options=options with {WarrantTabs=[]};
         var steps=closeAfterRun ? [..tasks, "exit"] : tasks;
         var rows=vm.RowsFor(steps);
         var launch=autoLaunch ?? vm.AutoLaunch;
         foreach (var t in rows) t.Set("");
-        scheduleSummary = energySummary = "";
         vm.BeginRecord();
         vm.Elapsed = "00:00";
         string label = source.Length > 0 ? source : "运行队列";
@@ -188,9 +188,9 @@ public partial class MainWindow : Window
         var request = new
         {
             op = tasks is ["practice"] ? "practice" : "run", serial, pc=vm.IsPc,
-            reportSchedule=tasks is not ["practice"] || intent!="lesson",
+            reportSchedule,
             activities=vm.OrderedTasks.Where(t=>t.IsActivity && runTasks.Contains(t.Id)).ToDictionary(t=>t.Id,t=>vm.ActivityOptions(t.Id)),
-            tasks=runTasks, closeAfterRun=closeAfterRun && runTasks.Length>1,
+            tasks=runTasks, closeAfterRun=closeAfterRun && (runTasks.Length>1 || reportSchedule),
             singleStage, farmRevision, farmTargets=singleStage!=null ? [singleStage] : battle!=null ? vm.BattleSequence(battle.Rounds) : null,
             allowWeekly, autoLaunch = launch,
             restartAfterUpdate = launch && vm.RestartAfterUpdate,
@@ -218,26 +218,17 @@ public partial class MainWindow : Window
                     if(result=="done") vm.Phase=note;
                 }
                 vm.CurrentRun = "";
-                FinishRecord(result, steps, options, source, runTasks.Contains("battle") && vm.BattleTask.Status!="skip", request.reportSchedule);
+                FinishRecord(result, steps, options, source);
             });
     }
 
     private static string RunOutcome(string result) =>
         result switch { "done" => "已完成", "partial" => "部分完成", "skip" => "已跳过", "stopped" => "已停止", _ => "失败" };
 
-    private void FinishRecord(string result, string[] steps, TaskOptions options, string source,
-        bool reportEnergy = false, bool reportSchedule = true)
+    private void FinishRecord(string result, string[] steps, TaskOptions options, string source)
     {
         var outcome = RunOutcome(result);
         vm.Log($"运行结束 · {outcome} · {vm.Elapsed}", result == "done" ? "ok" : "warning");
-        if (reportEnergy)
-        {
-            if (energySummary.Length == 0) vm.Log("精力 · 本次未能核实回满时间");
-            foreach (var line in energySummary.Split('\n', StringSplitOptions.RemoveEmptyEntries))
-                vm.Log(line);
-        }
-        if (reportSchedule)
-            vm.Log(scheduleSummary.Length > 0 ? scheduleSummary : "空闲行程 · 本次未能核实回满时间");
         vm.SaveRecord(outcome, steps, options, source);
         if (HistoryNav.IsChecked == true && RunHistory.SelectedIndex <= 1)
             SelectRecord(vm.Records[0]);

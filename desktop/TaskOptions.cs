@@ -243,7 +243,7 @@ public sealed partial class Workspace
 
     private void InitializeOptions()
     {
-        AllTasks = [.. Tasks, PracticeTask, ExitTask];
+        AllTasks = [.. QueueRows, PracticeTask];
         UpdateOptions();
         optionsReady = true;
     }

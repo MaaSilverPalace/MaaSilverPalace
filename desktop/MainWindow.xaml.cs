@@ -28,8 +28,6 @@ public partial class MainWindow : Window
     private Point? cropStart;
     private int[]? box;
     private string lastError = "";
-    private string scheduleSummary = "";
-    private string energySummary = "";
     private readonly DispatcherTimer liveTimer = new() { Interval = TimeSpan.FromSeconds(1) };
     private DateTime? liveSince;
     private string livePrefix = "";
@@ -399,10 +397,9 @@ public partial class MainWindow : Window
                 SetImage(e);
                 break;
             case "schedule":
-                scheduleSummary = msg;
-                break;
             case "energy_clock":
-                energySummary = msg;
+                foreach (var line in msg.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+                    vm.Log(line);
                 break;
             case "log":
                 if (vm.ReadingGrowth) vm.NoteGrowth(msg);

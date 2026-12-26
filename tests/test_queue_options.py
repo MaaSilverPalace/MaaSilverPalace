@@ -12,7 +12,8 @@ from msa.pipeline import run_pipeline
 from msa.pipeline.context import PipelineSession
 from msa.vision import View
 from tests.test_coffee import BASE, h, menu, peak_result
-from tests.test_gift_profile import GUEST, OTHER, TASK as GIFT_TASK, bag, detective_identity, locked, week
+from tests.test_gift_profile import GUEST, OTHER, bag, detective_identity, locked, week
+from tests.test_gift_profile import TASK as GIFT_TASK
 from tests.test_pipeline_tools_activity import _make_runner
 
 PEAK = {"stage": "peak", "claimReward": True, "autoPeak": True, "reserve": 20}
@@ -284,6 +285,53 @@ def test_batch_preview_rechecks_all_cards_and_submits_once_without_reselecting(t
     assert book.latest("gift")["state"] == "complete"
     assert run_pipeline(runner, execute, root=tmp_path) == "manual"
     assert not route and device.taps.count((1107, 663)) == 1
+
+
+def test_batch_keeps_focus_when_preferred_gift_is_right_of_fallback(tmp_path):
+    bag_view = gift_bag(12, 3)
+    bag_view.hits += [h("普通", 123, 583, "gift_purple"), h("偏好", 202, 583, "gift_purple")]
+    runner, device, events = _make_runner([bag_view])
+    options = {"recipient": GUEST, "rarity": "purple", "count": 2, "fillDaily": True}
+    route = [
+        ((202, 583), gift_selected(12, 3, {2: (1, 1)}, "永生花束", 200)),
+        ((123, 583), gift_selected(12, 3, {2: (1, 1), 1: (1, 9)}, "特别顾问聘书", 300)),
+        ((1107, 663), gift_bag(10, 1)),
+        ((1185, 42), week()),
+    ]
+
+    def tap(x, y):
+        expected, frame = route.pop(0)
+        assert (x, y) == expected
+        device.frames = [frame]
+
+    device.tap = tap
+    request = {"op": "activity", "mission": dict(GIFT_TASK, progress="0/5"),
+               "mode": "preview", "activityOptions": options, "serial": runner.serial}
+    assert run_pipeline(runner, request, root=tmp_path) == "done", events[-4:]
+    book = Ledger(runner.serial, runner.emit, tmp_path)
+    plan = book.latest("gift")
+    assert [i["slot"] for i in plan["before"]["items"]] == [202, 123]
+    execute = dict(request, mode="execute", token=plan["id"])
+    assert run_pipeline(runner, execute, root=tmp_path) == "done", events[-4:]
+    assert not route and book.latest("gift")["state"] == "complete"
+
+
+def test_batch_rechecks_recipient_after_last_pick(tmp_path):
+    runner, device, _ = _make_runner([gift_bag(12, 1)])
+    chosen = gift_selected(12, 1, {1: (1, 3)}, "永生花束", 200)
+    changed = replace(chosen, hits=[
+        replace(hit, text=hit.text.replace(GUEST, OTHER)) for hit in chosen.hits
+    ])
+
+    def tap(x, y):
+        device.taps.append((x, y))
+        device.frames = [chosen, changed]
+
+    device.tap = tap
+    book = Ledger(runner.serial, runner.emit, tmp_path)
+    with exclusive(tmp_path), pytest.raises(Manual):
+        gifting.run(runner, book, GIFT_TASK, "preview", GIFT, None)
+    assert device.taps == [(123, 583)] and book.latest("gift") is None
 
 
 def test_batch_stops_if_previous_card_stock_changes_during_selection(tmp_path):

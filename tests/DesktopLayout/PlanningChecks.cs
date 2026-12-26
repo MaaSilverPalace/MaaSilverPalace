@@ -111,18 +111,20 @@ internal static class PlanningChecks
         vm.MoveTask(vm.BattleTask,0);
         vm.AutoLaunch=false;
         vm.CloseAfterRun=true;
+        vm.ResourceTask.Selected=true;
         vm.Tasks.Single(t=>t.Id=="mail").Selected=true;
         vm.Tasks.Single(t=>t.Id=="sign").Selected=false;
         vm.StabilizerMode=2;
         var run = vm.TakeDue(next);
         Check(run is { Battle: { Rounds:2, Reward:"double", Maximum:120, Refill:true },
-            Tasks:["enter","battle","mail"], AutoLaunch:false, CloseAfterRun:true, Options:{ClaimMail:true} },
+            Tasks:["enter","battle","mail","resources"], AutoLaunch:false, CloseAfterRun:true, Options:{ClaimMail:true} },
             "Timer did not follow post-save reordering, launch and battle settings");
         vm.Tasks.Single(t=>t.Id=="sign").Selected=true;
         Check(vm.NextBattle.Refill, "Timer consumed manual stabilizer permission");
         vm.RestoreTaskOrder();
         vm.AutoLaunch=true;
         vm.CloseAfterRun=false;
+        vm.ResourceTask.Selected=false;
         var later=next.AddDays(7);
         vm.ClaimWarrant=true;
         vm.ClaimLevels=true;

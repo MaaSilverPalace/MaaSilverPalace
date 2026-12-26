@@ -51,7 +51,7 @@ def test_android_free_daily_normalizes_to_engine_request():
     assert request["op"] == "run"
     assert request["serial"] == "127.0.0.1:16416"
     assert request["pc"] is False
-    assert request["reportSchedule"] is True
+    assert request["reportSchedule"] is False
     assert request["tasks"] == ["mail", "sign", "estate", "warrant"]
     assert request["intent"] == "lesson"
     assert request["autoLaunch"] is True
@@ -135,6 +135,7 @@ def test_saved_plan_approval_flag_is_forwarded():
         ),
         ({"platform": "android", "serial": "x", "tasks": []}, "tasks"),
         ({"platform": "android", "serial": "x", "tasks": ["unknown"]}, "tasks"),
+        ({"serial": "x", "tasks": ["enter"], "reportSchedule": "false"}, "reportSchedule"),
         ({"platform": "android", "serial": "x", "tasks": ["battle"]}, "battle"),
         (
             {"platform": "android", "serial": "x", "tasks": ["mail"], "extra": 1},

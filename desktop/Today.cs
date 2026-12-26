@@ -19,7 +19,6 @@ public sealed partial class Workspace
         UpdateTodayRows();
         Changed();
     }
-    public string[] DailyQueue => DailyBattleQueue.Where(id=>id!="battle").ToArray();
     private IEnumerable<StepResult> TodaySteps
     {
         get
@@ -134,5 +133,5 @@ public sealed partial class Workspace
             EffectiveBattle(NextBattle) is not {} battle ? "跳过战斗 · "+FarmSummary :
             !battle.Valid ? "请检查体力计划" : battle.Refill ? $"{BattleName} · {battle.RefillSummary}" :
             $"{BattleName} · {NextTier} · 最多消耗 {battle.Maximum} 精力" : "不消耗精力");
-    public string FreeHint => DailyQueue.Length>1 ? "领取已勾选的免费奖励 · "+string.Join("、",DailyTasks.Where(t=>t.Id!="battle").Select(t=>t.Label)) : "请先在任务中心勾选免费奖励任务";
+    public string FreeHint => DailyQueue.Length>1 ? "领取已勾选的免费奖励 · "+string.Join("、",RowsFor(DailyQueue.Skip(1)).Select(t=>t.Label)) : "请先在任务中心勾选免费奖励任务";
 }

@@ -341,7 +341,7 @@
                          SelectedItem="{Binding CoffeeReserve,Mode=TwoWay}" AutomationProperties.Name="预留行程"/>
               </StackPanel>
               <TextBlock Style="{StaticResource Sub}" TextWrapping="Wrap" LineHeight="20" Margin="0,14,0,0"
-                         Text="每 500 PT 可领一份，每份用 2 点行程换 2,000 古董币，每局最多 50 份。"/>
+                         Text="每满 500 PT 可领 1 份，每份用 2 点行程换 2,000 古董币。扣除预留后，行程不足会自动减少领取份数。&#x0A;单局领满 50 份才需要 25,000 PT 和 100 点可用行程。"/>
              </StackPanel>
              <StackPanel Visibility="{Binding GiftPanel,Converter={StaticResource VisibleWhenTrue}}" Margin="0,9,0,0">
               <StackPanel Orientation="Horizontal">

@@ -83,8 +83,7 @@ def read_clock(runner):
     return CLOCK.summary(*reading)
 
 
-def report(runner):
-    """Best effort only. Never follow a failed or cancelled task with navigation."""
+def report(runner) -> bool:
     task = runner.task
     runner.task = "enter"
     message = ""
@@ -97,17 +96,17 @@ def report(runner):
 
             name, tier = screens.stage_name(first), screens.tier(first)
             if not name or not tier or not screens.entrance(first, tier, name):
-                return
+                return False
             first = close_difficulty(runner, name, tier)
         navigate = first.scene not in PAGES or (first.pc and first.scene != "city_events")
         if navigate:
             if first.scene not in entry.RETURN_PAGES:
-                return
+                return False
             if first.scene != "home":
                 runner.return_home(first)
                 first = runner.observe()
             if first.scene != "home":
-                return
+                return False
             coffee.route_to_shop(runner, first, city_only=True)
         message = read_clock(runner)
         if navigate:
@@ -124,3 +123,4 @@ def report(runner):
         runner.task = task
     if message:
         runner.emit("schedule", message=message)
+    return bool(message)

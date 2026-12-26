@@ -96,17 +96,19 @@ def read_clock(runner):
     raise Manual("精力余额不稳定")
 
 
-def report(runner):
+def report(runner) -> bool:
     original = runner.task
     runner.task = "energy_report"
     try:
         runner.wait(0)
         runner.emit("energy_clock", message=read_clock(runner))
+        return True
     except (Manual, DeviceError) as exc:
         if is_stopped(exc):
             raise Stopped() from exc
         if isinstance(exc, FocusLost):
             raise
         runner.log(f"核对精力 · {exc}")
+        return False
     finally:
         runner.task = original

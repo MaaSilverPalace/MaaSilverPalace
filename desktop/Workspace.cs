@@ -119,11 +119,12 @@ public sealed class TaskRow(string id, string label, string description) : Binda
     public string Label { get; } = label;
     public string Description { get; private set; } = description;
     public bool IsActivity => Id is "gift" or "coffee";
-    public bool CanReorder => Id is not ("enter" or "exit" or "practice");
+    public bool CanReorder => Id is not ("enter" or "resources" or "exit" or "practice");
     public bool HasSettings => Id is "enter" or "battle" or "warrant" or "gift" or "coffee";
     public bool HasControls => Id!="exit";
     public string QueueLabel => Id=="enter" ? "启动游戏" : Label;
     public string QueueHint => CanReorder ? Caption+"\n按住拖动排序，或聚焦勾选框后按 Alt + ↑ / ↓" :
+        Id=="resources" ? "可单独运行。队列中固定在关闭游戏前检查精力和空闲行程，不使用补充道具。" :
         Id=="exit" ? "仅在队列成功结束后关闭游戏。失败或停止时保留现场。" :
         "勾选后自动打开游戏，取消后需先手动打开。运行前都会检查游戏画面。";
     public string SettingsHint => Id=="battle" ? "前往体力计划设置战斗" : $"设置「{QueueLabel}」";
@@ -350,7 +351,7 @@ public sealed partial class Workspace : Bindable
     public string Indicator => Online ? "#279270" : "#A1A9B6";
     public string SelectedText => $"{OrderedTasks.Count(t => t.Selected)} / {OrderedTasks.Length}";
     public int TimeoutSeconds => (TimeoutIndex + 1) * 30;
-    public bool AllSelected => OrderedTasks.All(t => !t.Enabled || t.Selected);
+    public bool AllSelected => QueueJobs.All(t => !t.Enabled || t.Selected);
     public string SelectText => AllSelected ? "取消全选" : "全选";
     public bool Busy { get; set; }
     public bool Idle => !Busy;
@@ -432,7 +433,7 @@ public sealed partial class Workspace : Bindable
                 StabilizerCount = s.StabilizerCount;
                 StabilizerMode = s.StabilizerMode;
                 TimeoutIndex = Math.Clamp(s.TimeoutIndex, 0, 3);
-                foreach (var t in OrderedTasks)
+                foreach (var t in QueueJobs)
                     t.Selected = s.Selected.Contains(t.Id) &&
                         (t.Id!="battle" || s.Practice is { Valid:true });
             }
@@ -502,7 +503,7 @@ public sealed partial class Workspace : Bindable
     {
         bool select = !AllSelected;
         selectingAll = true;
-        try { foreach (var task in OrderedTasks) task.Selected = select; }
+        try { foreach (var task in QueueJobs) task.Selected = select; }
         finally { selectingAll = false; }
         SelectionUpdated();
     }

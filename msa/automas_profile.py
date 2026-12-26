@@ -55,7 +55,7 @@ def _pc_serial() -> str:
     return identity(root)
 
 
-def _tasks_from_settings(settings: dict[str, Any]) -> list[str]:
+def _tasks_from_settings(settings: dict[str, Any]) -> tuple[list[str], bool]:
     selected = settings.get("Selected")
     if not isinstance(selected, list):
         raise ProfileError("MSA 配置没有保存任务队列，请先在 MSA 助手勾选任务")
@@ -75,9 +75,10 @@ def _tasks_from_settings(settings: dict[str, Any]) -> list[str]:
     for item in DEFAULT_TASK_ORDER:
         if item in chosen and item in SUPPORTED_TASKS and item not in tasks:
             tasks.append(item)
-    if not tasks:
+    report_schedule = "resources" in chosen
+    if not tasks and not report_schedule:
         raise ProfileError("MSA 任务队列尚未勾选可执行的日常任务")
-    return tasks
+    return tasks or ["enter"], report_schedule
 
 
 def _practice(settings: dict[str, Any], tasks: list[str]) -> dict[str, Any] | None:
@@ -150,7 +151,7 @@ def build_profile_request(
         platform_index = 0
     platform = "pc" if platform_index == 1 else "android"
     serial = str(startup.get("LastSerial") or "").strip()
-    tasks = _tasks_from_settings(settings)
+    tasks, report_schedule = _tasks_from_settings(settings)
     if platform == "pc":
         # LastSerial belongs to Android. Use the PC key for activities and plans.
         serial = (pc_serial or _pc_serial)()
@@ -185,6 +186,7 @@ def build_profile_request(
         "timing": timing,
         "battle": battle,
         "autoLaunch": auto_launch,
+        "reportSchedule": report_schedule,
         "closeAfterRun": bool(settings.get("CloseAfterRun", False)),
         "restartAfterUpdate": auto_launch
         and bool(settings.get("RestartAfterUpdate", True)),

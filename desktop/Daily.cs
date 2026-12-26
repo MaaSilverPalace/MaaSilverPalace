@@ -66,10 +66,17 @@ public sealed partial class Workspace
     public PracticeSettings SingleBattle => daily.WithBudget(NextBattle);
     // Quick actions have a fixed scope independent of the user's queue.
     public TaskRow[] DailyTasks => OrderedTasks.Where(t=>t.Enabled && (t.Id=="battle" || (t.Selected && t.Id is "mail" or "sign" or "estate" or "warrant"))).ToArray();
-    public string[] DailyBattleQueue => ["enter",.. DailyTasks.Select(t=>t.Id)];
+    private string[] DailySteps(IEnumerable<TaskRow> tasks)
+    {
+        var steps=tasks.Select(t=>t.Id).ToList();
+        if (steps.Count>0 && ResourceTask.Selected) steps.Add(ResourceTask.Id);
+        return ["enter", ..steps];
+    }
+    public string[] DailyBattleQueue => DailySteps(DailyTasks);
+    public string[] DailyQueue => DailySteps(DailyTasks.Where(t=>t.Id!="battle"));
     public bool CanRunStage => TaskIdle && SingleBattle.Valid;
     public bool CanRunDaily => TaskIdle && !InvalidBattleBudget;
     public string SingleStageHint => $"{DailyStage} · {SingleBattle.TierLabel} · {SingleBattle.Strategy}\n单独挑战 1 局，单倍 30 精力，不影响日常计划。";
-    public string DailyRunHint => string.Join(" → ", DailyTasks.Select(t=>t.Label))+"\n"+BattleBudget+
+    public string DailyRunHint => string.Join(" → ", RowsFor(DailyBattleQueue.Skip(1)).Select(t=>t.Label))+"\n"+BattleBudget+
         (NextBattle.Refill ? " · "+NextBattle.RefillSummary : "") + (CloseAfterRun ? " · 完成后关闭游戏" : "");
 }

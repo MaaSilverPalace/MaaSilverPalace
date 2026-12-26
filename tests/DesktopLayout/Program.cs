@@ -154,7 +154,7 @@ internal static class Program
         void CheckQueueLayout()
         {
             if (taskList.Items.Cast<TaskRow>().Select(t=>t.Id).ToArray() is not
-                ["enter","mail","sign","estate","battle","roam","warrant","gift","coffee","exit"] ||
+                ["enter","mail","sign","estate","battle","roam","warrant","gift","coffee","resources","exit"] ||
                 vm.QueueRows.Any(t=>QueueItem(t).ActualHeight is <26 or >48 || QueueItem(t).ActualHeight!=QueueItem(vm.EnterTask).ActualHeight) || Named<ScrollViewer>("QueueScroll").ScrollableHeight>0)
                 throw new InvalidOperationException("The fixed-height queue was clipped or stretched.");
         }
@@ -164,8 +164,10 @@ internal static class Program
         Save("queue-compact",874,523);
         CheckQueueLayout();
         vm.MoveTask(vm.EnterTask,2);
+        vm.MoveTask(vm.ResourceTask,2);
         vm.MoveTask(vm.ExitTask,3);
-        if (vm.QueueCount!=3 || vm.QueueRows.Length!=10 || vm.EnterTask.CanReorder || vm.ExitTask.CanReorder ||
+        if (vm.QueueCount!=3 || vm.QueueRows.Length!=11 || vm.EnterTask.CanReorder || vm.ExitTask.CanReorder ||
+            vm.ResourceTask.CanReorder || !vm.ResourceTask.HasControls || QueueCheck(vm.ResourceTask).IsChecked!=false ||
             !vm.TaskOrder.SequenceEqual(initialOrder) || QueueCheck(vm.EnterTask).IsChecked!=true ||
             QueueCheck(vm.ExitTask).IsChecked!=false || vm.ExitTask.HasControls)
             throw new InvalidOperationException("Invalid startup or shutdown row.");
@@ -208,7 +210,8 @@ internal static class Program
             !new Workspace().TaskOrder.SequenceEqual(initialOrder))
             throw new InvalidOperationException("Preview changed the saved queue before drop.");
         previewMove(mail,1000);
-        if (Offset(mail)!=7*rowHeight || Offset(vm.ExitTask)!=0) throw new InvalidOperationException("Dragged past shutdown.");
+        if (Offset(mail)!=7*rowHeight || Offset(vm.ResourceTask)!=0 || Offset(vm.ExitTask)!=0)
+            throw new InvalidOperationException("Dragged past the fixed resource check.");
         clearMove();
         previewMove(vm.WarrantTask,-1000);
         if (Offset(mail)!=rowHeight || Offset(vm.WarrantTask)!=-5*rowHeight || Offset(vm.EnterTask)!=0)
@@ -236,11 +239,16 @@ internal static class Program
         QueueCheck(vm.EnterTask).IsChecked=false;
         QueueCheck(vm.ExitTask).IsChecked=true;
         if(new Workspace() is not {AutoLaunch:false,CloseAfterRun:true,SelectedQueue:["mail","sign","exit"]} ||
-           vm.QueueTasks is not ["enter","mail","sign"] || vm.QueueCountText!="3 / 10" ||
+           vm.QueueTasks is not ["enter","mail","sign"] || vm.QueueCountText!="3 / 11" ||
            Named<CheckBox>("ToggleAutoLaunch").IsChecked!=false)
             throw new InvalidOperationException("Launch and close choices did not persist independently of daily tasks.");
         mail.Selected=signTask.Selected=false;
         if(vm.CanStart || vm.QueueTasks.Length!=0) throw new InvalidOperationException("Exit-only queue enabled.");
+        QueueCheck(vm.ResourceTask).IsChecked=true;
+        if(!vm.CanStart || vm.QueueTasks is not ["enter","resources"] || vm.DailyQueue is not ["enter"] ||
+           new Workspace().SelectedQueue is not ["resources","exit"] || vm.TimerQueuePreview!="资源检查 → 关闭游戏")
+            throw new InvalidOperationException("Resource check cannot run alone or before shutdown.");
+        QueueCheck(vm.ResourceTask).IsChecked=false;
         vm.AutoLaunch=true;
         if(vm.CanStart || vm.QueueTasks.Length!=0) throw new InvalidOperationException("Empty launch and exit loop enabled.");
         vm.CloseAfterRun=false;
@@ -428,7 +436,7 @@ internal static class Program
         vm.BattleTier=0;
         vm.BurstMs=650;
         vm.BattleMode="skills"; vm.BattleReward="auto"; vm.BattleReserve=0; vm.BattleCapIndex=0;
-        if (vm.Tasks.Any(t => t.Id is "practice" or "dungeon") || vm.AllTasks.Length != 11 || vm.WarrantTask.Selected || vm.Tasks.Single(t=>t.Id=="estate").Selected || vm.BattleTask.Selected)
+        if (vm.Tasks.Any(t => t.Id is "practice" or "dungeon") || vm.AllTasks.Length != 12 || vm.WarrantTask.Selected || vm.Tasks.Single(t=>t.Id=="estate").Selected || vm.BattleTask.Selected)
             throw new InvalidOperationException("Practice must be separate from daily tasks.");
         Named<RadioButton>("LogTab").IsChecked = true;
         Named<RadioButton>("HomeNav").IsChecked=true;
@@ -695,7 +703,8 @@ internal static class Program
         selectQueue.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         vm.CloseAfterRun=true;
         if (!vm.TimerInfo.Contains("已保存") || !vm.TimerDetails.Contains(vm.Practice.Budget) || !new Workspace().BattleTask.Selected ||
-            !vm.OrderedTasks.All(t=>t.Selected) || vm.QueueCount!=10 || !vm.TimerQueuePreview.Contains("赠礼 → 咖啡工坊 → 关闭游戏"))
+            !vm.OrderedTasks.All(t=>t.Selected) || vm.QueueCount!=11 || !vm.TimerQueuePreview.Contains("赠礼 → 咖啡工坊 → 资源检查 → 关闭游戏") ||
+            vm.DailyQueue[^1]!="resources" || vm.DailyBattleQueue[^1]!="resources")
             throw new InvalidOperationException("Timer did not follow all queue choices.");
         Save("timer-daily",874,523);
         if (((ScrollViewer)timerPage.FindName("TimerFields")).ScrollableHeight > 0)
@@ -1080,7 +1089,7 @@ internal static class Program
         vm.MoveTask(activities[0],0);
         Save("queue-activities",874,523);
         var loadedQueue=new Workspace();
-        if(vm.QueueRows.Length!=10 || !loadedQueue.QueueTasks.SequenceEqual(vm.QueueTasks) ||
+        if(vm.QueueRows.Length!=11 || !loadedQueue.QueueTasks.SequenceEqual(vm.QueueTasks) ||
            vm.QueueTasks.Where(id=>id is "gift" or "coffee" or "roam").ToArray() is not ["gift","roam","coffee"] ||
            vm.DailyBattleQueue.Intersect(new[]{"gift","coffee","roam"}).Any() ||
            Named<ScrollViewer>("QueueScroll").ScrollableHeight>0)
@@ -1109,7 +1118,16 @@ internal static class Program
             vm.ApplyActivity(e);
         }
         var gifts=Named<ComboBox>("GiftPicker");
-        if(gifts.Items.Count < 20 || !new[]{"法索","尔阁","梭闪","库拉蒂","雷可司","汀思黎","摩戈",""}.All(id=>Workspace.GiftChoices.Count(c=>c.Id==id)==1)) throw new InvalidOperationException("Gift visitor options missing.");
+        if(gifts.Items.Count!=20 || Workspace.GiftChoices.Any(c=>c.Id=="灰姑娘") ||
+           !new[]{"厄什栗","红蔷薇","法索","尔阁","梭闪","库拉蒂","雷可司","汀思黎","摩戈",""}.All(id=>Workspace.GiftChoices.Count(c=>c.Id==id)==1))
+            throw new InvalidOperationException("Gift visitors must be unique characters, including Red Rose.");
+        if(vm.GiftRecipient!="厄什栗") throw new InvalidOperationException("Default recipient must be the character.");
+        File.WriteAllText(Path.Combine(store,"gift-recipient.json"),JsonSerializer.Serialize(new Dictionary<string,string>
+            {["old-device"]="灰姑娘",["rose-device"]="红蔷薇"}));
+        var migratedGift=new Workspace { Online=true, DeviceAddress="old-device" };
+        if(migratedGift.GiftRecipient!="厄什栗") throw new InvalidOperationException("Legacy skin name not mapped.");
+        migratedGift.DeviceAddress="rose-device";
+        if(migratedGift.GiftRecipient!="红蔷薇") throw new InvalidOperationException("Lost saved Red Rose recipient.");
         gifts.SelectedIndex=1;
         if(vm.GiftRecipient!="馨西亚二世" ||
            new Workspace {Online=true,DeviceAddress=vm.DeviceAddress}.GiftRecipient!="馨西亚二世")
@@ -1140,13 +1158,13 @@ internal static class Program
         vm.Changed();
         vm.GiftRecipient="";
         vm.CoffeeReserve=10;
-        if(gifts.IsEnabled || keep.IsEnabled || vm.GiftRecipient!="灰姑娘" || vm.CoffeeReserve!=20)
+        if(gifts.IsEnabled || keep.IsEnabled || vm.GiftRecipient!="厄什栗" || vm.CoffeeReserve!=20)
             throw new InvalidOperationException("Busy options changed.");
         vm.Busy=false;
         vm.Changed();
         var offlineGift=new Workspace();
         offlineGift.SetPlayers([stopped,otherPlayer]);
-        if(offlineGift.GiftRecipient!="灰姑娘" || offlineGift.CoffeeReserve!=20)
+        if(offlineGift.GiftRecipient!="厄什栗" || offlineGift.CoffeeReserve!=20)
             throw new InvalidOperationException("Lost offline activity settings.");
         vm.DeviceAddress=mainPlayer.Serial;
         vm.SetPlayers([mainPlayer,otherPlayer]);
@@ -1155,8 +1173,9 @@ internal static class Program
         var giftOptions=JsonSerializer.SerializeToElement(vm.ActivityOptions("gift"));
         var connectedGift=new Workspace {DeviceAddress=mainPlayer.Serial,Online=true};
         var queuedCoffee=JsonSerializer.SerializeToElement(vm.ActivityOptions("coffee"));
-        if(giftOptions.GetProperty("slot").GetInt32()!=1 || !giftOptions.GetProperty("fillDaily").GetBoolean() ||
-           giftOptions.GetProperty("recipient").GetString()!="灰姑娘" || connectedGift.GiftRecipient!="灰姑娘" ||
+        if(giftOptions.GetProperty("count").GetInt32()!=3 || giftOptions.GetProperty("rarity").GetString()!="purple" ||
+           !giftOptions.GetProperty("fillDaily").GetBoolean() ||
+           giftOptions.GetProperty("recipient").GetString()!="厄什栗" || connectedGift.GiftRecipient!="厄什栗" ||
            connectedGift.CoffeeReserve!=20 || queuedCoffee.GetProperty("stage").GetString()!="peak" ||
            !queuedCoffee.GetProperty("autoPeak").GetBoolean() || queuedCoffee.GetProperty("reserve").GetInt32()!=20 ||
            !queuedCoffee.GetProperty("claimReward").GetBoolean())

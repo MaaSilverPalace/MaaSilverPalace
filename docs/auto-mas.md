@@ -45,6 +45,7 @@ AUTO-MAS 只负责编排、启动、收集日志和取消；画面识别与输�
 | `singleStage` | 否 | 单次挑战的副本名；与 `battle` 同用时未给 `intent` 会设为 `stage_single` |
 | `farmRevision`、`farmTargets` | 否 | 刷本计划版本与本次确认的副本序列；普通自动战斗与 MSA 本机刷本计划绑定，需要和当前计划一致 |
 | `allowWeekly` | 否 | 默认 `false`，是否允许周本奖励 |
+| `reportSchedule` | 否 | 默认 `false`。设为 `true` 后，队列成功时在关闭游戏前检查精力和空闲行程。只做资源检查时传 `tasks: ["enter"]`。使用桌面配置时跟随「资源检查」勾选状态 |
 | `closeAfterRun` | 否 | 默认 `false`，完成后是否关闭游戏 |
 | `autoLaunch` | 否 | 默认 `true`，由 MSA 决定是否启动游戏；安卓不会替调用方启动模拟器 |
 | `restartAfterUpdate` | 否 | 默认 `true`，仅 `autoLaunch` 为真时生效 |

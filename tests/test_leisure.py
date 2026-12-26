@@ -7,7 +7,7 @@ from msa import energy_clock, leisure
 from msa.adb import DeviceError, FocusLost
 from msa.flow import Manual
 from msa.pipeline.context import Stopped
-from msa.pipeline.runtime import _report_schedule
+from msa.pipeline.runtime import _check_resources
 from msa.vision import Hit, View
 
 
@@ -126,35 +126,30 @@ def test_summary_returns_to_menu_from_another_task():
         lambda kind, **data: logs.append((kind, data.get("message"))), wait=lambda _: None,
     )
     runner.task = "mail"
-    leisure.report(runner)
+    assert leisure.report(runner)
     assert runner.task == "mail"
     assert taps == [(215, 413), (973, 40), (496, 544), (1185, 42)]
     assert logs[-1][0] == "schedule" and "20:46:46" in logs[-1][1]
 
 
-@pytest.mark.parametrize("op,mode,result,expected", [
-    ("run", None, "done", True), ("activity", "run", "done", True),
-    ("practice", None, "done", True), ("activity", "check", "done", False),
-    ("run", None, "manual", False), ("run", None, "failed", False),
+@pytest.mark.parametrize("energy_ok,leisure_ok,missing", [
+    (True, True, ""), (False, True, "精力"), (True, False, "空闲行程"),
+    (False, False, "精力和空闲行程"),
 ])
-def test_end_of_run_only(monkeypatch, op, mode, result, expected):
+def test_resource_step_checks_both_and_reports_missing(monkeypatch, energy_ok, leisure_ok, missing):
     calls = []
-    session = SimpleNamespace(op=op, runner=object(), request={"reportSchedule": True, "mode": mode})
-    monkeypatch.setattr(leisure, "report", calls.append)
-    assert _report_schedule(session, result) == result
-    assert calls == ([session.runner] if expected else [])
-
-
-@pytest.mark.parametrize("result,expected", [("done", ["energy", "schedule"]), ("failed", []),
-                                            ("stopped", [])])
-def test_battle_summary_order(monkeypatch, result, expected):
-    calls = []
-    session = SimpleNamespace(op="run", runner=object(),
-                              request={"reportSchedule": True, "tasks": ["enter", "battle", "mail"]})
-    monkeypatch.setattr(energy_clock, "report", lambda _: calls.append("energy"))
-    monkeypatch.setattr(leisure, "report", lambda _: calls.append("schedule"))
-    assert _report_schedule(session, result) == result
-    assert calls == expected
+    events = []
+    runner = SimpleNamespace(emit=lambda kind, **kw: events.append((kind, kw)))
+    monkeypatch.setattr(energy_clock, "report", lambda _: calls.append("energy") or energy_ok)
+    monkeypatch.setattr(leisure, "report", lambda _: calls.append("schedule") or leisure_ok)
+    result = "manual" if missing else "done"
+    assert _check_resources(runner) == result
+    assert calls == ["energy", "schedule"]
+    assert [(kind, kw["task"], kw["status"]) for kind, kw in events] == [
+        ("task", "resources", "running"), ("task", "resources", result),
+    ]
+    if missing:
+        assert events[-1][1]["message"] == "未能核实" + missing
 
 
 def test_cancel_prevents_summary_navigation():

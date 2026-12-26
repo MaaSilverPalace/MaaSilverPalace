@@ -209,7 +209,7 @@ internal static class DiagnosticsChecks
 
         DiagnosticPreferences live = new()
         {
-            TaskOrder = ["enter", "invented"], SelectedQueue = ["mail"], Events = ["opening", "secret"],
+            TaskOrder = ["enter", "invented"], SelectedQueue = ["mail", "resources"], Events = ["opening", "secret"],
             PracticeMode = "party", Reward = "double", EmulatorExecutable = $@"{user}\MuMuPlayer.exe",
             LauncherExecutable = $@"{user}\Launcher.exe"
         };
@@ -217,7 +217,8 @@ internal static class DiagnosticsChecks
         using (var custom = JsonDocument.Parse(ReadEntry(customZip, "settings-sanitized.json")))
         {
             Require(custom.RootElement.GetProperty("task_order").GetArrayLength() == 1 &&
-                custom.RootElement.GetProperty("selected_queue")[0].GetString() == "mail", "live preferences not allowlisted");
+                custom.RootElement.GetProperty("selected_queue")[0].GetString() == "mail" &&
+                custom.RootElement.GetProperty("selected_queue")[1].GetString() == "resources", "live preferences not allowlisted");
             Require(custom.RootElement.GetProperty("startup").GetProperty("emulator_executable").GetString() == "MuMuPlayer.exe", "filename extraction");
             Require(!custom.RootElement.GetRawText().Contains("secret", StringComparison.OrdinalIgnoreCase), "unknown enum emitted");
         }

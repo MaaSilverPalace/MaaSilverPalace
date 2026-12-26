@@ -31,7 +31,7 @@ public sealed class DiagnosticPreferences
 {
     private static readonly HashSet<string> TaskIds = new(StringComparer.Ordinal)
     {
-        "enter", "mail", "sign", "estate", "battle", "roam", "warrant", "gift", "coffee", "exit", "practice", "activity"
+        "enter", "mail", "sign", "estate", "battle", "roam", "warrant", "gift", "coffee", "resources", "exit", "practice", "activity"
     };
     private static readonly HashSet<string> EventIds = new(StringComparer.Ordinal) { "fortnight", "opening" };
     private static readonly HashSet<string> WarrantTabs = new(StringComparer.Ordinal) { "day", "week", "season" };

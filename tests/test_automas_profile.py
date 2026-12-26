@@ -118,10 +118,25 @@ def test_saved_android_settings_drive_request(tmp_path):
     }
     engine = normalize_request(request)
     assert engine["op"] == "run"
+    assert engine["reportSchedule"] is False
     assert engine["acceptSavedPlan"] is True
     assert engine["tasks"] == ["sign", "mail", "gift", "coffee", "battle"]
     assert engine["intent"] == "fight_auto"
     assert engine["farmRevision"] == "0f7d4f3a-58c2-4d08-8c2c-5b3db2e0a111"
+
+
+@pytest.mark.parametrize("daily", [[], ["mail"]])
+def test_resource_check_is_an_optional_final_step(tmp_path, daily):
+    write_json(
+        tmp_path / "settings.json",
+        {"Selected": [*daily, "resources", "exit"], "AutoLaunch": False, "CloseAfterRun": True},
+    )
+    write_json(tmp_path / "startup.json", {"LastSerial": "127.0.0.1:16416"})
+    engine = normalize_request(build_profile_request(tmp_path))
+    assert engine["tasks"] == (daily or ["enter"])
+    assert engine["reportSchedule"] is True
+    assert engine["autoLaunch"] is False
+    assert engine["closeAfterRun"] is True
 
 
 def test_pc_settings_use_resolved_pc_serial_for_plan(tmp_path):

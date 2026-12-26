@@ -123,7 +123,7 @@ def pc_request(data, options, emit, *, ready):
             "task", task="exit", status="skip", message="存在未执行的任务，保留游戏窗口"
         )
     remaining = [key for key in queue if key != "battle"]
-    if remaining == ["enter"]:
+    if remaining == ["enter"] and data.get("reportSchedule") is not True:
         emit(
             "task",
             task="enter",

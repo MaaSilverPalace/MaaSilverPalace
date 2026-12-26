@@ -424,9 +424,10 @@ def test_worker_entry_and_callback_share_stop_exception():
 
 @pytest.mark.parametrize("mode", [
     "timeout", "missing_result", "missing_end", "success", "no_close", "manual", "failed", "close_error",
+    "resources_only", "check_error", "no_check", "enter_only",
 ])
 def test_each_task_and_queue_end_must_complete(tmp_path, mode, monkeypatch):
-    from msa import leisure
+    from msa import energy_clock, leisure
     from msa.pipeline.actions import begin_task, finish_task
 
     registry = build_base_registry()
@@ -464,7 +465,8 @@ def test_each_task_and_queue_end_must_complete(tmp_path, mode, monkeypatch):
     runner, _, events = _make_runner([View((1280, 720), [])])
     closed = []
     summaries = []
-    monkeypatch.setattr(leisure, "report", lambda _: summaries.append(len(closed)))
+    monkeypatch.setattr(energy_clock, "report", lambda _: summaries.append(("energy", len(closed))) or True)
+    monkeypatch.setattr(leisure, "report", lambda _: summaries.append(("schedule", len(closed))) or mode != "check_error")
 
     def close():
         closed.append(True)
@@ -472,15 +474,19 @@ def test_each_task_and_queue_end_must_complete(tmp_path, mode, monkeypatch):
             raise DeviceError("客户端未退出")
 
     runner.device.close_game = close
+    tasks = ["enter"] if mode in ("resources_only", "enter_only") else ["enter", "mail"]
     outcome = run_pipeline(
-        runner, {"op": "run", "tasks": ["enter", "mail"], "reportSchedule": True,
+        runner, {"op": "run", "tasks": tasks, "reportSchedule": mode not in ("no_check", "enter_only"),
                  "closeAfterRun": mode != "no_close"},
         registry=registry, root=tmp_path, pipeline_dir=tmp_path,
     )
-    expected = {"success": "done", "no_close": "done", "manual": "manual", "close_error": "manual"}
+    expected = {"success": "done", "no_close": "done", "manual": "manual", "close_error": "manual",
+                "resources_only": "done", "no_check": "done", "enter_only": "done", "check_error": "manual"}
     assert outcome == expected.get(mode, "failed")
-    assert summaries == ([0] if mode in ("success", "no_close", "close_error") else [])
-    if mode in ("success", "close_error"):
+    checked = mode in ("success", "no_close", "close_error", "resources_only", "check_error")
+    assert summaries == ([("energy", 0), ("schedule", 0)] if checked else [])
+    assert any(kind == "task" and kw["task"] == "resources" for kind, kw in events) == checked
+    if mode in ("success", "close_error", "resources_only", "no_check"):
         assert closed == [True]
         assert events[-1][1]["task"] == "exit"
         assert events[-1][1]["status"] == outcome

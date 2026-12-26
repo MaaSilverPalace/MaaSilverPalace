@@ -2,6 +2,7 @@ namespace MSA;
 
 public sealed partial class Workspace
 {
+    public TaskRow ResourceTask { get; } = new("resources", "资源检查", "查看精力和空闲行程的回满时间");
     public TaskRow ExitTask { get; } = new("exit", "关闭游戏", "任务全部成功后退出");
     public bool CloseAfterRun
     {
@@ -15,11 +16,12 @@ public sealed partial class Workspace
     public int QueueCount => QueueRows.Count(row=>row.Selected);
     public string QueueCountText => $"{QueueCount} / {QueueRows.Length}";
     public string[] SelectedQueue => QueueRows.Where(row=>row.Selected).Select(row=>row.Id).ToArray();
-    public bool HasQueue => OrderedTasks.Any(row=>row.Selected) || (AutoLaunch && !CloseAfterRun);
+    private IEnumerable<TaskRow> QueueJobs => OrderedTasks.Append(ResourceTask);
+    public bool HasQueue => QueueJobs.Any(row=>row.Selected) || (AutoLaunch && !CloseAfterRun);
 
     // The worker always checks the game screen, even when launch is disabled.
     // Shutdown runs only on success, through the worker's closeAfterRun flag.
-    public string[] QueueTasks => HasQueue ? ["enter", .. OrderedTasks.Where(row=>row.Selected).Select(row=>row.Id)] : [];
+    public string[] QueueTasks => HasQueue ? ["enter", .. QueueJobs.Where(row=>row.Selected).Select(row=>row.Id)] : [];
 
     public string[] TaskOrder => OrderedTasks.Select(row=>row.Id).ToArray();
     public TaskRow[] RowsFor(IEnumerable<string> ids) =>
@@ -31,7 +33,7 @@ public sealed partial class Workspace
         var byId=Tasks.Skip(1).ToDictionary(row=>row.Id);
         OrderedTasks=ids.Concat(Tasks.Skip(1).Select(row=>row.Id))
             .Where(id=>id!=null && byId.ContainsKey(id)).Distinct().Select(id=>byId[id]).ToArray();
-        QueueRows=[EnterTask, .. OrderedTasks, ExitTask];
+        QueueRows=[EnterTask, .. QueueJobs, ExitTask];
     }
 
     public void MoveTask(TaskRow row,int target)

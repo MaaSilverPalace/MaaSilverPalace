@@ -99,13 +99,12 @@ public partial class MainWindow : Window
         const string label="通关普通关卡";
         var request=new
         {
-            op="activity", mode="run", clearCoffee=true, serial=device.Serial, pc=vm.IsPc, reportSchedule=true,
+            op="activity", mode="run", clearCoffee=true, serial=device.Serial, pc=vm.IsPc,
             autoLaunch=vm.AutoLaunch, fastCapture=vm.FastCapture, timing=vm.Timing, timeout=vm.TimeoutSeconds,
             mission=new { tab="coffee", name="咖啡工坊", progress="" }, activityOptions=new { }
         };
         HomeNav.IsChecked=true;
         LogTab.IsChecked=true;
-        scheduleSummary = energySummary = "";
         vm.BeginRecord();
         vm.CurrentRun=label;
         vm.Log(label);
