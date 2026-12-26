@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 
 from . import gift_profile, pc_gift, screens
 from .warrant import inside, unique
@@ -145,6 +146,21 @@ def visitor_prompt(view):
     return matches[0] if len(matches) == 1 else ""
 
 
+def _strip_origin(screen):
+    """Align the visible Android cards by their gold or purple bottom rails."""
+    import numpy as np
+
+    r, g, b = np.asarray(screen.crop((0, 613, 1206, 614)), dtype=np.int16)[0, :, :3].T
+    color = ((b > 200) & (b - r > 36) & (b - g > 65)) | ((r > 200) & (g > 165) & (b < 130))
+    edges = np.flatnonzero(np.diff(color, prepend=False, append=False))
+    # A swipe can leave a clipped card before the first complete rail.
+    offsets = [(x - 93 + 4) % 79 - 4 for x, end in edges.reshape(-1, 2) if 55 <= end - x <= 66]
+    if not offsets:
+        return 123
+    shift = int(np.median(offsets))
+    return 123 if abs(shift) <= 1 else 123 + shift
+
+
 def add_fields(view, screen, read):
     from .vision import Hit
 
@@ -183,9 +199,12 @@ def add_fields(view, screen, read):
             for r, g, b in (pixel(x + dx, y) for dx, y in ((25, 613), (39, 614)))
         )
 
+    view.gift_origin = _strip_origin(screen)
     selected = []
     for slot in range(14):
-        x = 90 + 79 * slot
+        x = view.gift_origin - 33 + 79 * slot
+        if x + 67 > 1206:
+            break
         if badge(x):
             selected.append(x)
             view.hits.append(Hit("已选", (x, 550, 67, 67), 1, "gift_mark"))
@@ -231,7 +250,17 @@ def add_fields(view, screen, read):
     if re.fullmatch(r"\d{1,4}/\d{1,4}", trust_text):
         view.hits.append(Hit(trust_text, trust_rect, 1, "trust"))
 
-    gain_rect = (1068, 219, 43, 28)
+    # The tooltip slides in from the right. Detection can miss the first
+    # characters while the entire title is already legible in a line crop.
+    if selected:
+        title = screens.at(view, ".+", 307, 398, 122, 15, .80)
+        if title and title.box[0] > 207:
+            rect = (190, 382, 240, 31)
+            full = read(rect).strip()
+            if full != title.text and full.endswith(title.text):
+                view.hits[view.hits.index(title)] = Hit(full, rect)
+
+    gain_rect = (1060, 219, 44, 28)
     nearby = {
         h.text
         for h in view.hits
@@ -243,16 +272,17 @@ def add_fields(view, screen, read):
     }
     if len(nearby) == 1:
         view.hits.append(Hit(nearby.pop(), gain_rect, 1, "gain"))
-    else:
+    elif selected:
         gain_text = read(gain_rect)
-        # With a wider trust counter (e.g. 300/500), the gain shifts left.
-        if len(selected) == 1 and not re.fullmatch(r"\+\d{1,4}", gain_text):
-            gain_rect = (1060, 219, 44, 28)
+        # Read the left crop first. The right crop can include the leading
+        # digit of the trust counter, e.g. "+100" next to "340" becomes "+1003".
+        if not re.fullmatch(r"\+\d{1,4}", gain_text):
+            gain_rect = (1068, 219, 43, 28)
             gain_text = read(gain_rect)
         if re.fullmatch(r"\+\d{1,4}", gain_text):
             view.hits.append(Hit(gain_text, gain_rect, 1, "gain"))
 
-    # Recover a faint visitor name independently from the accept label.
+    # Recover the visitor name when the title or acceptance label fades.
     names, labels = _recipient_names(view)
     if not names and len(labels) <= 1:
         if len(labels) == 1:
@@ -274,7 +304,7 @@ def add_fields(view, screen, read):
 
     for x in selected:
         text = ""
-        for candidate in ((x + 28, 590, 41, 25), (x + 20, 594, 42, 20)):
+        for candidate in ((x + 28, 590, 41, 25), (x + 33, 594, 33, 22), (x + 20, 594, 42, 20)):
             value = read(candidate)
             if re.fullmatch(r"([1-9]\d{0,2})/([1-9]\d{0,2})", value):
                 text = value
@@ -347,7 +377,8 @@ def detail(view):
 def _slot_point(view, slot):
     if view.pc:
         return pc_gift.slot_point(view, slot)
-    return (123 + 79 * (slot - 1), 583)
+    x = view.gift_origin + 79 * (slot - 1)
+    return (x, 583) if x + 34 <= 1206 else None
 
 
 def _rarity_points(view, rarity):
@@ -360,24 +391,26 @@ def _rarity_points(view, rarity):
     return points
 
 
-def candidate(view, slot=0, rarity=""):
+def _bag_choices(view, slot, rarity):
     from .flow import Manual
     from .jobs import ensure
 
     ensure(view)
     who = visitor(view)
+    today, limit = daily(view), icon(view, "gift_limit")
     if (
         screens.overlay(view)
         or view.scene != "gift_bag"
         or not who
         or (view.pc and not pc_gift.recipient(view))
-        or not daily(view)
-        or not icon(view, "gift_limit")
-        or int(daily(view)) > DAILY_MAX
-        or int(icon(view, "gift_limit")) > PERSON_MAX
+        or not today
+        or not limit
+        or int(today) > DAILY_MAX
+        or int(limit) > PERSON_MAX
     ):
         raise Manual("未确认角色、可赠送次数或个人限额")
-    if not int(daily(view)) or not int(icon(view, "gift_limit")):
+    today, limit = int(today), int(limit)
+    if not today or not limit:
         raise NoGiftsLeft(f"{who} · 今日赠礼次数已用完")
     if any(h.icon == "gift_mark" for h in view.hits):
         raise Manual("礼物页已有已选礼物，请先清空选择")
@@ -385,21 +418,33 @@ def candidate(view, slot=0, rarity=""):
         point = _slot_point(view, slot)
         if not point:
             raise Manual(f"没有确认第 {slot} 格礼物的位置，未选择")
-        return who, point
-    if rarity:
+        choices = [point]
+    elif rarity:
         choices = _rarity_points(view, rarity)
         if not choices:
             raise Manual("未确认可用的紫色或金色礼物，未选择")
-        return who, choices[0]
-    choices = [h.point for h in view.hits if h.icon == "gift_choice"]
-    if not choices:
-        raise Manual("未确认带爱心的紫色礼物，未选择")
+    else:
+        choices = [h.point for h in view.hits if h.icon == "gift_choice"]
+        if not choices:
+            raise Manual("未确认带爱心的紫色礼物，未选择")
+    return who, choices, today, limit
+
+
+def candidate(view, slot=0, rarity=""):
+    who, choices, _, _ = _bag_choices(view, slot, rarity)
     return who, choices[0]
+
+
+def _accepts(view, who):
+    # The acceptance line is dimmer than the nameplate. Only use a faint
+    # line when its full text independently agrees with the clear name.
+    threshold = .85 if person(view) == who else .90
+    return screens.at(view, re.escape(who) + "今日可接受", 1118, 440, 66, 19, threshold)
 
 
 def selected(view, slot=0, rarity=""):
     from .flow import Manual
-    from .jobs import button, ensure, field
+    from .jobs import button, ensure
 
     ensure(view)
     who = visitor(view)
@@ -407,16 +452,11 @@ def selected(view, slot=0, rarity=""):
         screens.overlay(view)
         or view.scene != "gift_selected"
         or not who
-        or not (pc_gift.recipient(view) if view.pc else
-                screens.at(view, re.escape(who) + "今日可接受", 1118, 440, 66, 19, 0.90))
+        or not (pc_gift.recipient(view) if view.pc else _accepts(view, who))
     ):
         raise Manual("请核对角色与赠送界面")
     marks = [h.point for h in view.hits if h.icon == "gift_mark"]
-    item = pc_gift.item_name(view) if view.pc else field(
-        view, (254, 398, 90, 15), r"([\u4e00-\u9fff·]{2,14})")
-    # The same name can alternate between these two glyphs as the visitor moves.
-    if item == "自律机械貓咪玩偶":
-        item = "自律机械猫咪玩偶"
+    item = _item_name(view)
     amount = icon(view, "gift_amount")
     trust = icon(view, "trust")
     allowed = (
@@ -433,7 +473,6 @@ def selected(view, slot=0, rarity=""):
         or not trust
         or (not flexible_gain and icon(view, "gain") != "+200")
         or (flexible_gain and not re.fullmatch(r"\+[1-9]\d{0,3}", icon(view, "gain") or ""))
-        or not any("可作为礼物赠送" in h.text for h in view.hits)
     ):
         if slot:
             raise Manual(f"未确认第 {slot} 格的礼物、数量和默契加成，未送出")
@@ -455,9 +494,23 @@ def selected(view, slot=0, rarity=""):
     }, (pc_gift.send_button(view).point if view.pc else button(view, "赠送", 1107, 663))
 
 
-def _normalized_item(name):
-    # The same name can alternate between these two glyphs as the visitor moves.
-    return "自律机械猫咪玩偶" if name == "自律机械貓咪玩偶" else name
+def _item_name(view):
+    # The tooltip's description identifies the panel. Require a single OCR
+    # title above it, regardless of the gift's language or punctuation.
+    if view.pc:
+        name = pc_gift.item_name(view)
+    else:
+        if not screens.at(view, ".*可作为礼物赠送.*", 320, 432, 140, 18, .80):
+            return ""
+        name = screens.value(view, ".+", 307, 398, 122, 15, .80)
+
+    # OCR may omit a book-title mark or alternate between full/half width.
+    name = unicodedata.normalize("NFKC", name).strip(' 《〈》〉“”"「」『』')
+    if not any(c.isalnum() for c in name) or re.fullmatch(r"\+\d+|\d+/\d+", name):
+        return ""
+    if name in {"赠送", "清空选择", "赠送礼物", "默契等级"} or "可作为礼物赠送" in name:
+        return ""
+    return name.replace("貓", "猫").replace("(", "（").replace(")", "）")
 
 
 def _batch_picks(view):
@@ -468,7 +521,7 @@ def _batch_picks(view):
         match = re.fullmatch(r"([1-9]\d{0,2})/([1-9]\d{0,2})", h.text)
         if not match:
             return None
-        dx = h.point[0] - 138
+        dx = h.point[0] - view.gift_origin - 15
         if dx < 0 or dx % 79:
             return None
         card = dx // 79 + 1
@@ -480,7 +533,7 @@ def _batch_picks(view):
         picks.append(
             {
                 "card": card,
-                "slot": 123 + 79 * (card - 1),
+                "slot": view.gift_origin + 79 * (card - 1),
                 "count": count,
                 "have": have,
             }
@@ -491,15 +544,13 @@ def _batch_picks(view):
 
 def _selection_state(view):
     from .flow import Manual
-    from .jobs import button, ensure, field
+    from .jobs import button, ensure
 
     ensure(view)
     if screens.overlay(view) or view.scene != "gift_selected":
         return None
     who = visitor(view)
-    if not who or not screens.at(
-        view, re.escape(who) + "今日可接受", 1118, 440, 66, 19, 0.90
-    ):
+    if not who or not _accepts(view, who):
         return None
     marks = [h.point for h in view.hits if h.icon == "gift_mark"]
     picks = _batch_picks(view)
@@ -507,9 +558,7 @@ def _selection_state(view):
         return None
     if set(marks) != {(p["slot"], 583) for p in picks}:
         raise Manual("已选礼物标记与数量不一致，未送出")
-    item = _normalized_item(
-        field(view, (254, 398, 90, 15), r"([\u4e00-\u9fff·]{2,14})")
-    )
+    item = _item_name(view)
     today, limit = daily(view), icon(view, "gift_limit")
     gain, trust = icon(view, "gain"), icon(view, "trust")
     if (
@@ -518,7 +567,6 @@ def _selection_state(view):
         or not re.fullmatch(r"\+\d{1,5}", gain or "")
         or not today
         or not limit
-        or not any("可作为礼物赠送" in h.text for h in view.hits)
     ):
         return None
     today, limit = int(today), int(limit)
@@ -542,57 +590,31 @@ def _selection_state(view):
 
 def _batch_plan(view, slot, rarity="", count=PERSON_MAX):
     from .flow import Manual
-    from .jobs import ensure
 
-    ensure(view)
-    who = visitor(view)
-    if (
-        screens.overlay(view)
-        or view.scene != "gift_bag"
-        or not who
-        or not daily(view)
-        or not icon(view, "gift_limit")
-        or int(daily(view)) > DAILY_MAX
-        or int(icon(view, "gift_limit")) > PERSON_MAX
-    ):
-        raise Manual("未确认角色、可赠送次数或个人限额")
-    if any(h.icon == "gift_mark" for h in view.hits):
-        raise Manual("礼物页已有已选礼物，请先清空选择")
-    today, limit = int(daily(view)), int(icon(view, "gift_limit"))
-    if not today or not limit:
-        raise NoGiftsLeft(f"{who} · 今日赠礼次数已用完")
+    who, choices, today, limit = _bag_choices(view, slot, rarity)
+    point = choices[0]
     if slot:
-        point = _slot_point(view, slot)
-        if not point:
-            raise Manual(f"没有确认第 {slot} 格礼物的位置，未选择")
-        order = list(range(slot, 15))
+        order = [i for i in range(slot, 15) if _slot_point(view, i)]
     elif rarity:
-        choices = _rarity_points(view, rarity)
-        if not choices:
-            raise Manual("未确认可用的紫色或金色礼物，未选择")
-        point = choices[0]
         order = [
-            (p[0] - 123) // 79 + 1
+            (p[0] - view.gift_origin) // 79 + 1
             for p in choices
-            if 1 <= (p[0] - 123) // 79 + 1 <= 14
+            if 1 <= (p[0] - view.gift_origin) // 79 + 1 <= 14
         ]
         if not order:
             raise Manual("可用礼物位置无效，未选择")
     else:
-        choices = [h.point for h in view.hits if h.icon == "gift_choice"]
-        if not choices:
-            raise Manual("未确认带爱心的紫色礼物，未选择")
-        point = choices[0]
-        start = (point[0] - 123) // 79 + 1
+        start = (point[0] - view.gift_origin) // 79 + 1
         if not 1 <= start <= 14:
             raise Manual("偏好礼物位置无效，未选择")
-        order = list(range(start, 15))
+        order = [i for i in range(start, 15) if _slot_point(view, i)]
     return {
         "person": who,
         "today": today,
         "limit": limit,
         "trust": icon(view, "trust"),
         "order": order,
+        "origin": view.gift_origin,
         "point": point,
         "want": min(today, limit, count),
     }, point

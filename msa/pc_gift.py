@@ -145,7 +145,7 @@ def item_name(view):
     if not description:
         return ""
     x, y = description.point
-    return screens.value(view, r"[\u4e00-\u9fff·]{2,14}", x, y - 35, 106, 17, 0.93)
+    return screens.value(view, ".+", x, y - 35, 106, 17, 0.93)
 
 
 def _compact_cards(screen):

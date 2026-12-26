@@ -201,11 +201,14 @@ public sealed partial class Workspace
         new("purple", "优先紫色"),
         new("gold", "优先金色")
     ];
+    // Old settings and the fallback portrait palette used the skin name.
+    private static string GiftCharacter(string name) => name=="灰姑娘" ? "厄什栗" : name;
     private static TaskChoice[] LoadGiftChoices()
     {
         using var stream=typeof(Workspace).Assembly.GetManifestResourceStream("MSA.gift_portraits.json");
         using var portraits=JsonDocument.Parse(stream!);
-        return [.. portraits.RootElement.EnumerateObject().Select(p=>new TaskChoice(p.Name,p.Name)),new("","当前角色")];
+        var characters=portraits.RootElement.EnumerateObject().Select(p=>GiftCharacter(p.Name)).Distinct();
+        return [.. characters.Select(name=>new TaskChoice(name,name)),new("","当前角色")];
     }
     public static CoffeeStage[] OrdinaryStages { get; } = CoffeeStage.Load().Where(s=>s.Id!="peak").ToArray();
     public bool GiftPanel => Editing.Id=="gift";
@@ -254,11 +257,12 @@ public sealed partial class Workspace
     }
     public string GiftRecipient
     {
-        get => DeviceSetting(recipients,"","灰姑娘");
+        get => DeviceSetting(recipients,"","厄什栗");
         set
         {
-            if(value==null || !GiftPanel || !Idle || value==GiftRecipient ||
-               !GiftChoices.Any(c=>c.Id==value)) return;
+            if(value==null || !GiftPanel || !Idle) return;
+            value=GiftCharacter(value);
+            if(value==GiftRecipient || !GiftChoices.Any(c=>c.Id==value)) return;
             recipients[ActivityKey]=value;
             try { LocalStore.Save(GiftFile,recipients); }
             catch(Exception ex) when(LocalStore.StorageError(ex)) { Log("收礼人仅在本次运行有效","warning"); }
@@ -428,8 +432,8 @@ public sealed partial class Workspace
         try
         {
             var stored=LocalStore.Load<Dictionary<string,string>>(GiftFile);
-            if(stored!=null) recipients=stored.Where(p=>GiftChoices.Any(c=>c.Id==p.Value))
-                .ToDictionary(p=>p.Key,p=>p.Value);
+            if(stored!=null) recipients=stored.Select(p=>(p.Key,Name:GiftCharacter(p.Value)))
+                .Where(p=>GiftChoices.Any(c=>c.Id==p.Name)).ToDictionary(p=>p.Key,p=>p.Name);
         }
         catch(Exception ex) when(LocalStore.StorageError(ex)) { Log("未能读取上次收礼人","warning"); }
         try

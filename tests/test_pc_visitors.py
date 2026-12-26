@@ -150,6 +150,13 @@ def inventory(*, selected=False, today=8, quota=2):
     return view
 
 
+def test_pc_gift_keeps_the_book_edition():
+    view = inventory(selected=True)
+    view.hits = [h for h in view.hits if h.text != "大耳兔奶糖"]
+    view.hits.append(hit("《科学前沿（合订本）》", 219, 382))
+    assert gifting.selected(view)[0]["item"] == "科学前沿（合订本）"
+
+
 def test_inventory_is_measured_before_selecting_and_never_uses_a_touch_slot():
     bag = inventory()
     assert bag.scene == "gift_bag"

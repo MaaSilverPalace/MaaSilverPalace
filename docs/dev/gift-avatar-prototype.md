@@ -1,26 +1,24 @@
-# 赠礼头像候选识别原型
+# 赠礼头像模板
 
-## 本地试用
+安卓角色列表和同谋侧写共用 `assets/templates/gift/<角色 ID>-<角色名>/<外观名>.png`。每张模板为 58 × 58 像素。不同外观通过目录中的角色 ID 归到同一个人。桌面把原来的「灰姑娘」设置映射到厄什栗。
 
-在包含 Pillow、NumPy 和 OpenCV 的项目环境运行（OpenCV 版本见 `requirements-fast.txt`）。Wiki 素材只保存在本地，**不内置到 MSA**；游戏素材版权属于 HappyElements / 乐元素。
+`msa/gift_profile.py` 在左侧列表中匹配头像，用选框和身份页姓名确认角色。匹配使用快速识别环境已有的 OpenCV。普通环境没有 OpenCV 时，仍能使用原有的颜色采样。运行时只读随包提供的模板，用户不需要原图、Wiki 清单或额外配置。
+
+## 更新模板
+
+素材来自[银城档案室角色索引](https://sp.csxylic.com/characters/)，游戏图像版权归 HappyElements / 乐元素。仅在需要更新角色或皮肤时采集。已有原图时直接运行第二条命令。首次采集要指定一个新目录。
 
 ```powershell
 .venv\Scripts\python.exe -I -X utf8 tools/collect_gift_avatars.py .local/gift-wiki-avatars
+.venv\Scripts\python.exe -I -X utf8 tools/collect_gift_avatars.py .local/gift-wiki-avatars --templates assets/templates/gift
 ```
 
-采集器从[银城档案室角色索引](https://sp.csxylic.com/characters/)逐页读取实际公布的角色及皮肤，生成 `heads/`、`index.md` 和带源页地址的 `manifest.json`。需要更新时指定新目录，旧索引和图像不会被覆盖。
+第二条命令离线读取原图清单，将 256 × 256 原图中间的 148 × 148 区域缩小，避开卡框、角标和底部等级。新增同谋时，同时在 `assets/gift_portraits.json` 增加收礼人。尚无实机颜色样本时可用空数组。
+
+## 用截图复核
 
 ```powershell
-.venv\Scripts\python.exe -I -X utf8 tools/probe_gift_avatars.py .local/gift-wiki-avatars frame.png --layout profile --target 厄什栗
+.venv\Scripts\python.exe -I -X utf8 tools/probe_gift_avatars.py frame.png --layout identity --target 厄什栗
 ```
 
-`frame.png` 是已经打开列表的安卓 16:9 横屏截图；`profile` 对应侧写的「选择角色」，`identity` 对应身份页的「角色列表」。输出 `candidates` 和可选的 `target_candidate`。`center` 是原截图像素坐标，分数是模板相似度，不是正确率；目标无匹配、两种角色的分数过于接近或目标有多个位置时，不返回可用的目标候选。
-
-## 安卓赠礼接入
-
-源码版自动发现 `.local/gift-wiki-avatars/`；便携版可将 `manifest.json` 和 `heads/` 解压到 `user/gift-avatars/`（如设置了 `MSA_DATA`，相对于其数据目录）。也可用 `MSA_GIFT_AVATARS` 显式指定合集目录。运行时不下载素材；没有合集、没有 OpenCV，或指定的收礼人不在合集时，继续用原有六点取色。PC 和「当前角色」不启用新的候选搜索。
-
-- 只在左侧列表内匹配，排除背景动画；用多尺度头像内部裁切避开边框、选框、角标和等级文字。不同皮肤以 Wiki 角色 ID 合并，不把皮肤名当角色名。
-- 安卓两种列表用实测行距估计当前行偏移，不固定行坐标。每次停稳后重新匹配；如当前屏没有目标，先向下再向上搜索，每方向最多六次，画面不再移动则停止该方向。
-- 头像仅用于选择候选。身份页还是要核对标题和角色名，侧写列表也要核对选框和游戏显示的姓名。赠礼确认、名额和扣除验证保持不变。
-- 超过一屏的账号只做了滚动模拟测试；没有验证全部皮肤的真机显示或大规模样本下的误匹配率。CLI 本身始终只读截图。
+用已打开列表的安卓 16:9 横屏截图。身份页角色列表选择 `identity`，同谋侧写的选择角色页面选择 `profile`。分数表示模板相似度，中心点换算回原图坐标。多个位置命中同名角色时，不自动选择。

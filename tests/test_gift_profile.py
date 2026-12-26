@@ -157,6 +157,27 @@ def client(dev):
     return r
 
 
+def test_sliding_gift_title_and_overlapping_numbers_use_their_own_regions():
+    view = bag(OTHER, selected=True)
+    view.hits = [h for h in view.hits if not h.icon and h.text != "示例礼物"]
+    view.hits.extend([hit("兔奶糖", 270, 398), hit("+100340/2500", 1114, 232)])
+    image = Image.new("RGB", BASE)
+    draw = ImageDraw.Draw(image)
+    draw.point([(149, 554), (149, 569), (138, 562), (160, 562)], "white")
+    crops = {
+        (190, 382, 240, 31): "大耳兔奶糖",
+        (1094, 454, 26, 40): "3",
+        (1099, 217, 80, 30): "340/2500",
+        (1068, 219, 43, 28): "+1003",
+        (1060, 219, 44, 28): "+100",
+        (123, 594, 33, 22): "1/2",
+    }
+    gifting.add_fields(view, image, lambda rect: crops.get(rect, ""))
+    info = gifting._selection_state(view)
+    assert (info["item"], info["gain"], info["trust"]) == ("大耳兔奶糖", 100, "340/2500")
+    assert info["picks"] == [{"card": 1, "slot": 123, "count": 1, "have": 2}]
+
+
 def test_shifted_gain_reads_left_crop_and_keeps_the_exact_item():
     view = bag(OTHER, selected=True)
     view.hits = [
@@ -180,6 +201,34 @@ def test_shifted_gain_reads_left_crop_and_keeps_the_exact_item():
     assert before["item"] == "自律机械猫咪玩偶"
     assert before["trust"] == "300/500" and before["have"] == 1
     assert before["person"] == OTHER and before["cost"] == 1
+
+
+@pytest.mark.parametrize(("title", "expected"), [
+    ("《科学前沿（合订本）", "科学前沿（合订本）"),
+    ("《科学前沿(合订本)》", "科学前沿（合订本）"),
+    ("科学前沿（合订本）》", "科学前沿（合订本）"),
+    ("「No.７-A · 星图」", "No.7-A · 星图"),
+    ('“Luna & Co. 24/7”', "Luna & Co. 24/7"),
+    ("貓之手", "猫之手"),
+    ("1984", "1984"),
+])
+def test_android_gift_title_is_stable_across_ocr_frames(title, expected):
+    view = bag("厄什栗", selected=True)
+    view.hits = [h for h in view.hits if h.text != "示例礼物"]
+    view.hits += [hit(title, 283, 398), icon("gift_pick", 138, 602, "1/3")]
+    assert gifting._selection_state(view)["item"] == expected
+    assert gifting.selected(view)[0]["item"] == expected
+
+
+@pytest.mark.parametrize("titles", [("礼物甲", "礼物乙"), ("赠送",), ("+200",), ("2/3",), ("…",)])
+def test_android_gift_title_rejects_ambiguous_or_unrelated_ui(titles):
+    view = bag(GUEST, selected=True)
+    view.hits = [h for h in view.hits if h.text != "示例礼物"]
+    view.hits.extend(hit(title, 283, 398) for title in titles)
+    view.hits += [icon("gift_pick", 138, 602, "1/3"), hit("其他区域的标题", 630, 398)]
+    assert gifting._selection_state(view) is None
+    with pytest.raises(Manual):
+        gifting.selected(view)
 
 
 def test_office_waits_for_visitor_actions_after_home_appears(tmp_path):
@@ -642,7 +691,8 @@ def test_android_bag_normalizes_zero_quota_and_widens_trust():
     assert gifting.icon(dropped, "gift_limit") == "0"
 
 
-def test_android_bag_reads_multiple_selected_quantities():
+@pytest.mark.parametrize("gain_crop", [(1068, 219, 43, 28), (1060, 219, 44, 28)])
+def test_android_bag_reads_multiple_selected_quantities(gain_crop):
     view = bag(GUEST, selected=True)
     view.hits = [
         h
@@ -662,7 +712,7 @@ def test_android_bag_reads_multiple_selected_quantities():
     reads = {
         (1094, 454, 26, 40): "3",
         (1110, 218, 51, 28): "385/800",
-        (1068, 219, 43, 28): "+1400",
+        gain_crop: "+1400",
         (118, 590, 41, 25): "1/1",
         (197, 590, 41, 25): "2/9",
     }
@@ -700,6 +750,18 @@ def test_android_conflicting_names_are_not_treated_as_blurred(conflict):
         assert not gifting.visitor(view)
         with pytest.raises(Manual):
             read(view)
+
+
+@pytest.mark.parametrize("label", ["厄什栗今日可接受", "古科今日可接受", ""])
+def test_android_fading_acceptance_label_must_match_clear_name(label):
+    view = bag("厄什栗", selected=True)
+    view.hits = [h for h in view.hits if "今日可接受" not in h.text]
+    view.hits.append(Hit(label, (1045, 424, 150, 36), .8968))
+    if label == "厄什栗今日可接受":
+        assert gifting.selected(view)[0]["person"] == "厄什栗"
+    else:
+        with pytest.raises(Manual):
+            gifting.selected(view)
 
 
 def test_android_selected_uses_accept_label_when_name_is_blurred():
@@ -852,6 +914,25 @@ def test_daily_handoff_failure_does_not_mask_the_original_error():
     runner.return_home = failed_return
     assert runner._daily_handoff() is False
     assert session.error is None and session.cleared == 1
+
+
+def test_android_scrolled_gift_strip_uses_visible_card_centres_for_selection_and_counts():
+    image = Image.new("RGB", BASE)
+    draw = ImageDraw.Draw(image)
+    purple = (140, 110, 240)
+    draw.line((61, 613, 89, 613), purple)  # Leftmost card is clipped.
+    for x in (107, 186, 265):
+        draw.rectangle((x, 613, x + 62, 614), fill=purple)
+    initial = bag(GUEST)
+    gifting.add_fields(initial, image, lambda _: "")
+    plan, point = gifting._batch_plan(initial, 0, "purple", count=1)
+    assert plan["origin"] == 137 and point == (137, 583)
+    assert plan["order"] == [1, 2, 3]
+    view = bag(GUEST, selected=True)
+    view.hits = [h for h in view.hits if h.icon not in ("gift_mark", "gift_amount")]
+    draw.point([(163, 554), (163, 569), (152, 562), (174, 562)], fill="white")
+    gifting.add_fields(view, image, lambda rect: "1/3" if rect == (132, 590, 41, 25) else "")
+    assert gifting._selection_state(view)["picks"] == [{"card": 1, "slot": 137, "count": 1, "have": 3}]
 
 
 def test_rarity_preference_and_count_control_selection():

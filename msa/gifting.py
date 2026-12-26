@@ -59,7 +59,7 @@ def _select_batch(runner, target, slot, rarity="", count=PERSON_MAX):
     from .flow import Manual
     from .jobs import stable
 
-    name = prepare(runner, target, slot, select=False, rarity=rarity)
+    _, name = _open_bag(runner, target)
     plan, _ = stable(
         runner, lambda view: _batch_plan(view, slot, rarity, count), attempts=10, keep=True
     )
@@ -81,7 +81,7 @@ def _select_batch(runner, target, slot, rarity="", count=PERSON_MAX):
         if existing and existing["count"] >= existing["have"]:
             idx += 1
             continue
-        point = (123 + 79 * (card - 1), 583)
+        point = (plan["origin"] + 79 * (card - 1), 583)
         expected = {c: value["count"] for c, value in picked.items()}
         expected[card] = existing["count"] + 1 if existing else 1
         runner.wait(0)
@@ -98,7 +98,6 @@ def _select_batch(runner, target, slot, rarity="", count=PERSON_MAX):
             existing["count"] = expected[card]
         else:
             picked[card] = {
-                "card": card,
                 "slot": point[0],
                 "item": info["item"],
                 "count": 1,
@@ -108,22 +107,19 @@ def _select_batch(runner, target, slot, rarity="", count=PERSON_MAX):
         gain = info["gain"]
     if info is None:
         raise Manual("未确认已选礼物，未送出")
-    picks = [picked[c] for c in sorted(picked)]
-    items = [
-        {
-            "slot": p["slot"],
-            "item": p["item"],
-            "count": p["count"],
-            "have": p["have"],
-        }
-        for p in picks
-    ]
-    # Confirm the final selection once before preview/send.
+    # The focused item is the last one tapped, even when a preferred card
+    # on the right runs out and the next choice is to its left.
+    items = list(picked.values())
+    last, _ = _batch_snapshot(info, items)
+
     def confirm(view):
         state = _selection_state(view)
         return _batch_snapshot(state, items) if state else None
 
-    return stable(runner, confirm)
+    before, point = stable(runner, confirm)
+    if before != last:
+        raise Manual("赠礼对象、礼物或余量已变化，未送出")
+    return before, point
 
 
 def _batch_snapshot(info, items):
@@ -132,7 +128,7 @@ def _batch_snapshot(info, items):
     # Only the last selected card's name remains visible. Recheck every
     # card's position, count and stock before using the recorded names.
     visible = [(p["slot"], p["count"], p["have"]) for p in info["picks"]]
-    expected = [(p["slot"], p["count"], p["have"]) for p in items]
+    expected = sorted((p["slot"], p["count"], p["have"]) for p in items)
     if not items or visible != expected or info["item"] != items[-1]["item"]:
         raise Manual("已选礼物与预览不符，请重新预览")
     return {
@@ -149,7 +145,7 @@ def _batch_snapshot(info, items):
     }, info["send"]
 
 
-def prepare(runner, target="", slot=0, *, select=True, rarity=""):
+def _open_bag(runner, target):
     from .flow import Manual
     from .jobs import button, stable
 
@@ -267,15 +263,12 @@ def prepare(runner, target="", slot=0, *, select=True, rarity=""):
 
         def option(f):
             controls = talk_controls(f)
-            if (
-                f.scene != "gift_talk"
-                or screens.overlay(f)
-                or not person(f)
-                or (name and name != person(f))
-                or (not f.pc and not controls)
-            ):
+            who = person(f)
+            if screens.overlay(f) or (name and who and who != name):
                 raise Manual("访客身份未确认，停止赠礼")
-            return person(f), (
+            if f.scene != "gift_talk" or not who or (not f.pc and not controls):
+                return None  # The menu and visitor title fade in separately.
+            return who, (
                 pc_gift.talk_options(f)[0].point if f.pc else controls[0].point
             )
 
@@ -283,12 +276,18 @@ def prepare(runner, target="", slot=0, *, select=True, rarity=""):
         name = visitor
         runner.device.tap(*pt)
         first = runner.until({"gift_bag"}, 12, "未确认礼物库存")
+    return first, name
+
+
+def prepare(runner, target="", slot=0, *, select=True, rarity=""):
+    from .flow import Manual
+    from .jobs import stable
+
+    first, name = _open_bag(runner, target)
     if first.scene == "gift_bag":
         who, pt = stable(runner, lambda view: candidate(view, slot, rarity))
-        if target and who != target:
-            raise Manual("当前赠礼对象与指定收礼人不符，未赠礼")
         if name and name != who:
-            raise Manual("访客已变化")
+            raise Manual("当前赠礼对象与指定收礼人不符，未赠礼" if target else "访客已变化")
         name = who
         if select:
             runner.device.tap(*pt)

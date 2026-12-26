@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 from PIL import Image, ImageDraw
 
-from msa import gift_avatars, gift_profile, gifting
+from msa import gift_profile, gifting
 from msa.flow import Manual
 from tests.test_gift_profile import (
     GUEST,
@@ -48,7 +48,10 @@ def test_collects_all_skins_and_single_default_name(tmp_path, monkeypatch):
     assert collector.collect(out) == (2, 3)
     items = json.loads((out / "manifest.json").read_text(encoding="utf8"))
     assert [(item["character_id"], item["skin"]) for item in items] == [("1", "日常"), ("2", "默认"), ("2", "限定")]
-    assert len(list(gift_avatars.load_avatars(out))) == 3
+    assert collector.make_templates(out, tmp_path / "templates") == 3
+    for path in (tmp_path / "templates").glob("*/*.png"):
+        with Image.open(path) as template:
+            assert template.size == (58, 58)
     with pytest.raises(FileExistsError):
         collector.collect(out)
 
@@ -64,23 +67,35 @@ def test_collection_does_not_publish_incomplete_skin_list(tmp_path, monkeypatch)
     assert not out.exists()
 
 
+def test_bundled_templates_cover_recipients_without_a_local_download(locate):
+    templates = gift_profile.portrait_templates()
+    assert {a.character for a in templates} >= set(gift_profile.PORTRAITS) - {"灰姑娘"}
+    assert all(a.image.size == (58, 58) for a in templates)
+    skins = [a for a in templates if a.character_id == "1501"]
+    assert {a.character for a in skins} == {"厄什栗"}
+    assert {"灰姑娘", "魔法一夜", "新任助手"} <= {a.skin for a in skins}
+    for skin in skins:
+        match, = locate(screenshot([(62, 68, skin)]), templates, "identity")
+        assert (match.character, match.skin) == ("厄什栗", skin.skin)
+
+
 @pytest.fixture
 def locate():
     pytest.importorskip("cv2")
-    return gift_avatars.locate
+    return gift_profile.locate
 
 
 def avatar(character_id, skin, rng_seed):
     rng = np.random.default_rng(rng_seed)
     pixels = rng.integers(0, 255, (16, 16, 3), dtype=np.uint8)
-    return gift_avatars.Avatar(character_id, character_id, skin, Image.fromarray(pixels).resize((256, 256)))
+    return gift_profile.Avatar(character_id, character_id, skin, Image.fromarray(pixels).resize((58, 58)))
 
 
 def screenshot(cards):
-    screen = Image.new("RGB", gift_avatars.SIZE, (30, 29, 28))
+    screen = Image.new("RGB", gift_profile.SIZE, (30, 29, 28))
     for cx, cy, reference in cards:
-        tile = reference.image.resize((42, 42), Image.Resampling.LANCZOS)
-        screen.paste(tile, (cx - 21, cy - 21))
+        tile = reference.image.resize((24, 24), Image.Resampling.LANCZOS)
+        screen.paste(tile, (cx - 12, cy - 12))
     return screen
 
 
@@ -116,9 +131,9 @@ def test_duplicate_target_locations_do_not_pick_one(locate):
 def test_rows_anchor_to_scroll_offset_and_reject_a_between_row_peak():
     ids_and_positions = [("1", 59, 83, 0), ("2", 119, 84, 1),
                          ("3", 179, 153, 2), ("4", 119, 129, 1)]
-    votes = [gift_avatars.Candidate(id_, id_, "default", (x, y), col, .95)
+    votes = [gift_profile.Candidate(id_, id_, "default", (x, y), col, .95)
              for id_, x, y, col in ids_and_positions]
-    assert [candidate.character_id for candidate in gift_avatars.resolve(votes)] == ["1", "2", "3"]
+    assert [candidate.character_id for candidate in gift_profile.resolve(votes)] == ["1", "2", "3"]
 
 
 def test_clipped_row_not_reported(locate):
@@ -134,7 +149,7 @@ def roster(view, cards, *, selected=None):
         draw = ImageDraw.Draw(image)
         for dx in (-28, 27):
             draw.line((x + dx, y - 21, x + dx, y + 27), fill=(221, 219, 207))
-    view.gift_roster = gift_avatars.roster_panel(image)
+    view.gift_roster = gift_profile.roster_panel(image)
     return view
 
 
@@ -153,7 +168,7 @@ class ScrollJourney(Journey):
 @pytest.mark.parametrize("direction", ["down", "up"])
 def test_gifting_finds_target_on_scrolled_page_and_checks_preview_name(locate, monkeypatch, direction):
     target, other = avatar(GUEST, "variant", 17), avatar(OTHER, "default", 8)
-    monkeypatch.setattr(gift_avatars, "configured_atlas", lambda who: (target, other))
+    monkeypatch.setattr(gift_profile, "templates_for", lambda who: (target, other))
     first = roster(grid(), [(59, 65, other)], selected=(59, 65))
     before = roster(grid(), [(119, 92, target)])
     after = roster(grid(True), [(119, 92, target)], selected=(119, 92))
@@ -177,7 +192,7 @@ def test_gifting_finds_target_on_scrolled_page_and_checks_preview_name(locate, m
 
 def test_gifting_wrong_name_stops_after_click_before_leaving_profile_picker(locate, monkeypatch):
     target = avatar(GUEST, "variant", 17)
-    monkeypatch.setattr(gift_avatars, "configured_atlas", lambda who: (target,))
+    monkeypatch.setattr(gift_profile, "templates_for", lambda who: (target,))
     first = roster(grid(), [(119, 92, target)])
     wrong = roster(grid(), [(119, 92, target)], selected=(119, 92))
     device = ScrollJourney(first, first, [((238, 184), wrong)])
@@ -188,7 +203,7 @@ def test_gifting_wrong_name_stops_after_click_before_leaving_profile_picker(loca
 
 def test_gifting_wrong_identity_stops_before_opening_companion(locate, monkeypatch):
     target = avatar(GUEST, "variant", 17)
-    monkeypatch.setattr(gift_avatars, "configured_atlas", lambda who: (target,))
+    monkeypatch.setattr(gift_profile, "templates_for", lambda who: (target,))
     first = roster(roles(False), [(122, 93, target)])
     selected = roster(roles(True), [(122, 93, target)], selected=(122, 93))
     device = ScrollJourney(first, first, [((244, 186), selected), ((666, 160), identity(OTHER))])
@@ -197,23 +212,49 @@ def test_gifting_wrong_identity_stops_before_opening_companion(locate, monkeypat
     assert device.inputs == [(244, 186), (666, 160)]
 
 
+@pytest.mark.parametrize("skin", ["灰姑娘", "魔法一夜", "新任助手"])
+def test_first_card_skin_identifies_character_separately_from_selection(locate, monkeypatch, skin):
+    who = "厄什栗"
+    skins = [
+        gift_profile.Avatar("1501", who, title, avatar("1501", title, seed).image)
+        for seed, title in enumerate(("灰姑娘", "魔法一夜", "新任助手"))
+    ]
+    other = avatar(OTHER, "千金", 8)
+    atlas = (*skins, other)
+    monkeypatch.setattr(gift_profile, "portrait_templates", lambda: atlas)
+    assert gift_profile.identity_hint(skin) == who
+
+    # First-row art and selection borders have slightly different centres.
+    worn = next(item for item in skins if item.skin == skin)
+    cards = [(64, 68, worn), (122, 68, other)]
+    first = roster(roles(False), cards)
+    chosen = roster(roles(True), cards, selected=(62, 68))
+    hits = gift_profile.locate_panel(first.gift_roster, atlas, "identity")
+    assert [(c.character_id, c.skin) for c in hits if c.character == who] == [("1501", skin)]
+    assert gift_profile.selection(first.gift_roster, "identity") is None
+    assert gift_profile.selection(chosen.gift_roster, "identity") == (62, 71)
+
+    card = identity(who)
+    card.hits[1] = hit(f"{who}·{skin}", 165, 54)
+    device = ScrollJourney(first, first, [
+        ((128, 136), chosen), ((666, 160), card), ((1007, 662), profile(who)),
+    ])
+    _, verified = gift_profile.open_profile_recipient(client(device), first, who)
+    assert verified == who
+    assert device.inputs == [(128, 136), (666, 160), (1007, 662)]
+
+
 @pytest.mark.parametrize("who,title", [("厄什栗", "灰姑娘"), ("尔阁", "月下访客")])
 @pytest.mark.parametrize("right_title", [True, False])
 def test_identity_title_is_only_a_hint_until_verified_in_game(
-    locate, tmp_path, monkeypatch, who, title, right_title
+    locate, monkeypatch, who, title, right_title
 ):
     reference = avatar("1501", title, 17)
     other = avatar(OTHER, "default", 8)
-    folder = tmp_path / "heads"
-    folder.mkdir()
-    reference.image.save(folder / "1501-1.webp", lossless=True)
-    (tmp_path / "manifest.json").write_text(json.dumps([{
-        "character_id": "1501", "character": who, "skin": title,
-        "file": "heads/1501-1.webp",
-    }]), encoding="utf-8")
-    monkeypatch.setenv("MSA_GIFT_AVATARS", str(tmp_path))
-    assert gift_avatars.configured_atlas(title) == ()
-    assert gift_avatars.identity_hint(title) == who
+    templates = (gift_profile.Avatar("1501", who, title, reference.image), other)
+    monkeypatch.setattr(gift_profile, "portrait_templates", lambda: templates)
+    assert gift_profile.templates_for(title) == ()
+    assert gift_profile.identity_hint(title) == who
 
     cards = [(62, 93, other), (122, 93, reference)]
     first = roster(roles(False), cards, selected=(62, 93))
@@ -233,21 +274,48 @@ def test_identity_title_is_only_a_hint_until_verified_in_game(
         assert device.inputs == [(244, 186), (666, 160)]
 
 
+def test_worn_skin_does_not_require_reselecting_an_already_verified_character(locate, monkeypatch):
+    who = "厄什栗"
+    atlas = tuple(gift_profile.Avatar("1501", who, label, avatar("1501", label, i).image)
+                  for i, label in enumerate(("灰姑娘", "魔法一夜", "新任助手")))
+    monkeypatch.setattr(gift_profile, "portrait_templates", lambda: atlas)
+    first = identity(who)
+    first.hits[1] = hit("厄什栗·灰姑娘", 165, 54)
+    device = ScrollJourney(first, first, [((1007, 662), profile(who))])
+    _, verified = gift_profile.open_profile_recipient(client(device), first, "灰姑娘")
+    assert verified == who
+    assert device.inputs == [(1007, 662)]
+
+
+def test_roster_retries_only_unchanged_selection_and_dismissal(locate, monkeypatch):
+    target = avatar(GUEST, "variant", 17)
+    monkeypatch.setattr(gift_profile, "templates_for", lambda who: (target,))
+    first = roster(roles(False), [(122, 93, target)])
+    chosen = roster(roles(True), [(122, 93, target)], selected=(122, 93))
+    device = ScrollJourney(first, first, [
+        ((244, 186), first), ((244, 186), chosen), ((666, 160), chosen),
+        ((666, 160), identity(GUEST)), ((1007, 662), profile(GUEST)),
+    ])
+    _, verified = gift_profile.open_profile_recipient(client(device), first, GUEST)
+    assert verified == GUEST
+    assert not device.routes
+
+
 def test_identity_hint_rejects_ambiguous_labels_and_prefers_real_names(monkeypatch):
     label = "月下访客"
     first = avatar("1", label, 1)
     second = avatar("2", label, 2)
-    monkeypatch.setattr(gift_avatars, "_installed_atlases", lambda: [(first,), (second,)])
-    assert gift_avatars.identity_hint(label) == ""
+    monkeypatch.setattr(gift_profile, "portrait_templates", lambda: (first, second))
+    assert gift_profile.identity_hint(label) == ""
     exact = avatar(label, "默认", 3)
-    monkeypatch.setattr(gift_avatars, "_installed_atlases", lambda: [(first, exact)])
-    assert gift_avatars.identity_hint(label) == ""
-    assert gift_avatars.configured_atlas(label) == (first, exact)
+    monkeypatch.setattr(gift_profile, "portrait_templates", lambda: (first, exact))
+    assert gift_profile.identity_hint(label) == ""
+    assert gift_profile.templates_for(label) == (first, exact)
 
 
-def test_gifting_duplicate_wiki_candidates_do_not_swipe_or_tap(locate, monkeypatch):
+def test_gifting_duplicate_portrait_candidates_do_not_swipe_or_tap(locate, monkeypatch):
     target = avatar(GUEST, "variant", 17)
-    monkeypatch.setattr(gift_avatars, "configured_atlas", lambda who: (target,))
+    monkeypatch.setattr(gift_profile, "templates_for", lambda who: (target,))
     first = roster(grid(), [(59, 65, target), (119, 65, target)])
     device = ScrollJourney(first, first)
     with pytest.raises(Manual, match="多个匹配"):
@@ -257,7 +325,7 @@ def test_gifting_duplicate_wiki_candidates_do_not_swipe_or_tap(locate, monkeypat
 
 def test_gifting_stops_at_both_edges_without_a_recognized_target(locate, monkeypatch):
     target, other = avatar(GUEST, "variant", 17), avatar(OTHER, "default", 8)
-    monkeypatch.setattr(gift_avatars, "configured_atlas", lambda who: (target, other))
+    monkeypatch.setattr(gift_profile, "templates_for", lambda who: (target, other))
     first = roster(grid(), [(59, 65, other)])
     device = ScrollJourney(first, first)
     with pytest.raises(Manual, match="请手动选好角色"):
@@ -265,10 +333,10 @@ def test_gifting_stops_at_both_edges_without_a_recognized_target(locate, monkeyp
     assert device.inputs == [(284, 520, 284, 250, 680), (284, 250, 284, 520, 680)]
 
 
-def test_no_wiki_catalog_uses_existing_picker(monkeypatch):
-    monkeypatch.setenv("MSA_GIFT_AVATARS", "does-not-exist")
+def test_no_templates_uses_existing_picker(monkeypatch):
+    monkeypatch.setattr(gift_profile, "portrait_templates", lambda: ())
     first = grid()
-    first.gift_roster = gift_avatars.roster_panel(screenshot([]))
+    first.gift_roster = gift_profile.roster_panel(screenshot([]))
     device = ScrollJourney(first, first, [((238, 274), grid(True)), ((1186, 41), profile(GUEST))])
     assert gift_profile.name(gift_profile.choose(client(device), first, GUEST)) == GUEST
     assert device.inputs == [(238, 274), (1186, 41)]

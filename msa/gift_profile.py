@@ -2,7 +2,12 @@
 
 import json
 import re
+from dataclasses import dataclass
+from functools import cached_property, lru_cache
 from pathlib import Path
+
+import numpy as np
+from PIL import Image
 
 from . import screens
 from .warrant import inside
@@ -51,7 +56,6 @@ def role_grid(view):
 
 
 def portrait_name(samples):
-    import numpy as np
 
     names = set()
     for who, skins in PORTRAITS.items():
@@ -144,7 +148,6 @@ def _pc_profile(view, read):
 
 
 def _pc_grid(view, rgb):
-    import numpy as np
 
     from .vision import Hit
 
@@ -173,7 +176,6 @@ def enrich(view, screen, read):
         or role_grid(view)
     ) or screens.overlay(view):
         return
-    import numpy as np
 
     rgb = np.asarray(screen.convert("RGB"))
 
@@ -234,8 +236,6 @@ def enrich(view, screen, read):
     if not roles:
         view.hits.append(Hit("返回侧写", (1166, 21, 40, 40), 1, "profile_back"))
     if screen.size == screens.BASE:
-        from .gift_avatars import roster_panel
-
         view.gift_roster = roster_panel(screen)
     offset = 6 if roles else 0
     for row in range(4):
@@ -329,8 +329,178 @@ def identity_name(view):
     return ""
 
 
-_WIKI_LAYOUTS = {"gift_roles": "identity", "gift_grid": "profile"}
-_WIKI_SCROLL_LIMIT = 6
+SIZE = (640, 360)
+# Only the Android left scroll viewport; do not match the animated 3D preview.
+PANEL = (30, 34, 272, 316)
+COLUMNS = {"profile": (59, 119, 179, 239), "identity": (62, 122, 182, 242)}
+PATCH_SIZES = (18, 19, 20, 23, 24, 27, 28)
+ROW_PITCH = 69
+ROW_TOLERANCE = 10
+MIN_SCORE = .72
+MIN_ANCHOR_SCORE = .82
+MIN_LEAD = .08
+PEAK_FLOOR = MIN_SCORE - MIN_LEAD
+
+
+@dataclass(frozen=True)
+class Avatar:
+    character_id: str
+    character: str
+    skin: str
+    image: Image.Image
+
+    @cached_property
+    def patches(self):
+        # Templates contain only the central artwork, without the card frame.
+        return tuple(np.asarray(self.image.resize((n, n), Image.Resampling.LANCZOS))
+                     for n in PATCH_SIZES)
+
+
+@dataclass(frozen=True)
+class Candidate:
+    character_id: str
+    character: str
+    skin: str
+    center: tuple[int, int]
+    column: int
+    score: float
+
+
+TEMPLATE_DIR = Path(__file__).resolve().parents[1] / "assets" / "templates" / "gift"
+
+
+@lru_cache(maxsize=1)
+def portrait_templates():
+    try:
+        import cv2  # noqa: F401 - optional in the standard build
+    except ImportError:
+        return ()
+    templates = []
+    for path in sorted(TEMPLATE_DIR.glob("*/*.png")):
+        role, character = path.parent.name.split("-", 1)
+        with Image.open(path) as image:
+            templates.append(Avatar(role, character, path.stem, image.convert("RGB")))
+    return tuple(templates)
+
+
+def templates_for(target):
+    templates = portrait_templates()
+    return templates if any(t.character == target for t in templates) else ()
+
+
+def identity_hint(label):
+    """A unique skin name can locate a portrait but cannot confirm a recipient."""
+    templates = portrait_templates()
+    if any(t.character == label for t in templates):
+        return ""
+    names = {t.character for t in templates if t.skin == label}
+    return next(iter(names)) if len(names) == 1 else ""
+
+
+def peaks(panel, templates, columns):
+    import cv2
+
+    x0, y0, _, y1 = PANEL
+    neighborhood = np.ones((7, 7), np.uint8)
+    for avatar in templates:
+        for patch in avatar.patches:
+            if not np.any(patch.std(axis=(0, 1)) > 5):
+                continue
+            scores = cv2.matchTemplate(panel, patch, cv2.TM_CCOEFF_NORMED)
+            maxima = cv2.dilate(scores, neighborhood)
+            ys, xs = np.nonzero((scores >= PEAK_FLOOR) & (scores == maxima))
+            for y, x in zip(ys, xs):
+                cx = x0 + int(x) + patch.shape[1] // 2
+                cy = y0 + int(y) + patch.shape[0] // 2
+                column = min(range(len(columns)), key=lambda i: abs(cx - columns[i]))
+                if abs(cx - columns[column]) > 9 or not (y0 + 22 <= cy < y1 - 22):
+                    continue
+                yield Candidate(avatar.character_id, avatar.character, avatar.skin,
+                                (cx, cy), column, float(scores[y, x]))
+
+
+def align_rows(candidates):
+    def distance(hit, phase):
+        return abs((hit.center[1] - phase + ROW_PITCH // 2) % ROW_PITCH - ROW_PITCH // 2)
+
+    anchors = [hit for hit in candidates if hit.score >= MIN_ANCHOR_SCORE]
+    if len(anchors) < 2:
+        return sorted(candidates, key=lambda hit: (hit.center[1], hit.column))
+    # Once scrolled, the rows retain their pitch but their origin changes.
+    # Infer the most-supported origin rather than reusing the first screen's y.
+    phase = min(
+        range(ROW_PITCH),
+        key=lambda p: (
+            -sum(distance(hit, p) <= ROW_TOLERANCE for hit in anchors),
+            sum(min(ROW_TOLERANCE, distance(hit, p)) for hit in anchors),
+        ),
+    )
+    aligned = [hit for hit in candidates if distance(hit, phase) <= ROW_TOLERANCE]
+    return sorted(aligned, key=lambda hit: (round((hit.center[1] - phase) / ROW_PITCH), hit.column))
+
+
+def resolve(votes):
+    groups = []
+    for vote in sorted(votes, key=lambda v: -v.score):
+        # The winning center defines the cluster; do not chain nearby votes
+        # between rows. Only the column is fixed; y follows the scroll offset.
+        for group in groups:
+            best = group[0]
+            if vote.column == best.column and abs(vote.center[1] - best.center[1]) <= 20:
+                group.append(vote)
+                break
+        else:
+            groups.append([vote])
+    found = []
+    for best, *others in groups:
+        runner_up = next((v.score for v in others if v.character_id != best.character_id), None)
+        if best.score >= MIN_SCORE and (runner_up is None or best.score - runner_up >= MIN_LEAD):
+            found.append(best)
+    return align_rows(found)
+
+
+def roster_panel(image):
+    if image.width < SIZE[0] or abs(image.width * 9 - image.height * 16) > 16:
+        raise ValueError("需要 16:9 横屏模拟器截图，至少 640×360")
+    return image.convert("RGB").resize(SIZE, Image.Resampling.LANCZOS).crop(PANEL)
+
+
+def same_panel(first, second):
+    # Ignore minor effects/recording noise; do not use the animated 3D model.
+    a = np.asarray(first, dtype=np.int16)
+    b = np.asarray(second, dtype=np.int16)
+    return np.mean(np.max(np.abs(a - b), axis=2) > 20) <= .01
+
+
+def selection(panel, layout):
+    """Return the only visible paired bright card borders, in half-scale coordinates."""
+    rgb = np.asarray(panel)
+    gray = rgb.min(axis=2)
+    x0, y0, *_ = PANEL
+    markers = []
+    for column in COLUMNS[layout]:
+        x = column - x0
+        left = gray[:, max(0, x - 29):x - 25].max(axis=1) > 162
+        right = gray[:, x + 25:x + 30].max(axis=1) > 162
+        windows = np.convolve(left & right, np.ones(36, dtype=np.uint8), mode="valid")
+        starts = np.flatnonzero(windows >= 32)
+        for group in np.split(starts, np.flatnonzero(np.diff(starts) > 1) + 1):
+            if group.size:
+                y = y0 + (int(group[0]) + int(group[-1]) + 36) // 2
+                markers.append((column, y))
+    return markers[0] if len(markers) == 1 else None
+
+
+def locate_panel(panel, templates, layout):
+    return resolve(peaks(np.asarray(panel), templates, COLUMNS[layout]))
+
+
+def locate(image, templates, layout="profile"):
+    return locate_panel(roster_panel(image), templates, layout)
+
+
+_ROSTER_LAYOUTS = {"gift_roles": "identity", "gift_grid": "profile"}
+_ROSTER_SCROLL_LIMIT = 6
 
 
 def _roster_visible(view, scene):
@@ -338,22 +508,18 @@ def _roster_visible(view, scene):
             and not view.transition and not screens.overlay(view))
 
 
-def _wiki_selected(view, scene, candidate):
-    from . import gift_avatars
-
+def _portrait_selected(view, scene, candidate):
     if not _roster_visible(view, scene):
         return False
-    layout = _WIKI_LAYOUTS[scene]
-    selected = gift_avatars.selection(view.gift_roster, layout)
+    layout = _ROSTER_LAYOUTS[scene]
+    selected = selection(view.gift_roster, layout)
     # The detected border includes the level footer; its centre is below the art.
-    return bool(selected and selected[0] == gift_avatars.COLUMNS[layout][candidate.column]
+    return bool(selected and selected[0] == COLUMNS[layout][candidate.column]
                 and abs(selected[1] - candidate.center[1]) <= 20)
 
 
 def _settled_roster(runner, scene):
     from .flow import Manual
-    from .gift_avatars import same_panel
-
     previous = None
     for attempt in range(5):
         if attempt:
@@ -368,21 +534,20 @@ def _settled_roster(runner, scene):
     raise Manual("角色列表未停稳或页面已变化，未切换角色")
 
 
-def _wiki_select(runner, first, target):
+def _select_portrait(runner, first, target):
     """Find, but do not authorize, a named Android recipient candidate."""
-    from . import gift_avatars
     from .flow import Manual
 
     scene = first.scene
-    if not target or scene not in _WIKI_LAYOUTS or not _roster_visible(first, scene):
+    if not target or scene not in _ROSTER_LAYOUTS or not _roster_visible(first, scene):
         return None
-    atlas = gift_avatars.configured_atlas(target)
-    if not atlas:
+    templates = templates_for(target)
+    if not templates:
         return None
-    layout = _WIKI_LAYOUTS[scene]
+    layout = _ROSTER_LAYOUTS[scene]
 
     def find(view):
-        candidates = gift_avatars.locate_panel(view.gift_roster, atlas, layout)
+        candidates = locate_panel(view.gift_roster, templates, layout)
         hits = [hit for hit in candidates if hit.character == target]
         if len(hits) > 1:
             raise Manual(f"「{target}」的头像有多个匹配，未切换角色")
@@ -393,12 +558,12 @@ def _wiki_select(runner, first, target):
     if hit is None:
         # The game may reopen part-way down. Search forward, then toward the top.
         for start, end in ((520, 250), (250, 520)):
-            for _ in range(_WIKI_SCROLL_LIMIT):
+            for _ in range(_ROSTER_SCROLL_LIMIT):
                 before = current.gift_roster
                 runner.device.gesture(284, start, 284, end, 680)
                 runner.wait(.7)
                 current = _settled_roster(runner, scene)
-                if gift_avatars.same_panel(before, current.gift_roster):
+                if same_panel(before, current.gift_roster):
                     break
                 hit = find(current)
                 if hit is not None:
@@ -407,9 +572,17 @@ def _wiki_select(runner, first, target):
                 break
     if hit is None:
         raise Manual(f"滚动角色列表后未唯一识别「{target}」，请手动选好角色")
-    if not _wiki_selected(current, scene, hit):
-        runner.device.tap(*(2 * axis for axis in hit.center))
+    if not _portrait_selected(current, scene, hit):
+        point = tuple(2 * axis for axis in hit.center)
+        runner.device.tap(*point)
         runner.wait(.7)
+        # The list can be visible before it accepts a selection. Retry only
+        # if the same roster is still in place and the border did not move.
+        fresh = runner.observe()
+        if (_roster_visible(fresh, scene) and not _portrait_selected(fresh, scene, hit)
+                and same_panel(current.gift_roster, fresh.gift_roster)):
+            runner.device.tap(*point)
+            runner.wait(.7)
     runner.log(f"赠礼 · 头像候选 {target}，等待游戏内姓名确认")
     return hit
 
@@ -430,7 +603,7 @@ def open_profile_recipient(runner, first, target):
         who = identity_name(view)
         if not target or who == target:
             return who
-        # The atlas only locates a candidate. A title must pair the request
+        # A template only locates a candidate. A title must pair the request
         # with the same real name independently verified by the nameplate.
         if hint and who == hint and not view.pc and screens.at(
             view, re.escape(f"{who}·{target}"), 180, 53, 68, 12, .90
@@ -487,7 +660,10 @@ def open_profile_recipient(runner, first, target):
             return first, target
         first = runner.until({"gift_identity"}, 30, "未打开角色身份页")
 
-    if first.scene == "gift_identity" and target and identity_name(first) != target:
+    if first.scene == "gift_identity" and target and identity_name(first) != target and not first.pc:
+        hint = identity_hint(target)
+
+    if first.scene == "gift_identity" and target and not recipient(first):
 
         def list_button(view):
             mark = view.single("profile_grid")
@@ -510,18 +686,16 @@ def open_profile_recipient(runner, first, target):
         runner.device.tap(*point)
         first = runner.until({"gift_roles"}, 15, "未打开角色列表")
     if first.scene == "gift_roles":
-        wiki_hit = _wiki_select(runner, first, target)
-        if wiki_hit is None and target and _roster_visible(first, "gift_roles"):
-            from .gift_avatars import identity_hint
-
-            candidate_name = identity_hint(target)
+        portrait = _select_portrait(runner, first, target)
+        if portrait is None and target and _roster_visible(first, "gift_roles"):
+            candidate_name = hint or identity_hint(target)
             if candidate_name:
-                wiki_hit = _wiki_select(runner, first, candidate_name)
-                if wiki_hit is not None:
+                portrait = _select_portrait(runner, first, candidate_name)
+                if portrait is not None:
                     hint = candidate_name
-        if wiki_hit is not None:
+        if portrait is not None:
             def selected(view):
-                if _wiki_selected(view, "gift_roles", wiki_hit):
+                if _portrait_selected(view, "gift_roles", portrait):
                     return target, (666, 160)
                 return None
         else:
@@ -581,7 +755,14 @@ def open_profile_recipient(runner, first, target):
         _, outside = stable(runner, selected, attempts=10, keep=True)
         runner.wait(0.5)
         runner.device.tap(*outside)
-        first = runner.until({"gift_identity"}, 12, "未返回角色身份页")
+        # A character entrance animation may consume the outside tap.
+        # Only close the list again if the same card is still selected.
+        runner.wait(.7)
+        first = runner.observe()
+        if first.scene != "gift_identity":
+            if first.scene == "gift_roles" and selected(first):
+                runner.device.tap(*outside)
+            first = runner.until({"gift_identity"}, 12, "未返回角色身份页")
         current_name = identity_name(first)
         if target and current_name and not recipient(first):
             raise Manual(f"当前角色为「{current_name}」，未确认「{target}」，未赠礼")
@@ -700,8 +881,8 @@ def choose(runner, first, target):
             check=lambda f: locked(f) or name(f) == who,
         )
     elif first.scene == "gift_grid":
-        wiki_hit = _wiki_select(runner, first, target)
-        if wiki_hit is None:
+        portrait = _select_portrait(runner, first, target)
+        if portrait is None:
             active, pt = stable(runner, card)
             if active != pt:
                 runner.device.tap(*pt)
@@ -714,7 +895,7 @@ def choose(runner, first, target):
             return grid_name(view, r"[\u4e00-\u9fff·]{1,10}") == target
 
         def checked_back(view):
-            selected = (_wiki_selected(view, "gift_grid", wiki_hit) if wiki_hit is not None
+            selected = (_portrait_selected(view, "gift_grid", portrait) if portrait is not None
                         else card(view) == (pt, pt))
             back = grid_back(view)
             if not selected or not back or not same_name(view):
