@@ -17,11 +17,22 @@ def positive(value):
 
 
 def parser():
+    from msa.dungeons import GROUPS
+    from tools.pc_probe_battle import TRIAL_ROUNDS, TRIAL_STAGES
+
     cli = argparse.ArgumentParser(description="PC 国服实测与截图回放，F10 急停")
     cli.add_argument("--log", type=Path, help="本次新建的 UTF-8 日志")
     cli.add_argument("--data", type=Path, help="与桌面端共用的 user 目录")
     commands = cli.add_subparsers(dest="command", required=True)
     commands.add_parser("status", help="只读检查窗口、分辨率、权限，无需 OCR")
+    trial = commands.add_parser("trial", help="最高已解锁难度，逐局放弃奖励并退出，不补充精力")
+    trial.add_argument("--stage", default=TRIAL_STAGES[0], choices=TRIAL_STAGES)
+    trial.add_argument("--rounds", type=int, choices=TRIAL_ROUNDS, default=1)
+    find = commands.add_parser("find-card", help="仅在行装整顿列表查找目标卡，核实后停止，不点前往")
+    find.add_argument("--stage", choices=tuple(GROUPS["equipment"]["stages"]), default="逃犯的计谋")
+    find.add_argument("--mode", choices=("wheel", "drag", "auto"), default="auto")
+    commands.add_parser("confirm-exit", help="仅确认放弃奖励并退出当前历练")
+    commands.add_parser("reward-preview", help="战后寻路，核对奖励页后放弃奖励并退出")
     observe = commands.add_parser("observe", help="激活已有窗口并识别，不发送游戏输入")
     observe.add_argument("--frames", type=positive, default=1)
     replay = commands.add_parser("replay", help="离线识别一组本机截图，不连接游戏")
@@ -85,6 +96,62 @@ def replay(files, log):
         log(f"#{index} {describe(vision.read(area.image(frame)))}")
 
 
+def find_card(runner, name, mode):
+    """Exercise catalogue navigation only. Never select a card or open its map."""
+    from msa import combat_nav, screens
+    from msa.dungeons import GROUPS, energy_cost
+    from msa.flow import Manual
+    from msa.states import identify
+    from msa.ui_stability import near, stable_pair
+
+    group = "equipment"
+    order = tuple(GROUPS[group]["stages"])
+    if name not in order or mode not in ("wheel", "drag", "auto"):
+        raise ValueError("请指定行装整顿副本和有效的滚动方式")
+    runner.task = "battle"
+    runner.pc_scroll_mode = mode
+    runner.log(f"行装整顿 · 查找「{name}」 · {mode} · 不点前往")
+
+    def titles(view):
+        visible = combat_nav._scroll_titles(view, order)
+        return "、".join(f"{order[i]} x={x}" for i, (x, _) in visible) or "未读清标题"
+
+    page = combat_nav.training(runner)
+    if not page.pc or page.scene != "training" or screens.overlay(page):
+        raise Manual("未确认 PC 历练目录，未切换列表")
+    if identify(page).key != group:
+        if not page.single(group):
+            page = combat_nav.wait_for(
+                runner, {"training", "growth", *GROUPS},
+                check=lambda view: view.pc and not screens.overlay(view) and view.single(group),
+            )
+        if identify(page).key != group:
+            runner.press(page, group, GROUPS[group]["label"])
+            page = combat_nav.wait_for(runner, {group})
+
+    runner.log("查找前 · " + titles(page))
+    found = combat_nav._find_card(runner, page, name)
+
+    def observe(index):
+        view = found if not index else combat_nav.read(runner)
+        if not view.pc or view.size != screens.BASE or screens.overlay(view):
+            raise Manual("历练目录出现异常，已停止")
+        state = identify(view).key
+        if view.dark or view.transition or state in ("unknown", "training"):
+            return None
+        if state != group:
+            raise Manual("已离开行装整顿列表，已停止")
+        if button := combat_nav.card(view, name):
+            return button.point, view
+
+    pair = stable_pair(runner.wait, observe, lambda a, b: near(a[0], b[0], 8))
+    if not pair:
+        raise Manual(f"未连续确认「{name}」的标价和前往按钮，未点击")
+    point, current = pair[1]
+    runner.log("查找后 · " + titles(current))
+    runner.log(f"已连续核实「{name}」 · 标价 {energy_cost(name)} · 前往 {point} · 未点击")
+
+
 def run(args, log):
     if args.command == "replay":
         replay(args.files, log)
@@ -122,15 +189,21 @@ def run(args, log):
     from tools.pc_probe_coffee import exit_peak, play_peak
 
     def emit(kind, **fields):
-        if kind in ("log", "error", "state") and fields.get("message"):
+        if kind in ("log", "error", "state", "task", "result") and fields.get("message"):
             log(fields["message"])
 
     log("准备检测 · F10 停止")
     threading.Thread(target=worker.watch_pc_stop, daemon=True).start()
     try:
+        if args.command in ("trial", "request"):
+            worker.emit = emit
+        if args.command == "trial":
+            from tools.pc_probe_battle import play_trials
+
+            play_trials(worker, serial, args.stage, args.rounds, log)
+            return
         if args.command == "request":
             # Let the existing worker own locks, ledger and task authorization.
-            worker.emit = emit
             status = worker.handle(request)
             log(f"执行器返回 {status}")
             if status != "done":
@@ -143,6 +216,22 @@ def run(args, log):
                 device.prepare(vision, False)
                 runner = Runner(ScreenDevice(device), vision, emit, wait=worker.wait,
                                 serial=serial, auto_launch=False)
+                if args.command == "find-card":
+                    find_card(runner, args.stage, args.mode)
+                    return
+                if args.command == "confirm-exit":
+                    from tools.pc_probe_battle import confirm_exit
+                    confirm_exit(runner)
+                    return
+                if args.command == "reward-preview":
+                    from msa import combat_nav
+                    from tools.pc_probe_battle import TRIAL_STAGES, decline_reward
+
+                    runner.battle_name = TRIAL_STAGES[0]
+                    combat_nav.follow(runner)
+                    log("已打开确认页，未提交领取")
+                    decline_reward(runner)
+                    return
                 if args.command == "observe":
                     for _ in range(args.frames):
                         worker.wait()
@@ -160,7 +249,7 @@ def run(args, log):
 
 
 def main():
-    # Parse before importing msa: user-folder locations are resolved at import time.
+    # Parse before importing msa.vision, which resolves the user folder at import time.
     args = parser().parse_args()
     if args.data:
         os.environ["MSA_DATA"] = str(args.data.resolve(strict=True))
