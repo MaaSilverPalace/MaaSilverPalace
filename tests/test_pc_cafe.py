@@ -436,6 +436,19 @@ def test_pc_peak_continues_with_sales_and_stops_at_reward_cap(monkeypatch):
     assert runner.device.coffee_space.call_count == 84
 
 
+@pytest.mark.parametrize("extras,expected", [([], "木香型"), ([2, 5], "木香型、热水、琥珀焦糖")])
+def test_pc_ticket_without_cup_goes_straight_to_mix(monkeypatch, extras, expected):
+    im = Image.new("RGB", (1280, 720))
+    runner, _ = replay()
+    monkeypatch.setattr(pc_orders, "select", Mock(return_value=(im, im)))
+    monkeypatch.setattr(pc_orders, "confirm", Mock())
+    monkeypatch.setattr(orders, "locate_ticket", lambda *_, **kw: 220)
+    monkeypatch.setattr(orders, "ingredients", lambda _, y, mix, *_args: extras if mix else [])
+    assert pc_orders.prepare_ticket(runner, im, (220, 2)) == (expected, False)
+    assert [call.args[1] for call in pc_orders.select.call_args_list] == [2, None, *extras]
+    assert [call.args[-1] for call in pc_orders.confirm.call_args_list] == [[2], extras]
+
+
 @pytest.mark.parametrize("retry", ["settled", "moved", "different_panel", "ambiguous"])
 def test_pc_ticket_retry_reads_without_resubmitting(monkeypatch, retry):
     im = Image.new("RGB", (1280, 720))
@@ -449,6 +462,8 @@ def test_pc_ticket_retry_reads_without_resubmitting(monkeypatch, retry):
 
     monkeypatch.setattr(pc_orders, "select", choose)
     monkeypatch.setattr(pc_orders, "confirm", Mock())
+    # Both distance maps below are for the mix panel, after choosing a small cup.
+    monkeypatch.setattr(orders, "ticket_cup", lambda *_: 0)
     monkeypatch.setattr(orders, "ingredients", lambda *_: [])
     distances = np.full((300, 3), 100)
     if retry == "settled":

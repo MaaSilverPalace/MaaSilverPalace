@@ -56,5 +56,6 @@
 - **战斗**：`combat.py`（战斗主循环与结算编排）聚合 `combat_read.py`（HUD 读取解析）与 `combat_settlement.py`（账本核对/领奖复核）；`combat_nav.py` 提供阶段定位原语，`pipeline/handlers_battle_nav.py` 仅做节点路由。
 - **面板**：`screens.py` 为门面，实现在 `screens_base.py` 与 `screens_battle.py`。
 - **咖啡/赠礼**：`coffee.py` + `coffee_view.py`、`gifting.py` + `gifting_view.py`，读取逻辑与流程逻辑分离。
+- **安卓峰值营业录像回放**　安装 `requirements-fast.txt` 后用 `python tools/replay_coffee.py --help` 查看参数。回放使用录像帧和临时账本，模拟输入不会传给设备。用 `--expect` 核对片段单数，录到领奖后余额时可加 `--receipt`。跳过停顿的结果应单列。
 - **Pipeline 处理器**：`handlers_enter.py` 聚合 `nav_common.py` / `nav_pc.py` / `nav_android.py`；`handlers_daily.py` 聚合 `daily_common.py`、`handlers_daily_mail.py`、`handlers_daily_sign.py`、`handlers_daily_estate.py`。
 - **桌面端**：`MainWindow.xaml.cs` 拆为多个 `partial class` 文件（`MainWindow.Updates.cs`、`MainWindow.Settings.cs`、`MainWindow.Runner.cs`、`MainWindow.Diagnostics.cs`、`MainWindow.Capture.cs`）。

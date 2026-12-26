@@ -51,7 +51,7 @@ class Viewport:
             return None
         return cls(frame.size, x, y, width, height)
 
-    def image(self, frame):
+    def image(self, frame, *, fast_resize=False):
         if frame.size != self.frame:
             raise ValueError("画面大小发生变化")
         if self.frame == BASE:
@@ -60,7 +60,18 @@ class Viewport:
             frame = frame.crop(
                 (self.left, self.top, self.left + self.width, self.top + self.height)
             )
-        result = frame.resize(BASE, Image.Resampling.LANCZOS)
+        if fast_resize:
+            import cv2
+
+            from .vision_helpers import as_bgr
+
+            # MuMu already supplies a contiguous BGR frame. Keep the scaled
+            # pixels for the next OCR pass as well as the RGB ticket reader.
+            bgr = cv2.resize(as_bgr(frame), BASE, interpolation=cv2.INTER_AREA)
+            result = Image.frombytes("RGB", BASE, bgr, "raw", "BGR")
+            result.info["msa_bgr"] = bgr
+        else:
+            result = frame.resize(BASE, Image.Resampling.LANCZOS)
         result.info["msa_content_height"] = self.height
         return result
 
@@ -137,7 +148,7 @@ class ScreenDevice:
                 action=name,
             )
 
-    def screenshot(self, *, fast_pc=False):
+    def screenshot(self, *, fast_pc=False, fast_android=False):
         self.invalidate()
         self.current = None
         raw = self.raw
@@ -161,31 +172,15 @@ class ScreenDevice:
             raise DeviceError("运行中分辨率发生变化，已停止输入。请重新运行。")
         if self.current:
             self.bound = self.current
-            if fast_pc and image.size == (1920, 1080) and getattr(self.raw, "is_pc", False) is True:
-                # The fast OCR backend has OpenCV loaded. Keep the same crop
-                # and point transform for the timed PC café controls.
-                import cv2
-                import numpy as np
-
-                result = Image.fromarray(cv2.resize(np.asarray(image), BASE, interpolation=cv2.INTER_AREA))
-                result.info["msa_content_height"] = self.current.height
-                if profiled:
-                    profiling.record(
-                        "capture.normalize",
-                        (perf_counter() - normalizing) * 1000,
-                        platform=platform,
-                        capture=profiling.capture_source(raw, fast_pc),
-                        resample="INTER_AREA",
-                    )
-                return result
-            result = self.current.image(image)
+            fast = image.size == (1920, 1080) and (fast_pc if platform == "PC" else fast_android)
+            result = self.current.image(image, fast_resize=fast)
             if profiled:
                 profiling.record(
                     "capture.normalize",
                     (perf_counter() - normalizing) * 1000,
                     platform=platform,
                     capture=profiling.capture_source(raw, fast_pc),
-                    resample="LANCZOS" if image.size != BASE else "none",
+                    resample="INTER_AREA" if fast else "LANCZOS" if image.size != BASE else "none",
                 )
             return result
         return image

@@ -203,21 +203,16 @@ def peak_seconds(view, image, vision):
 
 def prepare_ticket(runner, icons, ticket):
     """Select and verify one recipe, leaving the final Space press to serve."""
-    y, bean = ticket
-    beans = orders.choices(icons, 222)
-    # The optional cup immediately follows the bean. The last two slots are
-    # toppings or empty. A tinted large-cup template can make the empty end
-    # of the ticket resemble a second, small cup.
-    cups = orders.ingredients(icons, y, False, (284,))
-    _, selected = select(runner, bean, "coffee_beans")
-    if not cups:
-        # Selecting a bean moves the cursor off the cups. Retry an ambiguous
-        # match with those untinted references, keeping the original ticket
-        # pixels because the queue may already have moved up a row.
-        cups = orders.ingredients(icons, y, False, (284,), selected)
-    cup = cups[0] if cups else 0
-    image, icons = select(runner, cup + 3, "coffee_beans")
-    confirm(runner, image, icons, "coffee_beans", [bean, cup + 3])
+    _, bean = ticket
+    original = icons
+    image, icons = select(runner, bean, "coffee_beans")
+    cup = orders.ticket_cup(original, ticket, icons)
+    selected = [bean]
+    if cup is not None:
+        image, icons = select(runner, cup + 3, "coffee_beans")
+        selected.append(cup + 3)
+    confirm(runner, image, icons, "coffee_beans", selected)
+    beans = icons
     image, icons = select(runner, None, "coffee_mix")
     for attempt in range(2):
         if attempt:
@@ -227,24 +222,21 @@ def prepare_ticket(runner, icons, ticket):
             image, icons, current = read(runner)
             if current != "coffee_mix":
                 raise Manual("PC 配料页面已变化，停止配单")
-        source = np.asarray(icons.crop((0, 0, 224, 488)), np.int16)
-        distances = orders.find_icons(source, (199, 201), beans, 178, 464)[:, bean]
-        match = orders.match_row(distances, y)
-        if match is not None:
+        match = orders.locate_ticket(original, icons, ticket, selected=beans)
+        if match is None:
+            continue
+        normalize_hover(icons)
+        extras = orders.ticket_extras(icons, match, cup)
+        if extras is not None:
             break
     else:
-        raise Manual("PC 工坊订单已变化，停止配单")
-    normalize_hover(icons)
-    extras = orders.ingredients(icons, match, True)
-    if len(set(extras)) != len(extras) or sum(3 <= i < 6 for i in extras) > 1:
-        raise Manual("PC 工坊配料不明确，停止配单")
+        raise Manual("PC 工坊未能确认完整订单，停止配单")
     for i in extras:
         if orders.checked(icons, i):
             raise Manual("PC 工坊已有配料，未重复点击")
         image, icons = select(runner, i, "coffee_mix")
     confirm(runner, image, icons, "coffee_mix", extras)
-    recipe = "、".join([orders.BEANS[bean], orders.CUPS[cup], *(orders.MIX[i] for i in extras)])
-    return recipe, 6 in extras
+    return orders.recipe_name(bean, cup, extras), 6 in extras
 
 
 def serve(runner, submitted, goal, *, heat=False, seconds):

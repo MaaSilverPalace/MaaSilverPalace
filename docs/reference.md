@@ -55,7 +55,7 @@
 | 大胆的新尝试 | 600 PT | 15 点行程 |
 | 一点小小的挑战 | 750 PT | 15 点行程 |
 | 理论与实践 | 1,000 PT | 20 点行程 |
-| 峰值营业（右侧自由模式） | 25,000 PT | 每份 2 点，满 50 份共 100 点 |
+| 峰值营业（右侧自由模式） | 每 500 PT 得 1 份，25,000 PT 满 50 份 | 每份 2 点，满 50 份共 100 点 |
 
 ---
 
@@ -143,7 +143,11 @@ dotnet run --project tests\DesktopLayout\DesktopLayout.csproj
 
 ### 环境变量与快速识别调试
 
-发布版默认启用 DirectML 快速识别（日志显示「图像识别 · DirectML 快速模式」即生效）。源码环境下可按需安装并测试：
+发布版默认启用 DirectML 快速识别，启动日志会显示「图像识别 · DirectML 快速模式」。
+
+从源码启动桌面端时，安卓峰值营业默认在配单期间尝试使用 DirectML，结算前恢复队列原来的识别模式。缺少快速识别依赖时自动回退。查看「峰值营业 · 配单识别」日志可确认本局使用的模式。「MuMu 增强截图」只说明截图来源。要对照常规识别的表现，可在启动前设置 `MSA_VISION_EP=auto`。
+
+在源码环境中安装和测试快速识别可使用以下命令。
 
 ```powershell
 uv pip install --python .venv\Scripts\python.exe -r requirements-fast.txt

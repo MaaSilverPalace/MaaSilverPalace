@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 import unicodedata
+from contextlib import contextmanager
 from dataclasses import replace
 from time import perf_counter
 
@@ -125,6 +127,28 @@ class Vision:
     def _engine(provider):
         return build_engine(provider)
 
+    def _load_batch(self):
+        try:
+            from .batch_ocr import BatchOCR
+
+            return BatchOCR(ASSETS / "resource" / "model" / "ocr")
+        except Exception as exc:  # noqa: BLE001 - filtered by _disable_batch
+            self._disable_batch(exc)
+            return None
+
+    @contextmanager
+    def timed_ocr(self):
+        """Use the optional batch reader only for the timed part of a task."""
+        if not self._auto_batch or self._batch is not None or self.fallback:
+            yield
+            return
+        self._batch = self._standby_batch or self._load_batch()
+        try:
+            yield
+        finally:
+            # A failed reader disables itself during recognition. Never restore it.
+            self._standby_batch, self._batch = self._batch, None
+
     def __init__(self, *, provider: str | None = None, pc=False):
         self.pc = pc
         self._read_depth = 0
@@ -133,14 +157,16 @@ class Vision:
         self._batch = None
         self._patterns = {}
         self.fallback = ""
+        # The packaged worker has its own fast/standard build switch. Respect
+        # explicit providers, including "auto", in the source desktop worker.
+        self._standby_batch = None
+        self._auto_batch = (
+            not pc and provider is None and "MSA_VISION_EP" not in os.environ
+            and bool(os.getenv("MSA_DESKTOP_PID")) and not getattr(sys, "frozen", False)
+        )
         mode = (provider or os.getenv("MSA_VISION_EP", "auto")).strip().lower()
         if mode == "fast":
-            try:
-                from .batch_ocr import BatchOCR
-
-                self._batch = BatchOCR(ASSETS / "resource" / "model" / "ocr")
-            except Exception as exc:  # noqa: BLE001 - filtered by _disable_batch
-                self._disable_batch(exc)
+            self._batch = self._load_batch()
         from .capabilities import resolve_template
 
         self.templates = {}

@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import re
+from contextlib import nullcontext
 
 from . import pc_coffee, screens
 from .adb import FocusLost
 from .coffee_view import (
     STAGES,
+    Stage,
     _completed,
     _menu_balance,
     _pc_clear,
@@ -396,13 +398,25 @@ def interrupted(book, token):
     )
 
 
-def play(runner, book, pending, *, inspect_items=True):
+def stable_peak_summary(runner):
+    """Only the score and continue button are required to leave the score card."""
     from .jobs import stable
-    from .orders import serve
 
-    first = runner.until({"coffee_beans"}, 60, "请核对营业状态")
-    seconds = round_seconds(first)
-    deadline = runner.clock() + max(260, (seconds or 300) + 20)
+    counts = []
+
+    def read(view):
+        (score, count), point = peak_summary(view)
+        counts.append(count)
+        return score, point
+
+    score, point = stable(runner, read)
+    # Use only the pair accepted by stable, even if the card was still moving.
+    completed = counts[-1] if counts[-1] == counts[-2] else None
+    return (score, completed), point
+
+
+def play(runner, book, pending, *, inspect_items=True):
+    from .orders import serve
 
     def submitted(count, description, sales):
         nonlocal pending
@@ -416,13 +430,24 @@ def play(runner, book, pending, *, inspect_items=True):
             receipts=[*pending.get("receipts", []), entry],
         )
 
-    served = serve(
-        runner,
-        submitted,
-        pending["before"]["goal"],
-        heat=pending.get("options", {}).get("stage") in {"bold", "challenge", "theory", "peak"},
-        seconds=seconds,
-    )
+    stage = pending.get("options", {}).get("stage")
+    # Load during the transition into the shop. Restore the queue's original
+    # reader before the result, balance and reward checks.
+    peak = stage == "peak" and getattr(runner.device, "is_pc", False) is not True
+    reader = getattr(runner.vision, "timed_ocr", nullcontext) if peak else nullcontext
+    with reader():
+        if peak:
+            backend = getattr(runner.vision, "backend", "auto")
+            reason = getattr(runner.vision, "fallback", "")
+            mode = "DirectML 快速模式" if backend == "fast" else f"常规模式（{backend}）"
+            runner.log("峰值营业 · 配单识别 · " + mode + (f" · 快速模式回退 {reason}" if reason else ""))
+        first = runner.until({"coffee_beans"}, 60, "请核对营业状态")
+        seconds = round_seconds(first)
+        deadline = runner.clock() + max(260, (seconds or 300) + 20)
+        served = serve(
+            runner, submitted, pending["before"]["goal"],
+            heat=stage in {"bold", "challenge", "theory", "peak"}, seconds=seconds,
+        )
     pending = book.save(
         pending, "pending", f"已提交 {served} 份订单 · 等待自动结算", orders=served
     )
@@ -434,7 +459,7 @@ def play(runner, book, pending, *, inspect_items=True):
     if result.scene == "coffee_score":
         if pending["options"].get("stage") != "peak":
             raise Manual("当前成绩页与所选营业模式不一致")
-        (score, completed), point = stable(runner, peak_summary)
+        (score, completed), point = stable_peak_summary(runner)
         summary = f"峰值营业 · 经营评分 {score}"
         fields = {"score": score}
         if completed is not None and completed <= served:
@@ -649,19 +674,16 @@ def finish_replay(runner, book, row):
     elif current.scene != "home":
         raise Manual("请回到工坊列表核对结果")
     before = row["before"]
-    last = next(
-        (
-            e["sales"]
-            for e in reversed(row.get("receipts", []))
-            if e.get("sales") is not None
-        ),
-        None,
-    )
-    sales = f"最近营收 {last} PT" if last is not None else "营业完成"
+    # The last order can go straight to the score screen without a sales update.
+    if row.get("score") is not None:
+        summary = _completed(row) or f" · 经营评分 {row['score']:,} PT"
+    else:
+        last = next((e["sales"] for e in reversed(row.get("receipts", [])) if e.get("sales") is not None), None)
+        summary = f" · 最近营收 {last} PT" if last is not None else " · 营业完成"
     book.save(
         row,
         "complete",
-        f"{before['item']} · {sales} · 行程 {before['have']} → {row['after']['have']}",
+        f"{before['item']}{summary} · 行程 {before['have']} → {row['after']['have']}",
     )
 
 
@@ -741,9 +763,9 @@ def inspect_clear(runner, book, row):
 
 
 __all__ = [
-    "AlreadyCleared",
     "REPLAY",
     "STAGES",
+    "AlreadyCleared",
     "ScheduleTooLow",
     "Stage",
     "_completed",
@@ -776,4 +798,5 @@ __all__ = [
     "selected",
     "settlement",
     "shop_anchor",
+    "stable_peak_summary",
 ]

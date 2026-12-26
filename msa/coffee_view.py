@@ -289,9 +289,10 @@ def round_seconds(view, *, minimum=30):
     values = {
         60 * int(m[1]) + int(m[2])
         for h in view.hits
-        if not h.icon and h.score >= .90 and inside(h, (640, 33), 60, 14)
-        # OCR often joins the already-applied bonus to the clock (0:36+4s).
-        and (m := re.fullmatch(r"([0-5])[:：]([0-5]\d)(?:[+＋][1-4][sS秒])?", h.text.replace(" ", "")))
+        if not h.icon and h.score >= .85 and inside(h, (640, 33), 60, 14)
+        # On the small clock the upper dot can fade, and the time bonus
+        # may be attached to the digits. The bonus is already applied.
+        and (m := re.fullmatch(r"([0-5])[:：.]([0-5]\d)(?:[+＋][1-4][sS秒])?", h.text.replace(" ", "")))
     }
     if len(values) == 1 and minimum <= (seconds := values.pop()) <= 300:
         return seconds
@@ -313,7 +314,8 @@ def peak_score(view):
 
 def peak_summary(view):
     score, point = peak_score(view)
-    count = screens.at(view, r"\d{1,3}", 482, 463, 18, 12, .92) if view.pc else None
+    position = (482, 463) if view.pc else (443, 494)
+    count = screens.at(view, r"\d{1,3}", *position, 18, 12, .92)
     return (score, int(count.text) if count else None), point
 
 
@@ -336,10 +338,13 @@ def settlement(view, price=4, *, claim=False, score=None, portions=None, auto_pe
         selected_count, available = peak_portions(view)
         if score is not None and available != min(50, score // 500):
             raise Manual("峰值营业份数与成绩不符，未领奖")
-        if portions is None and view.pc:
-            portions = min(available, have // price)
-        elif portions is None and not auto_peak:
-            portions = available
+        # A skip has no target quantity. The game can select only the
+        # affordable portion of the score, even before any button is pressed.
+        if portions is None and claim:
+            if view.pc:
+                portions = min(available, have // price)
+            elif not auto_peak:
+                portions = available
         if (portions is not None and selected_count != portions) or (available > 1 and score is None):
             raise Manual("未确认峰值营业奖励份数，未领奖")
         price *= selected_count
