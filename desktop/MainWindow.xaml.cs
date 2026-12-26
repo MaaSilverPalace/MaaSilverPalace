@@ -76,17 +76,10 @@ public partial class MainWindow : Window
     {
         Loaded -= OnLoaded;
         var checkUpdatesOnStartup = vm.AutoCheckUpdates;
-        if (vm.CanElevatePc && !Environment.GetCommandLineArgs().Contains("--pc-restarted"))
-        {
-            // Loaded can fire inside WindowChrome's initial frame setup. Let it finish
-            // before the handoff closes this window and destroys its native handle.
-            await Dispatcher.Yield(DispatcherPriority.Loaded);
-            if (closing || RequestPcAdmin()) return;
-        }
         vm.Log("MaaSilverPalace 已启动，正在检测运行平台");
         if (vm.IsPc) vm.Log(vm.PcPermission);
         await Scan(opening:true);
-        if (vm.IsPc && vm.IsAdministrator && vm.PcReady &&
+        if (vm.IsPc && vm.PcReady &&
             Environment.GetCommandLineArgs().Contains("--pc-probe") && !closing)
             await ProbePc();
         if (!closing) liveTimer.Tick += CheckSchedule;

@@ -181,16 +181,24 @@ public sealed class Worker
         if(PcLauncher.Length>0) start.Environment["MSA_PC_LAUNCHER"]=PcLauncher;
         if(PlayerPath.Length>0) start.Environment["MSA_PLAYER_PATH"]=PlayerPath;
         using var process = new Process { StartInfo = start };
-        cancel.ThrowIfCancellationRequested();
-        process.Start();
-        if (WorkerJob != 0)
-        {
-            try { AssignProcessToJobObject(WorkerJob, process.Handle); }
-            catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or ObjectDisposedException) { }
-        }
         var run = new ActiveRun(process, launching);
-        lock (activeLock) activeRuns.Add(run);
         void Stop() => TryKill(process, entireProcessTree: !launching);
+        // Starting the packaged engine can block the dispatcher during a platform switch.
+        var message = await Task.Run(() =>
+        {
+            var json = JsonSerializer.Serialize(request);
+            cancel.ThrowIfCancellationRequested();
+            process.Start();
+            if (WorkerJob != 0)
+            {
+                try { AssignProcessToJobObject(WorkerJob, process.Handle); }
+                catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or ObjectDisposedException) { }
+            }
+            lock (activeLock) activeRuns.Add(run);
+            // The window may have closed while Windows was starting the process.
+            if (cancel.IsCancellationRequested) Stop();
+            return json;
+        }, cancel);
         using var registration = cancel.Register(() =>
         {
             if (!run.Graceful) { Stop(); return; }
@@ -203,7 +211,6 @@ public sealed class Worker
         try
         {
             errors = process.StandardError.ReadToEndAsync();
-            var message = await Task.Run(() => JsonSerializer.Serialize(request), cancel);
             await process.StandardInput.WriteLineAsync(message.AsMemory(), cancel);
             await process.StandardInput.FlushAsync(cancel);
             run.Graceful = true;

@@ -17,22 +17,20 @@ public partial class MainWindow
         return Perform("正在检测启动目标…",async ct=>
         {
             ResetDevice();
-            var result=await worker.Request(new { op="players",pc=vm.IsPc },e=>
-            {
-                if(e.Text("event")=="players")
-                    vm.SetPlayers(e.GetProperty("items").Deserialize<Player[]>(Workspace.JsonOptions) ?? []);
-                else if(e.Text("event")=="pc") vm.SetPC(e.Text("path"));
-                else Handle(e);
-            },ct);
-            if(result!="done") return result;
             if(vm.IsPc)
             {
-                vm.Log(vm.Phase);
-                worker.PcLauncher=vm.LauncherPath;
+                worker.PcLauncher=vm.Startup.Launcher;
                 var display=await ReadPcDisplay(ct);
                 if(display=="done" && opening && vm.Startup.PcOnOpen && vm.HasLauncher && !Environment.GetCommandLineArgs().Contains("--pc-probe")) LaunchPC(ct);
                 return display;
             }
+            var result=await worker.Request(new { op="players" },e=>
+            {
+                if(e.Text("event")=="players")
+                    vm.SetPlayers(e.GetProperty("items").Deserialize<Player[]>(Workspace.JsonOptions) ?? []);
+                else Handle(e);
+            },ct);
+            if(result!="done") return result;
             if(vm.PlayerChoice is not { } target)
             {
                 vm.Phase=vm.PlayerHint;
@@ -92,8 +90,7 @@ public partial class MainWindow
         if(mode==vm.Startup.Platform) return;
         vm.SaveStartup(vm.Startup with { Platform=mode });
         ConnectionScroll.ScrollToTop();
-        if (mode==1 && RequestPcAdmin()) return;
-        // Selecting the input platform is not an instruction to change display settings.
+        if (vm.IsPc) vm.Log(vm.PcPermission);
         await Scan();
     }
 
@@ -166,6 +163,13 @@ public partial class MainWindow
     private Task<string> ReadPcDisplay(CancellationToken ct) =>
         worker.Request(new {op="pc_display"}, e=>
         {
+            if(e.Text("event")=="pc")
+            {
+                vm.SetPC(e.Text("path"));
+                worker.PcLauncher=vm.LauncherPath;
+                vm.Log(vm.Phase);
+                return;
+            }
             if(e.Text("event")!="pc_status") { Handle(e); return; }
             var serial=e.Text("serial");
             if(!vm.IsPc || !Workspace.IsPcSerial(serial))
@@ -191,7 +195,6 @@ public partial class MainWindow
             vm.DeviceConnected();
             vm.RefreshActivities();
             vm.Log(vm.Phase);
-            vm.Changed();
         },ct);
 
     private void ReadPcCapabilities(JsonElement status)
@@ -202,13 +205,13 @@ public partial class MainWindow
         if (!status.GetProperty("battleReady").GetBoolean()) vm.Log(vm.PcCapability,"warning");
     }
 
-    private bool RequestPcAdmin()
+    private void ElevatePc(object sender, RoutedEventArgs e)
     {
-        if (!vm.CanElevatePc || closing || active!=null) return false;
+        if (!vm.CanElevatePc || closing || active!=null) return;
         var path=Environment.ProcessPath;
         // Only relaunch this app, never a development host or a user-selected program.
         if (path==null || !string.Equals(Path.GetFileName(path),"MaaSilverPalace.exe",StringComparison.OrdinalIgnoreCase))
-            return false;
+            return;
         try
         {
             if (!vm.SaveSettings()) throw new IOException("无法保存任务设置，已保留当前窗口。");
@@ -218,12 +221,10 @@ public partial class MainWindow
                 UseShellExecute=true, Verb="runas", WorkingDirectory=AppContext.BaseDirectory
             };
             start.ArgumentList.Add("--pc");
-            start.ArgumentList.Add("--pc-restarted");
             if (Environment.GetCommandLineArgs().Contains("--pc-probe"))
                 start.ArgumentList.Add("--pc-probe");
             using var elevated=Process.Start(start) ?? throw new IOException("未能重新启动 MaaSilverPalace。");
             Close();
-            return true;
         }
         catch (Win32Exception ex) when (ex.NativeErrorCode==1223)
         {
@@ -234,7 +235,6 @@ public partial class MainWindow
         {
             Fail("管理员启动失败，保留当前窗口。"+ex.Message);
         }
-        return false;
     }
 
     private async void RestorePcDisplay(object sender, RoutedEventArgs e)
@@ -244,8 +244,6 @@ public partial class MainWindow
         await Perform("正在核实游戏已退出并恢复分辨率…", ct=>worker.Request(
             new { op="pc_restore_display", pc=true, serial }, Handle, ct), 45);
     }
-
-    private void ElevatePc(object sender, RoutedEventArgs e) => RequestPcAdmin();
 
     private async void ProbePcClick(object sender, RoutedEventArgs e)
     {

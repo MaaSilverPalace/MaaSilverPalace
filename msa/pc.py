@@ -61,6 +61,9 @@ def _launcher_path():
 def scan(emit, wait):
     from .capabilities import pc_status
 
+    # Report the launcher even when client verification fails.
+    launcher = _launcher_path()
+    emit("pc", path=launcher)
     root, _ = install()
     serial = identity(root)
     desktop = Desktop()
@@ -70,7 +73,6 @@ def scan(emit, wait):
         warning = ""
         if window is None:
             note = "游戏未启动，启动后核对窗口尺寸"
-            launcher = _launcher_path()
             if launcher:
                 current = desktop.locate(Path(launcher), launcher=True)
                 if (

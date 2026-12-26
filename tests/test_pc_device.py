@@ -209,6 +209,7 @@ def test_scan_checks_the_same_launcher_as_start_without_activation(
     monkeypatch.setattr(pc, "USER", tmp_path)
     emit = Mock()
     assert pc.scan(emit, lambda _: None) == "done"
+    emit.assert_any_call("pc", path=str(selected if custom else detected))
     assert lookup.call_count == int(not custom)
     desktop.locate.assert_called_with(selected if custom else detected, launcher=True)
     assert bool(emit.call_args.kwargs["warning"]) == elevated
