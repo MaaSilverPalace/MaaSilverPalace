@@ -8,7 +8,7 @@ if (!$Target.StartsWith("$root\out\", [StringComparison]::OrdinalIgnoreCase)) {
 }
 
 $guides = @(
-    'README.md', 'docs/usage.md', 'docs/dungeon-routes.md', 'docs/combat-roles.md',
+    'README.md', 'docs/usage.md', 'docs/dungeon-routes.md', 'docs/combat-roles.md', 'docs/cinderella-detective.md',
     'docs/reference.md', 'docs/architecture.md', 'docs/auto-mas.md',
     'docs/dev/pc-adaptation-audit.md', 'docs/dev/capability-audit.md'
 )
