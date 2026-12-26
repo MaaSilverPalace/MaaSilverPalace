@@ -1,30 +1,32 @@
-"""A short approach only while the named gate is already visible."""
+"""Approach a nearby training gate, then check its difficulty page."""
 
 from . import screens as s
-from .dungeons import GROUP_BY_NAME, GROUPS
+from .dungeons import GROUP_BY_NAME, GROUP_LABELS, GROUPS
 from .flow import Manual
 from .states import State, identify
 
 
 def landmark(view, name):
-    """The name and the category must belong to one floating gate label."""
+    """Android uses the floating label only for steering, never for identity."""
+    if not view.pc:
+        if view.in_menu or not view.single("menu") or s.overlay(view):
+            return None
+        positions = [
+            (x, y - 22) for h in view.hits
+            if not h.icon and h.text in GROUP_LABELS and h.score >= .82
+            for x, y in [h.point]
+            if (300 <= x < 1040 and 77 <= y < 417) or (420 <= x <= 690 and 42 <= y < 77)
+        ]
+        return positions[0] if len(positions) == 1 else None
+
     group = GROUPS[GROUP_BY_NAME[name]]["label"]
-
-    def in_world(hit):
-        x, y = hit.point
-        if 300 <= x < 1040 and 55 <= y < 395:
-            return True
-        # Android tall gates rise into the clear middle of the top edge as
-        # we approach. The name must still fit in full above its category.
-        return not view.pc and 420 <= x <= 690 and 20 <= y < 55 and hit.box[1] >= 4
-
     matches = [
         h
         for h in view.hits
         if not h.icon
         and h.text == name
         and h.score >= 0.82
-        and in_world(h)
+        and 300 <= h.point[0] < 1040 and 55 <= h.point[1] < 395
         and s.at(view, group, h.point[0], h.point[1] + 22, 22, 8, 0.82)
     ]
     return matches[0].point if len(matches) == 1 else None
@@ -53,25 +55,59 @@ def reveal_clock(runner, arrival, name):
     runner.wait(.7)
 
 
+def _lit_gate(image):
+    """Locate the tall blue-white glow in front of a fast-travel landing."""
+    if getattr(image, "size", None) != s.BASE or not hasattr(image, "crop"):
+        return None
+    import numpy as np
+
+    # Ignore the minimap, side controls and the ground. A sky patch or a
+    # horizontal reward glow doesn't span a narrow, tall column of the HUD.
+    rgb = np.asarray(image.crop((390, 35, 710, 470)).convert("RGB"), dtype=np.int16)
+    r, g, b = rgb.transpose(2, 0, 1)
+    glow = (b >= 240) & (r > 165) & (g >= 187) & (b >= r + 4)
+    rows = np.flatnonzero(glow.sum(axis=1) > 20)
+    cols = np.flatnonzero(glow.sum(axis=0) > 30)
+    if (not 60 <= len(cols) <= 195 or len(rows) < max(150, 1.4 * len(cols))
+            or cols[-1] - cols[0] > 220 or np.count_nonzero(glow) < 6500):
+        return None
+    return 390 + int(np.median(cols)), 35 + int(np.percentile(rows, 5))
+
+
 def seek_gate(runner, name, *, after_travel=False):
     from .combat import read
-    from .combat_nav import open_gate, stable_tap, wait_for, world_motion
+    from .combat_nav import (
+        open_gate,
+        open_local_gate,
+        stable_tap,
+        wait_for,
+        world_motion,
+    )
 
-    # After direct travel the label may appear slightly later than the HUD.
-    # Never walk on a stale label or search the world by moving blindly.
+    # Only travel_to supplies this context, after verifying the named map
+    # action twice. A local approach or repeat needs a visible entrance.
     previous = None
+    landing = after_travel
+    clear_frames = 0
     steps = 0
     raised_camera = False
     deadline = runner.clock() + 28
     while runner.clock() < deadline:
         runner.wait(0.25)
-        view = read(runner)
-        if identify(view).key != "home" or s.overlay(view) or not view.single("menu"):
+        image = runner.device.screenshot()
+        view = read(runner, image)
+        if (identify(view).key != "home" or s.overlay(view) or not view.single("menu")
+                or view.size != s.BASE or view.guard or view.dark or view.transition):
             if runner.last_state.mode == "manual":
                 raise Manual(runner.last_state.summary + "，已停止移动")
             previous = None
+            clear_frames = 0
             continue
+        if not view.pc and any(h.text in ("对话", "领取奖励", "咖啡工坊") for h in view.hits):
+            raise Manual("入口附近有其他交互，已停止移动")
         if open_gate(view):
+            if not after_travel and not view.pc and not getattr(runner, "repeat_stage", False):
+                return open_local_gate(runner, view, name)
             stable_tap(runner, view, open_gate, "开启历练")
             return wait_for(runner, {"battle_stage"}, 22)
         if view.pc and s.at(view, "开启历练", 732, 375, 20, 12, .80):
@@ -81,20 +117,40 @@ def seek_gate(runner, name, *, after_travel=False):
             continue
         if steps >= (8 if after_travel and not view.pc else 4):
             break
-        point = landmark(view, name)
-        if not point:
-            if steps and (view.pc or not after_travel) and any(h.text == name for h in view.hits):
-                # Keep the strict early stop for a manual approach or PC.
-                break
+        if not view.pc and any(h.text == "开启历练" for h in view.hits):
+            # Even a partial prompt means we are already within reach.
             previous = None
-            # On Android after travel, the name and category can disappear on
-            # different frames. Wait in place for the prompt or a complete label.
+            clear_frames = 0
             continue
+        point = landmark(view, name)
+        if not point and after_travel and not view.pc:
+            point = _lit_gate(image)
+        if not point:
+            previous = None
+            # Android lands facing the selected gate. The label can be above
+            # the screen. Take at most two short steps, checking the prompt
+            # after each one. Never resume this fallback after tracking a label.
+            if landing and not view.pc and steps < 2:
+                clear_frames += 1
+                if clear_frames >= 2:
+                    runner.report(State("battle_gate", f"沿用传送目标「{name}」，向前靠近入口", "wait"))
+                    runner.wait(0)
+                    world_motion(runner.device, 225, 570, 225, 438, 440)
+                    steps += 1
+                    clear_frames = 0
+                    runner.wait(.8)
+                continue
+            clear_frames = 0
+            if steps and (not after_travel or view.pc):
+                break
+            continue
+        clear_frames = 0
         if not previous or max(abs(a - b) for a, b in zip(point, previous)) > 12:
             previous = point
             continue
+        landing = False
         x, y = point
-        if not view.pc and not raised_camera and 420 <= x <= 690 and y < 65:
+        if not view.pc and not after_travel and not raised_camera and 420 <= x <= 690 and y < 65:
             # Reframe a verified high gate before another step clips the name.
             # A camera-only gesture cannot authorize a subsequent movement.
             runner.log("历练门牌贴近画面上沿，抬高视角后重新核实")
@@ -106,7 +162,7 @@ def seek_gate(runner, name, *, after_travel=False):
             continue
         deadline = runner.clock() + 18
         steps += 1
-        runner.report(State("battle_gate", f"正在靠近{name}沙漏", "wait"))
+        runner.report(State("battle_gate", "正在靠近历练入口", "wait"))
         runner.wait(0)
         # Recheck the interaction prompt and the named landmark after each step.
         duration = 1180 if y >= 156 else 660
@@ -115,7 +171,7 @@ def seek_gate(runner, name, *, after_travel=False):
             # before F appears. Keep its original first step at that distance.
             clock = GROUP_BY_NAME[name] == "equipment" and y < 156 and steps == 1
             duration = 660 if clock else 440
-        elif y < 55:
+        elif y < 55 and not after_travel:
             # The top-edge label is already close. Avoid a full stride.
             duration = 260
         elif after_travel:

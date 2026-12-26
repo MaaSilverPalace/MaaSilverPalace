@@ -282,6 +282,12 @@ def test_pc_two_step_refill_records_one_exchange_and_checks_actual_return_page(t
         assert taps == [(1159, 41), (754, 507)] + ([(754, 479)] if case in ("wallet", "stale") else [])
 
 
+def test_pc_skipping_battle_keeps_explicit_resource_check_but_cancels_shutdown():
+    data = dict(op="run", tasks=["enter", "battle"], reportSchedule=True, closeAfterRun=True)
+    planned = capabilities.pc_request(data, TaskOptions(), Mock(), ready=False)
+    assert planned["tasks"] == ["enter"] and planned["reportSchedule"] and not planned["closeAfterRun"]
+
+
 def test_pc_switch_does_not_change_original_queue_or_use_android_templates(tmp_path):
     data = {
         "op": "run",

@@ -1,0 +1,202 @@
+"""Offline Android reward handoff when the menu icon is unreadable."""
+
+from dataclasses import replace
+
+import pytest
+
+from msa import combat, combat_nav
+from msa.dungeons import GROUP_BY_NAME
+from msa.flow import Manual
+from msa.practice import Practice
+from tests.test_combat import Replay, defeat_page, field_after_combat, hit, offer, panel
+
+PROMPT = ("领取奖励", 757, 379)
+
+
+def test_unknown_field_pin_confirms_fight_then_requires_new_pair_to_walk(monkeypatch):
+    field = panel()
+    assert field.scene == "unknown"
+    arrived = panel(PROMPT)
+    monkeypatch.setattr(combat_nav, "marker", lambda *_: (640, 160))
+    replay = field_after_combat(
+        monkeypatch, field, field, field, field, arrived, arrived
+    )
+    runner = replay.runner()
+    combat.fight(runner, Practice(mode="basic"))
+    assert runner.last_state.key == "battle_finished"
+    assert replay.actions == [("press", 1020, 540, 65)]
+    assert combat_nav.follow_to_reward(runner) == ("arrived", 757, 379)
+    assert runner.last_state.key == "battle_arrived"
+    assert replay.actions[1:] == [("gesture", 225, 570, 225, 460, 780)]
+
+
+def test_unknown_field_prompt_takes_priority_over_pin_and_opens_offer(monkeypatch):
+    arrived = panel(PROMPT)
+    monkeypatch.setattr(combat_nav, "marker", lambda *_: (265, 170))
+    replay = field_after_combat(
+        monkeypatch, arrived, arrived, arrived, arrived, offer()
+    )
+    runner = replay.runner()
+    combat.fight(runner, Practice(mode="basic"))
+    assert runner.last_state.key == "battle_finished"
+    combat_nav.follow(runner)
+    assert runner.last_state.key == "battle_claim"
+    assert replay.actions == [("press", 1020, 540, 65), ("tap", 757, 379)]
+
+
+def test_unknown_field_sweeps_then_approaches_without_menu(monkeypatch):
+    field = panel()
+    end = panel(PROMPT)
+    pins = iter([None] * 3 + [(640, 170)] * 2)
+    monkeypatch.setattr(combat_nav, "marker", lambda *_: next(pins))
+    replay = Replay(*([field] * 5), end, end)
+    assert combat_nav.follow_to_reward(replay.runner()) == ("arrived", 757, 379)
+    assert replay.actions == [
+        ("gesture", 735, 309, 837, 309, 402),
+        ("gesture", 225, 570, 225, 460, 780),
+    ]
+
+
+def test_separate_turn_and_travel_limits_after_overshoot(monkeypatch):
+    path = [(790 - 16 * i, 115) for i in range(10)]
+    path += [(726, 544), (205, 252), (174, 316), (180, 294), (220, 237)]
+    path += [(702, y) for y in (187, 173, 147, 128, 121, 115)]
+    pins = iter(p for p in path for _ in range(2))
+    monkeypatch.setattr(combat_nav, "marker", lambda *_: next(pins))
+    end = panel(PROMPT)
+    replay = Replay(*([panel()] * (2 * len(path))), end, end)
+    assert combat_nav.follow_to_reward(replay.runner()) == ("arrived", 757, 379)
+    assert sum(a[1] == 225 for a in replay.actions) == 17
+    assert sum(a[1] == 735 for a in replay.actions) == 4
+    assert replay.actions[-1][-1] == 320
+
+
+def _scenery():
+    import numpy as np
+    from PIL import Image
+
+    scene = np.random.default_rng(6).integers(0, 210, (90, 160), dtype=np.uint8)
+    return [
+        Image.fromarray(np.roll(scene, dx, axis=1)).resize((1280, 720), Image.Resampling.NEAREST)
+        for dx in (0, 12)
+    ]
+
+
+@pytest.mark.parametrize("moved", [True, False])
+def test_upper_arc_pin_rechecks_camera_motion_before_one_more_turn(moved):
+    before, shifted = _scenery()
+    after = shifted if moved else before
+    turn = combat_nav.RewardTurn()
+    assert turn.adjust(828, 133, image=before) == 43
+    assert turn.adjust(845, 137, image=before) == 31
+    assert turn.adjust(840, 136, image=after) is None
+    assert turn.adjust(840, 136, image=after) == (40 if moved else 0)
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+@pytest.mark.parametrize("moved", [True, False])
+def test_diagonal_arc_rechecks_before_steering_then_walks(monkeypatch, sign, moved):
+    # First four points are the Android 16:22 trace. Only the recovery is simulated.
+    before, shifted = _scenery()
+    after = shifted if moved else before
+    path = [(850, 138), (939, 165), (961, 174), (958, 173), (959, 172), (781, 150)]
+    pins = iter((640 + sign * (x - 640 + dx), y + dx) for x, y in path for dx in (1, 0))
+    monkeypatch.setattr(combat_nav, "marker", lambda *_: next(pins))
+    end = panel(PROMPT)
+    replay = Replay(*([before] * 6), *([after] * 6), end, end)
+    replay.read = lambda img: end if img is end else panel()
+    if moved:
+        assert combat_nav.follow_to_reward(replay.runner()) == ("arrived", 757, 379)
+        assert replay.actions[-1][:3] == ("gesture", 225, 570)
+        turns = replay.actions[:-1]
+    else:
+        with pytest.raises(Manual, match="已停止移动"):
+            combat_nav.follow_to_reward(replay.runner())
+        turns = replay.actions
+    assert all(a[:3] == ("gesture", 735, 309) for a in turns)
+    assert [sign * (a[3] - 735) for a in turns] == [48, 45, 31] + ([40] if moved else [])
+
+
+def test_stationary_interior_pin_cannot_steer_on_background_motion_alone():
+    before, after = _scenery()
+    turn = combat_nav.RewardTurn()
+    assert turn.adjust(958, 295, image=before) > 0
+    assert turn.adjust(958, 295, image=after) is None
+    assert turn.adjust(958, 295, image=after) == 0
+
+
+def test_interior_drift_after_two_turns_is_not_a_clamped_pin():
+    turn = combat_nav.RewardTurn()
+    assert turn.adjust(900, 280) > 0
+    assert turn.adjust(1002, 295) > 0
+    assert turn.adjust(1000, 293) is None
+    assert turn.adjust(1000, 293) == 0
+
+
+def test_pc_shoulder_aim_does_not_shift_hud_ellipse_or_speed_up_top_pin():
+    before, after = _scenery()
+    turn = combat_nav.RewardTurn()
+    shift = turn.adjust(705, 120, image=before, aim=535)
+    assert 0 < turn.pc_amount(705, 120, shift) <= 3200
+    assert turn.adjust(706, 120, image=after, aim=535) is None
+    assert turn.adjust(705, 120, image=after, aim=535) > 0
+
+
+def test_authorized_android_weekly_field_requires_its_own_offer(monkeypatch):
+    arrived = panel(PROMPT)
+    weekly = panel(
+        ("领取奖励", 295, 151), ("本周可收取奖励次数：2/3", 640, 303),
+        ("消耗精力：60", 640, 355), ("放弃奖励", 496, 544),
+        ("领取奖励", 782, 544), ("121/240+", 1151, 39),
+    )
+    for dialog in (weekly, offer()):
+        replay = field_after_combat(monkeypatch, arrived, arrived, arrived, arrived, dialog)
+        runner = replay.runner()
+        runner.allow_weekly = True
+        runner.battle_name = next(k for k, group in GROUP_BY_NAME.items() if group == "cases")
+        combat.fight(runner, Practice(mode="basic"))
+        assert runner.weekly_arena
+        if dialog is weekly:
+            combat_nav.follow(runner)
+            assert runner.last_state.key == "weekly_claim"
+        else:
+            with pytest.raises(Manual, match="未提交领奖"):
+                combat_nav.follow(runner)
+        assert replay.actions == [("press", 1020, 540, 65), ("tap", 757, 379)]
+
+
+@pytest.mark.parametrize("partial_offer", [False, True])
+def test_retry_without_menu_stops_as_soon_as_offer_appears(partial_offer):
+    arrived = panel(PROMPT)
+    partial = (
+        [panel(("领取奖励", 782, 544), ("放弃奖励", 496, 544))] if partial_offer else []
+    )
+    replay = Replay(arrived, arrived, *partial, *([arrived] * 8), offer())
+    combat_nav.follow(replay.runner())
+    assert replay.actions == [("tap", 757, 379)] * (1 if partial_offer else 2)
+
+
+@pytest.mark.parametrize(
+    "blocked",
+    [
+        panel(("确认购买", 780, 480)),
+        defeat_page(),
+        panel(("开启历练", 756, 379)),
+        panel(("邮件", 78, 248, "mail")),
+        replace(panel(), dark=True),
+    ],
+    ids=["payment", "defeat", "gate", "open_menu", "black"],
+)
+@pytest.mark.parametrize("signal", ["prompt", "pin", "missing"])
+def test_blocked_frames_without_menu_never_tap_steer_or_sweep(
+    monkeypatch, blocked, signal
+):
+    if signal == "prompt":
+        blocked = replace(blocked, hits=[*blocked.hits, hit(*PROMPT)])
+    pin = (640, 160) if signal == "pin" else None
+    monkeypatch.setattr(combat_nav, "marker", lambda *_: pin)
+    # A full offer terminates the replay if the obstruction only causes waiting.
+    replay = Replay(*([blocked] * 5), offer())
+    with pytest.raises(Manual):
+        combat_nav.follow_to_reward(replay.runner())
+    assert replay.actions == []

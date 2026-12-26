@@ -205,7 +205,7 @@
         "custom_action_param": { "platform": "Android" }
       }
     },
-    "next": ["Battle_Nav_Tier"],
+    "next": ["Android_Battle_Nav_Training", "Battle_Nav_Tier"],
     "on_error": ["Battle_Nav_Done"],
     "pre_delay": 0,
     "post_delay": 0

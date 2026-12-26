@@ -21,8 +21,8 @@ from .vision_data import (
     EVENT_NAMES,
     ICONS,
     RULES,
-    SCENES,
     SCENE_TEMPLATES,
+    SCENES,
     USER,
 )
 from .vision_engine import _load_resource, _provider_candidates, build_engine
@@ -46,8 +46,6 @@ from .vision_helpers import (
 from .vision_view import Hit, View
 
 __all__ = [
-    "_load_resource",
-    "_provider_candidates",
     "ASSETS",
     "EVENT_NAMES",
     "ICONS",
@@ -58,6 +56,8 @@ __all__ = [
     "Hit",
     "View",
     "Vision",
+    "_load_resource",
+    "_provider_candidates",
     "as_bgr",
     "bright_sky_home",
     "daylight_match",
@@ -599,7 +599,7 @@ class Vision:
                 rect = (720, 366, 80, 28)
                 if not screens.at(result, "开启历练", 756, 379, 14, 9, .95) and read_field(rect) == "开启历练":
                     hits.append(Hit("开启历练", rect))
-            if result.single("menu") and not result.guard:
+            if result.pc and result.single("menu") and not result.guard:
                 # Small floating gate titles can lose a character in full-frame OCR.
                 # Anchor the crop to the category and require an exact catalogue entry.
                 for h in tuple(hits):
@@ -724,8 +724,10 @@ class Vision:
                             hits.append(Hit(label, rect))
         if result.scene == "battle_stage":
             result.unlocked_tier = screens.unlocked_tier(result, screen)
-            if result.size == screens.BASE:
-                verify_stage_energy(result, read_field)
+        if result.size == screens.BASE and (
+            result.scene == "battle_stage" or (not result.pc and result.scene == "training")
+        ):
+            verify_stage_energy(result, read_field, screen)
         if result.scene == "energy_refill":
             result.stabilizer_selected = screens.stabilizer_selected(screen, pc=result.pc)
         if result.scene == "training" and screen.size == (1280, 720):

@@ -113,7 +113,7 @@ class Rotation:
         if strategy is None or c.role != prev.role:
             self.interrupt()
             self.previous = c
-            if switch and swap.slot and not c.role and not prev.role:
+            if switch and not c.role and not prev.role:
                 return swap
             if strategy is not None:
                 h = self.history[c.role]

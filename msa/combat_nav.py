@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from itertools import count, pairwise
 
 from . import screens as s
 from .combat import line, read
@@ -10,7 +11,11 @@ from .dungeons import GROUP_BY_NAME, GROUPS, card_controls, catalogue, energy_co
 from .flow import GUIDE_PAGES, Manual
 from .probes import world_controls_absent
 from .states import State, identify
+from .ui_stability import near
 from .vision import as_bgr
+
+REPEAT_GATE_SECONDS = 5
+REWARD_POLL = 0.4
 
 
 def training(runner):
@@ -37,7 +42,7 @@ def training(runner):
     return page
 
 
-def wait_for(runner, keys, seconds=15, *, check=None):
+def wait_for(runner, keys, seconds=15, *, check=None, transient=()):
     end = runner.clock() + seconds
     stop = end + min(2 * seconds, 120)
     progress = 0
@@ -52,12 +57,12 @@ def wait_for(runner, keys, seconds=15, *, check=None):
             if progress < percent <= 100:
                 progress = percent
                 end = min(stop, runner.clock() + seconds)
-        if state.mode == "manual" and state.key not in ("battle_stage", "battle_map"):
+        if state.mode == "manual" and state.key not in ("battle_stage", "battle_map", *transient):
             raise Manual(state.summary + "，已停止")
     raise Manual(f"未核实目标页面，已停止 · {runner.last_state.summary}")
 
 
-def stable_tap(runner, first, which, label, *, settling=None):
+def stable_tap(runner, first, which, label, *, settling=None, settle_until=None):
     def checked(view):
         if view.size != s.BASE or view.dark or view.guard or s.overlay(view):
             raise Manual("未确认" + label + "，没有点击")
@@ -79,9 +84,9 @@ def stable_tap(runner, first, which, label, *, settling=None):
             )
 
         a0 = a.point
-    # Only an explicitly recognised loading panel may extend the read window.
+    # Only an explicitly recognised settling state may extend the read window.
     # The tap itself is never retried.
-    for attempt in range(9 if settling else 1):
+    for attempt in count():
         runner.wait(0.22)
         view = read(runner)
         b = checked(view)
@@ -93,9 +98,14 @@ def stable_tap(runner, first, which, label, *, settling=None):
                 runner.device.tap(*b.point)
             runner.log(("已按 F " if which is open_gate and view.pc else "已点击") + label)
             runner.wait(1.45)
-            return
+            return True
         if not settling or not settling(view):
             break
+        if settle_until is None:
+            if attempt >= 8:
+                break
+        elif runner.clock() >= settle_until:
+            return False
         if not attempt:
             runner.log(label + "尚未稳定，等待连续两帧确认")
         a = b
@@ -105,7 +115,13 @@ def stable_tap(runner, first, which, label, *, settling=None):
 def card(view, name):
     """Join a single title, cost and button within the same catalogue card."""
     group = GROUP_BY_NAME[name]
-    if view.scene != "training" or catalogue(view).group != group or s.overlay(view):
+    if view.scene != "training" or view.transition or view.guard or s.overlay(view):
+        return None
+    listing = catalogue(view)
+    if listing.group != group or not any(
+        stage.name == name and stage.cost == energy_cost(name) and stage.entry == "前往"
+        for stage in listing.stages
+    ):
         return None
     titles = [
         h
@@ -125,6 +141,89 @@ def card(view, name):
     return s.at(view, "前往", bx, by, 45, 22, 0.92)
 
 
+def _scroll_titles(page, order):
+    return sorted(
+        (order.index(h.text), h.point)
+        for h in page.hits if not h.icon and h.score >= .87 and h.text in order
+        and h.point[0] > 294 and 155 < h.point[1] < 575
+    )
+
+
+def _scroll_direction(page, name):
+    """Use catalogue order only to scroll. A tap still needs the exact card."""
+    key = GROUP_BY_NAME[name]
+    group = GROUPS[key]
+    axis = group.get("scroll")
+    if (
+        not axis or page.size != s.BASE or page.dark or page.guard or page.transition
+        or s.overlay(page) or identify(page).key != key
+    ):
+        return 0
+    order = tuple(group["stages"])
+    index = order.index(name)
+    titles = _scroll_titles(page, order)
+    visible = [i for i, _ in titles]
+    if not visible or len(set(visible)) != len(visible):
+        return 0
+    if axis == "x" and any(a[0] >= b[0] for (_, a), (_, b) in pairwise(titles)):
+        return 0
+    if index < visible[0]:
+        return -1
+    if index > visible[-1]:
+        return 1
+    if index == visible[-1]:
+        # A clipped card can show the title before its price or button.
+        cx, _, _, by = card_controls(page, group["layout"], *titles[-1][1])
+        # PC cards use the smaller centred panel (90 vs 114 px to grid controls).
+        right, bottom = (1100, 576) if page.pc else (1210, 630)
+        if (axis == "x" and cx > right) or (axis == "y" and by > bottom):
+            return 1
+    return 0
+
+
+def _find_card(runner, page, name):
+    group = GROUP_BY_NAME[name]
+    spec = GROUPS[group]
+    order = tuple(spec["stages"])
+    previous_edge = None
+    direction = _scroll_direction(page, name)
+    while direction and not card(page, name):
+        # Missing OCR hits alone must never count as progress through the list.
+        window = _scroll_titles(page, order)
+        edge = window[-1 if direction > 0 else 0][0]
+        if previous_edge is not None and (edge - previous_edge) * direction <= 0:
+            break
+        previous_edge = edge
+        runner.wait(.25)
+        fresh = read(runner)
+        if fresh.pc != page.pc:
+            raise Manual("历练目录平台变化，未滑动")
+        if card(fresh, name):
+            return fresh
+        current = _scroll_titles(fresh, order)
+        if (_scroll_direction(fresh, name) != direction
+                or len(current) != len(window)
+                or any(i != j or abs(x - u) > 8 or abs(y - v) > 8
+                       for (i, (x, y)), (j, (u, v)) in zip(window, current))):
+            raise Manual("历练目录仍在变化，未滑动")
+        runner.wait(0)
+        if spec["scroll"] == "x":
+            start, end = (1000, 508) if direction > 0 else (508, 1000)
+            runner.device.gesture(start, 355, end, 355, 600)
+        elif direction > 0:
+            runner.device.scroll_training(fresh.size)
+        else:
+            runner.device.gesture(704, 340, 704, 553, 400)
+        runner.log(f"已滑动{spec['label']}目录，查找「{name}」")
+        runner.wait(1.2)
+        page = wait_for(runner, {group})
+        if page.pc != fresh.pc:
+            raise Manual("历练目录平台变化，未点击")
+        if _scroll_direction(page, name) != direction:
+            break
+    return page
+
+
 def select_stage(runner, page, name):
     group = GROUP_BY_NAME[name]
     if identify(page).key != group:
@@ -136,22 +235,7 @@ def select_stage(runner, page, name):
     if not card(page, name):
         runner.wait(0.52)
         page = read(runner)
-    if (
-        group == "potential"
-        and not card(page, name)
-        and not s.overlay(page)
-        and identify(page).key == group
-    ):
-        # The third row is clipped in the initial view. Scrolling a menu is
-        # permitted only after two observations of the same catalogue.
-        fresh = read(runner)
-        if identify(fresh).key == group and not s.overlay(fresh):
-            if name == "腐化实验":
-                runner.device.scroll_training(fresh.size)
-            else:
-                runner.device.gesture(704, 340, 704, 553, 400)
-            runner.wait(1.2)
-            page = wait_for(runner, {group})
+        page = _find_card(runner, page, name)
     stable_tap(runner, page, lambda v: card(v, name), name + " · 前往")
     return wait_for(runner, {"battle_map", "battle_stage"}, 22)
 
@@ -175,7 +259,7 @@ def travel_to(runner, view, name):
     stable_tap(runner, view, same, name + " · 快速移动", settling=settling)
     runner.report(State("battle_travel", "等待到达" + name, "wait"))
     arrival = wait_for(runner, {"home"}, 55)
-    if name == s.DRILL:
+    if view.pc and name == s.DRILL:
         return approach(runner)
     from .route import reveal_clock, seek_gate
 
@@ -190,7 +274,8 @@ def open_gate(view):
             from .pc_hud import interaction
 
             return interaction(view, "开启历练")
-        return s.at(view, "开启历练", 756, 379, 14, 9, 0.95)
+        if not s.overlay(view) and not any(h.text in ("对话", "领取奖励", "咖啡工坊") for h in view.hits):
+            return s.at(view, "开启历练", 756, 379, 14, 9, 0.95)
 
 
 def gate_step(runner, image, view):
@@ -250,6 +335,30 @@ def approach(runner):
     raise Manual("沙漏位置未按预期变化，已停止移动")
 
 
+def _after_exit(runner, view):
+    if identify(view).key in ("unknown", "black", "world_loading", "battle_success"):
+        # The previous round already submitted its one exit tap.
+        return wait_for(
+            runner, {"home", "menu", "battle_stage", *GUIDE_PAGES, "growth", *GROUPS}, 25,
+            transient=("battle_success",),
+        )
+    return view
+
+
+def navigation_start(runner, target):
+    """An Android plan starts from its catalogue, never from an unverified nearby gate."""
+    view = read(runner)
+    planned = not view.pc and getattr(runner, "expected_name", None) == target
+    if planned and runner.round_number > 1 and not runner.repeat_stage:
+        view = _after_exit(runner, view)
+    exited = other_stage(runner, view, target)
+    if exited:
+        return exited, False
+    if planned and not runner.repeat_stage and view.scene == "home":
+        runner.log(f"按计划从历练目录前往「{target}」")
+    return view, not planned
+
+
 def repeat_at_gate(runner, view):
     """Keep the local gate unless the PC post-battle check opened the catalogue."""
     if not getattr(runner, "repeat_stage", False):
@@ -283,16 +392,44 @@ def _menu_close(page):
     return None
 
 
-def local_stage(runner, view, target, *, pc=None, wait_unknown=True):
-    """Stay at the last cleared gate. Never dispatch a repeat to the map."""
+def _reopen_in_place(runner, view):
+    """Return from the Android result screen without moving the character."""
+    # A late or flickering prompt shares one deadline, starting on the world HUD.
+    def settling(page):
+        return (
+            not page.pc and not page.in_menu and not page.transition
+            and identify(page).key in ("home", "unknown")
+            and not any(h.text in ("领取奖励", "对话", "咖啡工坊") for h in page.hits)
+        )
+
+    if not settling(view):
+        raise Manual("未确认原地历练入口，未移动")
+    runner.log(f"同关连刷 · 原地等待「开启历练」最多 {REPEAT_GATE_SECONDS} 秒")
+    opened = stable_tap(
+        runner, view, open_gate, "开启历练", settling=settling,
+        settle_until=runner.clock() + REPEAT_GATE_SECONDS,
+    )
+    if not opened:
+        fresh = read(runner)
+        if (fresh.scene == "home" and fresh.single("menu")
+                and settling(fresh) and not s.overlay(fresh)):
+            return fresh
+        raise Manual("未确认原地历练入口，未移动")
+    return wait_for(runner, {"battle_stage"}, 22)
+
+
+def local_stage(runner, view, target, *, pc=None):
+    """Reuse the last cleared gate or return to the catalogue for a verified plan."""
     from .route import seek_gate
 
-    if wait_unknown and view.scene in ("unknown", "black", "world_loading"):
-        view = wait_for(runner, {"home", "menu", "battle_stage", *GUIDE_PAGES}, 25)
+    view = _after_exit(runner, view)
+    use_pc = view.pc if pc is None else pc
+    can_redirect = not use_pc and getattr(runner, "expected_name", None) == target
     if view.scene in GUIDE_PAGES:
+        if can_redirect:
+            return view
         runner.return_home(view)
         view = wait_for(runner, {"home", "menu"}, 8)
-    use_pc = view.pc if pc is None else pc
     if view.scene == "home" and view.in_menu and use_pc:
         if not view.pc:
             raise Manual("PC 菜单已变化，未按 Esc")
@@ -307,38 +444,51 @@ def local_stage(runner, view, target, *, pc=None, wait_unknown=True):
         stable_tap(runner, view, _menu_close, "关闭游戏菜单")
         view = wait_for(runner, {"home"}, 10)
     if view.scene == "home":
-        view = seek_gate(runner, target)
+        view = seek_gate(runner, target) if use_pc else _reopen_in_place(runner, view)
+    if can_redirect:
+        if view.scene == "home":
+            runner.log(f"未等到稳定的「开启历练」，从目录重新前往「{target}」")
+            return view
+        if exited := other_stage(runner, view, target, from_repeat=True):
+            return exited
     if view.scene != "battle_stage" or s.stage_name(view) != target:
         raise Manual(f"未核实原地「{target}」入口，未重新传送")
     runner.log(f"同关连刷 · 沿用「{target}」入口")
     return view
 
 
-def other_pc_stage(runner, view, target):
+def other_stage(runner, view, target, *, from_repeat=False):
     """A previous run may leave a difficulty page or a map open across queues."""
-    if (not view.pc or view.transition or s.overlay(view)
+    if (view.transition or s.overlay(view)
             or getattr(runner, "expected_name", None) != target
-            or getattr(runner, "repeat_stage", False) or target not in GROUP_BY_NAME):
+            or (getattr(runner, "repeat_stage", False) and not from_repeat)
+            or target not in GROUP_BY_NAME):
         return None
-    if (view.scene == "battle_stage" and (name := s.stage_name(view))
-            and name != target and s.entrance(view, s.tier(view), name)):
+    if view.scene == "battle_stage" and (name := s.stage_name(view)) and name != target:
+        level = s.tier(view)
+        if not view.pc and not s.stage_price(view):
+            # A title may precede the price. close_difficulty still requires
+            # two complete, matching views of this exact stage and tier.
+            runner.wait(.35)
+        elif not s.entrance(view, level, name):
+            return None
         runner.log(f"从「{name}」难度页退出，按计划定位「{target}」")
-        return close_difficulty(runner, name, s.tier(view))
+        return close_difficulty(runner, name, level)
     if view.scene == "battle_map" and (name := s.map_name(view)) and name != target:
         runner.log(f"从「{name}」地图退出，按计划定位「{target}」")
-        return close_pc_map(runner, view)
+        return close_map(runner, view)
     return None
 
 
-def close_pc_map(runner, view):
+def close_map(runner, view):
     """Return to the catalogue without selecting travel or tracking."""
     name = s.map_name(view)
-    if (not view.pc or view.scene != "battle_map" or s.overlay(view)
+    if (view.scene != "battle_map" or s.overlay(view)
             or not (action := s.map_action(view, name))):
         raise Manual("未核实当前副本地图，未退出")
     runner.wait(.25)
     fresh = read(runner)
-    if (not fresh.pc or fresh.scene != "battle_map" or s.overlay(fresh)
+    if (fresh.pc != view.pc or fresh.transition or fresh.scene != "battle_map" or s.overlay(fresh)
             or not (current := s.map_action(fresh, name))
             or current.text != action.text
             or max(abs(a - b) for a, b in zip(action.point, current.point)) > 6):
@@ -396,6 +546,16 @@ def select_tier(runner, view, target, tier):
     """Verify the target stage's tier and switch to it when permitted."""
     if type(tier) is not int or tier not in range(7):
         raise Manual("阶数无效，未进入历练")
+
+    # On arrival the difficulty title can precede the price and lock icons.
+    # Recheck that same page before considering any difficulty selection.
+    if (not view.pc and view.scene == "battle_stage" and s.stage_name(view) == target
+            and not view.unlocked_tier and not s.stage_price(view) and not s.overlay(view)):
+        initial = s.tier(view)
+        runner.wait(.35)
+        view = read(runner)
+        if s.tier(view) != initial or s.overlay(view):
+            raise Manual("难度页正在变化，未进入历练")
 
     def level_of(page):
         if s.stage_name(page) != target:
@@ -455,22 +615,20 @@ def locate(runner, tier=0, *, settings=None):
     from .route import landmark, seek_gate
 
     target = runner.battle_name
-    view = read(runner)
-    exited = other_pc_stage(runner, view, target)
-    if exited:
-        view = exited
+    view, allow_nearby = navigation_start(runner, target)
     if repeat_at_gate(runner, view):
         view = local_stage(runner, view, target)
-    if (
+    elif (
         view.scene == "home"
+        and allow_nearby
         and not open_gate(view)
         and view.single("menu")
         and not s.overlay(view)
         and landmark(view, target)
     ):
-        runner.log(f"已在「{target}」入口附近，直接靠近沙漏")
+        runner.log("已在历练入口附近，靠近后打开难度页核对副本")
         view = seek_gate(runner, target)
-    if not exited and view.scene == "home" and open_gate(view):
+    elif allow_nearby and view.scene == "home" and open_gate(view):
         view = open_local_gate(runner, view, target)
     if view.scene in GUIDE_PAGES or view.scene == "home":
         view = locate_training(runner, target, settings)
@@ -631,7 +789,8 @@ def marker(vision, image):
     from maa.pipeline import JRecognitionType, JTemplateMatch
     from PIL import ImageChops, ImageFilter
 
-    if image.size != s.BASE or "battle_prize" not in vision.templates:
+    if (image.size != s.BASE or "battle_prize" not in vision.templates
+            or not hasattr(image, "crop")):
         return None
     params = JTemplateMatch(
         template=["battle_prize.png"],
@@ -657,22 +816,42 @@ def marker(vision, image):
         return x + w // 2, y + h // 2
 
 
+def reward_field(view):
+    """Reject interruptions before a post-battle turn, step or interaction."""
+    if (view.size != s.BASE or view.dark or view.transition or view.guard
+            or view.in_menu or s.energy(view)
+            or any(h.icon in ("battle_exit", "battle_attack", "close", "inner_home")
+                   or h.text in ("开启历练", "对话", "咖啡工坊", "战斗失败", "复苏", "重试")
+                   for h in view.hits)):
+        return False
+    if view.pc:
+        return bool(view.single("menu") and identify(view).key == "home" and not s.overlay(view))
+    # A washed-out compass can leave the entire image unclassified. Only
+    # veto other pages; never require an Android menu icon or a quest label.
+    if identify(view).key not in ("unknown", "home", "battle_arrived"):
+        return False
+    return bool(s.world_reward_label(view)) or not (
+        s.overlay(view) or any(re.search("放弃|支付|购买|消耗|补充精力", h.text) for h in view.hits)
+    )
+
+
+def field_reward_button(view):
+    if view.pc:
+        return s.reward_button(view)
+    if reward_field(view):
+        return s.world_reward_label(view)
+
+
 def waypoint(vision, img, view):
     if getattr(view, "pc", False):
         from .pc_hud import interaction
 
         button = interaction(view, "领取奖励")
     else:
-        button = s.reward_button(view)
+        button = field_reward_button(view)
     if button:
         return ("arrived", *button.point)
-    if (
-        identify(view).key != "home"
-        or view.in_menu
-        or not view.single("menu")
-        or s.overlay(view)
-        or any(h.text == "开启历练" for h in view.hits)
-    ):
+    if not reward_field(view):
         return None
     center = marker(vision, img)
     if not center:
@@ -709,6 +888,52 @@ def _background_changed(before, after):
     return (np.mean(np.abs(delta) > 14, axis=(1, 3)) > 0.30).sum() >= 5
 
 
+def _reward_minimap(image):
+    """Keep only terrain inside the Android compass on the normalized HUD."""
+    if getattr(image, "size", None) != s.BASE or not hasattr(image, "crop"):
+        return None
+    import numpy as np
+
+    return np.asarray(image.crop((139, 65, 243, 169)).convert("L"), dtype=np.float32)
+
+
+def _minimap_shift(before, after):
+    """Require three terrain patches to agree, excluding the player arrow and rim."""
+    if before is None or after is None:
+        return None
+    import numpy as np
+
+    shifts = []
+    for y in (10, 66):
+        for x in (10, 66):
+            tile = before[y:y + 28, x:x + 28]
+            template = tile - tile.mean()
+            contrast = template.std()
+            if contrast < 6:
+                continue
+            # A short approach step normally shifts the terrain by 1–3 pixels.
+            region = after[y - 5:y + 33, x - 5:x + 33]
+            windows = np.lib.stride_tricks.sliding_window_view(region, tile.shape)
+            centered = windows - windows.mean(axis=(2, 3), keepdims=True)
+            norm = np.sqrt((centered ** 2).mean(axis=(2, 3))) * contrast
+            scores = (centered * template).mean(axis=(2, 3)) / np.maximum(norm, 1)
+            row, col = np.unravel_index(scores.argmax(), scores.shape)
+            best = scores[row, col]
+            if best >= .86 and best - scores[5, 5] >= .05:
+                shifts.append((int(col) - 5, int(row) - 5))
+    for dx, dy in shifts:
+        if sum(max(abs(x - dx), abs(y - dy)) <= 1 and x * dx + y * dy > 0
+               for x, y in shifts) >= 3:
+            return dx, dy
+    return None
+
+
+def _on_reward_arc(x, y):
+    """The HUD projects off-screen pins onto an ellipse in the 1280×720 viewport."""
+    radius_squared = ((x - 640) / 468) ** 2 + ((y - 320) / 202) ** 2
+    return .94 <= radius_squared <= 1.06
+
+
 class RewardTurn:
     """Estimate camera response from successive confirmed positions, per approach."""
 
@@ -721,23 +946,25 @@ class RewardTurn:
         self.rechecking = False
         self.recovered = False
 
-    def adjust(self, x, y, *, tolerance=9, image=None, max_turns=8):
+    def adjust(self, x, y, *, aim=640, tolerance=9, image=None, max_turns=8):
         """None requests another stable pair without moving. Zero stops steering."""
-        error = x - s.BASE[0] // 2
+        error = x - aim
         background = _turn_background(image)
         recovery = False
         if self.previous:
             old, old_y, shift = self.previous
-            if abs(old - error) <= tolerance and abs(old_y - y) <= tolerance:
+            if near((old, old_y), (error, y), tolerance):
                 if not self.rechecking:
                     self.rechecking = True
                     return None
-                # The HUD clamps off-screen pins to an ellipse. Near its sides
-                # a large turn can move the pin by only a couple of pixels.
-                side = abs(error) >= 330 and error * old > 0
+                # A pin can linger at any point on the arc as the camera
+                # passes the far side. Compare scenery across the swipe,
+                # not between the two stationary verification frames.
+                on_arc = _on_reward_arc(old + aim, old_y) and _on_reward_arc(x, y)
                 drift = abs(old) - abs(error) >= 2 and old_y - y >= 2
                 moved = _background_changed(self.background, background)
-                if self.recovered or not side or not (moved or (self.turns >= 2 and drift)):
+                side_drift = abs(error) >= 330 and self.turns >= 2 and drift
+                if self.recovered or error * old <= 0 or not on_arc or not (moved or side_drift):
                     return 0
                 recovery = self.recovered = True
             elif error * old < 0:
@@ -770,10 +997,8 @@ class RewardTurn:
         # horizontal error first grows even when turning in the right direction.
         # Use the side-pin step until the marker leaves that arc. Keep small
         # corrections after a reversal or a nearly stationary pair.
-        radius_squared = ((x - 640) / 468) ** 2 + ((y - 320) / 202) ** 2
-        on_arc = abs(x - 640) >= 150 and .94 <= radius_squared <= 1.06
-        if (not self.recovered and not self.reversals
-                and (abs(x - 640) > 330 or on_arc)):
+        side = abs(x - 640) > 330 or (abs(x - 640) >= 150 and _on_reward_arc(x, y))
+        if not self.recovered and not self.reversals and side:
             return 4200
         return min(3200, abs(shift) * 36)
 
@@ -782,12 +1007,74 @@ def _same_waypoint(first, second, tolerance=9):
     return (
         first is not None
         and first[0] == second[0]
-        and max(abs(first[i] - second[i]) for i in (1, 2)) <= tolerance
+        and near(first[1:], second[1:], tolerance)
     )
 
 
 def _stop_follow(reason):
     raise Manual(f"{reason}，已停止移动，不会重开")
+
+
+class RewardSearch:
+    """One camera sweep per round, shared by combat exit and approach."""
+
+    def __init__(self):
+        self.turns = 0
+        self.reset_pair()
+
+    def reset_pair(self):
+        self.last = None
+        self.misses = 0
+
+    def observe(self, runner, image, view, deadline, *, allow_turn=True):
+        goal = waypoint(runner.vision, image, view)
+        if goal:
+            self.misses = 0
+            if _same_waypoint(self.last, goal):
+                self.last = None
+                return goal
+            self.last = goal
+            return None
+
+        self.last = None
+        if not allow_turn or view.pc or not reward_field(view):
+            self.misses = 0
+            return None
+
+        # The controls return before the icon spawns. Allow three clear
+        # reads initially and two after each turn. Never steer on a miss.
+        self.misses += 1
+        if self.misses < (2 if self.turns else 3):
+            return None
+        if self.turns >= 8:
+            _stop_follow("原地转动视角搜索一轮，仍未找到历练奖励")
+        runner.wait(0)
+        if runner.clock() >= deadline:
+            return None
+        # Recorded Android camera response is about 0.44–0.49 degrees/px
+        # at 1280x720. Keep each swipe in the clear camera-control area.
+        self.turns += 1
+        self.misses = 0
+        runner.log(f"未见奖励标记 · 原地转动视角搜索 {self.turns}/8")
+        world_motion(runner.device, 735, 309, 837, 309, 402)
+        runner.wait(0.65)
+        return None
+
+
+def confirm_field_reward(runner, image, view, deadline, *, gap):
+    """Observe one frame. True confirms a pair, False keeps searching, None defers."""
+    search = runner.reward_search
+    # An unclassified skill cut-in can hide the HUD for over five seconds.
+    # A real pin or prompt can still be paired, but never turn on that frame.
+    obscured = view.scene == "unknown" and (gap < 6 or not view.hits)
+    goal = search.observe(runner, image, view, deadline, allow_turn=not obscured)
+    if goal:
+        label = "现场领取提示" if goal[0] == "arrived" else "历练奖励标记"
+        runner.log(f"未读到最终击败数 · 已连续两帧确认{label} {goal[1:]}")
+        return True
+    if obscured and not search.last:
+        return None
+    return False
 
 
 def _open_reward(runner, goal):
@@ -808,9 +1095,11 @@ def _open_reward(runner, goal):
             runner.wait(0.35)
             page = read(runner)
             state = runner.last_state
-            if state.key == "battle_claim":
+            weekly = s.GROUP_BY_NAME.get(runner.battle_name) == "cases"
+            if state.key == ("weekly_claim" if weekly else "battle_claim"):
                 return
-            if state.key != "battle_arrived":
+            button = field_reward_button(page)
+            if not button or page.pc != pc:
                 if state.mode == "manual" or page.guard:
                     raise Manual(state.summary + "，未提交领奖")
                 # A partial offer can precede the full prompt. Once it starts
@@ -821,10 +1110,6 @@ def _open_reward(runner, goal):
                 continue
             # The free prompt can flicker back during the approach animation.
             # Require two fresh, matching field prompts after the first input.
-            button = s.reward_button(page)
-            if not button or page.pc != pc:
-                previous = None
-                continue
             goal = ("arrived", *button.point)
             if (
                 retry and 3 <= runner.clock() - start < 8
@@ -839,34 +1124,50 @@ def _open_reward(runner, goal):
 
 
 def follow(runner):
+    goal = follow_to_reward(runner)
+    return _open_reward(runner, goal)
+
+
+def follow_to_reward(runner):
+    """Walk to a verified reward prompt without opening the offer."""
     pc = getattr(runner.device, "is_pc", False) is True
     deadline = runner.clock() + 100
     recheck = 0
-    last = None
+    search = getattr(runner, "reward_search", None) or RewardSearch()
+    search.reset_pair()
     turn = RewardTurn()
     previous_step = None
+    walk_map = None
     stalls = backwards = 0
     tilted = False
-    steps = 0
+    steps = aim_turns = 0
     while runner.clock() < deadline:
-        runner.wait(0.22)
+        runner.wait(0.22 if pc else REWARD_POLL)
         img = runner.device.screenshot()
         # During the victory animation no overworld controls are available.
         # A partial check can only prolong waiting, never count as either of
         # the two full reads required for a movement or reward interaction.
-        if runner.clock() < recheck and world_controls_absent(runner.vision, img):
+        if (runner.clock() < recheck and world_controls_absent(runner.vision, img)
+                and (pc or all(high - low < 12 for low, high in img.getextrema()))):
+            search.reset_pair()
             continue
         recheck = 0
         view = runner.vision.read(img)
-        goal = waypoint(runner.vision, img, view)
+        turns = search.turns
+        goal = search.observe(runner, img, view, deadline)
+        if search.turns != turns:
+            turn = RewardTurn()
+            walk_map = previous_step = None
+            stalls = 0
         if not goal:
+            if search.last:
+                continue
             state = identify(view)
             if state.mode == "manual" and state.key not in (
                 "battle_goal",
                 "battle_hud",
             ):
                 raise Manual(state.summary + "，未继续寻路")
-            last = None
             if state.key in {
                 "unknown",
                 "battle_hud",
@@ -875,17 +1176,13 @@ def follow(runner):
                 recheck = runner.clock() + 0.8
             runner.report(State("battle_search", "正在寻找历练奖励标记", "wait"))
             continue
-        if not _same_waypoint(last, goal):
-            last = goal
-            continue
-        last = None
         kind, x, y = goal
         runner.wait(0)
         if runner.clock() >= deadline:
             break
         if kind == "arrived":
-            runner.report(identify(view))
-            return _open_reward(runner, goal)
+            runner.report(State("battle_arrived", "已到达历练奖励点", "manual", hint="尚未领取"))
+            return goal
         # The last allowed step can itself bring up the interaction.
         if steps >= 18:
             _stop_follow("奖励寻路达到步数上限")
@@ -893,10 +1190,14 @@ def follow(runner):
         # joystick relative to the centre of the screen.
         aim = 535 if pc else 640
         if kind == "pin" and abs(x - aim) > (88 if pc else 180):
+            if not pc and aim_turns >= 8:
+                _stop_follow("奖励寻路达到转向上限")
             previous_step = None
+            walk_map = None
             stalls = 0
+            recovered = turn.recovered
             shift = turn.adjust(
-                x + 640 - aim, y, tolerance=3 if pc else 9, image=img,
+                x, y, aim=aim, tolerance=3 if pc else 9, image=img,
                 max_turns=12 if pc else 8,
             )
             if shift is None:
@@ -904,21 +1205,32 @@ def follow(runner):
                 continue
             if not shift:
                 _stop_follow(f"无法对准奖励标记 ({x}, {y})")
+            if turn.recovered and not recovered:
+                runner.log(f"奖励标记 ({x}, {y}) 贴边 · 已复核转向变化，同向修正一次")
             runner.report(State("battle_turn", "转向奖励标记", "wait"))
             if pc:
                 amount = turn.pc_amount(x, y, shift)
                 runner.log(f"奖励标记 ({x}, {y}) · 鼠标转向 {amount if shift > 0 else -amount:+d}")
                 runner.device.turn(amount if shift > 0 else -amount, 0, 560)
+                steps += 1
             else:
+                # Turning in place after passing the beam must not spend
+                # the remaining walking steps. Bound both independently.
+                aim_turns += 1
                 runner.log(f"奖励标记 ({x}, {y}) · 视角横移 {shift:+d} 像素")
                 world_motion(runner.device, 735, 309, 735 + shift, 309, 300 + abs(shift))
-            steps += 1
             runner.wait(0.65)
             continue
-        # One bounded movement per fresh pair. Check that the pin responded
-        # before continuing, including when the camera and the pin are static.
+        # A pin clamped to the HUD can stay fixed for several real steps.
+        # Compare only across a forward input, never across a camera gesture.
         turn = RewardTurn()
-        stalls = stalls + 1 if _same_waypoint(previous_step, goal, tolerance=3) else 0
+        current_map = _reward_minimap(img) if not pc and kind == "pin" else None
+        stalled = _same_waypoint(previous_step, goal, tolerance=3)
+        if stalled and (shift := _minimap_shift(walk_map, current_map)):
+            runner.log(f"奖励标记 ({x}, {y}) 位置未变 · 小地图位移 {shift} · 继续靠近")
+            stalled = False
+        walk_map = None
+        stalls = stalls + 1 if stalled else 0
         if stalls >= 2:
             _stop_follow(f"奖励标记 ({x}, {y}) 连续未移动")
         previous_step = goal
@@ -928,7 +1240,8 @@ def follow(runner):
                 _stop_follow("奖励标记仍在身后")
             runner.report(State("battle_turn", "奖励标记在身后，小步调整", "wait"))
             dx = max(-116, min(116, round((x - 640) * 0.42)))
-            world_motion(runner.device, 225, 570, 225 + dx, 678, 280 if pc else 650)
+            world_motion(runner.device, 225, 570, 225 + dx, 678, 280 if pc else 360)
+            steps += 1
         elif stalls and y <= 138 and not tilted and not pc:
             # The top-edge pin can be clamped. Change the view once instead
             # of walking blindly. Reconfirm the pin before the next step.
@@ -938,6 +1251,7 @@ def follow(runner):
         else:
             runner.report(State("battle_walk", "跟随奖励标记", "wait"))
             runner.wait(0)
+            walk_map = current_map
             dx = round((x - aim) * 0.17)
             # A pin against the top of the HUD needs a finer correction.
             if pc:
@@ -945,8 +1259,10 @@ def follow(runner):
                 runner.log(f"奖励标记 ({x}, {y}) · W 前进 {duration} 毫秒")
             else:
                 duration = 480 if y <= 138 else 780
+                if y <= 138 and (backwards or (steps >= 5 and abs(x - aim) < 40)):
+                    duration = 320
                 runner.log(f"奖励标记 ({x}, {y}) · 摇杆偏移 {dx:+d} · 前进 {duration} 毫秒")
             world_motion(runner.device, 225, 570, 225 + dx, 460, duration)
-        steps += 1
+            steps += 1
         runner.wait(0.75)
     _stop_follow("奖励寻路达到步数上限" if steps >= 18 else "等待奖励标记超时")

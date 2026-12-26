@@ -5,7 +5,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from . import pc_hud, screens as s
+from . import pc_hud
+from . import screens as s
 from .combat_hud import mascot_attack
 from .flow import Manual
 from .practice import LANDMARKS
@@ -33,8 +34,10 @@ def _read_controls(*args, **kwargs):
     return combat.read_controls(*args, **kwargs)
 
 
-def read(runner):
-    view = runner.vision.read(runner.device.screenshot())
+def read(runner, image=None):
+    if image is None:
+        image = runner.device.screenshot()
+    view = runner.vision.read(image)
     runner.report(identify(view))
     return view
 
@@ -208,15 +211,31 @@ def health_text(vision, image, alternate):
                 [(606, 653, 674, 666), (602, 650, 679, 669), (609, 653, 672, 666)]
             )
     seen = set()
+    single = ""
     for box in boxes:
         life = _line(vision, image, box)
-        hp = re.fullmatch(r"(\d{1,4})/([1-9]\d{2,3})", life)
-        if not hp or int(hp[1]) > int(hp[2]):
+        hp = s.health(life, allow_zero=True)
+        if not hp:
             continue
-        if not small or life in seen:
+        # A bar edge can look like a fifth digit. Confirm those across crops.
+        if life in seen:
+            if not small and hp[1] >= 10000 and life.endswith("1"):
+                # The two normal boxes share their right edge. During a skill
+                # animation both can read the same border stroke as a final 1.
+                wide = _line(vision, image, (602, 650, 679, 669))
+                if wide == life:
+                    return life
+                if (wide + "1" == life and s.health(wide, allow_zero=True)
+                        and _line(vision, image, (602, 650, 672, 669)) == wide):
+                    return wide
+                return ""
             return life
+        if hp[1] < 10000:
+            if not small:
+                return life
+            single = life
         seen.add(life)
-    return seen.pop() if len(seen) == 1 else ""
+    return single if len(seen) == 1 else ""
 
 
 def same_meter(image, text, compact, previous, total):
@@ -352,9 +371,7 @@ def scan(
     if not exit_icon and not alternate:
         return None
     if weekly:
-        if not re.fullmatch(
-            r'击败[“"]生与死[”"]', _line(vision, image, (96, 213, 214, 242))
-        ):
+        if not pc_hud.weekly_goal(view, stage, _line(vision, image, (96, 213, 214, 242))):
             return None
         kills, total = 0, 1
     else:

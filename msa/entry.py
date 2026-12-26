@@ -100,10 +100,10 @@ def unwind(runner, view, destination=()):
 
     if (view.pc and view.scene == "battle_map" and destination
             and view.scene not in destination):
-        from .combat_nav import close_pc_map
+        from .combat_nav import close_map
 
         runner.log(f"日常任务从「{screens.map_name(view)}」地图开始，核对后返回")
-        return close_pc_map(runner, view)
+        return close_map(runner, view)
     seen = set()
     while view.scene in LAYERS and view.scene not in destination:
         scene = view.scene

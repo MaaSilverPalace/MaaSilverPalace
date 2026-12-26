@@ -309,6 +309,7 @@ TOUCH_REFILL = RefillLayout((375, 200), (580, 343), (700, 343), 1175, 399,
                             (495, 544), (782, 544), (700, 281))
 PC_REFILL = RefillLayout((428, 232), (592, 345), (688, 345), 1223, 392,
                          (525, 508), (754, 508), (688, 300))
+TOUCH_ENERGY_PLUS_X = {"battle_stage": 1097, "training": 1049}
 
 
 def refill_layout(view):
@@ -316,19 +317,21 @@ def refill_layout(view):
 
 
 def refill_icon(view):
-    """The plus sign must be part of the unique balance on the expected page."""
+    """Require both a unique balance and its own refill control on this page."""
     if (view.scene not in {"training", "battle_stage"} or getattr(view, "transition", False)
-            or overlay(view) or not energy(view)):
+            or view.guard or overlay(view) or not energy(view)):
         return None
-    pc = getattr(view, "pc", False)
-    if view.scene == "battle_stage":
-        if not entrance(view, tier(view), stage_name(view)):
-            return None
-        center, plus = (1118, 1159) if pc else (1055, 1097)
-    else:
-        center, plus = (1079, 1121) if pc else (1007, 1049)
-    if at(view, r"\d+/240[+＋]", center, 40, 16, 10, .90):
-        return plus, 41
+    if view.scene == "battle_stage" and not entrance(view, tier(view), stage_name(view)):
+        return None
+    if getattr(view, "pc", False):
+        center, plus = (1118, 1159) if view.scene == "battle_stage" else (1079, 1121)
+        if at(view, r"\d+/240[+＋]", center, 40, 16, 10, .90):
+            return plus, 41
+        return None
+    x = TOUCH_ENERGY_PLUS_X[view.scene]
+    if (getattr(view, "refill_plus", None) == (x, 41)
+            and at(view, r"\d+/240", x - 49, 40, 12, 10, .90)):
+        return x, 41
 
 
 def refill_cancel(view):
@@ -337,27 +340,44 @@ def refill_cancel(view):
         return at(view, "取消", *refill_layout(view).cancel, 16, 9, .95)
 
 
+def _exchange_labels_clear(view):
+    if view.guard or view.transition or view.dark:
+        return False
+    words = [h for h in view.hits if not h.icon and h.score >= .50]
+    lines = [h.text for h in words]
+    return (
+        lines.count("确认") == lines.count("取消") == lines.count("稳定剂") == 1
+        and sum("兑换次数" in t for t in lines) == 1
+        and not any(re.search("晶体|购买|支付|充值|不足|消耗|付费|溢出|额外|是否|重试|上限", t)
+                    for t in lines)
+        and sum(955 <= h.point[0] <= 1245 and 25 <= h.point[1] <= 55 and "/" in h.text
+                for h in words) == 1
+    )
+
+
+def _exchange_number(view, pattern, x, y, dx, dy, threshold):
+    # Check uniqueness before matching the expected number. A fading 2/6
+    # overlapping a fresh 1/6 must veto the tap even if the 1/6 is confident.
+    hit = at(view, r".*\d.*", x, y, dx, dy, .50)
+    return hit.text if hit and hit.score >= threshold and re.fullmatch(pattern, hit.text) else ""
+
+
 def pc_stabilizer_exchange(view):
     """One stabilizer for 60 energy. Never use the amount selector or a paid offer."""
-    if not getattr(view, "pc", False) or view.guard or view.transition or view.dark:
+    if not getattr(view, "pc", False) or not _exchange_labels_clear(view):
         return None
-    lines = [h.text for h in view.hits if not h.icon and h.score >= .52]
-    if (lines.count("确认") != 1 or lines.count("取消") != 1
-            or lines.count("稳定剂") != 1 or sum("兑换次数" in t for t in lines) != 1
-            or any(re.search("晶体|购买|支付|充值|不足|消耗|付费|溢出|额外|是否|重试|上限", t) for t in lines)):
-        return None
-    ratio = value(view, r"1/[1-9]\d{0,3}", 574, 335, 14, 9, .95)
-    have = value(view, r"(?:0|[1-9]\d{0,2})/240", 1208, 40, 22, 10, .92)
+    ratio = _exchange_number(view, r"1/[1-9]\d{0,3}", 574, 335, 14, 9, .95)
+    have = _exchange_number(view, r"(?:0|[1-9]\d{0,2})/240", 1208, 40, 22, 10, .92)
     confirm = at(view, "确认", 754, 479, 14, 8, .96)
     cancel = at(view, "取消", 525, 479, 14, 8, .96)
     if not (ratio and have and confirm and cancel
             and at(view, "精力补充", 426, 224, 19, 11, .94)
             and at(view, "稳定剂", 560, 359, 12, 9, .95)
             and at(view, "精力", 718, 359, 14, 9, .95)
-            and at(view, "60", 740, 335, 12, 8, .95)
-            and at(view, r"兑换次数[：:]1", 640, 395, 15, 9, .95)
-            and at(view, "1", 450, 428, 10, 8, .94)
-            and at(view, ratio[2:], 764, 428, 12, 8, .94)):
+            and _exchange_number(view, "60", 740, 335, 12, 8, .95)
+            and _exchange_number(view, r"兑换次数[：:]1", 640, 395, 15, 9, .95)
+            and _exchange_number(view, "1", 450, 428, 10, 8, .94)
+            and _exchange_number(view, ratio[2:], 764, 428, 12, 8, .94)):
         return None
     return int(ratio[2:]), have, confirm.point, cancel.point
 
@@ -366,24 +386,19 @@ def stabilizer_exchange(view):
     """One stabilizer for 60 energy on either PC or Android."""
     if getattr(view, "pc", False):
         return pc_stabilizer_exchange(view)
-    if view.guard or view.transition or view.dark:
+    if not _exchange_labels_clear(view):
         return None
-    lines = [h.text for h in view.hits if not h.icon and h.score >= .52]
-    if (lines.count("确认") != 1 or lines.count("取消") != 1
-            or lines.count("稳定剂") != 1 or sum("兑换次数" in t for t in lines) != 1
-            or any(re.search("晶体|购买|支付|充值|不足|消耗|付费|溢出|额外|是否|重试|上限", t) for t in lines)):
-        return None
-    ratio = value(view, r"1/[1-9]\d{0,3}", 557, 328, 16, 10, .95)
-    have = value(view, r"(?:0|[1-9]\d{0,2})/240[+＋]?", 1174, 40, 24, 10, .92).rstrip("+＋")
+    ratio = _exchange_number(view, r"1/[1-9]\d{0,3}", 557, 328, 16, 10, .95)
+    have = _exchange_number(view, r"(?:0|[1-9]\d{0,2})/240[+＋]?", 1174, 40, 24, 10, .92).rstrip("+＋")
     confirm = at(view, "确认", 780, 506, 16, 10, .96)
     cancel = at(view, "取消", 496, 507, 16, 10, .96)
     if not (ratio and have and confirm and cancel
             and at(view, r"精力补充.*", 443, 192, 55, 14, .75)
             and at(view, "稳定剂", 539, 357, 14, 10, .95)
             and at(view, "精力", 738, 358, 14, 10, .95)
-            and at(view, "60", 767, 327, 14, 10, .95)
-            and at(view, r"兑换次数[：:]1", 640, 403, 16, 10, .95)
-            and at(view, ratio[2:], 794, 443, 14, 10, .94)):
+            and _exchange_number(view, "60", 767, 327, 14, 10, .95)
+            and _exchange_number(view, r"兑换次数[：:]1", 640, 403, 16, 10, .95)
+            and _exchange_number(view, ratio[2:], 794, 443, 14, 10, .94)):
         return None
     return int(ratio[2:]), have, confirm.point, cancel.point
 

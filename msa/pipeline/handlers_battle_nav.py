@@ -11,7 +11,7 @@ from typing import Any
 from maa.context import Context
 from maa.custom_action import CustomAction
 
-from .. import combat, combat_nav, energy, farming, route
+from .. import combat_nav, energy, farming, route
 from .. import screens as s
 from ..flow import GUIDE_PAGES, Manual
 from .actions import run_subgraph, set_next
@@ -80,13 +80,12 @@ def _pick_nav_next(
     target: str,
     platform: str,
     *,
-    allow_landmark: bool,
-    allow_open_gate: bool,
+    allow_nearby: bool = False,
     allow_training: bool,
     allow_map: bool,
 ) -> str:
     if (
-        allow_landmark
+        allow_nearby
         and view.scene == "home"
         and not combat_nav.open_gate(view)
         and view.single("menu")
@@ -94,7 +93,7 @@ def _pick_nav_next(
         and route.landmark(view, target)
     ):
         return f"{platform}_Battle_Nav_Landmark"
-    if allow_open_gate and view.scene == "home" and combat_nav.open_gate(view):
+    if allow_nearby and view.scene == "home" and combat_nav.open_gate(view):
         return f"{platform}_Battle_Nav_OpenGate"
     if allow_training and (view.scene in GUIDE_PAGES or view.scene == "home"):
         return f"{platform}_Battle_Nav_Training"
@@ -125,10 +124,7 @@ def _battle_nav_inspect(
     target = runner.battle_name
 
     def step() -> str:
-        view = combat.read(runner)
-        exited = combat_nav.other_pc_stage(runner, view, target) if platform == "PC" else None
-        if exited:
-            view = exited
+        view, allow_nearby = combat_nav.navigation_start(runner, target)
         session.scratch["battle_nav.view"] = view
         if combat_nav.repeat_at_gate(runner, view):
             return f"{platform}_Battle_Nav_LocalStage"
@@ -136,8 +132,7 @@ def _battle_nav_inspect(
             view,
             target,
             platform,
-            allow_landmark=True,
-            allow_open_gate=not exited,
+            allow_nearby=allow_nearby,
             allow_training=True,
             allow_map=True,
         )
@@ -157,10 +152,10 @@ def _battle_nav_local_stage(
 
     def step() -> str:
         view = session.scratch["battle_nav.view"]
-        view = combat_nav.local_stage(
-            runner, view, target, pc=platform == "PC", wait_unknown=False
-        )
+        view = combat_nav.local_stage(runner, view, target, pc=platform == "PC")
         session.scratch["battle_nav.view"] = view
+        if platform == "Android" and (view.scene == "home" or view.scene in GUIDE_PAGES):
+            return "Android_Battle_Nav_Training"
         return "Battle_Nav_Tier"
 
     return _run_nav_step(session, context, argv, step)
@@ -177,15 +172,13 @@ def _battle_nav_landmark(
     target = runner.battle_name
 
     def step() -> str:
-        runner.log(f"已在「{target}」入口附近，直接靠近沙漏")
+        runner.log("已在历练入口附近，靠近后打开难度页核对副本")
         view = route.seek_gate(runner, target)
         session.scratch["battle_nav.view"] = view
         return _pick_nav_next(
             view,
             target,
             platform,
-            allow_landmark=False,
-            allow_open_gate=True,
             allow_training=True,
             allow_map=True,
         )
@@ -211,8 +204,6 @@ def _battle_nav_open_gate(
             view,
             target,
             platform,
-            allow_landmark=False,
-            allow_open_gate=False,
             allow_training=True,
             allow_map=True,
         )
@@ -238,8 +229,6 @@ def _battle_nav_training(
             view,
             target,
             platform,
-            allow_landmark=False,
-            allow_open_gate=False,
             allow_training=False,
             allow_map=True,
         )

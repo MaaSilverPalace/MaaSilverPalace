@@ -2,17 +2,18 @@
 
 from dataclasses import asdict, replace
 from datetime import datetime
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from PIL import Image, ImageDraw
 
-from msa import combat, combat_nav, energy, energy_clock
+from msa import combat, combat_nav, energy, energy_clock, vision
 from msa import screens as s
 from msa.flow import Manual
 from msa.ledger import Ledger
 from msa.practice import Practice
-from msa.vision import Hit, View
+from msa.vision import Hit, View, verify_stage_energy
 
 AUTO = Practice(mode="skills", rounds=8, reward="auto")
 
@@ -87,11 +88,12 @@ def tier_panel(which):
             hit("实战锻炼·" + s.TIERS[which], 928, 91),
             hit("消耗：30", 1039, 617),
             hit("进入历练", 1038, 663),
-            hit("20/240+", 1055, 40),
+            hit("20/240", 1048, 40),
             hit("实战锻炼·一阶", 154, 109),
             hit("实战锻炼·二阶", 154, 176),
         ],
         unlocked_tier=2,
+        refill_plus=(1097, 41),
     )
 
 
@@ -150,7 +152,7 @@ def test_energy_recovery_uses_partial_tick():
 
 def test_energy_read_only_on_stable_stage():
     page = tier_panel(2)
-    page.hits[6] = hit("13/240+", 1055, 40)
+    page.hits[6] = hit("13/240", 1048, 40)
     r, clicks = mock_runner(tier_panel(2), page, page, clock_popup(), clock_popup(), page)
     assert "22:41:26" in energy_clock.read_clock(r)
     assert clicks == [(1097, 41), (496, 544)]
@@ -158,7 +160,7 @@ def test_energy_read_only_on_stable_stage():
 
 def test_energy_clock_waits_for_a_fresh_pair_after_missing_balance():
     page = tier_panel(2)
-    page.hits[6] = hit("13/240+", 1055, 40)
+    page.hits[6] = hit("13/240", 1048, 40)
     missing = tier_panel(2)
     missing.hits.pop(6)
     r, clicks = mock_runner(missing, page, missing, page, page, clock_popup(), clock_popup(), page)
@@ -190,6 +192,7 @@ def test_energy_clock_never_taps_across_a_gap_or_invalid_reading(change):
 def test_energy_skip_unnecessary_taps(value, expected):
     page = tier_panel(2)
     page.hits[6] = hit(value, 1055, 40)
+    page.refill_plus = None
     r, clicks = mock_runner(page, page)
     assert expected in energy_clock.read_clock(r)
     assert not clicks
@@ -266,6 +269,88 @@ def chooser(label="消耗1稳定剂补充60精力", stock=6):
         ],
         stabilizer_selected=True,
     )
+
+
+def android_bar(text="0/240", *, x=1097, shape="plus"):
+    page = tier_panel(2)
+    page.refill_plus = None
+    page.hits[6] = Hit(text, (1020, 27, 68, 24), .998)
+    page.hits.append(Hit("+", (1084, 30, 22, 18), .698))
+    image = Image.new("RGB", s.BASE, (20, 19, 19))
+    draw = ImageDraw.Draw(image)
+    gold = (209, 199, 159)
+    if shape in ("plus", "minus"):
+        draw.line((x - 7, 41, x + 7, 41), fill=gold, width=2)
+    if shape == "plus":
+        draw.line((x, 34, x, 48), fill=gold, width=2)
+    if shape == "block":
+        draw.rectangle((x - 7, 34, x + 7, 48), fill=gold)
+    return page, image
+
+
+@pytest.mark.parametrize("text", ["0/240", "0/240+", "0/240＋"])
+def test_android_zero_energy_reads_digits_separately_and_refills_once(tmp_path, text):
+    page, image = android_bar(text)
+    if text != "0/240":
+        page.hits.pop()  # OCR merged the button into the balance.
+    crops = []
+    def read(box):
+        crops.append(box)
+        return "0/240"
+
+    verify_stage_energy(page, read, image)
+    assert crops and all(x + width <= 1086 for x, _, width, _ in crops)
+    assert s.energy(page) == "0/240" and s.refill_icon(page) == (1097, 41)
+    popup = chooser()
+    popup.hits[3] = hit("0/240", 1050, 40)
+    after = tier_panel(2)
+    after.hits[6] = hit("60/240", 1048, 40)
+    runner, clicks = mock_runner(page, popup, popup, after, after, after)
+    book = Ledger("offline", lambda *a, **kw: None, tmp_path)
+    assert energy.restore(runner, book, "0/240", replace(AUTO, refill=True)) == "60/240"
+    assert clicks == [(1097, 41), (782, 544)]
+    assert runner.stabilizer_used == 1
+
+
+@pytest.mark.parametrize("shape,x", [("none", 1097), ("minus", 1097), ("block", 1097), ("plus", 1049)])
+def test_android_ocr_plus_cannot_authorize_a_missing_or_wrong_icon(shape, x):
+    page, image = android_bar("0/240+", x=x, shape=shape)
+    verify_stage_energy(page, lambda _: "0/240", image)
+    assert s.energy(page) == "0/240" and s.refill_icon(page) is None
+    runner, clicks = mock_runner(page)
+    with pytest.raises(Manual, match="精力加号"):
+        energy.restore(runner, None, "0/240", replace(AUTO, refill=True))
+    assert not clicks
+
+
+def test_android_icon_cannot_override_a_conflicting_balance():
+    page, image = android_bar()
+    verify_stage_energy(page, lambda _: "60/240", image)
+    assert not s.energy(page) and not s.refill_icon(page)
+
+
+@pytest.mark.parametrize("hint", ["", "0/240(", "0/240（"])
+@pytest.mark.parametrize("second", ["0/240", "8/240", ""])
+def test_android_missing_or_clipped_balance_needs_two_matching_crops(hint, second):
+    page, image = android_bar(hint)
+    page.hits.pop()  # No OCR word for the button.
+    if not hint:
+        page.hits.pop(6)
+    reads = iter(["0/240", second])
+    verify_stage_energy(page, lambda _: next(reads), image)
+    assert s.energy(page) == ("0/240" if second == "0/240" else "")
+    assert s.refill_icon(page) == ((1097, 41) if second == "0/240" else None)
+
+
+def test_android_directory_uses_its_own_balance_and_button():
+    from tests.test_pipeline_battle import _training_view
+
+    page = _training_view("13/240")
+    _, wrong = android_bar()
+    _, correct = android_bar(x=1049)
+    for image, expected in [(correct, (1049, 41)), (wrong, None)]:
+        verify_stage_energy(page, lambda _: "13/240", image)
+        assert s.energy(page) == "13/240" and s.refill_icon(page) == expected
 
 
 def test_refill_requires_exact_item():
@@ -383,10 +468,8 @@ def test_refill_waits_for_dialog_to_open(tmp_path):
     assert clicks == [(1097, 41), (782, 544)]
 
 
-def test_android_refill_handles_exchange_confirmation(tmp_path):
-    book = Ledger("offline", lambda *a, **kw: None, tmp_path)
-    fading = View(s.BASE, [hit("精力补充", 443, 192)])
-    exchange = View(
+def android_quantity(have=20):
+    return View(
         s.BASE,
         [
             replace(hit("精力补充SUH", 443, 192), score=0.875),
@@ -398,9 +481,15 @@ def test_android_refill_handles_exchange_confirmation(tmp_path):
             hit("60", 767, 327),
             hit("确认", 780, 506),
             hit("6", 794, 443),
-            hit("20/240", 1174, 40),
+            hit(f"{have}/240", 1174, 40),
         ],
     )
+
+
+def test_android_refill_handles_exchange_confirmation(tmp_path):
+    book = Ledger("offline", lambda *a, **kw: None, tmp_path)
+    fading = View(s.BASE, [hit("精力补充", 443, 192)])
+    exchange = android_quantity()
     after_refill = chooser(stock=5)
     after_refill.hits[3] = hit("80/240", 1050, 40)
     after = tier_panel(2)
@@ -413,8 +502,10 @@ def test_android_refill_handles_exchange_confirmation(tmp_path):
         fading,
         exchange,
         exchange,
+        exchange,  # Still fading out after one confirmation.
         after_refill,
         after_refill,
+        after_refill,  # The selector may linger after Cancel too.
         after,
         after,
         after,
@@ -423,6 +514,97 @@ def test_android_refill_handles_exchange_confirmation(tmp_path):
     assert book.latest("refill")["state"] == "complete"
     assert book.latest("refill")["after"] == {"have": "80/240", "held": 5, "crystals": 62}
     assert clicks == [(1097, 41), (782, 544), (780, 506), (495, 544)]
+
+
+def test_recorded_android_zero_energy_screen_and_missing_controls(tmp_path, monkeypatch):
+    # Only the original difficulty text and energy strip remain in the fixture.
+    monkeypatch.setattr(vision, "USER", tmp_path)
+    engine = vision.Vision(provider="cpu")
+    with Image.open(Path(__file__).parent / "fixtures" / "android_energy_zero.png") as frame:
+        page = engine.read(frame)
+        assert s.entrance(page, "四阶", "亡者的谕示")
+        assert s.energy(page) == "0/240" and s.refill_icon(page) == (1097, 41)
+        for region in [(1085, 26, 1111, 55), (1012, 27, 1084, 54), (975, 642, 1106, 680)]:
+            masked = frame.copy()
+            masked.paste((18, 17, 23), region)
+            assert not s.refill_icon(engine.read(masked))
+
+
+def gate_balance(n):
+    page = tier_panel(2)
+    page.hits[6] = hit(f"{n}/240", 1048, 40)
+    return page
+
+
+def refill_balance(n):
+    page = chooser()
+    page.hits[3] = hit(f"{n}/240", 1050, 40)
+    return page
+
+
+@pytest.mark.parametrize("reward,threshold", [("single", 30), ("auto", 30), ("double", 60)])
+@pytest.mark.parametrize("when", ["stage", "selector", "quantity", "between_quantity_reads"])
+def test_tick_covers_cost_before_refill_never_spends(tmp_path, reward, threshold, when):
+    low = threshold - 1
+    enough = gate_balance(threshold)
+    expected = []
+    if when == "stage":
+        frames = [enough, enough]
+    elif when == "selector":
+        frames = [gate_balance(low), refill_balance(low), refill_balance(threshold),
+                  refill_balance(threshold), enough]
+        expected = [(1097, 41), (495, 544)]
+    else:
+        frames = [gate_balance(low), refill_balance(low), refill_balance(low)]
+        if when == "between_quantity_reads":
+            frames.append(android_quantity(low))
+        frames.extend([android_quantity(threshold), android_quantity(threshold),
+                       refill_balance(threshold), refill_balance(threshold), enough])
+        expected = [(1097, 41), (782, 544), (496, 507), (495, 544)]
+    runner, clicks = mock_runner(*frames)
+    book = Ledger("offline", lambda *a, **kw: None, tmp_path)
+    settings = replace(AUTO, refill=True, reward=reward)
+    assert energy.restore(runner, book, f"{low}/240", settings) == f"{threshold}/240"
+    assert clicks == expected and runner.stabilizer_used == 0
+    row = book.latest("refill")
+    assert not row or row["state"] == "cancelled" and not row.get("exchangeSent")
+
+
+@pytest.mark.parametrize("when", ["stage", "selector", "receipt"])
+def test_one_natural_tick_rechecks_and_never_repeats_refill(tmp_path, when):
+    frames = {
+        "stage": [gate_balance(1), gate_balance(1), refill_balance(1), refill_balance(1)],
+        "selector": [gate_balance(0), refill_balance(0), refill_balance(1), refill_balance(1)],
+        "receipt": [gate_balance(0), refill_balance(0), refill_balance(0)],
+    }[when]
+    if when == "receipt":
+        frames.extend([gate_balance(60), gate_balance(60), gate_balance(61), gate_balance(61)])
+    else:
+        frames.extend([gate_balance(61)] * 3)
+    runner, clicks = mock_runner(*frames)
+    book = Ledger("offline", lambda *a, **kw: None, tmp_path)
+    assert energy.restore(runner, book, "0/240", replace(AUTO, refill=True)) == "61/240"
+    assert runner.stabilizer_used == 1 and clicks == [(1097, 41), (782, 544)]
+    assert book.latest("refill")["state"] == "complete"
+
+
+@pytest.mark.parametrize("risk", ["晶体", "充值", "溢出", "付费", "额外购买", "重试"])
+def test_refill_does_not_accept_partial_currency_or_warning_text(risk):
+    popup = chooser()
+    popup.hits.append(hit(risk, 740, 400))
+    with pytest.raises(Manual):
+        energy.offer(popup)
+
+
+@pytest.mark.parametrize("value", [0, 1, 30, 59, 62, 120])
+def test_unverified_gain_never_retries_or_records_success(tmp_path, value):
+    runner, clicks = mock_runner(gate_balance(0), refill_balance(0), refill_balance(0),
+                                 *[gate_balance(value)] * 3)
+    book = Ledger("offline", lambda *a, **kw: None, tmp_path)
+    with pytest.raises(Manual):
+        energy.restore(runner, book, "0/240", replace(AUTO, refill=True))
+    assert clicks == [(1097, 41), (782, 544)] and runner.stabilizer_used == 1
+    assert book.latest("refill")["state"] == "pending"
 
 
 def test_android_dismiss_refill_result():

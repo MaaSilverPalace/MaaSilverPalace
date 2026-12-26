@@ -78,7 +78,7 @@ def _stage_view(
 
 
 def _training_view(energy_text: str = "120/240+") -> View:
-    return _view(
+    page = _view(
         ("待办事项", 140, 42, "guide"),
         ("历练", 160, 42, "training"),
         ("日常筹备", 120, 120, "daily"),
@@ -86,8 +86,10 @@ def _training_view(energy_text: str = "120/240+") -> View:
         ("装备获取", 120, 280, "equipment"),
         ("手法积累", 120, 360, "technique"),
         ("重案回顾", 120, 440, "cases"),
-        (energy_text, 1007, 39),
+        (energy_text.rstrip("+"), 1000, 39),
     )
+    page.refill_plus = (1049, 41)
+    return page
 
 
 def _refill_dialog(
@@ -431,7 +433,8 @@ def test_battle_loop_stops_at_refill_stock_or_energy_limit(
 ):
     frames = []
     for count in (stock, stock - 1):
-        low = _stage_view(energy_text="20/240+")
+        low = _stage_view(energy_text="20/240")
+        low.refill_plus = (1097, 41)
         full = _stage_view(energy_text="80/240+")
         dialog = _refill_dialog("消耗1稳定剂补充60精力", "20/240", str(count))
         dialog.stabilizer_selected = True
@@ -855,6 +858,43 @@ def test_battle_round_aborts_cleanly_when_lock_held_externally(tmp_path):
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("pipeline", [False, True])
+@pytest.mark.parametrize("source", ["difficulty", "map"])
+def test_android_location_plan_can_leave_prior_stage(tmp_path, pipeline, source):
+    if source == "map":
+        previous = _view(
+            ("电激实验", 876, 42), ("可获得奖励：", 853, 483), ("消耗精力：30", 1001, 607),
+            ("前往", 890, 663), ("追踪", 1107, 663),
+        )
+        prior = [previous] * 2
+        close = ("back",)
+    else:
+        prior = [_stage_view("实战锻炼")] * 3
+        close = ("tap", 1185, 42)
+    directory = _training_view()
+    directory.hits.extend([
+        _hit("燃烧实验", 505, 182), _hit("30", 447, 296), _hit("前往", 527, 296),
+    ])
+    target = _stage_view("燃烧实验", "二阶")
+    runner, dev = _make_runner(prior + [directory] * 3 + [target])
+    runner.farm_revision = str(uuid4())
+    _write_plan(tmp_path, runner.serial, runner.farm_revision, [
+        {"Name": "燃烧实验", "Category": "潜质探索", "Limit": 1, "Marks": [], "Tier": 2},
+    ])
+    settings = Practice(mode="party")
+    if pipeline:
+        outcome = run_pipeline(
+            runner, {"op": "practice", "practice": settings, "intent": "locate"},
+            root=tmp_path, registry=_battle_registry(), pipeline_dir=_isolated_pipeline_dir(tmp_path),
+        )
+    else:
+        outcome, _ = combat.operate(runner, settings, "locate", tmp_path)
+    assert outcome == "done"
+    assert runner.battle_name == "燃烧实验" and runner.battle_tier == "二阶"
+    assert dev.taps == [close, ("tap", 527, 296)]
+    assert not (tmp_path / "actions.jsonl").exists()
+
+
 def test_practice_locate_resolves_plan_and_never_enters_battle(tmp_path):
     pipe_dir = _isolated_pipeline_dir(tmp_path)
     reg = _battle_registry()
@@ -977,6 +1017,31 @@ def test_practice_refill_aborts_on_unverified_dialog_without_confirm(tmp_path):
 # ---------------------------------------------------------------------------
 # 8. Subgraph Insufficient energy does not kill outer Tasker + LocalStage isolation
 # ---------------------------------------------------------------------------
+
+
+def test_android_catalogue_taps_only_after_the_same_tab_settles():
+    def menu(y):
+        return _view(
+            ("待办事项", 140, 30, "guide"), ("历练", 122, 54, "training"),
+            ("日常筹备", 132, 267), ("手法积累", 133, y), ("154/240+", 1007, 39),
+        )
+
+    opening, ready = menu(534), menu(509)
+    runner, dev = _make_runner([ready, ready])
+    runner.task = "battle"
+    runner.press(opening, "technique", "手法积累")
+    assert dev.taps == [("tap", 133, 509)]
+
+    blocked = menu(509)
+    blocked.hits.append(_hit("确认", 640, 400))
+    # confirm_control samples up to five fresh frames. Do not let the fake
+    # screen repeat its final frame and accidentally form a stable pair.
+    for frames in ([ready, blocked], [ready, _stage_view()], [ready, opening, ready, opening, ready]):
+        runner, dev = _make_runner(frames)
+        runner.task = "battle"
+        with pytest.raises(Manual):
+            runner.press(opening, "technique", "手法积累")
+        assert not dev.taps
 
 
 def test_nav_subgraph_insufficient_energy_transitions_cleanly_to_battle_done(
@@ -1105,6 +1170,74 @@ def test_battle_start_returns_home_only_when_after_other_tasks_and_not_recovered
         assert bool(returned) is expect_return_home
 
 
+def test_android_same_stage_reopens_in_place_after_exit_fades(tmp_path, monkeypatch):
+    name = "护卫的刚韧"
+    first = _stage_view(name, "四阶", "165/240+", unlocked_tier=4)
+    second = _stage_view(name, "四阶", "105/240+", unlocked_tier=4)
+    fading = _view(
+        ("历练成功", 639, 190), ("获得", 639, 226), ("双倍", 360, 289),
+        ("再来一次", 851, 663), ("退出历练", 427, 663),
+    )
+    menu = ("菜单", 1188, 47, "menu")
+    home = _view(menu, ("手法积累", 556, 185))
+    gate = _view(menu, ("开启历练", 756, 378))
+    runner, dev = _make_runner([first] * 3)
+    runner.farm_revision = str(uuid4())
+    runner.farm_targets = [name, name]
+    _write_plan(tmp_path, runner.serial, runner.farm_revision, [
+        {"Name": name, "Category": "手法积累", "Limit": 2, "Marks": [], "Tier": 0},
+    ])
+    completed = []
+
+    def finish(active, book, row, settings):
+        completed.append((active.round_number, active.battle_tier, settings.reward))
+        book.save(row, "complete", "已领双倍", claim="double", receipt=True, settlement="result")
+        # The result fades first. The prompt flickers, then settles after 4 s.
+        if active.round_number == 1:
+            dev.frames = [
+                _view(), fading, View((1280, 720), [], dark=True), _view(),
+                home, gate, *([home] * 16), gate, gate, second, second, second,
+            ]
+        return "已领双倍", "105/240" if active.round_number == 1 else "45/240"
+
+    monkeypatch.setattr(combat, "finish_round", finish)
+    settings = Practice(mode="party", reward="double", tier=0, rounds=2, cap=120)
+    session = PipelineSession(
+        runner=runner, root=tmp_path,
+        request={"op": "run", "tasks": ["battle"], "battle": settings, "intent": settings.fight_intent},
+    )
+    session.queue = ["battle"]
+    session.battle = settings
+    session.intent = settings.fight_intent
+    ok, session = execute_graph(
+        session, "Battle_Start", {}, _battle_registry(), pipeline_dir=_isolated_pipeline_dir(tmp_path)
+    )
+    assert ok and session.error is None, session.error
+    assert completed == [(1, "四阶", "double"), (2, "四阶", "double")]
+    assert dev.taps == [("tap", 1038, 663), ("tap", 756, 378), ("tap", 1038, 663)]
+    assert runner.battle_budget == 0
+
+
+@pytest.mark.parametrize("stop", ["missing", "reward", "wrong"])
+def test_repeat_stays_put_if_interaction_or_reopened_stage_is_wrong(stop):
+    menu = ("菜单", 1188, 47, "menu")
+    field = _view(menu, ("行装整顿", 550, 185))
+    gate = _view(menu, ("开启历练", 756, 379))
+    frames = {
+        "missing": [field],
+        "reward": [_view(menu, ("领取奖励", 757, 379))],
+        "wrong": [gate, gate, _stage_view("狼王的狩猎")],
+    }
+    runner, dev = _make_runner([_view(), field, *frames[stop]])
+    runner.battle_name = "护卫的刚韧"
+    runner.repeat_stage = True
+    with pytest.raises(Manual):
+        combat_nav.locate(runner)
+    assert dev.taps == ([("tap", 756, 379)] if stop == "wrong" else [])
+    if stop == "missing":
+        assert 5 <= dev.t < 6
+
+
 def test_local_stage_respects_pc_esc_vs_android_close(tmp_path, monkeypatch):
     pipe_dir = _isolated_pipeline_dir(tmp_path)
     reg = _battle_registry()
@@ -1147,10 +1280,11 @@ def test_local_stage_respects_pc_esc_vs_android_close(tmp_path, monkeypatch):
     and_home = _view(("菜单", 1188, 47, "menu"), pc=False)
     and_stage = _stage_view("实战锻炼", "一阶", "120/240+", unlocked_tier=1, pc=False)
 
-    runner_and, dev_and = _make_runner([and_menu, and_menu, and_home], is_pc=False)
+    gate = _view(("菜单", 1188, 47, "menu"), ("开启历练", 756, 379))
+    runner_and, dev_and = _make_runner([and_menu, and_menu, and_home, gate, gate, and_stage], is_pc=False)
     runner_and.battle_name = "实战锻炼"
     runner_and.repeat_stage = True
-    monkeypatch.setattr(route, "seek_gate", lambda _r, _name: and_stage)
+    monkeypatch.setattr(route, "seek_gate", lambda *_: pytest.fail("原地连刷不应寻路"))
 
     sess_and = PipelineSession(
         runner=runner_and,
@@ -1160,4 +1294,4 @@ def test_local_stage_respects_pc_esc_vs_android_close(tmp_path, monkeypatch):
     sess_and.scratch["battle_nav.tier"] = 1
     ok, sess_and = execute_graph(sess_and, "Battle_Nav_Locate", {}, reg, pipeline_dir=pipe_dir)
     assert ok and sess_and.error is None
-    assert dev_and.taps == [("tap", 1185, 42)]
+    assert dev_and.taps == [("tap", 1185, 42), ("tap", 756, 379)]

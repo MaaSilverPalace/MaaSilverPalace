@@ -10,6 +10,7 @@ from . import screens
 from .vision_data import RULES
 from .vision_view import Hit
 
+
 def has_home_anchors(hits: list[Hit]) -> bool:
     return {"bag", "home_anchor"} <= {
         hit.icon for hit in hits if hit.score >= RULES["template_score"]
@@ -93,25 +94,44 @@ def daylight_match(scores, *, reward=False):
 
 def bright_sky_home(screen, scores, view):
     """A pale sky can wash out all three icons. Require both world controls."""
+    anchor, bag, menu = (scores.get(k, 0) for k in ("home_anchor", "bag", "menu"))
     if (
         screen.size != screens.BASE
         or view.size != screens.BASE
+        or view.pc or view.guard or view.transition
         or screens.overlay(view)
-        or scores.get("home_anchor", 0) < 0.4
-        or scores.get("bag", 0) < 0.54
-        or scores.get("menu", 0) < 0.5
-        or sum(scores[k] for k in ("home_anchor", "bag", "menu")) < 1.55
+        or anchor < .4 or bag < .54 or menu < .4 or anchor + bag + menu < 1.55
+    ):
+        return False
+    # A bright wall behind the menu can erase its outline at a tall gate.
+    # Require the interaction itself and two strong, independent top icons.
+    if menu < .5 and not (
+        min(anchor, bag) >= .72
+        and screens.at(view, "开启历练", 756, 379, 14, 9, .95)
+        and not any(h.text in ("对话", "领取奖励", "咖啡工坊") for h in view.hits)
     ):
         return False
     import numpy as np
 
     def shape(box, threshold, pattern):
         rgb = np.asarray(screen.crop(box).convert("RGB"), dtype=np.int16)
-        white = (rgb.min(2) > threshold) & (rgb.max(2) - rgb.min(2) < 44)
+        low = rgb.min(2)
+        neutral = rgb.max(2) - low < 44
         cell = len(rgb) // 8
-        coverage = white.reshape(8, cell, 8, cell).mean((1, 3)).ravel()
         reference = np.array([int(c) for c in pattern if c.isdigit()]) / 9
-        return np.abs(coverage - reference).mean() < 0.06
+
+        def matches(cutoff):
+            white = (low > cutoff) & neutral
+            coverage = white.reshape(8, cell, 8, cell).mean((1, 3)).ravel()
+            return np.abs(coverage - reference).mean() < 0.06
+
+        if matches(threshold):
+            return True
+        # Pale ground can make the translucent button itself brighter than
+        # the cutoff. Separate the white glyph from its local background.
+        fill, ink = np.percentile(low, (50, 90))
+        cutoff = fill + .6 * (ink - fill)
+        return ink - fill >= 24 and cutoff > threshold and matches(cutoff)
 
     # World eye and sprint. A fight uses a different central attack glyph.
     return shape(
@@ -177,14 +197,35 @@ def _verify_pc_energy(view, read, *, left):
         view.hits.append(Hit(value, box, .96))
 
 
-def verify_stage_energy(view, read):
-    """Corroborate a weak entrance balance obscured by the adjacent plus icon."""
-    if view.size != screens.BASE or screens.energy(view):
+def _touch_refill_plus(image, x):
+    """The gold cross spans about 15 px, with dark gaps between all four arms."""
+    import numpy as np
+
+    patch = image.crop((x - 10, 31, x + 11, 52)).convert("RGB")
+    r, g, b = np.asarray(patch, dtype=np.int16).transpose(2, 0, 1)
+    gold = (r > 108) & (g > 95) & (r - b > 10)
+    if (gold[8:13, 3:18].any(axis=0).sum() >= 13
+            and gold[3:18, 8:13].any(axis=1).sum() >= 13
+            and gold[9:12, 9:12].sum() >= 3
+            and all(g[i:i + 3, j:j + 3].mean() < 70
+                    for i in (3, 15) for j in (3, 15))):
+        return x, 41
+
+
+def verify_stage_energy(view, read, image=None):
+    """On Android read only the digits and locate the adjacent button by shape."""
+    if view.size != screens.BASE or view.dark or view.transition:
         return
     if view.pc:
-        if (not view.dark and not view.transition
+        if (not screens.energy(view)
                 and screens.entrance(view, screens.tier(view), screens.stage_name(view))):
             _verify_pc_energy(view, read, left=1090)
+        return
+    view.refill_plus = None
+    x = screens.TOUCH_ENERGY_PLUS_X.get(view.scene)
+    if (not x or screens.overlay(view)
+            or (view.scene == "battle_stage"
+                and not screens.entrance(view, screens.tier(view), screens.stage_name(view)))):
         return
     labels = [
         h
@@ -194,21 +235,31 @@ def verify_stage_energy(view, read):
         and 28 <= h.point[1] <= 52
         and "/" in h.text
     ]
-    if len(labels) != 1:
+    if len(labels) > 1:
         return
-    hint = labels[0]
-    if (
-        not 0.8 <= hint.score < 0.90
-        or abs(hint.point[0] - 1055) > 16
-        or abs(hint.point[1] - 40) > 8
-        or not re.fullmatch(r"(?:0|[1-9]\d{0,2})/240[+＋]?", hint.text)
-        or int(hint.text.split("/")[0]) > 240
-        or not screens.entrance(view, screens.tier(view), screens.stage_name(view))
-    ):
+    hint = labels[0] if labels else None
+    if hint and (hint.score < .80 or abs(hint.point[0] - (x - 42)) > 16
+                 or abs(hint.point[1] - 40) > 8):
         return
-    balance = hint.text.rstrip("+＋")
-    if all(read(box) == balance for box in ((1006, 23, 94, 32), (1010, 24, 86, 30))):
-        view.hits[view.hits.index(hint)] = Hit(hint.text, hint.box, 0.94)
+    # The full-frame OCR may merge the plus sign or emit it as a separate word.
+    # Neither result authorizes a tap. Both digit crops end before the button.
+    box = (x - 84, 26, 71, 29)
+    digits = read(box)
+    if hint and not re.fullmatch(re.escape(digits) + r"[+＋(（]?", hint.text):
+        if re.fullmatch(r"\d+/\d+", digits):
+            view.hits.remove(hint)
+        return
+    if not re.fullmatch(r"(?:0|[1-9]\d{0,2})/240", digits) or int(digits.split("/")[0]) > 240:
+        return
+    needs_second = not hint or hint.score < .90 or hint.text.endswith(("(", "（"))
+    if needs_second and read((x - 83, 27, 69, 27)) != digits:
+        return
+    if hint:
+        view.hits[view.hits.index(hint)] = Hit(digits, box, max(.94, hint.score))
+    else:
+        view.hits.append(Hit(digits, box, .94))
+    if image is not None and image.size == screens.BASE:
+        view.refill_plus = _touch_refill_plus(image, x)
 
 
 def split_training_buttons(view, read):

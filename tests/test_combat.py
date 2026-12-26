@@ -53,6 +53,10 @@ def stage():
 
 def test_stage_energy_needs_matching_crops_and_unambiguous_entrance():
     page = stage()
+    image = Image.new("RGB", screens.BASE)
+    draw = ImageDraw.Draw(image)
+    draw.line((1090, 41, 1104, 41), fill=(209, 199, 159), width=2)
+    draw.line((1097, 34, 1097, 48), fill=(209, 199, 159), width=2)
     page.hits[-1] = replace(page.hits[-1], text="86/240+", score=0.885)
     assert not screens.energy(page)
     cases = ("conflict", "empty", "duplicate", "confirm", "price", "moved", "ok")
@@ -68,7 +72,7 @@ def test_stage_energy_needs_matching_crops_and_unambiguous_entrance():
             view.hits.pop(-2)
         elif condition == "moved":
             view.hits[-1] = replace(hit("86/240+", 1151, 40), score=0.885)
-        verify_stage_energy(view, lambda box, reads=reads: next(reads))
+        verify_stage_energy(view, lambda box, reads=reads: next(reads), image)
         assert screens.energy(view) == ("86/240" if condition == "ok" else "")
         assert screens.refill_icon(view) == ((1097, 41) if condition == "ok" else None)
 
@@ -610,15 +614,18 @@ def test_fleeting_home_during_combat_needs_two_living_huds(monkeypatch, recovery
     assert replay.actions == [("press", 1020, 540, 65)] * recovery_frames
 
 
-@pytest.mark.parametrize("extra", [
-    None, ("确认", 750, 450), ("开启历练", 756, 379), ("邮件", 78, 248, "mail"),
+@pytest.mark.parametrize("pc,extra", [
+    (True, None), (False, ("确认", 750, 450)), (False, ("开启历练", 756, 379)),
+    (False, ("邮件", 78, 248, "mail")),
 ])
-def test_persistent_home_or_interaction_stops_combat(monkeypatch, extra):
+def test_persistent_home_or_interaction_stops_combat(monkeypatch, pc, extra):
     live = combat.Hud(0, 179, (1020, 540), "9085/9085", 1)
-    home = panel(("菜单", 1188, 47, "menu"))
+    home = replace(panel(("菜单", 1188, 47, "menu")), pc=pc)
     if extra:
         home.hits.append(hit(*extra))
     replay = Replay(live, *([home] * (6 if extra else 16)))
+    replay.is_pc = pc
+    replay.combat_action = lambda move, ms: replay.short_press(1020, 540, ms)
     monkeypatch.setattr(combat, "scan", lambda _, f, **kw: None if f is home else f)
     with pytest.raises(Manual, match="已停止战斗输入"):
         combat.fight(replay.runner(), Practice(mode="basic"))
@@ -745,6 +752,57 @@ def test_plan_selects_only_named_destination_and_cost(name):
     assert screens.is_battle(screens.battle_task("三阶", name))
 
 
+def equipment_cards(start):
+    rows = []
+    for i, title in enumerate(tuple(GROUPS["equipment"]["stages"])[start:start + 4]):
+        x = 350 + 236 * i
+        rows.extend([(title, x, 183), ("30", x + 122, 182), ("前往", x + 50, 611)])
+    return panel(
+        ("待办事项", 155, 31), ("历练", 144, 52),
+        ("日常筹备", 137, 267, "daily"), ("行装整顿", 133, 428, "equipment"),
+        *rows,
+    )
+
+
+@pytest.mark.parametrize("index", range(8))
+def test_equipment_scrolls_to_exact_card_from_opposite_end(index):
+    names = tuple(GROUPS["equipment"]["stages"])
+    assert names[0] == "狼王的狩猎" and names[7] == "逃犯的计谋"
+    name = names[index]
+    reverse = index < 4
+    pages = [equipment_cards(i) for i in ((4, 2, 0) if reverse else (0, 2, 4))]
+    if 2 <= index < 6:
+        pages.pop()
+    target = travel_panel()
+    target.hits[0] = hit(name, 876, 42)
+    replay = Replay(*(page for page in pages for _ in range(2)), target)
+    assert combat_nav.select_stage(replay.runner(), pages[0], name) is target
+    a, b = (508, 1000) if reverse else (1000, 508)
+    assert replay.actions[:-1] == [("gesture", a, 355, b, 355, 600)] * (len(pages) - 1)
+    assert replay.actions[-1] == ("tap", *combat_nav.card(pages[-1], name).point)
+
+
+def test_equipment_scroll_stops_on_stale_conflicting_or_covered_cards():
+    page = equipment_cards(0)
+    name = "逃犯的计谋"
+    replay = Replay(*[page] * 8)
+    with pytest.raises(Manual, match="没有点击"):
+        combat_nav.select_stage(replay.runner(), page, name)
+    assert replay.actions == [("gesture", 1000, 355, 508, 355, 600)]
+    for changed in (
+        equipment_cards(2),
+        replace(page, hits=page.hits + [hit("确认", 640, 410)]),
+        replace(page, hits=page.hits + [hit("实战锻炼", 504, 182)]),
+    ):
+        replay = Replay(page, changed)
+        with pytest.raises(Manual, match="未滑动"):
+            combat_nav.select_stage(replay.runner(), page, name)
+        assert not replay.actions
+    end = equipment_cards(4)
+    for extra in (hit("60", 1180, 181), hit("未开放", 1108, 612), hit(name, 1058, 185)):
+        assert not combat_nav.card(replace(end, hits=end.hits + [extra]), name)
+
+
 def test_direct_travel_rechecks_label_before_tap(monkeypatch):
     from msa import route
 
@@ -841,13 +899,80 @@ def test_no_direct_travel_can_start_near_the_planned_gate(start):
     assert replay.actions == expected
 
 
+def test_android_drill_uses_the_common_route_even_when_the_label_loads_late():
+    menu = ("菜单", 1188, 47, "menu")
+    home = panel(menu)
+    target = travel_panel()
+    target.hits[0] = hit(screens.DRILL, 876, 42)
+    gate = panel(menu, ("开启历练", 756, 379))
+    difficulty = stage()
+    replay = Replay(target, home, home, home, gate, gate, difficulty)
+    assert combat_nav.travel_to(replay.runner(), target, screens.DRILL) is difficulty
+    assert replay.actions == [
+        ("tap", 1002, 663), ("gesture", 225, 570, 225, 438, 440), ("tap", 756, 379)
+    ]
+
+
+def test_calibrated_drill_approach_does_not_repeat_a_stale_step(monkeypatch):
+    # No second movement based on a vanished label after a calibrated step.
+    home = panel(("菜单", 1188, 47, "menu"))
+    replay = Replay(*([home] * 7))
+    positions = iter(["far", "far", *([None] * 5)])
+    monkeypatch.setattr(combat_nav, "gate_step", lambda *_: next(positions))
+    with pytest.raises(Manual, match="沙漏"):
+        combat_nav.approach(replay.runner())
+    assert replay.actions == [("gesture", 225, 570, 225, 460, 400)]
+
+
+def test_stage_price_can_fade_in_after_the_title_only_on_the_same_difficulty():
+    opening = stage()
+    opening.hits.pop(5)
+    ready = stage()
+    ready.unlocked_tier = 1
+    replay = Replay(ready)
+    assert combat_nav.select_tier(replay.runner(), opening, screens.DRILL, 1) == (ready, "一阶")
+    assert not replay.actions
+
+    changed = stage()
+    changed.hits[3] = hit("实战锻炼·二阶", 928, 91)
+    for page in (opening, changed, panel(("确认", 640, 400))):
+        replay = Replay(page)
+        with pytest.raises(Manual):
+            combat_nav.select_tier(replay.runner(), opening, screens.DRILL, 1)
+        assert not replay.actions
+
+
+def test_android_local_label_only_steers_and_the_open_menu_decides(monkeypatch):
+    from msa.route import landmark
+
+    menu = ("菜单", 1188, 47, "menu")
+    page = panel(menu, ("狼王的狩猎", 550, 163), ("行装整顿", 550, 185))
+    gate = panel(menu, ("开启历练", 756, 379))
+    assert landmark(page, screens.DRILL) == (550, 163)
+    assert landmark(panel(menu, ("行装整顿", 550, 185)), screens.DRILL) == (550, 163)
+    wrong = stage()
+    wrong.hits[0] = hit("狼王的狩猎", 163, 44)
+    wrong.hits[3] = hit("狼王的狩猎·一阶", 928, 91)
+    wrong.hits.append(hit("关闭", 1185, 42, "close"))
+    right = stage()
+    right.unlocked_tier = 1
+    replay = Replay(page, page, page, gate, gate, wrong, wrong, wrong, gate)
+    runner = replay.runner()
+    runner.battle_name = screens.DRILL
+    monkeypatch.setattr(combat_nav, "locate_training", lambda *_: right)
+    assert "实战锻炼一阶" in combat_nav.locate(runner, 1)
+    assert replay.actions == [
+        ("gesture", 225, 570, 224, 438, 1180), ("tap", 756, 379), ("tap", 1185, 42)
+    ]
+
+
 def test_nearby_approach_stops_when_label_disappears_or_repeats():
     from msa.route import seek_gate
 
     menu = ("菜单", 1188, 47, "menu")
     name = "凶手的执意"
     nearby = panel(menu, (name, 553, 160), ("手法积累", 553, 182))
-    other = panel(menu, (name, 553, 160), ("日常筹备", 553, 182))
+    other = panel(menu, (name, 553, 160))
     for remaining, steps in (([other], 1), ([nearby] * 7, 4)):
         replay = Replay(nearby, nearby, *remaining)
         with pytest.raises(Manual, match="入口"):
@@ -904,14 +1029,55 @@ def test_android_high_gate_reframes_without_walking_on_stale_name(reconfirmed):
     difficulty.hits[3] = hit(name + "·一阶", 928, 91)
     after = [recovered, recovered, gate, gate, difficulty] if reconfirmed else [partial] * 80
     replay = Replay(first, first, high, high, *after)
-    expected = [("gesture", 225, 570, 222, 438, 440), ("gesture", 714, 219, 714, 144, 360)]
+    expected = [("gesture", 225, 570, 222, 438, 660), ("gesture", 714, 219, 714, 144, 360)]
     if reconfirmed:
-        assert seek_gate(replay.runner(), name, after_travel=True) is difficulty
-        expected.extend([("gesture", 225, 570, 220, 438, 660), ("tap", 759, 378)])
+        assert seek_gate(replay.runner(), name) is difficulty
+        expected.extend([("gesture", 225, 570, 220, 438, 1180), ("tap", 759, 378)])
     else:
         with pytest.raises(Manual, match="未确认.*入口"):
-            seek_gate(replay.runner(), name, after_travel=True)
+            seek_gate(replay.runner(), name)
     assert replay.actions == expected
+
+
+def test_android_without_an_entrance_never_walks_indefinitely():
+    from msa.route import seek_gate
+
+    menu = ("菜单", 1188, 47, "menu")
+    clipped = panel(menu, ("行装整顿", 545, 15))
+    for after_travel, moves in ((True, 2), (False, 0)):
+        replay = Replay(*[clipped] * 120)
+        with pytest.raises(Manual, match="未确认.*入口"):
+            seek_gate(replay.runner(), "逃犯的计谋", after_travel=after_travel)
+        assert replay.actions == [("gesture", 225, 570, 225, 438, 440)] * moves
+
+
+def test_android_late_gate_requires_the_glow_on_two_new_frames_and_stops_at_prompt():
+    from msa.route import _lit_gate, seek_gate
+
+    def scene(box=None):
+        frame = Image.new("RGB", screens.BASE)
+        if box:
+            ImageDraw.Draw(frame).rectangle(box, fill=(205, 225, 251))
+        return frame
+
+    empty = scene()
+    glow = scene((474, 76, 592, 438))
+    assert _lit_gate(glow) == (533, 94)
+    assert _lit_gate(scene((490, 182, 750, 264))) is None
+    assert _lit_gate(scene((395, 50, 692, 445))) is None
+    assert _lit_gate(scene((474, 76, 592, 438)).convert("L")) is None
+    home = panel(("菜单", 1188, 47, "menu"))
+    prompt = panel(("菜单", 1188, 47, "menu"), ("开启历练", 756, 379))
+    difficulty = stage()
+    replay = Replay(empty, empty, empty, empty, glow, empty, glow, glow, prompt, prompt, difficulty)
+    replay.read = lambda image: home if isinstance(image, Image.Image) else image
+    assert seek_gate(replay.runner(), screens.DRILL, after_travel=True) is difficulty
+    assert replay.actions == [
+        ("gesture", 225, 570, 225, 438, 440),
+        ("gesture", 225, 570, 225, 438, 440),
+        ("gesture", 225, 570, 220, 438, 440),
+        ("tap", 756, 379),
+    ]
 
 
 def test_travel_confirmations_are_not_interchangeable():
@@ -1070,6 +1236,9 @@ def test_approach_stops_at_field_button(monkeypatch):
     start = panel(("菜单", 1188, 47, "menu"), ("18m", 773, 194))
     end = panel(("菜单", 1188, 47, "menu"), ("领取奖励", 757, 379))
     monkeypatch.setattr(combat_nav, "marker", lambda *a: (773, 168))
+    preview = Replay(start, start, end, end)
+    assert combat_nav.follow_to_reward(preview.runner()) == ("arrived", 757, 379)
+    assert preview.actions == [("gesture", 225, 570, 248, 460, 780)]
     replay = Replay(start, start, end, end, offer())
     combat_nav.follow(replay.runner())
     assert replay.actions == [("gesture", 225, 570, 248, 460, 780), ("tap", 757, 379)]
@@ -1213,6 +1382,65 @@ def test_reward_pin_stops_for_a_frozen_view_even_if_digits_change(monkeypatch):
     assert replay.actions == [("gesture", 225, 570, 221, 460, 780)] * 2
 
 
+def _reward_world(terrain):
+    image = Image.new("RGB", (1280, 720))
+    image.paste(Image.fromarray(terrain), (139, 65))
+    return image
+
+
+def test_android_top_pin_uses_minimap_motion_until_reward_prompt(monkeypatch):
+    import numpy as np
+
+    # The HUD pin reaches the upper arc, vanishes, then returns almost unchanged.
+    points = [(618, 154), (621, 135), (622, 119), (623, 115), (623, 115),
+              (633, 115), (633, 115), None, (631, 115)]
+    ground = np.random.default_rng(15).integers(30, 175, (104, 104), dtype=np.uint8)
+    home = panel(("菜单", 1188, 47, "menu"))
+    end = panel(("菜单", 1188, 47, "menu"), ("领取奖励", 757, 379))
+    frames, pins = [], []
+    for i, point in enumerate(points):
+        frame = _reward_world(np.roll(ground, (i * 2, -i), axis=(0, 1)))
+        frames.extend([frame, frame])
+        pins.extend([point, point])
+    markers = iter(pins)
+    monkeypatch.setattr(combat_nav, "marker", lambda *_: next(markers))
+    arrived = Image.new("RGB", (1280, 720))
+    replay = Replay(*frames, arrived, arrived)
+    replay.read = lambda image: end if image is arrived else home
+    assert combat_nav.follow_to_reward(replay.runner()) == ("arrived", 757, 379)
+    assert len(replay.actions) == len(points) - 1
+    assert all(a[:3] == ("gesture", 225, 570) for a in replay.actions)
+
+
+def test_android_minimap_rejects_brightness_arrow_single_patch_and_rotation():
+    import numpy as np
+
+    ground = np.random.default_rng(16).integers(25, 170, (104, 104), dtype=np.uint8)
+    before = combat_nav._reward_minimap(_reward_world(ground))
+    moved = np.roll(ground, (2, -1), axis=(0, 1))
+    assert combat_nav._minimap_shift(before, moved.astype(np.float32) + 25) == (-1, 2)
+    changed = ground.copy()
+    changed[:40, :40] = moved[:40, :40]
+    changed[40:64, 40:64] = 255
+    for after in (changed, ground + 25, np.rot90(ground), np.zeros_like(ground)):
+        assert combat_nav._minimap_shift(before, combat_nav._reward_minimap(_reward_world(after))) is None
+
+
+def test_android_top_pin_does_not_count_tilt_as_walking(monkeypatch):
+    import numpy as np
+
+    home = panel(("菜单", 1188, 47, "menu"))
+    monkeypatch.setattr(combat_nav, "marker", lambda *_: (633, 115))
+    terrain = np.random.default_rng(17).integers(0, 200, (104, 104), dtype=np.uint8)
+    first = _reward_world(terrain)
+    after_tilt = _reward_world(np.roll(terrain, 2, axis=0))
+    replay = Replay(*([first] * 4 + [after_tilt] * 2))
+    replay.read = lambda _: home
+    with pytest.raises(Manual, match="连续未移动"):
+        combat_nav.follow_to_reward(replay.runner())
+    assert [a[:3] for a in replay.actions] == [("gesture", 225, 570), ("gesture", 714, 219)]
+
+
 def test_reward_pin_disappearance_resets_pair_and_never_drives_from_text(monkeypatch):
     field = panel(("菜单", 1188, 47, "menu"), ("12m", 643, 180))
     end = panel(("菜单", 1188, 47, "menu"), ("领取奖励", 757, 379))
@@ -1221,6 +1449,135 @@ def test_reward_pin_disappearance_resets_pair_and_never_drives_from_text(monkeyp
     replay = Replay(*([field] * 5), end, end, offer())
     combat_nav.follow(replay.runner())
     assert replay.actions == [("tap", 757, 379)]
+
+
+def field_after_combat(monkeypatch, *frames, total=1):
+    live = combat.Hud(0, 179, (1020, 540), "9085/9085", total)
+    replay = Replay(live, *frames)
+
+    def scan(_, frame, **kwargs):
+        if isinstance(frame, combat.Hud):
+            return frame
+        # The first field frame arrives after the full-read debounce.
+        replay.t += .5
+
+    monkeypatch.setattr(combat, "scan", scan)
+    return replay
+
+
+def test_living_hud_breaks_reward_pair_and_requires_new_combat_pair(monkeypatch):
+    home = panel(("菜单", 1188, 47, "menu"))
+    live = combat.Hud(0, 178, (1020, 540), "9085/9085", 1)
+    replay = field_after_combat(monkeypatch, home, live, live, home, home)
+    observations = []
+
+    def marker(*_):
+        observations.append(len(replay.actions))
+        return 640, 160
+
+    monkeypatch.setattr(combat_nav, "marker", marker)
+    runner = replay.runner()
+    combat.fight(runner, Practice(mode="basic"))
+    assert runner.last_state.key == "battle_finished"
+    assert observations == [1, 2, 2]
+    assert replay.actions == [("press", 1020, 540, 65)] * 2
+
+
+@pytest.mark.parametrize("total", [1, 7])
+def test_missed_final_count_searches_then_follows_only_a_fresh_pair(monkeypatch, total):
+    menu = ("菜单", 1188, 47, "menu")
+    field = panel(menu)
+    end = panel(menu, ("领取奖励", 757, 379))
+    # The last observed kill count was zero. No completed objective is shown.
+    # One flicker must stop rotation but cannot confirm completion.
+    pin = (640, 160)
+    points = iter([None] * 3 + [pin, None, pin, pin, pin, pin])
+    monkeypatch.setattr(combat_nav, "marker", lambda *_: next(points))
+    replay = field_after_combat(monkeypatch, *([field] * 9), end, end, total=total)
+    runner = replay.runner()
+    combat.fight(runner, Practice(mode="basic"))
+    assert runner.last_state.key == "battle_finished"
+    assert replay.actions == [("press", 1020, 540, 65), ("gesture", 735, 309, 837, 309, 402)]
+    assert combat_nav.follow_to_reward(runner) == ("arrived", 757, 379)
+    assert replay.actions[2:] == [("gesture", 225, 570, 225, 460, 780)]
+
+
+def test_missed_final_count_at_reward_needs_no_turn_or_tap(monkeypatch):
+    end = panel(("菜单", 1188, 47, "menu"), ("领取奖励", 757, 379))
+    replay = field_after_combat(monkeypatch, end, end)
+    runner = replay.runner()
+    combat.fight(runner, Practice(mode="basic"))
+    assert runner.last_state.key == "battle_finished"
+    assert replay.actions == [("press", 1020, 540, 65)]
+
+
+def test_field_search_never_treats_empty_world_as_won(monkeypatch):
+    field = panel(("菜单", 1188, 47, "menu"))
+    monkeypatch.setattr(combat_nav, "marker", lambda *_: None)
+    replay = field_after_combat(monkeypatch, *([field] * 20))
+    runner = replay.runner()
+    with pytest.raises(Manual, match="搜索一轮"):
+        combat.fight(runner, Practice(mode="basic"))
+    assert runner.last_state.key != "battle_finished"
+    assert replay.actions[1:] == [("gesture", 735, 309, 837, 309, 402)] * 8
+
+
+def test_sweep_budget_shared_after_a_pin_is_lost(monkeypatch):
+    field = panel(("菜单", 1188, 47, "menu"))
+    pins = iter([None] * 3 + [(620, 150)] * 2 + [None] * 20)
+    monkeypatch.setattr(combat_nav, "marker", lambda *_: next(pins))
+    replay = field_after_combat(monkeypatch, *([field] * 25))
+    runner = replay.runner()
+    combat.fight(runner, Practice(mode="basic"))
+    with pytest.raises(Manual, match="搜索一轮"):
+        combat_nav.follow_to_reward(runner)
+    assert replay.actions[1:] == [("gesture", 735, 309, 837, 309, 402)] * 8
+
+
+def test_android_lost_pin_turns_in_place_and_uses_only_the_new_heading(monkeypatch):
+    menu = ("菜单", 1188, 47, "menu")
+    field = panel(menu)
+    end = panel(menu, ("领取奖励", 757, 378))
+    # A real approach lost its high pin, then found it left of centre.
+    pins = iter([(700, 116)] * 2 + [(690, 116)] + [None] * 3 + [(492, 126)] * 2)
+    monkeypatch.setattr(combat_nav, "marker", lambda *_: next(pins))
+    replay = Replay(*([field] * 8), end, end)
+    assert combat_nav.follow_to_reward(replay.runner()) == ("arrived", 757, 378)
+    assert replay.actions == [
+        ("gesture", 225, 570, 235, 460, 480),
+        ("gesture", 735, 309, 837, 309, 402),
+        ("gesture", 225, 570, 200, 460, 480),
+    ]
+
+
+@pytest.mark.parametrize("context", ["before_entry", "pc", "weekly"])
+def test_field_search_only_follows_a_live_ordinary_android_battle(monkeypatch, context):
+    home = panel(("菜单", 1188, 47, "menu"))
+    replay = field_after_combat(monkeypatch, *([home] * 4))
+    if context == "before_entry":
+        next(replay.frames)
+    if context == "pc":
+        replay.is_pc = True
+        replay.combat_action = lambda move, ms: replay.short_press(1020, 540, ms)
+    runner = replay.runner()
+    if context == "weekly":
+        runner.battle_name = next(k for k, group in GROUP_BY_NAME.items() if group == "cases")
+    monkeypatch.setattr(combat_nav, "marker", lambda *_: pytest.fail("unexpected search"))
+    with pytest.raises(Manual, match="停止战斗输入"):
+        combat.fight(runner, Practice(mode="basic"))
+    assert all(action[0] == "press" for action in replay.actions)
+
+
+@pytest.mark.parametrize("interrupt", ["defeat", "gate", "claim", "menu"])
+def test_field_search_interruptions_never_authorize_an_action(monkeypatch, interrupt):
+    menu = ("菜单", 1188, 47, "menu")
+    other = {"defeat": defeat_page(), "gate": panel(menu, ("开启历练", 756, 379)),
+             "claim": offer(), "menu": panel(menu, ("邮件", 78, 248, "mail"))}
+    monkeypatch.setattr(combat_nav, "marker", lambda *_: (640, 155))
+    replay = field_after_combat(monkeypatch, panel(menu), other[interrupt])
+    with pytest.raises(combat.Defeated if interrupt == "defeat" else Manual):
+        combat.fight(replay.runner(), Practice(mode="basic"))
+    assert replay.actions == [("press", 1020, 540, 65)]
 
 
 def test_reward_pin_rechecks_after_camera_and_reverse_before_interacting(monkeypatch):
@@ -1233,7 +1590,7 @@ def test_reward_pin_rechecks_after_camera_and_reverse_before_interacting(monkeyp
     assert replay.actions == [
         ("gesture", 225, 570, 225, 460, 480),
         ("gesture", 714, 219, 713, 478, 480),
-        ("gesture", 225, 570, 225, 678, 650),
+        ("gesture", 225, 570, 225, 678, 360),
         ("tap", 757, 379),
     ]
 
@@ -1481,7 +1838,8 @@ def test_both_refills_are_preview_only():
     directory = SimpleNamespace(
         scene="training",
         size=(1280, 720),
-        hits=[hit("115/240+", 1007, 39)],
+        hits=[hit("115/240", 1000, 39)],
+        refill_plus=(1049, 41),
         dark=False,
         guard="",
     )
@@ -1957,6 +2315,46 @@ def test_stable_meter_needs_slash_and_can_only_reconfirm_known_progress():
     assert not combat.same_meter(im, text, text, 6, 7)
     im.paste("white", (224, 219, 238, 236))
     assert not combat.same_meter(im, text, text, 6, 7)
+
+
+@pytest.mark.parametrize("size", [screens.BASE, (960, 540)])
+def test_android_five_digit_life_requires_matching_crops(monkeypatch, size):
+    source = Image.new("RGB", size)
+    im = Viewport.detect(source).image(source)
+    values = {600: "12345/14500", 604: "12345/14500"}
+    monkeypatch.setattr(combat, "line", lambda v, im, box: values.get(box[0], ""))
+    assert combat.health_text(None, im, False) == "12345/14500"
+    values.clear()
+    values[600] = "4070/40701"
+    assert not combat.health_text(None, im, False)
+
+
+@pytest.mark.parametrize("name,boss", [("永恒与瞬息", "生与死"), ("告别与焚毁", "灰姑娘")])
+def test_android_weekly_goal_matches_the_selected_stage(monkeypatch, name, boss):
+    im = Image.new("RGB", screens.BASE)
+    view = panel(("", 91, 50, "battle_exit"), ("", 1020, 540, "battle_attack"))
+    monkeypatch.setattr(combat, "local_view", lambda *args: view)
+    values = {96: f"击败“{boss}”", 582: "09:31.58", 600: "3257/4070"}
+    monkeypatch.setattr(combat, "line", lambda v, im, box: values.get(box[0], ""))
+    assert combat.scan(None, im, weekly=True, stage=name) == combat.Hud(
+        0, 571, (1020, 540), "3257/4070", 1
+    )
+    other = "告别与焚毁" if name == "永恒与瞬息" else "永恒与瞬息"
+    assert combat.scan(None, im, weekly=True, stage=other) is None
+
+
+@pytest.mark.parametrize("wide,tight,expected", [
+    ("5780/9028", "5780/9028", "5780/9028"),
+    ("5780/90281", "5780/9028", "5780/90281"),
+    ("5780/9028", "5780/9027", ""),
+    ("5780/9027", "5780/9027", ""),
+    ("", "", ""),
+])
+def test_android_health_rechecks_a_shared_right_border(monkeypatch, wide, tight, expected):
+    image = Image.new("RGB", screens.BASE)
+    values = {676: "5780/90281", 679: wide, 672: tight}
+    monkeypatch.setattr(combat, "line", lambda _, im, box: values[box[2]])
+    assert combat.health_text(None, image, False) == expected
 
 
 def test_life_skips_impossible_values_and_recovers_from_scaled_border(monkeypatch):

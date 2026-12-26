@@ -259,7 +259,7 @@ def exit_defeat(runner):
 
 
 def location_tier(runner, settings, root):
-    """Only an explicit, current plan can replace a different open PC difficulty."""
+    """Only an explicit, current plan can replace a different open difficulty."""
     queue = farming.read_plan(Ledger(runner.serial, runner.emit, root), runner.farm_revision)
     runner.expected_name = next(iter(queue)) if queue else None
     runner.battle_name = runner.expected_name or s.DRILL

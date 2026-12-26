@@ -46,13 +46,12 @@ from .states import State, identify
 from .vision import USER, as_bgr
 
 __all__ = [
-    "_recent",
-    "_same_day",
-    "alternate_controls",
-    "local_view",
     "BUTTONS",
     "Defeated",
     "Hud",
+    "_recent",
+    "_same_day",
+    "alternate_controls",
     "archive",
     "cancel_assist",
     "countdown",
@@ -63,6 +62,7 @@ __all__ = [
     "health_text",
     "line",
     "living_hud",
+    "local_view",
     "location_tier",
     "mark",
     "objective",
@@ -103,6 +103,13 @@ def line(vision, image, box, *, threshold=0.85):
 
 
 def fight(runner, settings):
+    from .combat_nav import (
+        REWARD_POLL,
+        RewardSearch,
+        confirm_field_reward,
+        reward_field,
+    )
+
     start = runner.clock()
     last_seen = last_change = start
     last_full = start
@@ -115,6 +122,9 @@ def fight(runner, settings):
     last_confirmed = None
     loading = 0
     runner.battle_total = 0
+    runner.reward_search = RewardSearch()
+    can_search = False
+    searching = False
     runner.weekly_arena = False
     runner.weekly_offer_id = None
     weekly = s.GROUP_BY_NAME.get(runner.battle_name) == "cases"
@@ -156,7 +166,7 @@ def fight(runner, settings):
             weekly=weekly,
             expected_total=runner.battle_total,
             previous=prev,
-            **({"stage": runner.battle_name} if weekly and pc else {}),
+            **({"stage": runner.battle_name} if weekly else {}),
             view_out=view_out,
         )
         frame_view = view_out.get("view") if view_out is not None else None
@@ -166,6 +176,9 @@ def fight(runner, settings):
         if hud and runner.battle_total and runner.battle_total != hud.total:
             hud = None
         if hud:
+            if searching:
+                runner.reward_search.reset_pair()
+                searching = False
             runner.battle_total = hud.total
         fading = bool(pc and hud and hud.kills == hud.total and not hud.seconds)
         if fading and not finishing:
@@ -190,7 +203,9 @@ def fight(runner, settings):
         # A long animation can outlast the normal 10 s timeout. Only
         # recent, independent proof of this same fight allows more waiting.
         grace = last_confirmed is not None and now - last_confirmed <= 4
-        if gap > (42 if prev < 0 or (pc and weekly) else 18 if grace else 10):
+        if searching and gap >= 35:
+            raise Manual("战斗控件消失后未能核实历练奖励，已停止移动，不会重开")
+        if not searching and gap > (42 if prev < 0 or (pc and weekly) else 18 if grace else 10):
             if prev >= 0:
                 fr = frame_view if frame_view is not None else runner.vision.read(image)
                 state = identify(fr)
@@ -202,6 +217,7 @@ def fight(runner, settings):
             raise Manual(f"战斗标志持续消失{detail}，已停止操作，不重新进本")
         if (
             not weekly
+            and not searching
             and prev >= 0
             and now - last_change
             > (
@@ -220,7 +236,7 @@ def fight(runner, settings):
             rotation.interrupt()
             pending_jump = None
             restored = None
-            if now - last_seen >= 0.65 and now - last_full >= 0.85:
+            if searching or (now - last_seen >= 0.65 and now - last_full >= 0.85):
                 profiling.bump("combat.recheck_branch")
                 if frame_view is not None:
                     # pc_hud.scan already read this exact frame. Reuse that
@@ -231,6 +247,34 @@ def fight(runner, settings):
                     fr = runner.vision.read(image)
                 state = identify(fr)
                 last_full = runner.clock()
+                # Look for the field prompt or pin if the final count vanished.
+                # A missing HUD on its own never completes a fight.
+                if can_search and not hud and reward_field(fr):
+                    confirmed = confirm_field_reward(
+                        runner, image, fr, min(start + settings.seconds, last_seen + 35), gap=gap
+                    )
+                    if confirmed:
+                        runner.weekly_arena = weekly
+                        runner.report(State(
+                            "battle_finished", runner.battle_name + " · 已核实战后奖励",
+                            "wait", hint="尚未领取",
+                        ))
+                        profiling.combat_flush(backend=getattr(runner.vision, "backend", ""))
+                        return counts
+                    if confirmed is False:
+                        # Always route the next capture through scan() before
+                        # another camera turn. A live HUD needs a fresh pair.
+                        if not searching:
+                            runner.report(State("battle_search", "战斗控件已消失，正在寻找历练奖励", "wait"))
+                        searching = True
+                        rollback = True
+                        runner.wait(REWARD_POLL)
+                        continue
+                if searching:
+                    runner.reward_search.reset_pair()
+                    searching = False
+                if state.key in ("battle_defeat", "battle_stage", "world_loading"):
+                    can_search = False
                 if (prev < 0 and state.key == "item_received"
                         and getattr(runner, "refill_result_pending", False) is True):
                     runner.report(state)
@@ -445,6 +489,7 @@ def fight(runner, settings):
                 f"{runner.battle_name} · 已击败 {prev}/{hud.total} · 剩余 {hud.seconds} 秒"
             )
         remaining = hud.seconds
+        can_search = not pc and (not weekly or getattr(runner, "allow_weekly", False))
         runner.report(
             State(
                 "battle_active",
@@ -703,7 +748,9 @@ def finish_round(runner, book, row, settings):
     row = book.save(
         row, "verified", note + " · 正在定位奖励", progress=progress, inputs=counts
     )
-    if selected != "weekly":
+    if selected != "weekly" or (
+        getattr(runner, "weekly_arena", False) and not getattr(runner.device, "is_pc", False)
+    ):
         follow(runner)
     elif getattr(runner, "weekly_arena", False) and pc_weekly.approach(runner):
         runner.weekly_offer_id = row["id"]

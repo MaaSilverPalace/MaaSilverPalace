@@ -281,14 +281,14 @@ def test_pc_opens_catalogue_from_other_difficulty_only_for_expected_plan():
     cases = training(("告别与焚毁", 599, 214), ("60", 695, 213), ("前往", 636, 557))
     r, taps = replay(previous, previous, cases)
     target = "告别与焚毁"
-    assert not combat_nav.other_pc_stage(r, previous, target)
+    assert not combat_nav.other_stage(r, previous, target)
     r.expected_name = target
     r.repeat_stage = True
-    assert not combat_nav.other_pc_stage(r, previous, target)
+    assert not combat_nav.other_stage(r, previous, target)
     r.repeat_stage = False
-    assert not combat_nav.other_pc_stage(r, replace(previous, pc=False), target)
-    assert not combat_nav.other_pc_stage(r, replace(previous, hits=previous.hits+[hit("支付", 600, 120)]), target)
-    assert combat_nav.other_pc_stage(r, previous, target) is cases
+    assert not combat_nav.other_stage(r, replace(previous, pc=False), target)
+    assert not combat_nav.other_stage(r, replace(previous, hits=previous.hits+[hit("支付", 600, 120)]), target)
+    assert combat_nav.other_stage(r, previous, target) is cases
     assert taps == ["Esc"]
 
 
@@ -301,25 +301,25 @@ def test_pc_previous_gate_map_requires_a_new_plan_and_matching_observations():
     home = city()
     pc_hud.enrich(home)
     r, taps = replay(previous, home)
-    assert not combat_nav.other_pc_stage(r, previous, target)
+    assert not combat_nav.other_stage(r, previous, target)
     r.expected_name = "电激实验"
-    assert not combat_nav.other_pc_stage(r, previous, "电激实验")
+    assert not combat_nav.other_stage(r, previous, "电激实验")
     r.expected_name = target
-    assert not combat_nav.other_pc_stage(r, replace(previous, pc=False), target)
-    assert not combat_nav.other_pc_stage(
+    assert not combat_nav.other_stage(r, replace(previous, pc=False), target)
+    assert not combat_nav.other_stage(
         r, replace(previous, hits=previous.hits + [hit("支付", 600, 120)]), target
     )
     r.repeat_stage = True
-    assert not combat_nav.other_pc_stage(r, previous, target)
+    assert not combat_nav.other_stage(r, previous, target)
     r.repeat_stage = False
-    assert combat_nav.other_pc_stage(r, previous, target) is home
+    assert combat_nav.other_stage(r, previous, target) is home
     assert taps == ["Esc"]
     for changed in (home, replace(previous, hits=previous.hits[:-1]),
                     replace(previous, hits=previous.hits[:3] + [hit("快速移动", 1083, 657)])):
         r, taps = replay(changed)
         r.expected_name = target
         with pytest.raises(Manual):
-            combat_nav.other_pc_stage(r, previous, target)
+            combat_nav.other_stage(r, previous, target)
         assert not taps
 
 

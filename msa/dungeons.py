@@ -15,6 +15,7 @@ GROUPS = json.loads(
 
 
 GROUP_BY_NAME = {name: key for key, group in GROUPS.items() for name in group["stages"]}
+GROUP_LABELS = frozenset(group["label"] for group in GROUPS.values())
 
 
 def energy_cost(name):

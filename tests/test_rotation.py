@@ -398,6 +398,21 @@ def test_ultimate_interrupts_combo_but_not_an_emergency():
     assert act(r, ready, 0.2, switch=157, urgent=True).name == "切换角色"
 
 
+def test_android_party_rotates_past_unknown_role_with_stable_reserve(monkeypatch):
+    monkeypatch.setattr("msa.party.reserves", lambda image: (237,))
+    party = Party()
+    rotation = Rotation("party")
+    hp = "9200/10000"
+    party.observe(hp, 0)
+    assert party.candidate(None, hp, 10.5) is None
+    assert act(rotation, Controls(), 10.5) == BASIC
+    target = party.candidate(None, hp, 11)
+    assert target == 237
+    move = act(rotation, Controls(), 11, switch=target)
+    assert move.name == "切换角色" and move.point == (1143, 237)
+    assert act(Rotation("skills"), Controls(), 11, switch=target) == BASIC
+
+
 def test_reactor_needs_two_frames_and_living_portrait(monkeypatch):
     monkeypatch.setattr("msa.party.reserves", lambda image: (157,))
     party = Party()
