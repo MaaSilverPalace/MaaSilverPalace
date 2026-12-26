@@ -74,6 +74,20 @@ def world_anchor(view):
     if (wheel or walk) and moves >= 3 and (chat or bar):
         return wheel or walk
 
+    # Pale paving hides the short mouse captions and merges Jump with
+    # the spacebar. Match the four outdoor captions in their own rows,
+    # regardless of whether OCR attached a remapped key name.
+    suffix = r"[A-Za-z0-9]{0,10}"
+    outdoor = screens.at(view, "功能轮盘" + suffix, 1201, 690, 38, 11, .90)
+    if (outdoor and (bar or chat)
+            and screens.at(view, "(?:缓行|奔跑)" + suffix, 1214, 662, 38, 11, .88)
+            and screens.at(view, "冲刺" + suffix, 1212, 634, 40, 10, .90)
+            # On bright pavement this label scored .73 in consecutive
+            # frames. Require both distant HUD anchors for weaker reads.
+            and screens.at(view, "召唤马匹" + suffix, 1210, 578, 40, 10,
+                           .70 if chat and bar else .82)):
+        return outdoor
+
     # Leaving a case returns to the previous outdoor gate. On sunlit stone
     # the mouse and jump captions can disappear together. Require the exact
     # gate interaction, sprint and either mounted travel or both lower keys.
@@ -203,7 +217,7 @@ def _controls(vision, image):
 
     # The mouse and Shift keycaps can bleed into either caption during effects.
     # Both words must be present in the same layout on this frame.
-    for x in (0, 40):
+    for x in (40, 0):
         if not any(
             line(vision, image, (left + x, top, right + x, bottom)) == "化解"
             for left, top, right, bottom in (
@@ -221,12 +235,37 @@ def _controls(vision, image):
     return False
 
 
-def _objective(vision, image):
+def _objective(vision, image, expected_total=0):
     from .combat import line
 
+    readings = []
     for box in ((50, 167, 183, 194), (51, 168, 181, 191)):
-        if goal := screens.GOAL.fullmatch(line(vision, image, box)):
+        text = line(vision, image, box)
+        if goal := screens.GOAL.fullmatch(text):
             return tuple(map(int, goal.groups()))
+        if partial := re.fullmatch(r".{1,2}所有敌人[：:](\d{1,2}/[1-9]\d?)", text):
+            readings.append(partial[1])
+    # Skill effects wash out the first two characters. Narrow reads can
+    # verify a known objective but must never establish a new total.
+    if 0 < expected_total < 10 and readings:
+        count = readings[0]
+        kills, total = map(int, count.split("/"))
+        if len(set(readings)) != 1 or total != expected_total:
+            return None
+        compact = line(vision, image, (79, 168, 172, 193), threshold=.90)
+        if (kills < total and re.fullmatch(r"所有敌人[：:]" + count, compact)
+                and line(vision, image, (144, 171, 170, 190), threshold=.90) == count):
+            return kills, total
+    if 0 < expected_total < 10:
+        # The timer fades before the last objective. Confirm the exact
+        # fraction on both strips before reporting a possible finish.
+        done = f"{expected_total}/{expected_total}"
+        if (all(value == done for value in readings)
+                and re.fullmatch(r"所有敌人[：:]" + done,
+                                 line(vision, image, (79, 168, 172, 193), threshold=.85))
+                and line(vision, image, (144, 171, 170, 190), threshold=.95) == done
+                and line(vision, image, (143, 168, 172, 193), threshold=.95) == done):
+            return expected_total, expected_total
     title = line(vision, image, (51, 169, 143, 192))
     count = line(vision, image, (143, 169, 184, 191))
     if goal := screens.GOAL.fullmatch(title + count):
@@ -268,7 +307,7 @@ def same_encounter(vision, image, view, progress, total, remaining, gap):
     if not (
         _clear(view) and 0 <= progress < total <= 30
         and screens.at(view, "(?i)esc", 46, 60, 8, 6, .70)
-        and _objective(vision, image) == (progress, total)
+        and _objective(vision, image, total) == (progress, total)
     ):
         return False
     seconds = _clock(vision, image)
@@ -278,6 +317,47 @@ def same_encounter(vision, image, view, progress, total, remaining, gap):
     )
 
 
+def arena_ended(vision, image, view):
+    """Passive check only. A cut-in alone can hide every combat control."""
+    if (not _clear(view) or view.guard or view.find("battle_exit")
+            or not screens.at(view, "(?i)alt", 1225, 68, 22, 12, .82)
+            or any(screens.health(h.text, allow_zero=True) or screens.CLOCK.fullmatch(h.text)
+                   or h.text in ("化解", "闪避", "Esc", "战斗失败", "复苏", "重试")
+                   for h in view.hits if not h.icon and h.score >= .60)):
+        return False
+    return not (_clock(vision, image) or _controls(vision, image) or _health(vision, image))
+
+
+def _live_hud(vision, image, expected_total):
+    """Check the active PC arena before paying for a full scene read."""
+    import numpy as np
+
+    from .combat import Hud, line
+
+    if image.size != screens.BASE:
+        return None
+    # A modal dims the timer. Require separate bright strokes spanning at
+    # least two character widths in the 54 px clock, not a glint or a flash.
+    timer = np.asarray(image.crop((622, 112, 676, 125)).convert("L"))
+    strokes = np.flatnonzero((timer >= 210).sum(axis=0) >= 2)
+    if len(strokes) < 4 or strokes[-1] - strokes[0] < 14 or np.diff(strokes).max() < 2:
+        return None
+    seconds = _clock(vision, image)
+    if not seconds or seconds > 300:
+        return None
+    if not any(line(vision, image, rect, threshold=.70).lower() == "esc"
+               for rect in ((34, 54, 63, 70), (32, 54, 64, 70))):
+        return None
+    goal = _objective(vision, image, expected_total)
+    if not goal:
+        return None
+    kills, total = goal
+    if not (0 <= kills < total <= 30 and expected_total in (0, total)):
+        return None
+    if _controls(vision, image) and (hp := _health(vision, image)):
+        return Hud(kills, seconds, (640, 360), hp, total)
+
+
 def scan(vision, image, expected_total, *, weekly=False, stage="", view_out=None):
     """PC overlays use a smaller, centred HP bar and a split objective.
 
@@ -285,6 +365,9 @@ def scan(vision, image, expected_total, *, weekly=False, stage="", view_out=None
     read for this frame, so callers can classify the same frame without a
     second full-screen recognition.
     """
+    if not weekly and view_out is not None:
+        if hud := _live_hud(vision, image, expected_total):
+            return hud
     view = vision.read(image)
     if view_out is not None:
         view_out["view"] = view
@@ -303,7 +386,7 @@ def _classify(vision, image, view, expected_total, *, weekly=False, stage=""):
             return battle(view, expected_total=expected_total, weekly=True, stage=stage)
         kills, total = 0, 1
     else:
-        goal = _objective(vision, image)
+        goal = _objective(vision, image, expected_total)
         if not goal:
             return None
         kills, total = goal

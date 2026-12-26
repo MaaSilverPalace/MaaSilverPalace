@@ -205,7 +205,7 @@ def fight(runner, settings):
         grace = last_confirmed is not None and now - last_confirmed <= 4
         if searching and gap >= 35:
             raise Manual("战斗控件消失后未能核实历练奖励，已停止移动，不会重开")
-        if not searching and gap > (42 if prev < 0 or (pc and weekly) else 18 if grace else 10):
+        if not searching and gap > (42 if prev < 0 or (pc and weekly) else 18 if grace or (pc and can_search) else 10):
             if prev >= 0:
                 fr = frame_view if frame_view is not None else runner.vision.read(image)
                 state = identify(fr)
@@ -236,7 +236,9 @@ def fight(runner, settings):
             rotation.interrupt()
             pending_jump = None
             restored = None
-            if searching or (now - last_seen >= 0.65 and now - last_full >= 0.85):
+            if searching or (pc and frame_view is not None and can_search and not hud) or (
+                now - last_seen >= 0.65 and now - last_full >= 0.85
+            ):
                 profiling.bump("combat.recheck_branch")
                 if frame_view is not None:
                     # Reuse the PC observation for classification and passive
@@ -249,7 +251,9 @@ def fight(runner, settings):
                 last_full = runner.clock()
                 # Look for the field prompt or pin if the final count vanished.
                 # A missing HUD on its own never completes a fight.
-                if can_search and not hud and fr.pc == pc and reward_field(fr):
+                ended = (pc and not weekly and can_search and not hud and frame_view is not None
+                         and pc_hud.arena_ended(runner.vision, image, fr))
+                if can_search and not hud and fr.pc == pc and (ended or reward_field(fr)):
                     confirmed = confirm_field_reward(
                         runner, image, fr, min(start + settings.seconds, last_seen + 35), gap=gap
                     )
@@ -261,7 +265,7 @@ def fight(runner, settings):
                         ))
                         profiling.combat_flush(backend=getattr(runner.vision, "backend", ""))
                         return counts
-                    if confirmed is False:
+                    if confirmed is False or ended:
                         # Always route the next capture through scan() before
                         # another camera turn. A live HUD needs a fresh pair.
                         if not searching:
@@ -584,23 +588,86 @@ def fight(runner, settings):
     raise Manual("已到本局操作上限，停止战斗输入")
 
 
-def stage(runner):
-    view = read(runner)
-    hit = s.entrance(view, runner.battle_tier, runner.battle_name)
-    have = s.energy(view)
-    if not hit or identify(view).key != "battle_stage" or not have:
-        raise Manual(f"未确认「{runner.battle_name}」的难度、标价和精力")
-    if energy_cost(runner.battle_name) == 60:
-        left = s.weekly_left(view)
-        if left == 0:
-            raise farming.LimitReached("本周可收取奖励次数已用完，未进本")
-        if runner.weekly_left is not None and runner.weekly_left != left:
-            raise Manual("本周奖励次数发生变化，未进本")
-        runner.weekly_left = left
-    current, maximum = map(int, have.split("/"))
-    if current < 0 or maximum != 240 or current > maximum:
-        raise Manual("精力不足或读数异常，不进入、不补充")
-    return hit.point, have
+def _check_stage_labels(view, name, tier, cost):
+    """Missing fields can recover. A contradictory label vetoes even a partial frame."""
+    if s.stage_name(view) not in ("", name) or s.tier(view) not in ("", tier):
+        raise Manual("副本或难度发生变化，未进本")
+    # The selected title can still be visible while the left header fades.
+    title_x, title_y = (1026, 81) if view.pc else (931, 91)
+    balances = set()
+    for h in view.hits:
+        if h.icon or h.score < .85:
+            continue
+        x, y = h.point
+        if (abs(x - title_x) <= 32 and abs(y - title_y) <= 13
+                and (title := re.fullmatch(r"(.+?)·?([一二三四五六]阶)", h.text))
+                and title[1] in s.GROUP_BY_NAME and title.groups() != (name, tier)):
+            raise Manual("副本或难度发生变化，未进本")
+        if (re.fullmatch(r"消耗[：:]\d+", h.text) and h.text[3:] != str(cost)):
+            raise Manual("历练标价发生变化，未进本")
+        if 955 <= x <= 1210 and 28 <= y <= 52 and re.fullmatch(r"\d+/\d+[+＋]?", h.text):
+            balances.add(h.text.rstrip("+＋"))
+    if len(balances) > 1:
+        raise Manual("难度页精力读数冲突，未进本")
+
+
+def stage(runner, *, expected=None, first=None):
+    """Keep resource checks across gaps, but never reuse a stale tap target."""
+    from .ui_stability import near, stable_pair
+
+    name, tier = runner.battle_name, runner.battle_tier
+    cost = energy_cost(name)
+    pc = getattr(runner.vision, "pc", False) is True
+    left = runner.weekly_left if cost == 60 else None
+    gained = False
+
+    def observe(index):
+        nonlocal expected, gained, left
+        view = first if index == 0 and first is not None else read(runner)
+        if view.pc != pc or view.size != s.BASE or s.overlay(view):
+            raise Manual("难度页发生变化，未进本")
+        if view.dark or view.transition:
+            return None
+        state = identify(view).key
+        if state not in ("battle_stage", "unknown"):
+            raise Manual("已离开难度页，未进本")
+        _check_stage_labels(view, name, tier, cost)
+        current_left = s.weekly_left(view)
+        if current_left is not None:
+            if cost != 60 or (left is not None and left != current_left):
+                raise Manual("本周奖励次数发生变化，未进本")
+            if current_left == 0:
+                raise farming.LimitReached("本周可收取奖励次数已用完，未进本")
+            left = current_left
+
+        have = s.energy(view)
+        if have:
+            energy.balance(have)
+            if expected and expected != have:
+                if gained or not energy.gained_one(expected, have):
+                    raise Manual("进本前精力读数发生变化，未进本")
+                runner.log("进本前精力增加 1 点，重新确认难度和余额")
+                gained = True
+            expected = have
+        hit = s.entrance(view, tier, name)
+        if state != "battle_stage" or not hit or not have:
+            runner.log("难度页识别不全，等待重新确认入口和精力")
+            return None
+        return hit.point, have
+
+    def matches(first, second):
+        if first[1] != second[1]:
+            return False
+        if not near(first[0], second[0], 5):
+            runner.log("入场按钮移动，等待位置稳定")
+            return False
+        return True
+
+    pair = stable_pair(runner.wait, observe, matches, interval=.26)
+    if not pair:
+        raise Manual(f"未确认「{name}」的难度、标价和精力")
+    runner.weekly_left = left
+    return pair[1]
 
 
 def once(runner, settings, root):
@@ -658,22 +725,13 @@ def once(runner, settings, root):
                 raise energy.Insufficient("重案回顾需要 60 精力，剩余预算不足")
             settings = replace(settings, reward="double")  # 周本补充门槛也是 60 点
         locate(runner, settings.tier, settings=settings)
-        pt, have = stage(runner)
-        runner.wait(0.26)
-        fresh, balance = stage(runner)
-        if fresh == pt and energy.gained_one(have, balance):
-            runner.log("进本前精力增加 1 点，重新确认难度和余额")
-            have = balance
-            runner.wait(0.26)
-            fresh, balance = stage(runner)
-        if balance != have or max(abs(x - y) for x, y in zip(pt, fresh)) > 5:
-            raise Manual("难度页或精力发生变化，未进本")
+        fresh, have = stage(runner)
         remaining = getattr(runner, "battle_budget", energy.budget(settings))
         if energy.may_restore(runner, settings, energy.balance(have), remaining):
+            runner.refill_stage_frame = None
             have = energy.restore(runner, book, have, settings)
-            fresh, balance = stage(runner)
-            if balance != have or max(abs(x - y) for x, y in zip(pt, fresh)) > 5:
-                raise Manual("补充后入场位置或精力未核实，未进本")
+            first, runner.refill_stage_frame = runner.refill_stage_frame, None
+            fresh, have = stage(runner, expected=have, first=first)
         selected = energy.choose(settings, energy.balance(have), remaining, weekly)
         if selected is None:
             raise energy.Insufficient(

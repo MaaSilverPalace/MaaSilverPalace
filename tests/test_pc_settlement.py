@@ -45,6 +45,46 @@ def test_pc_stage_balance_uses_the_entrance_position(weekly, hint):
     ]
 
 
+def test_pc_fourth_tier_icon_glint_requires_two_matching_numeric_crops():
+    view = stage(have=56)
+    view.hits[:2] = [hit("证人的裁决", 113, 43), hit("证人的裁决·四阶", 1035, 80)]
+    view.hits[6] = hit(".56/240+", 1118, 39)
+    assert not screens.energy(view)
+    read = Mock(side_effect=["56/240", "56/240"])
+    vision.verify_stage_energy(view, read)
+    assert [c.args for c in read.call_args_list] == [
+        ((1090, 29, 61, 24), .96), ((1092, 30, 58, 22), .96)
+    ]
+    assert screens.energy(view) == "56/240"
+    assert screens.refill_icon(view) == (1159, 41)
+
+
+@pytest.mark.parametrize(("hint", "second"), [
+    (".56/240+", "55/240"), (".56/240+", ""), (".55/240+", "56/240"),
+    ("..56/240+", "56/240"), ("A56/240+", "56/240"), ("5.6/240+", "56/240"),
+    (".156/240+", "56/240"), (".56/240+1", "56/240"),
+])
+def test_pc_stage_glint_never_overrides_other_text_or_crop_disagreement(hint, second):
+    view = stage(have=56)
+    original = hit(hint, 1118, 39)
+    view.hits[6] = original
+    read = Mock(side_effect=["56/240", second])
+    vision.verify_stage_energy(view, read)
+    assert view.hits[6] == original
+    assert not screens.energy(view)
+    assert not screens.refill_icon(view)
+
+
+@pytest.mark.parametrize("weekly", [False, True])
+def test_pc_reward_panel_rejects_leading_dot_even_when_both_crops_agree(weekly):
+    view = pc_offer(weekly=weekly)
+    view.hits.append(hit(".56/240+", 1193, 39))
+    read = Mock(return_value="56/240")
+    vision.verify_pc_reward_energy(view, read)
+    assert read.call_count == 2
+    assert not screens.energy(view)
+
+
 @pytest.mark.parametrize("case", ["different", "conflict", "price", "duplicate", "confirm",
                                   "moved", "fading", "bad_total", "missing_weekly_count"])
 def test_pc_stage_balance_does_not_override_conflicts_or_invalid_entrances(case):

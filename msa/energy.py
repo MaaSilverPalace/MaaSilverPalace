@@ -220,6 +220,10 @@ def reconcile(runner, book, row, *, receipt=None):
         after.update(held=held, crystals=crystals)
     elif second.pc:
         after.update(_verify_pc_stock(runner, second, before))
+    if not second.pc and second.scene == "battle_stage":
+        # No input followed this Android receipt. It can start the next
+        # entrance check, but only the next fresh frame can provide a tap.
+        runner.refill_stage_frame = second
     book.save(
         row,
         "complete",

@@ -224,6 +224,19 @@ class ScreenDevice:
         self.invalidate()
         self._timed("gesture", self.raw.gesture, *start, *end, ms)
 
+    def wheel_pc_cards(self, x, y, direction):
+        point = self.point(x, y)
+        self.invalidate()
+        self._timed("wheel_pc_cards", self.raw.wheel_cards, *point, direction)
+
+    def scroll_pc_cards(self, direction, distance, *, flick):
+        # Centre both motions within the measured x=350..1115 card strip.
+        start = 732 + direction * (distance // 2)
+        end = start - direction * distance
+        origin, target = self.point(start, 355), self.point(end, 355)
+        self.invalidate()
+        self._timed("scroll_pc_cards", self.raw.drag_cards, *origin, *target, flick)
+
     def scroll_warrant(self, up, *, compact=False):
         if getattr(self.raw, "is_pc", False) is True:
             # A wheel message can succeed without moving the PC list. Drag the

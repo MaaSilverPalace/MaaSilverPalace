@@ -189,10 +189,10 @@ def _outdoor_legends(view, read):
 
     if not (
         screens.at(view, pc_hud.CHAT, 84, 687, 27, 13, .90)
-        and screens.at(view, "(?i)alt", 1225, 68, 22, 12, .90)
+        and screens.at(view, "(?i)alt", 1225, 68, 22, 12, .82)
         and (screens.at(view, "(?i).{0,2}shift", 1212, 634, 32, 10, .92)
              or screens.at(view, "(?i).{0,2}ctrl", 1213, 662, 32, 10, .92)
-             or screens.at(view, "开启历练", 732, 375, 15, 8, .95))
+             or screens.at(view, "开启历练|领取奖励", 732, 375, 15, 8, .95))
         and not view.in_menu and not view.find("battle_exit")
         and not pc_hud.world_anchor(view)
     ):

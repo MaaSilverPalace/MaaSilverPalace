@@ -136,7 +136,7 @@ def reconcile(runner, book, row, first=None):
 
 
 def return_to_balance(runner, book, receipt, *, same_stage=False):
-    from .combat_nav import open_gate, select_stage, stable_tap, training, wait_for
+    from .combat_nav import open_gate, pc_reopen_in_place, select_stage, stable_tap, training, wait_for
 
     view = wait_for(
         runner, {"home", "menu", "growth", *GUIDE_PAGES, *GROUPS, "battle_stage"}, 55
@@ -158,15 +158,11 @@ def return_to_balance(runner, book, receipt, *, same_stage=False):
     # The results screen does not show the remaining energy. For a repeat,
     # read it on the local difficulty page and leave that page open.
     if same_stage and view.pc:
-        # The city HUD appears before the F legend on the first few frames.
-        for _ in range(4):
-            if view.scene != "home" or open_gate(view) or s.overlay(view):
-                break
-            runner.wait(.32)
-            view = read(runner)
-        if view.guard or s.overlay(view):
-            raise Manual("返回沙漏时出现弹窗，未继续挑战")
-    if same_stage and open_gate(view):
+        if (receipt.get("receipt") is not True or receipt.get("claim") not in ("single", "double")
+                or receipt.get("task") != s.battle_task(runner.battle_tier, runner.battle_name)):
+            raise Manual("上一局结算与原地续战目标不符，未继续挑战")
+        view = pc_reopen_in_place(runner, view, runner.battle_name)
+    elif same_stage and open_gate(view):
         stable_tap(runner, view, open_gate, "原地开启历练")
         view = wait_for(runner, {"battle_stage"}, 15)
     if same_stage and view.scene == "battle_stage":

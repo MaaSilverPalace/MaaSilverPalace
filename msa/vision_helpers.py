@@ -187,8 +187,11 @@ def _verify_pc_energy(view, read, *, left):
         return
     if hints:
         hint = hints[0]
+        # On the tier screen a glint on the energy icon can be read as
+        # a leading dot. Both numeric crops must still agree digit for digit.
+        prefix = r"\.?" if left == 1090 else ""
         if not left - 3 <= hint.point[0] <= left + 57 or not re.fullmatch(
-            re.escape(value) + r"[+＋(（]?", hint.text
+            prefix + re.escape(value) + r"[+＋(（]?", hint.text
         ):
             return
         suffix = "+" if hint.text.endswith(("+", "＋")) else ""

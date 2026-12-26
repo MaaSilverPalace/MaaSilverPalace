@@ -8,6 +8,7 @@ from contextlib import suppress
 from ctypes import wintypes as wt
 from dataclasses import dataclass
 from pathlib import Path
+from time import perf_counter
 
 from PIL import Image
 
@@ -15,6 +16,18 @@ from .adb import DeviceError, FocusLost
 
 TARGET = (1920, 1080)
 CAPTION = 0x00C00000
+
+
+class _MouseInput(ct.Structure):
+    _fields_ = [
+        ("dx", wt.LONG), ("dy", wt.LONG), ("mouseData", wt.DWORD),
+        ("dwFlags", wt.DWORD), ("time", wt.DWORD), ("dwExtraInfo", ct.c_size_t),
+    ]
+
+
+class _MouseEvent(ct.Structure):
+    # MOUSEINPUT is the largest member of the Win32 INPUT union.
+    _fields_ = [("type", wt.DWORD), ("mi", _MouseInput)]
 
 
 def resolution_message(size):
@@ -104,6 +117,10 @@ class Desktop:
         u.GetAncestor.restype = wt.HWND
         u.GetAsyncKeyState.argtypes = [ct.c_int]
         u.GetAsyncKeyState.restype = ct.c_short
+        u.GetSystemMetrics.argtypes = [ct.c_int]
+        u.GetSystemMetrics.restype = ct.c_int
+        u.SendInput.argtypes = [wt.UINT, ct.POINTER(_MouseEvent), ct.c_int]
+        u.SendInput.restype = wt.UINT
 
     def _ensure_thread_dpi(self):
         u = self.u
@@ -277,6 +294,11 @@ class Desktop:
             raise DeviceError("无法核实鼠标位置，未切换交互选项")
         return pt.x - window.origin[0], pt.y - window.origin[1]
 
+    def mouse_input(self, flags, x=0, y=0, *, data=0):
+        event = _MouseEvent(0, _MouseInput(x, y, data & 0xffffffff, flags, 0, 0))
+        if self.u.SendInput(1, ct.byref(event), ct.sizeof(event)) != 1:
+            raise DeviceError("Windows 鼠标输入失败，请检查窗口和权限")
+
     def request_close(self, window):
         self.guard(window)
         if not self.u.PostMessageW(window.hwnd, 0x0010, 0, 0):  # WM_CLOSE
@@ -333,6 +355,24 @@ class Channel:
         self.guard(self.desktop.cursor(self.window))
         checked(self.io.post_scroll(0, -120))
 
+    def _guard_card_cursor(self, x, y):
+        cursor = self.desktop.cursor(self.window)
+        self.guard(cursor)
+        if max(abs(x - cursor[0]), abs(y - cursor[1])) > 5:
+            raise FocusLost("鼠标已离开历练目录目标位置，已停止操作")
+
+    def wheel_cards(self, x, y, direction):
+        self.guard((x, y))
+        checked(self.io.post_touch_move(x, y))
+        self.pause(120)
+        # Eight detents shift the strip about 50 normalized pixels, well
+        # above the recognition tolerance for a single title.
+        for index in range(8):
+            if index:
+                self.wait(.035)
+            self._guard_card_cursor(x, y)
+            self.desktop.mouse_input(0x0800, data=-120 * direction)  # WHEEL
+
     def hold(self, keys, ms):
         down = []
         try:
@@ -351,6 +391,53 @@ class Channel:
             self.wait(min(40, ms) / 1000)
             self.guard()
             ms -= 40
+
+    def drag_cards(self, x, y, xx, yy, *, flick):
+        """One foreground left-button drag, sampled on an elapsed-time axis."""
+        self.guard((x, y))
+        self.guard((xx, yy))
+        desktop = self.desktop
+        duration = .320 if flick else .600
+        # SM_X/Y/CX/CYVIRTUALSCREEN include secondary displays at negative origins.
+        left, top, width, height = (desktop.u.GetSystemMetrics(i) for i in (76, 77, 78, 79))
+        if min(width, height) <= 0:
+            raise DeviceError("无法核实桌面坐标，未拖动")
+        ox, oy = self.window.origin
+
+        def move(px, py):
+            self.guard((px, py))
+            # Absolute, virtual desktop, no mouse-move coalescing. Aim at
+            # pixel centres, so both display scaling and origin are accounted for.
+            ax = ((ox + px - left) * 65536 + 32768) // width
+            ay = ((oy + py - top) * 65536 + 32768) // height
+            if not (0 <= ax < 65536 and 0 <= ay < 65536):
+                raise FocusLost("历练目录已移出桌面，停止拖动")
+            desktop.mouse_input(0x8000 | 0x4000 | 0x2000 | 0x0001, ax, ay)
+
+        if desktop.u.GetAsyncKeyState(0x01) & 0x8000:
+            raise FocusLost("鼠标左键已按下，未拖动")
+        move(x, y)
+        self.pause(120)
+        self._guard_card_cursor(x, y)
+        if desktop.u.GetAsyncKeyState(0x01) & 0x8000:
+            raise FocusLost("鼠标左键已按下，未拖动")
+        desktop.mouse_input(0x0002)  # LEFTDOWN
+        try:
+            self.pause(100)
+            started = perf_counter()
+            while True:
+                self.wait(.010)
+                t = min(1.0, (perf_counter() - started) / duration)
+                # Build speed continuously and let go without decelerating.
+                fraction = t * (.2 + .8 * t) if flick else t
+                move(round(x + (xx - x) * fraction), round(y + (yy - y) * fraction))
+                if t == 1:
+                    break
+        finally:
+            # Release at the last moving sample to preserve scroll inertia,
+            # including cleanup if the focus guard or F10 interrupted us.
+            desktop.mouse_input(0x0004)  # LEFTUP
+        self._guard_card_cursor(xx, yy)
 
     def drag(self, x, y, xx, yy, ms, *, stepped=False):
         self.guard((x, y))

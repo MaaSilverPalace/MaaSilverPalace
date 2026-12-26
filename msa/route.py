@@ -74,6 +74,52 @@ def _lit_gate(image):
     return 390 + int(np.median(cols)), 35 + int(np.percentile(rows, 5))
 
 
+def _pc_arrival(runner, name):
+    """The verified map travel faces the entrance. Check identity on the tier page."""
+    from .combat import read
+    from .combat_nav import open_gate, wait_for
+    from .ui_stability import near, stable_pair
+
+    in_range = False
+
+    def observe(_):
+        nonlocal in_range
+        view = read(runner)
+        if (not view.pc or view.size != s.BASE or view.guard or view.in_menu or s.overlay(view)
+                or any(h.text in ("对话", "领取奖励", "咖啡工坊", "解锁训练") for h in view.hits)):
+            raise Manual("入口附近画面或交互变化，已停止移动")
+        if view.dark or view.transition or view.scene == "unknown":
+            return None
+        if identify(view).key != "home" or not view.single("menu"):
+            raise Manual("已离开传送落地点，停止移动")
+        gate = open_gate(view)
+        if gate:
+            in_range = True
+            return "gate", gate.point
+        if any(h.text == "开启历练" or h.text == "F" and 575 < h.point[0] < 690
+               and 310 < h.point[1] < 435 for h in view.hits):
+            in_range = True
+        if not in_range:
+            return "walk", view.single("menu").point
+
+    for step in range(5):
+        pair = stable_pair(runner.wait, observe,
+                           lambda a, b: a[0] == b[0] and near(a[1], b[1], 8))
+        if not pair:
+            break
+        runner.wait(0)
+        if pair[1][0] == "gate":
+            runner.device.interact()
+            runner.log("已按 F 开启历练，等待核对副本")
+            return wait_for(runner, {"battle_stage"}, 22)
+        if step == 4:
+            break
+        runner.log(f"传送后靠近历练入口 · 第 {step + 1} 步")
+        runner.device.walk(0, -132, 440)
+        runner.wait(.8)
+    raise Manual(f"未确认「{name}」入口，已停止移动")
+
+
 def seek_gate(runner, name, *, after_travel=False):
     from .combat import read
     from .combat_nav import (
@@ -86,6 +132,8 @@ def seek_gate(runner, name, *, after_travel=False):
 
     # Only travel_to supplies this context, after verifying the named map
     # action twice. A local approach or repeat needs a visible entrance.
+    if after_travel and getattr(runner.device, "is_pc", False) is True:
+        return _pc_arrival(runner, name)
     previous = None
     landing = after_travel
     clear_frames = 0

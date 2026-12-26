@@ -664,6 +664,12 @@ class PCDevice:
     def drag_list(self, x, y, xx, yy):
         self._input().drag(x, y, xx, yy, 160, stepped=True)
 
+    def drag_cards(self, x, y, xx, yy, flick):
+        self._input().drag_cards(x, y, xx, yy, flick=flick)
+
+    def wheel_cards(self, x, y, direction):
+        self._input().wheel_cards(x, y, direction)
+
     def walk(self, dx, dy, ms):
         keys = [ord("W" if dy < 0 else "S")]
         if abs(dx) >= 19:
