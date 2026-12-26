@@ -108,8 +108,10 @@ def check_stopped():
     )
 
 
-def update(path, changes, *, backups=None):
+def update(path, changes, *, backups=None, expected=None):
     original = path.read_bytes()
+    if expected is not None and original != expected:
+        raise ValueError("配置刚刚发生变化，已取消写入。")
     current, updated = display_settings(original, changes)
     if updated == original:
         return current, None
@@ -120,13 +122,17 @@ def update(path, changes, *, backups=None):
         dir=backups, prefix="GameUserSettings-", suffix=".ini", delete=False
     ) as backup:
         backup.write(original)
-    with NamedTemporaryFile(dir=path.parent, delete_on_close=False) as tmp:
-        tmp.write(updated)
-        tmp.close()
+    tmp = NamedTemporaryFile(dir=path.parent, delete=False)
+    temp = Path(tmp.name)
+    try:
+        with tmp:
+            tmp.write(updated)
+        check_stopped()
         if path.read_bytes() != original:
             raise ValueError("配置刚刚发生变化，已取消写入。")
-        check_stopped()
-        Path(tmp.name).replace(path)
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
     return display_settings(path.read_bytes())[0], Path(backup.name)
 
 

@@ -146,6 +146,14 @@ def track(device, data):
         def load_vision():
             return Vision(pc=True) if pc else Vision()
 
+        if pc and data["op"] == "run" and data.get("pcDisplay") is not None:
+            from msa.pc_display import DisplayPlan
+
+            display = DisplayPlan.parse(data["pcDisplay"])
+            device.display_plan = DisplayPlan(
+                start=display.start if data.get("autoLaunch") is True else "keep",
+                exit=display.exit if data.get("closeAfterRun") is True else "keep",
+            )
         if pc and not monitoring:
             # Use the user's launch gesture before loading the OCR models.
             # A cold launcher may need vision before the game appears.
@@ -312,6 +320,15 @@ def handle(data):
     else:
         device = Android(data["serial"], wait)
         device.capture_log = lambda message: emit("log", message=message)
+    if command == "pc_restore_display":
+        if not pc:
+            raise ValueError("仅 PC 国服支持恢复分辨率")
+        from msa.pc_display import DisplayPlan
+
+        with control(USER, data["serial"]):
+            device.display_plan = DisplayPlan(exit="restore")
+            device.change_display(closing=True)
+            return "done"
     if command == "pc_probe":
         if not pc:
             raise ValueError("启动探测仅用于 PC 国服")

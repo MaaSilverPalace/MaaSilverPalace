@@ -237,6 +237,14 @@ public partial class MainWindow
         return false;
     }
 
+    private async void RestorePcDisplay(object sender, RoutedEventArgs e)
+    {
+        if(!vm.PcReady || vm.Busy) return;
+        var serial=vm.DeviceAddress;
+        await Perform("正在核实游戏已退出并恢复分辨率…", ct=>worker.Request(
+            new { op="pc_restore_display", pc=true, serial }, Handle, ct), 45);
+    }
+
     private void ElevatePc(object sender, RoutedEventArgs e) => RequestPcAdmin();
 
     private async void ProbePcClick(object sender, RoutedEventArgs e)

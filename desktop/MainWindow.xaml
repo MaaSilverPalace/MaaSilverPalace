@@ -168,11 +168,11 @@
              </Style>
             </Border.Style>
             <DockPanel>
-             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Visibility="{Binding HasControls,Converter={StaticResource VisibleWhenTrue}}">
+             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
               <Button Style="{StaticResource PanelIcon}" Content="&#xE713;" FontSize="13.5" Width="28" Height="28"
                       Visibility="{Binding HasSettings,Converter={StaticResource VisibleWhenTrue}}"
                       x:Name="TaskGear" ToolTip="{Binding SettingsHint}" Click="ConfigureTask" AutomationProperties.Name="{Binding SettingsHint}"/>
-              <Grid IsEnabled="{Binding Enabled}">
+              <Grid IsEnabled="{Binding Enabled}" Visibility="{Binding HasControls,Converter={StaticResource VisibleWhenTrue}}">
                <Button x:Name="RunQueueItem" Style="{StaticResource PanelIcon}" Content="&#xE768;" FontSize="13" Width="28" Height="28"
                        IsEnabled="{Binding DataContext.TaskIdle, RelativeSource={RelativeSource AncestorType=Window}}"
                        ToolTip="{Binding RunHint}" Click="SingleTask" AutomationProperties.Name="{Binding RunHint}"/>
@@ -670,16 +670,41 @@
          </Border>
          <DockPanel Margin="15,10,15,4">
           <Button DockPanel.Dock="Right" Style="{StaticResource SecondaryButton}" Click="Refresh" Content="检测分辨率" Height="34" Width="114" Margin="8,0,0,0"
-                  ToolTip="只检测当前游戏画面尺寸。请在游戏设置中自行选择 1920 × 1080（1080p）。"/>
+                  ToolTip="只检测实际画面尺寸，不写入游戏设置。"/>
           <TextBlock Text="游戏窗口" Width="88" Style="{StaticResource Sub}"/>
           <TextBlock Text="{Binding PcDisplay}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
          </DockPanel>
+         <Border Style="{StaticResource SoftBox}" Padding="14,10" Margin="0,4,0,8">
+          <StackPanel>
+           <DockPanel>
+            <Button DockPanel.Dock="Right" Style="{StaticResource InlineLink}" Content="恢复启动前设置" Height="26"
+                    Click="RestorePcDisplay" IsEnabled="{Binding PcReady}" ToolTip="手动退出游戏后，恢复助手上次调整前的分辨率和窗口模式"/>
+            <TextBlock Text="游戏分辨率" Style="{StaticResource Title}" FontSize="14"/>
+           </DockPanel>
+           <Grid Margin="0,6,0,6">
+            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="16"/><ColumnDefinition/></Grid.ColumnDefinitions>
+            <Grid.RowDefinitions><RowDefinition Height="28"/><RowDefinition/></Grid.RowDefinitions>
+            <TextBlock Text="启动游戏前" VerticalAlignment="Center"/>
+            <ComboBox Grid.Row="1" x:Name="PcStartPicker" ItemsSource="{Binding StartDisplays}" DisplayMemberPath="Label" SelectedValuePath="Key"
+                      SelectedValue="{Binding PcStartDisplay,Mode=TwoWay}" AutomationProperties.Name="启动游戏前的分辨率"/>
+            <DockPanel Grid.Column="2">
+             <CheckBox DockPanel.Dock="Right" IsChecked="{Binding CloseAfterRun,Mode=TwoWay}" Content="关闭游戏" VerticalAlignment="Center"
+                       ToolTip="与任务队列的「关闭游戏」同步，仅在队列全部成功后执行"/>
+             <TextBlock Text="关闭游戏后" VerticalAlignment="Center"/>
+            </DockPanel>
+            <ComboBox Grid.Row="1" Grid.Column="2" x:Name="PcExitPicker" ItemsSource="{Binding ExitDisplays}" DisplayMemberPath="Label" SelectedValuePath="Key"
+                      SelectedValue="{Binding PcExitDisplay,Mode=TwoWay}" AutomationProperties.Name="关闭游戏后的分辨率"/>
+           </Grid>
+           <TextBlock Text="勾选「启动游戏」后在启动前应用，已运行的游戏会跳过。勾选「关闭游戏」后在客户端完全退出时应用。"
+                      Style="{StaticResource Sub}" FontSize="12.5" TextWrapping="Wrap"/>
+          </StackPanel>
+         </Border>
          <TextBlock Margin="15,0,15,4" Style="{StaticResource Sub}" Text="{Binding PcCapability}"
                     FontSize="12.5" TextWrapping="Wrap"/>
          <DockPanel Margin="15,0,15,4">
           <Button DockPanel.Dock="Right" Style="{StaticResource InlineLink}" Content="以管理员身份重启" Click="ElevatePc" Height="28"
                   Visibility="{Binding CanElevatePc,Converter={StaticResource VisibleWhenTrue}}" Margin="8,0,0,0"/>
-          <TextBlock Style="{StaticResource Sub}" FontSize="12.5" Text="请先在游戏内设为 1920 × 1080（1080p）。运行时按 F10 停止。" TextWrapping="Wrap"/>
+          <TextBlock Style="{StaticResource Sub}" FontSize="12.5" Text="运行时需 1920 × 1080 画面。按 F10 停止，已打开的游戏不会重启。" TextWrapping="Wrap"/>
          </DockPanel>
         </StackPanel>
         <StackPanel Visibility="{Binding IsAdb,Converter={StaticResource VisibleWhenTrue}}" IsEnabled="{Binding Idle}">

@@ -258,7 +258,7 @@ public sealed partial class Workspace
 
     private void UpdateOptions()
     {
-        EnterTask.Describe(AutoLaunch ? $"自动启动 · 超时 {TimeoutSeconds} 秒" : "需先手动打开游戏");
+        UpdateStartupTasks();
         WarrantTask.Describe(WarrantCoverage);
         BattleTask.Describe(FarmCaption);
         Changed(nameof(BattleBudget));

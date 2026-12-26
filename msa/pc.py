@@ -12,6 +12,7 @@ from tools.pc_resolution import ClientRunning, check_stopped, find_settings
 
 from .adb import DeviceError, FocusLost
 from .ledger import control
+from .pc_display import DisplayPlan
 from .pc_window import TARGET, Channel, Desktop, checked, resolution_message
 from .vision import USER
 
@@ -173,6 +174,23 @@ def launcher_config_error(view):
 
 class PCDevice:
     is_pc = True
+    display_plan = DisplayPlan()
+
+    def change_display(self, *, closing):
+        if (self.display_plan.exit if closing else self.display_plan.start) == "keep":
+            return
+        self.wait(0)
+        try:
+            root, path = install()
+            if root != self.root or identity(root) != self.serial:
+                raise DeviceError("PC 安装目录已变化，未调整分辨率")
+            message = self.display_plan.apply(path, USER / "pc-resolution" / self.serial, closing=closing)
+        except (ValueError, OSError, subprocess.SubprocessError) as exc:
+            phase = "恢复分辨率失败" if closing and self.display_plan.exit == "restore" else (
+                "退出后调整分辨率失败" if closing else "启动前调整分辨率失败"
+            )
+            raise DeviceError(f"{phase} · {exc}") from exc
+        self.emit("log", message=message)
 
     def __init__(self, serial, wait, emit):
         self.root, _ = install()
@@ -213,6 +231,7 @@ class PCDevice:
             previous_pids = check_stopped()
         except ClientRunning:
             return
+        self.change_display(closing=False)
         self.wait(0)
         self.emit("log", message="等待官方启动器 · 仅识别「开始游戏」")
         existing = self.desktop.locate(launcher, launcher=True)
@@ -453,6 +472,8 @@ class PCDevice:
 
     def prepare(self, vision, auto_launch):
         window = self.desktop.locate(self.game)
+        if window and auto_launch and self.display_plan.start != "keep":
+            self.emit("log", message="PC 客户端已在运行，跳过启动前设置，直接核对实际分辨率")
         if not window:
             if not auto_launch:
                 raise DeviceError("未开启自动启动，请先进入 PC 国服")
@@ -569,6 +590,9 @@ class PCDevice:
                     check_stopped()
                 except ClientRunning:
                     continue
+                if self.display_plan.exit != "keep":
+                    self.emit("log", message="PC 客户端已退出，正在核对游戏分辨率配置")
+                    self.change_display(closing=True)
                 return
         raise DeviceError("已请求关闭游戏，客户端仍在运行，请检查退出提示")
 

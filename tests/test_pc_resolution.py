@@ -2,6 +2,7 @@ import json
 
 import pytest
 
+from msa.pc_display import DisplayPlan
 from tools import pc_resolution as pc
 
 ORIGINAL = (
@@ -101,3 +102,61 @@ def test_running_client_blocks_write(ini, monkeypatch, client):
     with pytest.raises(ValueError, match="先退出"):
         pc.update(ini, pc.WINDOWED_1080P)
     assert ini.read_bytes() == ORIGINAL and not pc.BACKUPS.exists()
+
+
+def test_queue_keeps_game_settings_by_default(ini, tmp_path, monkeypatch):
+    monkeypatch.setattr(pc, "check_stopped", lambda: pytest.fail("unexpected write"))
+    folder = tmp_path / "queue"
+    for closing in (False, True):
+        DisplayPlan().apply(ini, folder, closing=closing)
+    assert not folder.exists() and ini.read_bytes() == ORIGINAL
+
+
+def test_queue_restore_keeps_original_through_restart_and_other_changes(ini, tmp_path, monkeypatch):
+    monkeypatch.setattr(pc, "check_stopped", lambda: None)
+    folder = tmp_path / "queue"
+    for start in ("1080-window", "1080-window", "1080-full"):
+        plan = DisplayPlan.parse({"start": start, "exit": "restore"})
+        plan.apply(ini, folder, closing=False)
+    settings, _ = pc.display_settings(ini.read_bytes())
+    assert settings["ResolutionSizeX"] == 1920 and settings["FullscreenMode"] == 0
+    ini.write_bytes(ini.read_bytes().replace(b"1280", b"1600"))
+    DisplayPlan(exit="restore").apply(ini, folder, closing=True)
+    assert ini.read_bytes() == ORIGINAL.replace(b"1280", b"1600")
+    assert not (folder / "restore.json").exists()
+    assert len(list((folder / "backups").glob("*.ini"))) == 3
+
+
+def test_close_preset_requires_stopped_process(ini, tmp_path, monkeypatch):
+    folder = tmp_path / "queue"
+    plan = DisplayPlan(exit="1440-full")
+
+    def running():
+        raise pc.ClientRunning()
+
+    monkeypatch.setattr(pc, "check_stopped", running)
+    with pytest.raises(pc.ClientRunning):
+        plan.apply(ini, folder, closing=True)
+    assert ini.read_bytes() == ORIGINAL
+    monkeypatch.setattr(pc, "check_stopped", lambda: None)
+    plan.apply(ini, folder, closing=True)
+    settings, _ = pc.display_settings(ini.read_bytes())
+    assert (settings["ResolutionSizeX"], settings["ResolutionSizeY"], settings["FullscreenMode"]) == (2560, 1440, 0)
+
+
+def test_restore_refuses_external_display_edit(ini, tmp_path, monkeypatch):
+    monkeypatch.setattr(pc, "check_stopped", lambda: None)
+    folder = tmp_path / "queue"
+    plan = DisplayPlan(start="1080-window", exit="restore")
+    plan.apply(ini, folder, closing=False)
+    changed = ini.read_bytes().replace(b"1920", b"1600")
+    ini.write_bytes(changed)
+    with pytest.raises(ValueError, match="另行修改"):
+        plan.apply(ini, folder, closing=True)
+    assert ini.read_bytes() == changed and (folder / "restore.json").exists()
+
+
+@pytest.mark.parametrize("start,exit_mode", [("1440-full", "keep"), ("keep", "invalid"), (1, "restore")])
+def test_queue_rejects_unsupported_presets(start, exit_mode):
+    with pytest.raises(ValueError):
+        DisplayPlan.parse({"start": start, "exit": exit_mode})

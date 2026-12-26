@@ -47,7 +47,16 @@ public partial class MainWindow : Window
     private void OpenTaskSettings(TaskRow task)
     {
         if (!task.HasSettings) return;
-        if (task == vm.EnterTask) { ShowConnection(); return; }
+        if (task == vm.EnterTask || task == vm.ExitTask)
+        {
+            ShowConnection();
+            if (vm.IsPc)
+            {
+                var picker=task==vm.ExitTask ? PcExitPicker : PcStartPicker;
+                Dispatcher.InvokeAsync(() => { picker.BringIntoView(); picker.Focus(); });
+            }
+            return;
+        }
         if (task == vm.BattleTask) { OpenCharge(); return; }
         HomeNav.IsChecked = true;
         vm.Editing = task;
@@ -163,6 +172,7 @@ public partial class MainWindow : Window
         var steps=closeAfterRun ? [..tasks, "exit"] : tasks;
         var rows=vm.RowsFor(steps);
         var launch=autoLaunch ?? vm.AutoLaunch;
+        var close=closeAfterRun && (runTasks.Length>1 || reportSchedule);
         foreach (var t in rows) t.Set("");
         vm.BeginRecord();
         vm.Elapsed = "00:00";
@@ -190,7 +200,8 @@ public partial class MainWindow : Window
             op = tasks is ["practice"] ? "practice" : "run", serial, pc=vm.IsPc,
             reportSchedule,
             activities=vm.OrderedTasks.Where(t=>t.IsActivity && runTasks.Contains(t.Id)).ToDictionary(t=>t.Id,t=>vm.ActivityOptions(t.Id)),
-            tasks=runTasks, closeAfterRun=closeAfterRun && (runTasks.Length>1 || reportSchedule),
+            tasks=runTasks, closeAfterRun=close,
+            pcDisplay=tasks.Contains("enter") ? vm.PcDisplayRequest(launch,close) : null,
             singleStage, farmRevision, farmTargets=singleStage!=null ? [singleStage] : battle!=null ? vm.BattleSequence(battle.Rounds) : null,
             allowWeekly, autoLaunch = launch,
             restartAfterUpdate = launch && vm.RestartAfterUpdate,

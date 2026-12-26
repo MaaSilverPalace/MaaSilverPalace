@@ -9,7 +9,10 @@ public sealed record Player(string Key, string Brand, string Index, string Name,
 }
 
 public sealed record StartupSettings(int Platform=0, int Trigger=0, int Timeout=150, string Instance="",
-    string ConsolePath="", string Launcher="", bool PcOnOpen=false, string LastSerial="");
+    string ConsolePath="", string Launcher="", bool PcOnOpen=false, string LastSerial="",
+    string PcStartDisplay="keep", string PcExitDisplay="keep");
+
+public sealed record DisplayChoice(string Key, string Label);
 
 public sealed partial class Workspace
 {
@@ -22,7 +25,63 @@ public sealed partial class Workspace
     public bool HasCustomProgram => IsPc ? Startup.Launcher.Length>0 : IsPlayer && Startup.ConsolePath.Length>0;
     public bool NeedsPlayerChoice => IsPlayer && PlayerChoice==null;
     public bool IsPc => Startup.Platform==1;
-    internal void UsePcForSession() => Startup=Startup with { Platform=1 };
+    internal void UsePcForSession()
+    {
+        Startup=Startup with { Platform=1 };
+        UpdateStartupTasks();
+    }
+
+    public DisplayChoice[] StartDisplays { get; } = [
+        new("keep", "保持游戏设置"),
+        new("1080-window", "1920 × 1080 · 窗口"),
+        new("1080-full", "1920 × 1080 · 全屏")
+    ];
+    public DisplayChoice[] ExitDisplays { get; } = [
+        new("keep", "保持退出时的设置"),
+        new("restore", "恢复启动前的设置"),
+        new("720-window", "1280 × 720 · 窗口"),
+        new("900-window", "1600 × 900 · 窗口"),
+        new("1080-window", "1920 × 1080 · 窗口"),
+        new("1080-full", "1920 × 1080 · 全屏"),
+        new("1440-window", "2560 × 1440 · 窗口"),
+        new("1440-full", "2560 × 1440 · 全屏"),
+        new("wide-full", "3440 × 1440 · 全屏"),
+        new("2160-full", "3840 × 2160 · 全屏")
+    ];
+    public string PcStartDisplay
+    {
+        get => Startup.PcStartDisplay;
+        set
+        {
+            if(IsPc && StartDisplays.Any(d=>d.Key==value))
+                SaveStartup(Startup with { PcStartDisplay=value });
+        }
+    }
+    public string PcExitDisplay
+    {
+        get => Startup.PcExitDisplay;
+        set
+        {
+            if(IsPc && ExitDisplays.Any(d=>d.Key==value))
+                SaveStartup(Startup with { PcExitDisplay=value });
+        }
+    }
+
+    public object? PcDisplayRequest(bool launch, bool close) => IsPc ? new
+    {
+        start=launch ? PcStartDisplay : "keep",
+        exit=close ? PcExitDisplay : "keep"
+    } : null;
+
+    private void UpdateStartupTasks()
+    {
+        ExitTask.PcExitSettings=IsPc;
+        var startup=IsPc && PcStartDisplay!="keep" ? StartDisplays.First(d=>d.Key==PcStartDisplay).Label : "自动启动";
+        EnterTask.Describe(AutoLaunch ? $"{startup} · 超时 {TimeoutSeconds} 秒" : "需先手动打开游戏");
+        ExitTask.Describe(IsPc && PcExitDisplay!="keep"
+            ? "退出后 · "+ExitDisplays.First(d=>d.Key==PcExitDisplay).Label
+            : "任务全部成功后退出");
+    }
     public bool IsAdministrator { get; } = IsElevated();
     public bool CanElevatePc => IsPc && !IsAdministrator && Idle;
     public string PcPermission => IsAdministrator ? "管理员权限已启用" : "当前为普通权限";
@@ -79,7 +138,12 @@ public sealed partial class Workspace
         {
             if(LocalStore.Load<StartupSettings>(StartupFile) is {Platform: >=0 and <=2, Trigger: >=0 and <=2,
                 ConsolePath:not null, Launcher:not null, LastSerial:not null, Instance:not null} saved &&
-                BootTimeouts.Contains(saved.Timeout)) Startup=saved;
+                BootTimeouts.Contains(saved.Timeout))
+                Startup=saved with
+                {
+                    PcStartDisplay=StartDisplays.Any(d=>d.Key==saved.PcStartDisplay) ? saved.PcStartDisplay : "keep",
+                    PcExitDisplay=ExitDisplays.Any(d=>d.Key==saved.PcExitDisplay) ? saved.PcExitDisplay : "keep"
+                };
         }
         catch(Exception ex) when(LocalStore.StorageError(ex)) { Log("无法读取启动设置，已使用默认值","warning"); }
     }
@@ -88,6 +152,7 @@ public sealed partial class Workspace
     {
         if(Startup==settings) return;
         Startup=settings;
+        UpdateStartupTasks();
         try { LocalStore.Save(StartupFile,settings); }
         catch(Exception ex) when(LocalStore.StorageError(ex)) { Log("启动设置仅本次有效，请检查目录权限","warning"); }
         Changed();

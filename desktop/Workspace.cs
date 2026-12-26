@@ -120,7 +120,18 @@ public sealed class TaskRow(string id, string label, string description) : Binda
     public string Description { get; private set; } = description;
     public bool IsActivity => Id is "gift" or "coffee";
     public bool CanReorder => Id is not ("enter" or "resources" or "exit" or "practice");
-    public bool HasSettings => Id is "enter" or "battle" or "warrant" or "gift" or "coffee";
+    internal bool PcExitSettings
+    {
+        get;
+        set
+        {
+            if (field==value) return;
+            field=value;
+            Changed(nameof(HasSettings));
+            Changed(nameof(RowHint));
+        }
+    }
+    public bool HasSettings => Id is "enter" or "battle" or "warrant" or "gift" or "coffee" || PcExitSettings;
     public bool HasControls => Id!="exit";
     public string QueueLabel => Id=="enter" ? "启动游戏" : Label;
     public string QueueHint => CanReorder ? Caption+"\n按住拖动排序，或聚焦勾选框后按 Alt + ↑ / ↓" :
@@ -448,6 +459,7 @@ public sealed partial class Workspace : Bindable
         LoadWarrants();
         LoadActivities();
         LoadStartup();
+        UpdateStartupTasks();
         LoadTimer(DateTime.Now);
         UpdateTodayRows();
     }
@@ -515,7 +527,7 @@ public sealed partial class Workspace : Bindable
         if (selectingAll) return;
         if (task==EnterTask)
         {
-            EnterTask.Describe(AutoLaunch ? $"自动启动 · 超时 {TimeoutSeconds} 秒" : "需先手动打开游戏");
+            UpdateStartupTasks();
             Changed(nameof(AutoLaunch));
         }
         if (task==ExitTask) Changed(nameof(CloseAfterRun));

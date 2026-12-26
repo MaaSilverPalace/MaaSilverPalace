@@ -773,6 +773,9 @@ internal static class Program
         vm.Online=false;
         vm.DeviceAddress="Windows";
         Save("settings-pc",874,523);
+        if(!vm.ExitTask.HasSettings || vm.ExitTask.HasControls ||
+           !Named<ComboBox>("PcStartPicker").IsVisible || !Named<ComboBox>("PcExitPicker").IsVisible)
+            throw new InvalidOperationException("PC queue must expose display settings without standalone shutdown.");
         if(!vm.GrowthEmpty.Contains("PC 国服") || !vm.ResourceEmpty.Contains("PC 国服"))
             throw new InvalidOperationException("Offline PC guidance must refer to the selected client.");
         if(vm.TemplateDirectory!=Path.Combine(Worker.UserFolder,"templates-pc") ||
@@ -803,6 +806,8 @@ internal static class Program
            Named<Button>("BootButton").IsVisible || vm.BoundPlayer(mainPlayer.Serial))
             throw new InvalidOperationException("PC selection still targets Android.");
         vm.SaveStartup(initialBoot with {Platform=2});
+        if(vm.ExitTask.HasSettings || vm.PcDisplayRequest(true,true)!=null)
+            throw new InvalidOperationException("Android must not receive PC display settings.");
         vm.DeviceAddress=mainPlayer.Serial;
         vm.DeviceName=mainPlayer.Name;
         vm.Online=true;
