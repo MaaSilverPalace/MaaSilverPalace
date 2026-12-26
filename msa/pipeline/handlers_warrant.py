@@ -11,7 +11,7 @@ from maa.custom_recognition import CustomRecognition
 
 from .. import daily, game_day, roam, screens, warrant, warrant_rewards
 from ..combat_nav import stable_tap
-from ..flow import GUIDE_PAGES, Manual, stable
+from ..flow import GUIDE_PAGES, Manual
 from ..vision import USER
 from .actions import CallbackRegistry, begin_task, finish_task, run_subgraph
 from .context import PipelineSession
@@ -211,9 +211,8 @@ def _roam_check_iteration(
         session.scratch["roam.loop_done"] = True
         return True
     session.cache.invalidate()
-    view = runner.until({"guide"}, 10, "未回到城中漫游")
+    view, button = roam.next_target(runner)
     session.scratch["roam.last_view"] = view
-    button = roam.target(view)
     if not button:
         session.scratch["roam.loop_done"] = True
         session.scratch["roam.pending_view"] = None
@@ -235,19 +234,9 @@ def _roam_claim_once(
     view = session.scratch["roam.pending_view"]
     button = session.scratch["roam.pending_button"]
     taken = session.scratch["roam.taken"]
-    runner.wait(0.32)
     session.cache.invalidate()
-    fresh = runner.observe()
-    key = roam.claim_key(view, button)
-    if not stable(view, button, fresh, roam.target(fresh)) or key in taken:
-        raise Manual("未识别到城中漫游领取结果")
-    taken.add(key)
-    runner.claim_started = True
-    runner.device.tap(*button.point)
+    key = roam.claim_once(runner, view, button, taken)
     session.cache.invalidate()
-    runner.log(
-        "城中漫游 · " + ("领取达标任务" if not button.icon else "领取活跃度奖励")
-    )
     runner.wait(2)
     result = runner.until({"guide", "item_received"}, 10, "未确认漫游领取结果")
     session.scratch["roam.claim_result"] = result

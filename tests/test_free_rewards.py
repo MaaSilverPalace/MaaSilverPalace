@@ -75,6 +75,14 @@ def test_unstable_or_ambiguous_amount_is_not_counted():
     assert [data["counts"] for k, data in r.events if k == "free_receipt"] == [[]]
 
 
+@pytest.mark.parametrize("interrupt", [popup("10", hit("选择道具", 640, 400)), empty()])
+def test_receipt_never_resumes_across_an_unrelated_dialog_or_page(interrupt):
+    replay = Replay(mail(), mail(), mail(), popup(), interrupt, popup(), popup(), empty())
+    assert replay.run("mail") == "manual"
+    assert replay.inputs == [(610, 531)]
+    assert not any(kind == "free_receipt" for kind, _ in replay.events)
+
+
 def test_no_duplicate_for_stalled_receipt():
     r = Replay(mail(), mail(), mail(), popup())
     assert r.run("mail") == "manual"

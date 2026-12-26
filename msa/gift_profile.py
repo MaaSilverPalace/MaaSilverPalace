@@ -334,9 +334,18 @@ def open_profile(runner, first, target):
         pc = first.pc
         label = "同谋" if pc else "角色"
 
+        def same_menu(view):
+            return (
+                view.pc == pc
+                and view.size == first.size
+                and view.scene == "home"
+                and view.in_menu
+                and not screens.overlay(view)
+            )
+
         def role_button(view):
             x, y = (757, 399) if pc else (396, 315)
-            if view.pc == pc and view.scene == "home" and view.in_menu and not screens.overlay(view):
+            if same_menu(view):
                 return screens.at(view, label, x, y, 21, 13, 0.94)
 
         if not first.in_menu:
@@ -346,6 +355,11 @@ def open_profile(runner, first, target):
         def menu(view):
             button = role_button(view)
             if not button:
+                # A missing label resets the pair. A misplaced or duplicate one is unsafe.
+                if same_menu(view) and not any(
+                    h.text == label and h.score >= .94 for h in view.hits
+                ):
+                    return None
                 raise Manual(f"{label}入口已变化")
             return label, button.point
 

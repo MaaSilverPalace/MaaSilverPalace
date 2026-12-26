@@ -156,6 +156,36 @@ def test_energy_read_only_on_stable_stage():
     assert clicks == [(1097, 41), (496, 544)]
 
 
+def test_energy_clock_waits_for_a_fresh_pair_after_missing_balance():
+    page = tier_panel(2)
+    page.hits[6] = hit("13/240+", 1055, 40)
+    missing = tier_panel(2)
+    missing.hits.pop(6)
+    r, clicks = mock_runner(missing, page, missing, page, page, clock_popup(), clock_popup(), page)
+    assert "22:41:26" in energy_clock.read_clock(r)
+    assert clicks == [(1097, 41), (496, 544)]
+
+
+@pytest.mark.parametrize("change", ["missing", "out_of_range", "conflict", "popup"])
+def test_energy_clock_never_taps_across_a_gap_or_invalid_reading(change):
+    page, other = tier_panel(2), tier_panel(2)
+    if change == "missing":
+        other.hits.pop(6)
+        frames = [page, other, page, other, page]
+    else:
+        if change == "out_of_range":
+            other.hits[6] = hit("241/240+", 1055, 40)
+        elif change == "conflict":
+            other.hits.append(hit("30/240+", 1055, 40))
+        else:
+            other = clock_popup()
+        frames = [page, other, page, page]
+    r, clicks = mock_runner(*frames)
+    with pytest.raises(Manual):
+        energy_clock.read_clock(r)
+    assert not clicks
+
+
 @pytest.mark.parametrize("value,expected", [("240/240+", "已回满"), ("20/240", "按余额估算")])
 def test_energy_skip_unnecessary_taps(value, expected):
     page = tier_panel(2)

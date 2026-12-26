@@ -391,11 +391,19 @@ def test_skin_variants_are_grouped_and_ambiguous_matches_are_rejected(monkeypatc
     assert not gift_profile.portrait_name(second)
 
 
-def test_character_menu_to_doorstep_and_bag():
+@pytest.mark.parametrize("flicker", [False, True])
+def test_character_menu_to_doorstep_and_bag(flicker):
     d = Journey(False)
-    d.frames = [View(BASE, [icon("mail", 1019, 188), hit("角色", 396, 315)])]
+    menu = View(BASE, [icon("mail", 1019, 188), hit("角色", 396, 315)])
+    if flicker:
+        gap = View(BASE, [icon("mail", 1019, 188)])
+        settling = View(BASE, [icon("mail", 1019, 188), hit("角色", 402, 315)])
+        settled = View(BASE, [icon("mail", 1019, 188), hit("角色", 403, 315)])
+        d.frames = [menu, menu, menu, gap, settling, settled]
+    else:
+        d.frames = [menu]
     d.routes = [
-        ((396, 315), identity("法索")),
+        ((403 if flicker else 396, 315), identity("法索")),
         ((1186, 664), roles(False)),
         ((364, 418), roles(True)),
         ((666, 160), identity("尔阁")),
@@ -406,6 +414,25 @@ def test_character_menu_to_doorstep_and_bag():
     ]
     assert gifting.prepare(client(d), "尔阁") == "尔阁"
     assert not d.routes and (1107, 663) not in d.inputs
+
+
+@pytest.mark.parametrize("change", ["missing", "duplicate", "overlay", "other_page"])
+def test_character_menu_does_not_tap_an_unconfirmed_entry(change):
+    menu = View(BASE, [icon("mail", 1019, 188), hit("角色", 396, 315)])
+    changed = View(BASE, list(menu.hits))
+    if change == "missing":
+        changed.hits.pop()
+    elif change == "duplicate":
+        changed.hits.append(hit("角色", 397, 315))
+    elif change == "overlay":
+        changed.hits.append(hit("确认", 750, 450))
+    else:
+        changed = identity("法索")
+    frames = [changed] * (5 if change == "missing" else 1)
+    d = Replay(menu, menu, menu, *frames, menu, menu)
+    with pytest.raises(Manual):
+        gifting.prepare(client(d), "尔阁")
+    assert not d.inputs
 
 
 @pytest.mark.parametrize("requested", ["", GUEST])

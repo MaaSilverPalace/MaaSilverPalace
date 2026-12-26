@@ -1,5 +1,7 @@
 """Free activity on the City Stroll page. Ready rows and chests collect in batches."""
 
+import re
+
 from . import screens
 from .flow import Manual, stable
 from .vision import Hit
@@ -51,6 +53,11 @@ def claim_key(view, button):
     raise Manual("未确认城中漫游奖励所在行")
 
 
+def _progress(view, y):
+    x, dy = (401, 27) if view.pc else (350, 35)
+    return screens.value(view, r"进度\d+/\d+", x, y + dy, 48, 10, .85)
+
+
 def target(view):
     x, y = (104, 51) if view.pc else (164, 53)
     if (
@@ -59,12 +66,56 @@ def target(view):
         or not screens.at(view, "城中漫游", x, y)
     ):
         return None
-    bx, px, dy = (1028, 401, 27) if view.pc else (1125, 350, 35)
+    bx = 1028 if view.pc else 1125
     for y in _row_centers(view):
         button = screens.at(view, "领取", bx, y)
-        if button and screens.at(view, r"进度([1-9]\d*)/\1", px, y + dy, 48, 10, 0.85):
+        if button and re.fullmatch(r"进度([1-9]\d*)/\1", _progress(view, y)):
             return button
     return next((h for h in view.hits if h.icon == "roam_gift"), None)
+
+
+def next_target(runner):
+    """Rows and chest markers may render after the guide heading."""
+    view = runner.until({"guide"}, 10, "未回到城中漫游")
+    pc = view.pc
+    for attempt in range(3):
+        if attempt:
+            runner.wait(.32)
+            view = runner.observe()
+        if (view.pc != pc or view.size != screens.BASE or screens.overlay(view)
+                or view.scene not in {"guide", "unknown"}):
+            raise Manual("城中漫游页面已变化，未领取")
+        if view.scene == "guide" and runner.last_state.mode == "ready":
+            button = target(view)
+            if button or attempt == 2:
+                return view, button
+    raise Manual("未确认城中漫游页面，未领取")
+
+
+def claim_once(runner, view, button, taken):
+    key = claim_key(view, button)
+    if key in taken:
+        raise Manual("城中漫游奖励已点击过，不重复领取")
+    if not button.icon:
+        row = min(_row_centers(view), key=lambda y: abs(button.point[1] - y))
+        progress = _progress(view, row)
+
+    def same_target(page):
+        if not button.icon and _progress(page, row) not in ("", progress):
+            raise Manual("城中漫游任务进度已变化，未领取")
+        current = target(page)
+        if current and (claim_key(page, current) != key or not stable(view, button, page, current)):
+            raise Manual("城中漫游奖励目标已变化，未领取")
+        return current
+
+    _, _, confirmed = runner.confirm_control(
+        view, same_target, "未连续确认城中漫游奖励，未领取", interval=.32
+    )
+    taken.add(key)
+    runner.claim_started = True
+    runner.device.tap(*confirmed.point)
+    runner.log("城中漫游 · " + ("领取达标任务" if not confirmed.icon else "领取活跃度奖励"))
+    return key
 
 
 def collect(runner):
@@ -85,21 +136,10 @@ def collect(runner):
     runner.wait(1.2)
     taken = set()
     for _ in range(4):
-        view = runner.until({"guide"}, 10, "未回到城中漫游")
-        button = target(view)
+        view, button = next_target(runner)
         if not button:
             break
-        runner.wait(0.32)
-        fresh = runner.observe()
-        key = claim_key(view, button)
-        if not stable(view, button, fresh, target(fresh)) or key in taken:
-            raise Manual("未识别到城中漫游领取结果")
-        taken.add(key)
-        runner.claim_started = True
-        runner.device.tap(*button.point)
-        runner.log(
-            "城中漫游 · " + ("领取达标任务" if not button.icon else "领取活跃度奖励")
-        )
+        key = claim_once(runner, view, button, taken)
         runner.wait(2)
         result = runner.until({"guide", "item_received"}, 10, "未确认漫游领取结果")
         if result.scene == "item_received":

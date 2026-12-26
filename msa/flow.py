@@ -433,6 +433,39 @@ class Runner:
                     continue
             self.wait(poll)
 
+    def confirm_control(self, view, button, error, *, interval=.22, sliding=False):
+        """Observe only. A gap discards the previous hit, never the original page."""
+        origin = view
+        if screens.overlay(origin):
+            raise Manual(error)
+        initial = target = button(view)
+        tab = view.active_warrant
+        # As in jobs.stable, allow up to six observations including the first.
+        for _ in range(5):
+            self.wait(interval)
+            fresh = self.observe()
+            if (fresh.pc != origin.pc or fresh.size != origin.size
+                    or fresh.scene not in (origin.scene, "unknown")
+                    or screens.overlay(fresh)
+                    or (fresh.event_name and fresh.event_name != origin.event_name)
+                    or (tab and fresh.active_warrant and fresh.active_warrant != tab)):
+                raise Manual(error)
+            verify = button(fresh)
+            # The Chronicle highlight may reappear after the page title.
+            tab = tab or fresh.active_warrant
+            if (self.last_state.mode != "ready" or fresh.scene != origin.scene
+                    or fresh.event_name != origin.event_name or fresh.active_warrant != tab
+                    or (origin.scene == "home" and bool(fresh.in_menu) != bool(origin.in_menu))):
+                target = None
+                continue
+            # Only explicitly animated controls may settle at a different position.
+            if initial and verify and not sliding and not stable(origin, initial, fresh, verify):
+                raise Manual(error)
+            if target and view.active_warrant == tab and stable(view, target, fresh, verify):
+                return view, fresh, verify
+            view, target = fresh, verify
+        raise Manual(error)
+
     def press(self, view: View, key: str, label: str, *, bottom=0.0, scope=""):
         if self.task in {"warrant", "locate"}:
             allowed = {
@@ -453,10 +486,19 @@ class Runner:
             ):
                 raise Manual("行令检查仅允许切换页面")
 
+        group_tab = key in GROUPS and view.pc and view.scene == "training"
+        if group_tab:
+            group = identify(view).key
+
         def button(page):
             if key == "warrant_close":
                 return warrant.exit_button(page)
-            return page.single(key, bottom=bottom)
+            if group_tab and page.scene == "training" and identify(page).key != group:
+                raise Manual(f"{label}位置或页面已变化，未点击")
+            hit = page.single(key, bottom=bottom)
+            if key == "close" and hit and page.scene == "training" and not warrant.inside(hit, (1185, 42)):
+                raise Manual("未确认历练页关闭按钮，停止切换任务")
+            return hit
 
         target = button(view)
         if target is None:
@@ -470,15 +512,22 @@ class Runner:
         )
         if self.sent[action]:
             raise Manual(f"{label}已点击过一次，不重复提交")
-        self.wait(0.22)
-        fresh = self.observe()
-        if (
-            key == "warrant"
-            and not fresh.in_menu
-            or view.active_warrant != fresh.active_warrant
-        ):
-            raise Manual("行令页面正在变化，未点击")
-        verify = button(fresh)
+        menu_entry = view.scene == "home" and view.in_menu and key in {
+            "events", "guide", "estate", "mail", "warrant"
+        }
+        if (group_tab or menu_entry or key in {"menu", "close"}
+                or (view.scene in warrant.PAGES and key.startswith("warrant_"))):
+            view, fresh, verify = self.confirm_control(
+                view, button, f"未能连续确认{label}，未点击", sliding=menu_entry or group_tab
+            )
+            target = button(view)
+        else:
+            self.wait(0.22)
+            fresh = self.observe()
+            if (key == "warrant" and not fresh.in_menu
+                    or view.active_warrant != fresh.active_warrant):
+                raise Manual("行令页面正在变化，未点击")
+            verify = button(fresh)
         if key == "start" and view.pc:
             # The moving background can obscure the logo or spaced English
             # caption for a frame. Never reuse a point from before that gap.
@@ -497,34 +546,6 @@ class Runner:
                 view, target = fresh, verify
                 fresh = self.observe()
                 verify = button(fresh)
-        if key in GROUPS and view.pc and view.scene == "training":
-            # The lower tabs can still slide upwards after F2 opens the
-            # catalogue. Wait on the same page only, before the first tap.
-            origin = identify(view).key
-            for attempt in range(4):
-                if (not fresh.pc or fresh.scene != "training" or identify(fresh).key != origin
-                        or screens.overlay(fresh) or not verify or self.last_state.mode != "ready"):
-                    raise Manual(f"{label}位置或页面已变化，未点击")
-                if stable(view, target, fresh, verify) or attempt == 3:
-                    break
-                self.wait(.25)
-                view, target = fresh, verify
-                fresh = self.observe()
-                verify = button(fresh)
-        if (key in {"events", "guide", "estate", "mail", "warrant"}
-                and view.in_menu and fresh.in_menu and view.scene == fresh.scene == "home"
-                and not stable(view, target, fresh, verify)):
-            # An animating menu can expose the OCR label before the icon.
-            # Wait for one stable pair in the same menu, without a second tap.
-            for _ in range(3):
-                self.wait(.32)
-                view, target = fresh, verify
-                fresh = self.observe()
-                verify = button(fresh)
-                if not fresh.in_menu or fresh.scene != "home" or screens.overlay(fresh):
-                    raise Manual("已离开菜单，未点击" + label)
-                if target and stable(view, target, fresh, verify):
-                    break
         if not target or self.last_state.mode != "ready" or not stable(view, target, fresh, verify):
             raise Manual(f"{label}位置或页面已变化，未点击")
         if key == "sign_take" and (
@@ -786,6 +807,17 @@ class Runner:
             <= 6
         )
 
+    def confirm_shortcut(self, screen, shortcut):
+        from .pc_hud import world_anchor
+
+        def menu(page):
+            return page.single("menu") if world_anchor(page) else None
+
+        error = f"主城画面已变化，未按 {shortcut}"
+        self.confirm_control(screen, menu, error)
+        if self.last_state.key != "home":
+            raise Manual(error)
+
     def open_page(self, key, label, scenes, *, ready=None):
         if self.pipeline_navigation is not None:
             from .pipeline.handlers_enter import open_page
@@ -800,20 +832,10 @@ class Runner:
             and getattr(self.device, "is_pc", False) is True
             and (self.task not in {"warrant", "locate"} or key == "warrant")
         ):
-            from .pc_hud import world_anchor
-
             action = (self.task, self.round_number, self.recovered, "shortcut", key)
             if self.sent[action]:
                 raise Manual(f"已按过 {shortcut}，请核对{label}页面")
-            self.wait(0.22)
-            fresh = self.observe()
-            if (
-                self.last_state.key != "home"
-                or not screen.single("menu")
-                or not world_anchor(screen) or not world_anchor(fresh)
-                or not stable(screen, screen.single("menu"), fresh, fresh.single("menu"))
-            ):
-                raise Manual(f"主城画面已变化，未按 {shortcut}")
+            self.confirm_shortcut(screen, shortcut)
             self.device.shortcut(shortcut)
             self.sent[action] += 1
             self.log(f"已按 {shortcut} 打开{label}")
@@ -854,23 +876,32 @@ class Runner:
         return screen
 
     def dismiss_award(self, view, name, scope, *, book=None):
-        from .free_rewards import close_button, confirmed_counts, confirmed_icon, record
+        from .free_rewards import (
+            close_button,
+            confirmed_counts,
+            confirmed_icon,
+            record,
+            unsafe_prompt,
+        )
 
-        if not close_button(view):
+        def checked_close(page):
+            close = close_button(page)
+            if not close and unsafe_prompt(page):
+                raise Manual("物品结果有其他选择，未关闭")
+            return close
+
+        if view.scene != "item_received":
             raise Manual("未确认物品结果和空白关闭区，不点击")
-        self.wait(0.25)
-        fresh = self.observe()
-        if self.last_state.mode != "ready" or view.pc != fresh.pc or not stable(
-            view, close_button(view), fresh, close_button(fresh)
-        ):
-            raise Manual("物品结果已变化，未关闭")
+        view, fresh, close = self.confirm_control(
+            view, checked_close, "物品结果已变化，未关闭", interval=.25
+        )
         counts = confirmed_counts(view, fresh)
         icon = confirmed_icon(view, fresh)
         token = (self.task, self.round_number, self.recovered, scope, "dismiss")
         if self.sent[token]:
             raise Manual("已关闭过此物品结果，不重复点击")
         self.sent[token] += 1
-        self.device.tap(*close_button(fresh).point)
+        self.device.tap(*close.point)
         self.log(
             name
             + " · 已关闭物品结果"
@@ -1258,22 +1289,9 @@ class Runner:
         elif screen.pc and screen.scene in (
             {"mailbox", "event_list", "signin"} | GUIDE_PAGES | set(warrant.PAGES)
         ):
-            # A direct shortcut can expose the title before its animation
-            # settles. Require a stable pair on the same page before Esc.
-            for _ in range(3):
-                anchor = pc_ui.exit_anchor(screen)
-                self.wait(0.25)
-                fresh = self.observe()
-                if (
-                    self.last_state.mode != "ready" or fresh.scene != screen.scene
-                    or fresh.event_name != screen.event_name or screens.overlay(fresh)
-                ):
-                    raise Manual("PC 页面已变化，未按 Esc")
-                if anchor and stable(screen, anchor, fresh, pc_ui.exit_anchor(fresh)):
-                    break
-                screen = fresh
-            else:
-                raise Manual("PC 页面未稳定，未按 Esc")
+            self.confirm_control(
+                screen, pc_ui.exit_anchor, "PC 页面已变化，未按 Esc", interval=.25, sliding=True
+            )
             self.device.back()
             self.log("已按 Esc 返回上一级")
             self._wait_closed("PC 页面", "未确认已返回 PC 主界面或菜单")

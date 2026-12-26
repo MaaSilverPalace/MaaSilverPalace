@@ -9,6 +9,14 @@ from . import screens
 PREVIEW_SIZE = 40
 
 
+def unsafe_prompt(view):
+    return len(view.find("dismiss")) > 1 or any(
+        re.search("选择|购买|解锁|提交|兑换|消耗|继续挑战|再来|确定", h.text)
+        for h in view.hits
+        if not h.icon and h.score >= 0.55
+    )
+
+
 def close_button(view):
     if view.scene != "item_received" or screens.overlay(view):
         return None
@@ -17,11 +25,7 @@ def close_button(view):
         return None
     if abs(label.point[0] - 640) > 34 or abs(label.point[1] - 664) > 13:
         return None
-    if any(
-        re.search("选择|购买|解锁|提交|兑换|消耗|继续挑战|再来|确定", h.text)
-        for h in view.hits
-        if not h.icon and h.score >= 0.55
-    ):
+    if unsafe_prompt(view):
         return None
     return label if screens.at(view, "已获得", 640, 156 if view.pc else 194, 22, 12, 0.92) else None
 

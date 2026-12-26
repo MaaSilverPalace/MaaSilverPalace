@@ -56,6 +56,50 @@ def test_only_icon_and_cancel_are_tapped(have):
     assert taps == ([(973, 40), (496, 544)] if have < 300 else [])
 
 
+def test_leisure_waits_for_fresh_pair_after_missing_balance():
+    missing = city(248)
+    missing.hits.pop()
+    page = city(248)
+    frames = [missing, page, missing, page, page]
+    taps = []
+    runner = SimpleNamespace(
+        observe=lambda: frames.pop(0), last_state=SimpleNamespace(mode="ready"),
+        device=SimpleNamespace(tap=lambda *pt: taps.append(pt), screenshot=popup),
+        vision=SimpleNamespace(read=lambda im: im), wait=lambda _: None,
+        until=lambda *_: page,
+    )
+    assert "248/300" in leisure.read_clock(runner)
+    assert not frames and taps == [(973, 40), (496, 544)]
+
+
+@pytest.mark.parametrize("change", ["missing", "out_of_range", "conflict", "popup", "platform"])
+def test_leisure_never_taps_across_a_gap_or_invalid_reading(change):
+    page, other = city(248), city(248)
+    if change == "missing":
+        other.hits.pop()
+        frames = iter([page, other] * 3)
+    elif change == "platform":
+        other.hits.pop()
+        pc = View((1280, 720), [
+            hit("万能事务", 640, 268), hit("内幕交换", 934, 391), hit("248/300", 1098, 40),
+        ], pc=True)
+        frames = iter([page, other, pc, pc])
+    else:
+        if change == "out_of_range":
+            other = city(301)
+        elif change == "conflict":
+            other.hits.append(hit("247/300", 1028, 39))
+        else:
+            other = popup()
+        frames = iter([page, other, page, page])
+    runner = SimpleNamespace(
+        observe=lambda: next(frames), last_state=SimpleNamespace(mode="ready"),
+        wait=lambda _: None, device=SimpleNamespace(tap=lambda *_: pytest.fail("unexpected tap")),
+    )
+    with pytest.raises(Manual):
+        leisure.read_clock(runner)
+
+
 def test_unknown_popup_does_not_allow_input():
     bad = popup()
     bad.hits[0] = hit("精力补充", 367, 156)

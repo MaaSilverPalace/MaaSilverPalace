@@ -188,10 +188,17 @@ def test_pc_waits_for_opening_catalogue_to_finish_sliding_before_selecting_a_tab
     r.press(first, "equipment", "行装整顿")
     assert taps == [(233, 410)]
 
-    for changed in (menu(), replace(ready, hits=ready.hits[:-1]),
+    missing = replace(ready, hits=ready.hits[:-1])
+    r, taps = replay(ready, missing, ready, ready)
+    r.task = "practice"
+    r.press(first, "equipment", "行装整顿")
+    assert taps == [(233, 410)]
+
+    for changed in (menu(), missing,
                     replace(ready, hits=ready.hits + [hit("确认", 630, 310)]),
                     replace(ready, pc=False)):
-        r, taps = replay(ready, changed)
+        # A missing tab may recover. A different page must abort immediately.
+        r, taps = replay(ready, *([changed] * 4 if changed is missing else [changed]))
         r.task = "practice"
         with pytest.raises(Manual):
             r.press(first, "equipment", "行装整顿")

@@ -661,6 +661,17 @@ def fight(runner, settings):
                     cancel_assist(runner, fr)
                     cancelled = True
                     last_seen = runner.clock()
+                elif (
+                    state.key == "home" and not weekly and prev >= 0 and not rollback
+                    and not s.overlay(fr)
+                    and not any(h.text in ("开启历练", "领取奖励", "对话", "咖啡工坊", "F")
+                                for h in fr.hits)
+                ):
+                    # One stray world view can interrupt a live HUD. Keep the
+                    # original timeout and require the same two-frame recovery
+                    # as a contradictory counter. A second home stops input.
+                    rollback = True
+                    runner.report(State("battle_wait", "疑似离开战斗，暂停输入并复核", "wait"))
                 elif state.key not in (
                     "unknown",
                     "battle_hud",

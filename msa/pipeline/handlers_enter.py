@@ -9,7 +9,7 @@ from maa.context import Context
 from maa.custom_action import CustomAction
 from maa.custom_recognition import CustomRecognition
 
-from .. import pc_hud, pc_ui, screens, warrant
+from .. import pc_ui, screens, warrant
 from ..adb import FocusLost
 from ..entry import RETURN_PAGES, entrances, unwind
 from ..flow import GUIDE_PAGES, TASK_PAGES, Manual, stable
@@ -938,17 +938,8 @@ def _pc_press_shortcut(
     action = (runner.task, runner.round_number, runner.recovered, "shortcut", key)
     if runner.sent[action]:
         raise Manual(f"已按过 {shortcut}，请核对{label}页面")
-    runner.wait(0.22)
     session.cache.invalidate()
-    fresh = runner.observe()
-    if (
-        runner.last_state.key != "home"
-        or not screen.single("menu")
-        or not pc_hud.world_anchor(screen)
-        or not pc_hud.world_anchor(fresh)
-        or not stable(screen, screen.single("menu"), fresh, fresh.single("menu"))
-    ):
-        raise Manual(f"主城画面已变化，未按 {shortcut}")
+    runner.confirm_shortcut(screen, shortcut)
     runner.device.shortcut(shortcut)
     runner.sent[action] += 1
     runner.log(f"已按 {shortcut} 打开{label}")
@@ -1108,25 +1099,10 @@ def _pc_return_home_act(
     if screen.scene in (
         {"mailbox", "event_list", "signin"} | GUIDE_PAGES | set(warrant.PAGES)
     ):
-        # A direct shortcut can expose the title before its animation settles.
-        # Require a stable pair of pc_ui.exit_anchor on the same page before Esc.
-        for _ in range(3):
-            anchor = pc_ui.exit_anchor(screen)
-            runner.wait(0.25)
-            session.cache.invalidate()
-            fresh = runner.observe()
-            if (
-                runner.last_state.mode != "ready"
-                or fresh.scene != screen.scene
-                or fresh.event_name != screen.event_name
-                or screens.overlay(fresh)
-            ):
-                raise Manual("PC 页面已变化，未按 Esc")
-            if anchor and stable(screen, anchor, fresh, pc_ui.exit_anchor(fresh)):
-                break
-            screen = fresh
-        else:
-            raise Manual("PC 页面未稳定，未按 Esc")
+        session.cache.invalidate()
+        runner.confirm_control(
+            screen, pc_ui.exit_anchor, "PC 页面已变化，未按 Esc", interval=.25, sliding=True
+        )
         runner.device.back()
         runner.log("已按 Esc 返回上一级")
         if _early_home_after_close(session) is not None:

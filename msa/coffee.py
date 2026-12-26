@@ -455,13 +455,17 @@ def prepare(runner, stage, *, peak_reserve=None):
     destination = "coffee_peak" if stage.id == "peak" else "coffee_menu"
     if first.scene != destination:
         label, x = ("峰值营业", 383) if stage.id == "peak" else ("日常营业", 181)
+
         def tab(f):
-            from .screens import overlay
-            if f.scene != first.scene or overlay(f):
+            if (f.pc != first.pc or f.size != first.size or f.scene != first.scene
+                    or screens.overlay(f)):
                 raise Manual("工坊标签已变化")
+            if not any(h.text == label and h.score >= .92 for h in f.hits):
+                return None  # Wait for a new pair while the tab text fades in.
             if f.pc:
                 return label, button(f, label, 130 if label == "日常营业" else 300, 92, 95, 36)
             return label, button(f, label, x, 92, 22, 12)
+
         _, pt = stable(runner, tab)
         runner.device.tap(*pt)
         first = runner.until({destination}, 12, "未确认切换到" + label)

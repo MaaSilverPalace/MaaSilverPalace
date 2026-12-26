@@ -16,10 +16,20 @@ def checked(runner):
 
 
 def leave(runner, screen):
-    if not income(screen):
+    if not screens.estate_header(screen):
         raise Manual("请关闭地产详情后回到菜单")
-    runner.wait(0.25)
-    if not checked(runner):
+    previous = income(screen)
+    for _ in range(5):
+        runner.wait(0.25)
+        fresh = runner.observe()
+        if (fresh.pc != screen.pc or fresh.size != screen.size
+                or not screens.estate_header(fresh)):
+            raise Manual("地产页面已变化，未关闭")
+        current = income(fresh)
+        if previous and current:
+            break
+        previous = current
+    else:
         raise Manual("地产页面已变化，未关闭")
     if screen.pc:
         runner.device.back()

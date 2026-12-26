@@ -66,6 +66,34 @@ def test_pc_switch_tabs_uses_detected_label():
     assert taps == [(294, 87)]
 
 
+def test_pc_switch_tabs_rechecks_after_label_fades():
+    v = menu()
+    gap = replace(v, hits=[h for h in v.hits if h.text != "峰值营业"])
+    settling = replace(v, hits=gap.hits + [hit("峰值营业", 300, 87)])
+    settled = replace(v, hits=gap.hits + [hit("峰值营业", 301, 87)])
+    r, taps = replay(v, v, gap, settling, settled, menu(True))
+    coffee.prepare(r, coffee.STAGES["peak"])
+    assert taps == [(301, 87)]
+
+
+@pytest.mark.parametrize("change", ["missing", "duplicate", "overlay", "other_page"])
+def test_pc_switch_tabs_rejects_unconfirmed_label(change):
+    v = menu()
+    if change == "missing":
+        changed = replace(v, hits=[h for h in v.hits if h.text != "峰值营业"])
+    elif change == "duplicate":
+        changed = replace(v, hits=v.hits + [hit("峰值营业", 295, 87)])
+    elif change == "overlay":
+        changed = replace(v, hits=v.hits + [hit("确认购买", 750, 450)])
+    else:
+        changed = menu(True)
+    frames = [changed] * (5 if change == "missing" else 1)
+    r, taps = replay(v, v, *frames, v, v, menu(True))
+    with pytest.raises(Manual):
+        coffee.prepare(r, coffee.STAGES["peak"])
+    assert not taps
+
+
 @pytest.mark.parametrize("offset", [0, 80])
 def test_ticket_icon_joined_to_balance_needs_two_matching_full_width_crops(offset):
     label = replace(hit("-14/300+", 1118 + offset, 39), score=.841)

@@ -597,6 +597,33 @@ def test_one_bad_read_pauses_until_two_fresh_living_huds(monkeypatch, glitch):
     assert replay.actions == [("press", 1020, 540, 65)] * expected
 
 
+@pytest.mark.parametrize("recovery_frames", [1, 2])
+def test_fleeting_home_during_combat_needs_two_living_huds(monkeypatch, recovery_frames):
+    live = combat.Hud(0, 179, (1020, 540), "9085/9085", 1)
+    home = panel(("菜单", 1188, 47, "menu"))
+    after = replace(live, seconds=178)
+    replay = Replay(live, *([home] * 6), *([after] * recovery_frames), combat.Hud(1, total=1))
+    monkeypatch.setattr(combat, "scan", lambda _, f, **kw: None if f is home else f)
+    combat.fight(replay.runner(), Practice(mode="basic"))
+    # The first restored HUD is evidence only, never an attack.
+    assert replay.actions == [("press", 1020, 540, 65)] * recovery_frames
+
+
+@pytest.mark.parametrize("extra", [
+    None, ("确认", 750, 450), ("开启历练", 756, 379), ("邮件", 78, 248, "mail"),
+])
+def test_persistent_home_or_interaction_stops_combat(monkeypatch, extra):
+    live = combat.Hud(0, 179, (1020, 540), "9085/9085", 1)
+    home = panel(("菜单", 1188, 47, "menu"))
+    if extra:
+        home.hits.append(hit(*extra))
+    replay = Replay(live, *([home] * (6 if extra else 16)))
+    monkeypatch.setattr(combat, "scan", lambda _, f, **kw: None if f is home else f)
+    with pytest.raises(Manual, match="已停止战斗输入"):
+        combat.fight(replay.runner(), Practice(mode="basic"))
+    assert replay.actions == [("press", 1020, 540, 65)]
+
+
 def test_ending_or_time_jump_blocks_input(monkeypatch):
     for end in (
         combat.Hud(10),

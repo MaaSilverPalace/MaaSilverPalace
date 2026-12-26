@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from msa import warrant
+from msa import roam, warrant
 from msa import warrant_rewards as rail
 from msa.flow import Manual, Runner, TaskOptions, Timing
 from msa.ledger import exclusive
@@ -477,6 +477,66 @@ def test_bulk_never_scans_rows_or_resubmits_a_still_visible_button(tmp_path, pc,
     assert not any(kind in ("free_receipt", "warrant") for kind, _ in events)
 
 
+def _log_with_book(tab="day", x=100):
+    page = warrant_frame(tab)
+    page.hits.append(icon("warrant_close", 1185, 42))
+    if x is not None:
+        page.hits.append(icon("warrant_book", x, 126))
+    return page
+
+
+def test_collect_then_switch_to_levels_after_highlight_and_button_flicker(tmp_path):
+    class ClaimDevice(RailDevice):
+        def tap(self, x, y):
+            if (x, y) == (818, 664):
+                self.inputs.append((x, y))
+                self.frames = [
+                    _log_with_book(""),  # post-click popup check
+                    _log_with_book(""),  # the highlight hasn't reappeared yet
+                    _log_with_book("day"),
+                    _log_with_book("day", None),
+                    _log_with_book("day", 103),
+                    _log_with_book("day", 104),
+                ]
+            elif (x, y) == (104, 126):
+                self.inputs.append((x, y))
+                self.frames = [book_view()]
+            else:
+                super().tap(x, y)
+
+    device = ClaimDevice(tmp_path)
+    page = _log_with_book()
+    page.hits.append(hit("一键收取", 818, 664))
+    device.frames = [page]
+    runner, _ = _make_runner(
+        device, options={"claim_warrant": True, "claim_levels": True, "warrant_tabs": ["day"]}
+    )
+    runner.task = "warrant"
+    assert warrant.collect_all(runner, page).claimed == 1
+    assert rail.run(runner, root=tmp_path)
+    assert device.inputs == [(818, 664), (104, 126), rail.CLAIM, (779, 654)]
+
+
+@pytest.mark.parametrize("change", ["other_tab", "missing", "overlay", "other_page"])
+def test_switch_to_book_rejects_unsafe_or_persistently_unreadable_frames(change):
+    fresh = _log_with_book()
+    if change == "other_tab":
+        fresh.active_warrant = "week"
+    elif change == "missing":
+        fresh.active_warrant = ""
+    elif change == "overlay":
+        fresh.hits.append(hit("确认", 750, 450))
+    else:
+        fresh = book_view()
+    device = Replay(fresh)
+    runner, _ = _make_runner(device)
+    runner.task = "warrant"
+    with pytest.raises(Manual):
+        runner.press(_log_with_book(), "warrant_book", "行录")
+    assert not device.inputs
+    assert device.now < 2
+
+
 def test_android_bulk_claim_shortcut_dismisses_award_outside_lock(tmp_path):
     pdir = _pipeline_dir(tmp_path)
     registry = _build_registry()
@@ -608,6 +668,40 @@ def test_warrant_level_rewards_end_to_end_and_idempotent(tmp_path, pair):
 # ---------------------------------------------------------------------------
 
 
+def test_roam_collect_discards_hits_from_before_a_gap_and_taps_latest_only():
+    empty = _android_roam_view(has_row=False)
+    ready = _android_roam_view()
+    shifted = _android_roam_view()
+    shifted.hits[-1] = hit("领取", 1128, 219)
+    # After opening, the row renders late. During confirmation it vanishes again.
+    device = Replay(empty, empty, empty, ready, empty, View(BASE, []), ready, shifted, empty)
+    runner, _ = _make_runner(device)
+    runner.task = "roam"
+    assert roam.collect(runner) == "城中漫游 · 活跃度 80"
+    assert device.inputs == [(1128, 219)]
+
+
+@pytest.mark.parametrize("change", ["other_row", "chest", "overlay", "incomplete", "changed", "taken"])
+def test_roam_claim_requires_same_earned_target_after_gap(change):
+    ready = _android_roam_view()
+    missing = _android_roam_view(has_row=False)
+    other = _android_roam_view(
+        has_row=False, second_row=change == "other_row", has_chest=change == "chest"
+    )
+    if change == "overlay":
+        other.hits.append(hit("确认", 640, 400))
+    elif change in {"incomplete", "changed"}:
+        progress = "进度0/1" if change == "incomplete" else "进度2/2"
+        other.hits.extend([hit(progress, 350, 254), hit("领取", 1125, 219)])
+    device = Replay(missing, other, ready)
+    runner, _ = _make_runner(device)
+    runner.task = "roam"
+    taken = {"roam_row_0"} if change == "taken" else set()
+    with pytest.raises(Manual):
+        roam.claim_once(runner, ready, roam.target(ready), taken)
+    assert not device.inputs and not runner.claim_started
+
+
 @pytest.mark.parametrize("second_row", [False, True])
 def test_android_roam_then_warrant_keeps_separate_results(tmp_path, second_row):
     pdir = _pipeline_dir(tmp_path)
@@ -641,6 +735,10 @@ def test_android_roam_then_warrant_keeps_separate_results(tmp_path, second_row):
                     has_row=False, has_chest=self.stage != "after_chest",
                     second_row=second_row and self.stage == "after_first",
                 )]
+                if self.stage == "after_first":
+                    # The header reappears before the rows and chest markers.
+                    blank = _android_roam_view(has_row=False)
+                    self.frames = [blank, self.frames[0], blank, self.frames[0]]
             elif (x, y) == (114, 272):  # roam chest claim -> award popup
                 self.stage = "after_chest"
                 self.frames = [_award_popup()]

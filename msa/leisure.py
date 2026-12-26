@@ -15,27 +15,34 @@ CLOCK = RecoveryClock("空闲行程", CAP, 24 * 60)
 PAGES = {"city_events", "coffee_menu", "coffee_peak"}
 
 
-def balance(view, *, popup=False):
+def balance(view, *, popup=False, strict=False):
     x = 1028 if view.scene == "city_events" and not popup else 1052
     if view.pc:
         x = 1098 if view.scene == "city_events" and not popup else 1122
+    labels = [
+        h.text for h in view.hits
+        if h.score >= .9 and inside(h, (x, 40), 27, 12) and "/" in h.text
+    ]
     values = {
-        int(m[1]) for h in view.hits
-        if h.score >= .9 and inside(h, (x, 40), 27, 12)
-        and (m := re.fullmatch(r"(\d{1,3})/300\+?", h.text))
+        int(m[1]) for label in labels
+        if (m := re.fullmatch(r"(\d{1,3})/300\+?", label))
     }
     if len(values) == 1 and (have := values.pop()) <= CAP:
         return have
+    if strict and labels:
+        raise Manual("空闲行程读数异常，未点击")
 
 
 def anchor(view):
-    have = balance(view)
     if (view.scene not in PAGES or view.size != (1280, 720) or view.dark
-            or view.transition or screens.overlay(view) or have is None):
+            or view.transition or screens.overlay(view)):
         raise Manual("未确认空闲行程图标")
+    if view.pc and view.scene != "city_events":
+        raise Manual("请在城中动向核对 PC 空闲行程")
+    have = balance(view, strict=True)
+    if have is None:
+        return None  # jobs.stable discards the previous frame.
     if view.pc:
-        if view.scene != "city_events":
-            raise Manual("请在城中动向核对 PC 空闲行程")
         return (view.scene, have), (1056, 40)
     return (view.scene, have), (973 if view.scene == "city_events" else 989, 40)
 
@@ -59,7 +66,17 @@ def cancel_point(view):
 
 
 def read_clock(runner):
-    (scene, have), icon = stable(runner, anchor)
+    origin = None
+
+    def same_page(view):
+        nonlocal origin
+        if origin is None:
+            origin = view.scene, view.pc
+        elif (view.scene, view.pc) != origin:
+            raise Manual("空闲行程页面已变化，未点击")
+        return anchor(view)
+
+    (scene, have), icon = stable(runner, same_page)
     reading = CLOCK.read(runner, have, icon, cancel_point, lambda view: balance(view, popup=True))
     if icon and have < CAP:
         runner.until({scene}, 7, "未确认返回行程页面")

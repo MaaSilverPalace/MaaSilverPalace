@@ -32,7 +32,15 @@ def anchor(view):
     if (view.scene not in PAGES or view.size != screens.BASE or view.dark
             or view.transition or view.guard or screens.overlay(view)):
         raise Manual("未确认历练精力栏")
-    have = energy.balance(screens.energy(view))
+    value = screens.energy(view)
+    # energy() also returns an empty string for conflicting counters. Only
+    # resample an absent field, never an ambiguous or out-of-range reading.
+    if not value and not any(
+        not h.icon and h.score >= .9 and "/" in h.text
+        and h.point[0] >= 955 and 28 <= h.point[1] <= 52 for h in view.hits
+    ):
+        return None
+    have = energy.balance(value)
     return (view.scene, have), screens.refill_icon(view)
 
 
@@ -70,18 +78,21 @@ def read_clock(runner):
         if page.scene not in GUIDE_PAGES | {"home"}:
             runner.return_home(page)
         page = training(runner)
-    previous, icon = anchor(page)
+    previous = anchor(page)
     for _ in range(4):
         runner.wait(.25)
-        current, point = anchor(read(runner))
-        if current == previous:
-            scene, have = current
-            verified = point if point == icon else None
+        fresh = read(runner)
+        if fresh.scene != page.scene or fresh.pc != page.pc:
+            raise Manual("历练页面已变化，未查看精力")
+        current = anchor(fresh)
+        if current and previous and current[0] == previous[0]:
+            (scene, have), point = current
+            verified = point if point == previous[1] else None
             reading = CLOCK.read(runner, have, verified, cancel_point, popup_balance)
             if verified and have < CLOCK.cap:
                 wait_page(runner, {scene}, 7)
             return summary(*reading)
-        previous, icon = current, point
+        previous = current
     raise Manual("精力余额不稳定")
 
 

@@ -464,7 +464,8 @@ def test_pc_mail_receipt_on_recorded_control_row_with_synthetic_reward(tmp_path)
     ]
 
 
-def test_mail_claim_with_item_received_emits_free_receipt(tmp_path):
+@pytest.mark.parametrize("gap", [False, True])
+def test_mail_claim_with_item_received_emits_free_receipt(tmp_path, gap):
     pdir = _prepare_daily_pipeline_dir(tmp_path)
     inbox_ready = mail_view(empty=False)
     inbox_empty = mail_view(empty=True)
@@ -472,7 +473,9 @@ def test_mail_claim_with_item_received_emits_free_receipt(tmp_path):
 
     def transition(action, dev):
         if action == ("tap", 610, 531):
-            dev.frames = [inbox_empty, award, award, inbox_empty]
+            # A half-rendered receipt is not evidence for the final count.
+            transient = [popup_view("1"), page(), page()] if gap else []
+            dev.frames = [inbox_empty, *transient, award, award, inbox_empty]
         elif action == ("tap", 640, 664):
             dev.frames = [inbox_empty]
 
@@ -1012,6 +1015,25 @@ def test_estate_android_assist_and_missed_retry_and_stale_archive(tmp_path, monk
     assert any(r["id"] == old_row["id"] and r["state"] == "expired" for r in history)
     latest = book.latest("estate")
     assert latest["state"] == "complete" and latest["attempt"] == 2
+
+
+@pytest.mark.parametrize("blocked", [False, True])
+def test_estate_exit_waits_for_balance_without_leaving_a_changed_page(blocked):
+    board = estate_board(ready=False)
+    partial = estate_board(ready=False)
+    partial.hits.pop(3)
+    city = View(screens.BASE, [hit("菜单", 1188, 47, icon="menu")])
+    runner, dev, _, _ = _make_runner(
+        [partial, city if blocked else board, board, city],
+        serial="emu-leave",
+    )
+    if blocked:
+        with pytest.raises(Manual):
+            estate_mod.leave(runner, board)
+        assert not dev.inputs
+    else:
+        estate_mod.leave(runner, board)
+        assert dev.inputs == [(1185, 42)]
 
 
 def test_estate_pc_claim_and_multi_task_leave_behavior(tmp_path):

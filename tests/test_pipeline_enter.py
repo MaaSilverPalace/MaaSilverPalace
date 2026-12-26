@@ -875,6 +875,42 @@ def test_pc_open_page_uses_shortcuts_with_two_frame_world_anchor(
     assert dev2.shortcuts == []
 
 
+def test_android_menu_and_close_reacquire_after_short_gaps(tmp_path):
+    pdir = _pipeline_dir(tmp_path)
+    reg = _registry()
+    menu = _android_home(in_menu=True)
+    box = _android_mailbox()
+    runner, dev, _ = _make_runner([
+        _android_home(), _android_home(), menu, _text_view(), _android_home(), menu, menu,
+        box, box, _android_mailbox(with_close=False), box, box, _android_home(),
+    ])
+    runner.task = "mail"
+    session = PipelineSession(runner=runner, request={"op": "run", "tasks": ["mail"]})
+    session.scratch["nav.open"] = {"key": "mail", "label": "邮箱", "scenes": {"mailbox"}}
+    ok, session = execute_graph(session, "Android_OpenPage", {}, reg, pipeline_dir=pdir)
+    assert ok and session.error is None
+    ok, session = execute_graph(session, "Android_ReturnHome", {}, reg, pipeline_dir=pdir)
+    assert ok and session.error is None
+    assert dev.taps == [(1190, 46), (1040, 213), (1185, 42)]
+
+
+def test_pc_shortcut_and_exit_need_fresh_pairs_after_gaps(tmp_path):
+    pdir = _pipeline_dir(tmp_path)
+    reg = _registry()
+    city, training, gap = _pc_city(), _pc_training(), _text_view(pc=True)
+    runner, dev, _ = _make_runner([
+        city, gap, city, city, training, training, gap, training, training, city,
+    ], is_pc=True)
+    runner.task = "battle"
+    session = PipelineSession(runner=runner, request={"op": "run", "tasks": ["battle"]})
+    session.scratch["nav.open"] = {"key": "guide", "label": "待办事项", "scenes": {"training"}}
+    ok, session = execute_graph(session, "PC_OpenPage", {}, reg, pipeline_dir=pdir)
+    assert ok and session.error is None
+    ok, session = execute_graph(session, "PC_ReturnHome", {}, reg, pipeline_dir=pdir)
+    assert ok and session.error is None
+    assert dev.taps == [("key", "F2"), "back"]
+
+
 def test_pc_open_page_esc_menu_for_mail_and_transition_grace(tmp_path):
     pdir = _pipeline_dir(tmp_path)
     reg = _registry()
