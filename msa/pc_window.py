@@ -284,7 +284,7 @@ class Desktop:
             if owner != window.hwnd:
                 covered_by = self.read(owner) if owner and os.getenv("MSA_PIPE") == "1" else None
                 if covered_by and str(covered_by.pid) == os.getenv("MSA_DESKTOP_PID"):
-                    raise FocusLost("目标被助手窗口遮挡，请最小化助手后重试")
+                    raise FocusLost("目标被助手窗口遮挡，请移开助手窗口后重试")
                 raise FocusLost("目标被其他窗口遮挡，已停止输入")
 
     def cursor(self, window):

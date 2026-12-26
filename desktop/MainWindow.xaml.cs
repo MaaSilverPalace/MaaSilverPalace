@@ -248,20 +248,15 @@ public partial class MainWindow : Window
         lastError = DeviceHint.Text = "";
         CancelButton.Visibility = Visibility.Visible;
         vm.Changed();
-        var previousState = WindowState;
-        bool minimize = foregroundGame && IsVisible && previousState != WindowState.Minimized;
         async Task<string> RunWorker()
         {
             try
             {
                 combined.Token.ThrowIfCancellationRequested();
-                if (minimize)
-                {
-                    // A foreground game can still be covered by our window.
-                    // Keep the worker's per-click occlusion check in effect.
-                    WindowState = WindowState.Minimized;
-                    vm.Log("已最小化助手，游戏中按 F10 停止 PC 操作");
-                }
+                // The worker activates the verified game window via pc_focus.
+                // Leave the assistant's window state and focus alone, even on completion.
+                if (foregroundGame)
+                    vm.Log("请保持游戏在前台，按 F10 停止 PC 操作");
                 var outcome = await work(combined.Token);
                 if (outcome == "failed" && lastError.Length == 0) Fail("本次操作未完成，请查看运行日志。");
                 return outcome;
@@ -289,10 +284,6 @@ public partial class MainWindow : Window
         }
         finally
         {
-            // Restoring a minimized WPF window can dispatch another timer tick.
-            // Do not advertise an idle worker while that happens.
-            if (minimize && !closing && WindowState == WindowState.Minimized)
-                WindowState = previousState;
             active = null;
             vm.Busy = false;
             CancelButton.Visibility = Visibility.Collapsed;
