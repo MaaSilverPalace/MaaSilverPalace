@@ -4,7 +4,7 @@
 
 - **可以直接复用的是 MSA 执行内核的无界面协议**：`msa` 本来就是“标准输入一行 JSON 请求、标准输出逐行 JSON 事件”的独立工作进程，不依赖 WPF 界面。
 - **已选择「可安装的专项 adapter 插件」路线**：在 `integrations/auto_mas_adapter` 下新增 `auto-mas-msa-adapter` 包，插件 ID 为 `msa_adapter`，脚本类型键为 `MSA`。安装启用后，AUTO-MAS 的「专项适配」中会出现独立的 MSA 脚本类型，并由宿主按声明式配置自动生成编辑页。
-- **插件面向带插件中心的 AUTO-MAS 开发版**：当前构建声明 `auto-mas-core==5.10.0b2.dev6`（插件协议 6），仅注册 `AutoProxy` 模式。本机 v5.9.0 稳定版没有动态插件加载层，无法加载该包；需要可加载插件的宿主进行安装联调。
+- **宿主兼容性**见[插件说明](../integrations/auto_mas_adapter/README.md#兼容宿主)。插件 `0.3.1` 已通过 AUTO-MAS `v5.10.0-beta.4`（SDK `5.10.0b4`，插件协议 6）的离线验证，仅注册 `AutoProxy` 模式。
 - **执行后端仍是 MSA 的 `--automas-bridge`**：插件只做配置映射、子进程管理、日志与结果回传；画面识别、输入、游戏启动、账本和数据目录都沿用 MSA 原实现。
 - **MFW 入口仍可作为备选**：MSA 虽然是 MaaFramework 项目，但当前没有 `interface.json`，`assets/pipeline` 引用了 99 个 `MSA_*` 自定义回调，Tasker/Resource/Controller 由 MSA 自己创建，直接填进 MFW 会停在缺少项目接口这一步。若以后改成 PI v2 外壳，可复用同一个 bridge。
 
@@ -120,7 +120,7 @@ AUTO-MAS 只负责编排、启动、收集日志和取消；画面识别与输�
 包目录：`integrations/auto_mas_adapter`。
 
 - 包名 `auto-mas-msa-adapter`，导入名与插件 ID `msa_adapter`，类型键 `MSA`。
-- 模型（0.3.0）：`MsaConfig` 只保留 **MSA 根目录**；任务、领取、平台、ADB serial、自动战斗、刷本计划、赠礼/咖啡参数全部沿用 MSA 自己的 `user` 配置。`MsaUserConfig` 只保留宿主通用账号字段，对应数据目录为 `user/<账号 ID>`。
+- 配置模型：`MsaConfig` 只保留 **MSA 根目录**；任务、领取、平台、ADB serial、自动战斗、刷本计划、赠礼/咖啡参数全部沿用 MSA 自己的 `user` 配置。`MsaUserConfig` 只保留宿主通用账号字段，对应数据目录为 `user/<账号 ID>`。
 - 配置复用：bridge 读取 `settings.json`、`startup.json`、`battle-plans.json`、`gift-recipient.json`、`activity-settings.json`，生成请求前执行类型校验；自动战斗通过 `acceptSavedPlan` 让 MSA 执行器按已保存的刷本计划核对进度，无需重填 `farmTargets`。
 - 图标：包内提供 `auto_mas_icon.png`（来自 MSA 的 Ashley 图标），宿主发现后替换脚本卡片图标。
 - 执行器：`MsaExpander` 的 `build_worker` 返回 `MsaWorker`；Worker 由宿主 `ProcessManager` 启动 MSA bridge，逐行处理 JSON 事件并写入账号日志。
@@ -129,10 +129,10 @@ AUTO-MAS 只负责编排、启动、收集日志和取消；画面识别与输�
 
 ## 仍需完成
 
-1. 在带插件中心的 AUTO-MAS 宿主中安装 `dist/auto_mas_msa_adapter-0.3.0-py3-none-any.whl`，验证新图标、仅保留 MSA 根目录的表单，以及读取 MSA 自身配置的运行效果。
+1. 在 AUTO-MAS 中更新本地源码插件或安装 `dist/auto_mas_msa_adapter-0.3.1-py3-none-any.whl`，验证图标、仅保留 MSA 根目录的表单，以及读取 MSA 自身配置的运行效果。
 2. 以真实 MSA 发布包或源码目录完成单账号安卓/PC 实机联调；当前未在游戏画面中验证。
-3. 0.3.0 已恢复按 MSA 自身配置执行自动战斗、赠礼、咖啡工坊等任务；重点验证 `acceptSavedPlan` 与已保存刷本计划的联动。
+3. 验证自动战斗、赠礼、咖啡工坊能否沿用 MSA 配置，重点检查 `acceptSavedPlan` 与已保存刷本计划的联动。
 4. 输出更细的任务进度与失败原因；补齐实机取消、多账号、定时队列、通知和配置备份验收。
 5. 若后续需要走 MFW 备选路线，再补 PI v2 外壳 `interface.json` 与 agent；当前不作为交付物。
 
-当前已验证范围：桥接请求校验、事件透传、环境变量、退出码映射、watch-stdin 优雅停止、插件声明、配置映射、wheel 构建与单元测试；尚未在真实游戏画面或 AUTO-MAS 插件宿主中联调。
+离线测试覆盖桥接请求校验、事件透传、环境变量、退出码映射、watch-stdin 优雅停止、插件声明和配置映射。已用 beta.4 的宿主加载器分别加载源码包与 wheel，并通过模拟 bridge 子进程验证任务完成状态和日志回传。尚未在 AUTO-MAS 界面和真实游戏中联调。
