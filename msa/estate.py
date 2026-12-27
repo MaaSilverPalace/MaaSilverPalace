@@ -11,6 +11,8 @@ from .states import State
 from .ui_stability import near, stable_pair
 from .vision import USER
 
+COOLDOWN_SECONDS = 300
+
 
 def checked(runner):
     return income(runner.observe())
@@ -89,7 +91,7 @@ def _archive_stale(book, row, first, second, *, review):
     # In an unattended run only a different game day may start a new harvest.
     submitted = datetime.fromisoformat(row["at"])
     if (
-        (datetime.now() - submitted).total_seconds() < 300
+        (datetime.now() - submitted).total_seconds() < COOLDOWN_SECONDS
         or (not review and game_day.start(submitted) >= game_day.start())
         or not first
         or not second
@@ -291,17 +293,17 @@ def process_board(runner, scene, root):
     with exclusive(root):
         book = Ledger(runner.serial, runner.emit, root)
         last = book.latest("estate")
-        if (
-            last
-            and last["state"] == "pending"
-            and (
-                not info.ready
-                or game_day.start(datetime.fromisoformat(last["at"]))
-                >= game_day.start()
-                or not _archive_stale(book, last, info, checked(runner), review=False)
-            )
-        ):
-            return "done", reconcile(runner, book, last, collect=True)
+        if last and last["state"] == "pending":
+            submitted = datetime.fromisoformat(last["at"])
+            now = datetime.now()
+            same_day = game_day.start(submitted) >= game_day.start(now)
+            # A later cooldown cannot prove the outcome of the earlier tap.
+            # Leave the ledger intact for review and allow a safe queue handoff.
+            if same_day and (now - submitted).total_seconds() >= COOLDOWN_SECONDS:
+                raise Manual("上次收取已过收益冷却，未重复领取。请在「待核对」中核实地产记录")
+            if (not info.ready or same_day
+                    or not _archive_stale(book, last, info, checked(runner), review=False)):
+                return "done", reconcile(runner, book, last, collect=True)
         if info.wait:
             return "empty", "收益冷却中 · " + info.wait + " 后可领取"
         def read_income(index):
