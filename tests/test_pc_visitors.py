@@ -483,6 +483,24 @@ def test_compact_inventory_reads_both_rows_below_the_dim_upper_edge(shade):
             gifting.candidate(view)
 
 
+@pytest.mark.parametrize("strategy, preferred", [("favorite", 150), ("purple", 86), ("gold", 150)])
+def test_pc_gift_strategy_uses_updated_card_position_after_a_gap(strategy, preferred):
+    bag = inventory()
+    bag.hits = [
+        replace(h, text="普通") if h.icon == "gift_purple" else h
+        for h in bag.hits if h.icon != "gift_choice"
+    ]
+    bag.hits.append(Hit("偏好", (123, 556, 54, 54), 1, "gift_gold"))
+    gap = replace(bag, hits=[h for h in bag.hits if h.icon not in ("gift_purple", "gift_gold")])
+    moved = replace(bag, hits=[
+        replace(h, box=(h.box[0] + 2, *h.box[1:])) if h.icon in ("gift_purple", "gift_gold") else h
+        for h in bag.hits
+    ])
+    runner, taps = replay(bag, gap, bag, moved, inventory(selected=True))
+    assert gifting.prepare(runner, WHO, rarity=strategy) == WHO
+    assert taps == [(preferred + 2, 583)]
+
+
 @pytest.mark.parametrize("missing", ["quality", "name", "accept", "limit", "daily"])
 def test_pc_selection_waits_for_inventory_fields_and_uses_latest_position_once(missing):
     bag = inventory()

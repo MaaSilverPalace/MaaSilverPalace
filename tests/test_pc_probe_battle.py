@@ -16,7 +16,12 @@ from tests.test_pc_adaptation import replay, stage
 from tests.test_pc_layout import hit, page
 from tests.test_pc_settlement import pc_offer
 from tools.pc_probe import parser
-from tools.pc_probe_battle import confirm_exit, decline_reward, play_trials, trial_settings
+from tools.pc_probe_battle import (
+    confirm_exit,
+    decline_reward,
+    play_trials,
+    trial_settings,
+)
 
 
 def offer(dx=0, *, have=60):
@@ -90,8 +95,8 @@ REVISION = "6fc42847-71cb-47f8-b9e9-41906cc82721"
 
 
 def save_plan(root, serial, *, enabled=True, mode="burst"):
-    goal = dict(Category="行装整顿", Name="狼王的狩猎", Limit=3, Marks=[], Tier=2, Mode=mode)
-    plan = dict(Revision=REVISION, Enabled=enabled, Daily=False, Since="2025-01-01", Goals=[goal])
+    goal = {"Category": "行装整顿", "Name": "狼王的狩猎", "Limit": 3, "Marks": [], "Tier": 2, "Mode": mode}
+    plan = {"Revision": REVISION, "Enabled": enabled, "Daily": False, "Since": "2025-01-01", "Goals": [goal]}
     raw = json.dumps({serial: plan})
     (root / "battle-plans.json").write_text(raw, encoding="utf-8")
     return raw
@@ -125,7 +130,7 @@ def test_trial_inherits_only_combat_inputs_and_resolves_matching_stage(tmp_path)
     expected = Practice(mode="adaptive", seconds=300, hold_ms=80, interval_ms=400, burst_ms=900, cap=30)
     assert trial_settings(book, target) == (expected, None)
     save_plan(tmp_path, "another")
-    assert trial_settings(book, target) == (expected, None)
+    assert trial_settings(book, target) == (replace(expected, mode="burst"), REVISION)
     save_plan(tmp_path, book.serial, enabled=False)
     assert trial_settings(book, target) == (expected, REVISION)
     save_plan(tmp_path, book.serial)
@@ -136,6 +141,20 @@ def test_trial_inherits_only_combat_inputs_and_resolves_matching_stage(tmp_path)
     save_plan(tmp_path, book.serial, mode="basic")
     with pytest.raises(ValueError, match="实测仅支持"):
         trial_settings(book, target)
+
+
+def test_trial_uses_shared_plan_and_blocks_ambiguous_legacy_plans(tmp_path):
+    book = Ledger("pc-cn-test", Mock(), tmp_path)
+    target = "狼王的狩猎"
+    plans = json.loads(save_plan(tmp_path, book.serial))
+    path = tmp_path / "battle-plans.json"
+    plans["old"] = dict(plans[book.serial], Enabled=False)
+    path.write_text(json.dumps(plans), encoding="utf-8")
+    with pytest.raises(ValueError, match="体力计划.*选择"):
+        trial_settings(book, target)
+    plans["$local"] = plans["old"]
+    path.write_text(json.dumps(plans), encoding="utf-8")
+    assert trial_settings(book, target) == (Practice(mode="skills", cap=30), REVISION)
 
 
 @pytest.mark.parametrize("raw", [
@@ -171,7 +190,7 @@ def test_trial_handoff_requires_cancelled_exit_and_preserves_plan(tmp_path, monk
         if failure == "refill":
             energy.restore(runner, book, "10/240", request["battle"])
             pytest.fail("trial accepted a refill")
-        row = dict(task=screens.battle_task("三阶", name), state="verified", progress="3/3")
+        row = {"task": screens.battle_task("三阶", name), "state": "verified", "progress": "3/3"}
         if failure == "already_claimed":
             row["claim"] = "single"
         book.latest.return_value = row

@@ -5,8 +5,10 @@ from __future__ import annotations
 import re
 from dataclasses import asdict, dataclass
 
+from . import screens
 from .dungeons import GROUPS
 from .probes import regions_still, settled_list_frame
+from .ui_stability import near, stable_pair
 
 STAGES = {
     stage: (group["label"], material)
@@ -33,10 +35,12 @@ class GoalView:
     rows: tuple[Source, ...]
     positions: tuple[int, ...]
     top: bool
+    pc: bool = False
 
 
 def growth_view(view) -> GoalView | None:
-    if view.size != (1280, 720) or view.scene != "training":
+    if (view.size != screens.BASE or view.scene != "training" or view.dark or view.transition
+            or screens.overlay(view) or screens.free_claim_blocked(view)):
         return None
     labels = [(t.text, *t.point) for t in view.hits if not t.icon and t.score >= 0.86]
     # The left tab is present on other pages too. Both the detail header and
@@ -134,14 +138,14 @@ def growth_view(view) -> GoalView | None:
         and (370 < x < 425 and 225 < y < 243 if pc else 305 < x < 390 and 198 < y < 214)
         for t, x, y in labels
     )
-    return GoalView(names[0], tuple(rows), tuple(positions), top)
+    return GoalView(names[0], tuple(rows), tuple(positions), top, pc)
 
 
 def same_page(a: GoalView, b: GoalView):
     return (
-        a.name == b.name
-        and [r.name for r in a.rows] == [r.name for r in b.rows]
-        and all(abs(x - y) < 10 for x, y in zip(a.positions, b.positions))
+        a.pc == b.pc and a.name == b.name
+        and a.rows == b.rows
+        and near(a.positions, b.positions, 9)
     )
 
 
@@ -152,39 +156,80 @@ def _list_still(first, second):
     return regions_still(first, second, regions)
 
 
+def move_page(runner, page: GoalView, up: bool) -> GoalView:
+    """Verify the same recipient and sources before a single list swipe."""
+    from .flow import Manual
+
+    message = "请打开「待办事项 → 历练 → 培养目标」，并保持同一角色"
+    rows = [source.name for source in page.rows]
+    known = {}
+
+    def read(image=None):
+        view = runner.observe(image=image)
+        if (view.pc != page.pc or view.size != screens.BASE or screens.overlay(view)
+                or screens.free_claim_blocked(view)):
+            raise Manual(message)
+        if view.dark or view.transition or view.scene == "unknown":
+            return None
+        frame = growth_view(view)
+        if not frame and view.scene == "training" and any(
+            h.text in ("培养还需获取资源", "更换培养目标") for h in view.hits
+        ):
+            return None
+        if not frame or runner.last_state.key != "growth" or frame.name != page.name:
+            raise Manual(message)
+        return frame
+
+    def check_sources(current):
+        incomplete = False
+        for source in current.rows:
+            for field in ("cost", "weekly"):
+                value = getattr(source, field)
+                if value and known.setdefault((source.name, field), value) != value:
+                    raise Manual("培养来源标价或周次数变化，已停止滚动")
+                if not value and (source.name, field) in known:
+                    incomplete = True
+        return not incomplete
+
+    def guard(index):
+        # The initial guard can follow a local image stability check. Wait
+        # only if full-frame text was lost or the rows are still moving.
+        if index > 1:
+            runner.wait(.3)
+        current = read() if index else page
+        if not current:
+            return None
+        complete = check_sources(current)
+        names = [source.name for source in current.rows]
+        if names != rows:
+            if len(names) < len(rows) and all(name in rows for name in names):
+                return None
+            raise Manual("培养清单发生变化，已停止滚动")
+        return current if complete else None
+
+    if not stable_pair(runner.wait, guard, same_page, interval=0):
+        raise Manual("培养清单发生变化，已停止滚动")
+    runner.wait(0)
+    runner.device.scroll_growth(up)
+    image = settled_list_frame(runner, _list_still, 1.15 if up else 1.65)
+    for index in range(5):
+        if index:
+            runner.wait(.3)
+        current = read(None if index else image)
+        if current and check_sources(current):
+            return current
+    raise Manual(message)
+
+
 def scan_growth(runner):
     """Explicit scan only. No taps, menu navigation or automatic launches."""
     from .flow import Manual
 
-    target = ""
-    energy = ""
-
-    def read(image=None):
-        nonlocal energy
-        view = runner.observe(image=image)
-        frame = growth_view(view)
-        if (
-            not frame
-            or runner.last_state.key != "growth"
-            or (target and target != frame.name)
-        ):
-            raise Manual("请打开「待办事项 → 历练 → 培养目标」，并保持同一角色")
-        energy = runner.last_state.amount.removeprefix("精力 ") or energy
-        return frame
-
     def move(page, up):
-        guard = read()
-        if not same_page(page, guard):
-            # A return swipe can coast for more than a second in MuMu.
-            # Permit settling within the same rows, never a different page.
-            runner.wait(0.42)
-            if [r.name for r in page.rows] != [
-                r.name for r in guard.rows
-            ] or not same_page(guard, read()):
-                raise Manual("培养清单发生变化，已停止滚动")
-        runner.device.scroll_growth(up)
-        image = settled_list_frame(runner, _list_still, 1.15 if up else 1.65)
-        return read(image)
+        nonlocal energy
+        fresh = move_page(runner, page, up)
+        energy = runner.last_state.amount.removeprefix("精力 ") or energy
+        return fresh
 
     def rewind(page):
         for _ in range(7):
@@ -196,7 +241,10 @@ def scan_growth(runner):
             page = fresh
         raise Manual("未能确认培养清单顶部，请手动检查")
 
-    current = read()
+    current = growth_view(runner.observe())
+    if not current or runner.last_state.key != "growth":
+        raise Manual("请打开「待办事项 → 历练 → 培养目标」，并保持同一角色")
+    energy = runner.last_state.amount.removeprefix("精力 ")
     target = current.name
     runner.log(f"正在核对{target}的培养来源")
     page = rewind(current)

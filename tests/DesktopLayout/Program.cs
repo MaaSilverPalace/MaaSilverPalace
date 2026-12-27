@@ -88,6 +88,17 @@ internal static class Program
         Save("offline");
         if(vm.BriefBattles!="—" || vm.BriefSpent!="—" || vm.BriefClaimed!="—")
             throw new InvalidOperationException("Unbound device showed invented balances.");
+        Named<RadioButton>("PlanNav").IsChecked = true;
+        var offlinePlanner = Named<Plans>("PlansPage");
+        offlinePlanner.ShowCharge();
+        Save("offline-plan", 874, 523);
+        var offlineFarm = (FarmPlanner)offlinePlanner.FindName("FarmEditor");
+        if (((Button)offlineFarm.FindName("FarmAdd")) is not { IsEnabled:true } add || !OnPage(add) ||
+            !((TextBlock)offlinePlanner.FindName("LocalPlanLabel")).Text.Contains("本地计划") ||
+            ((Button)offlinePlanner.FindName("ChooseLegacyPlan")).Visibility!=Visibility.Collapsed ||
+            !vm.CanAddStage || vm.FarmSummary.Contains("连接"))
+            throw new InvalidOperationException("The local plan still requires a connection.");
+        Named<RadioButton>("OverviewNav").IsChecked = true;
 
         void SaveBrief(Workspace data, string name)
         {
@@ -717,8 +728,9 @@ internal static class Program
             clone.Estimate.Ready != 0 || clone.Estimate.Unknown != 0)
             throw new InvalidOperationException("Missing stages were funded on reload.");
         clone.DeviceAddress = "other";
-        if (clone.HasGoals || clone.Estimate.Budget != null || clone.Stages.Count() != vm.FarmStages.Length)
-            throw new InvalidOperationException("Another device received a plan.");
+        if (clone.Estimate.Requested!=6 || clone.Reserve!=30 || clone.Estimate.Budget != null ||
+            clone.Stages.Count() != vm.FarmStages.Length)
+            throw new InvalidOperationException("Device changes must keep local goals but clear device observations.");
         vm.EditGoal(vm.Estimate.Lines[0].Goal, "less");
         vm.EditGoal(vm.Estimate.Lines[2].Goal, "remove");
         if (vm.Estimate is not { Requested: 4, Ready: 4, Unknown: 0 }) throw new InvalidOperationException("Edit failed.");
@@ -844,7 +856,8 @@ internal static class Program
         vm.BattleMode="party";
         vm.BurstMs=1200;
         Save("charge-pc",1000,597);
-        if(!((ComboBox)planner.FindName("ChargeTime")).IsEnabled || vm.CanStartBattle || vm.CanAddStage ||
+        if(!((ComboBox)planner.FindName("ChargeTime")).IsEnabled || vm.CanStartBattle || !vm.CanAddStage ||
+           !((Button)farmEditor.FindName("FarmAdd")).IsEnabled ||
            !vm.RoleHint.Contains("左键") || !vm.RoleHint.Contains("换人"))
             throw new InvalidOperationException("Offline PC must allow configuration without permitting a run.");
         vm.BattleMode=beforePc.Mode;
@@ -1198,6 +1211,11 @@ internal static class Program
             vm.ApplyActivity(e);
         }
         var gifts=Named<ComboBox>("GiftPicker");
+        var priority=Named<ComboBox>("GiftRarityPicker");
+        if(priority.Items.Cast<TaskChoice>().Select(c=>(c.Id,c.Label)).ToArray() is not
+               [("favorite","喜爱优先"),("purple","紫色优先"),("gold","金色优先")] ||
+           priority.SelectedValue is not "purple")
+            throw new InvalidOperationException("Gift priorities or their default changed.");
         if(gifts.Items.Count!=20 || Workspace.GiftChoices.Any(c=>c.Id=="灰姑娘") ||
            !new[]{"厄什栗","红蔷薇","法索","尔阁","梭闪","库拉蒂","雷可司","汀思黎","摩戈",""}.All(id=>Workspace.GiftChoices.Count(c=>c.Id==id)==1))
             throw new InvalidOperationException("Gift visitors must be unique characters, including Red Rose.");
@@ -1215,9 +1233,10 @@ internal static class Program
         vm.DeviceAddress="—";
         vm.Online=false;
         vm.SetPlayers([stopped,otherPlayer]);
+        priority.SelectedValue="favorite";
         Save("activity-gift-offline",874,523);
-        if(!gifts.IsEnabled || gifts.SelectedIndex!=1)
-            throw new InvalidOperationException("Cannot choose a recipient offline.");
+        if(!gifts.IsEnabled || gifts.SelectedIndex!=1 || !priority.IsEnabled || priority.SelectedValue is not "favorite")
+            throw new InvalidOperationException("Cannot choose a recipient or gift priority offline.");
         gifts.SelectedIndex=0;
         Named<RadioButton>("CoffeeNav").IsChecked=true;
         Save("coffee-independent",874,523);
@@ -1244,7 +1263,7 @@ internal static class Program
         vm.Changed();
         var offlineGift=new Workspace();
         offlineGift.SetPlayers([stopped,otherPlayer]);
-        if(offlineGift.GiftRecipient!="厄什栗" || offlineGift.CoffeeReserve!=20)
+        if(offlineGift.GiftRecipient!="厄什栗" || offlineGift.GiftRarity!="favorite" || offlineGift.CoffeeReserve!=20)
             throw new InvalidOperationException("Lost offline activity settings.");
         vm.DeviceAddress=mainPlayer.Serial;
         vm.SetPlayers([mainPlayer,otherPlayer]);
@@ -1253,15 +1272,16 @@ internal static class Program
         var giftOptions=JsonSerializer.SerializeToElement(vm.ActivityOptions("gift"));
         var connectedGift=new Workspace {DeviceAddress=mainPlayer.Serial,Online=true};
         var queuedCoffee=JsonSerializer.SerializeToElement(vm.ActivityOptions("coffee"));
-        if(giftOptions.GetProperty("count").GetInt32()!=3 || giftOptions.GetProperty("rarity").GetString()!="purple" ||
+        if(giftOptions.GetProperty("count").GetInt32()!=3 || giftOptions.GetProperty("rarity").GetString()!="favorite" ||
            !giftOptions.GetProperty("fillDaily").GetBoolean() ||
-           giftOptions.GetProperty("recipient").GetString()!="厄什栗" || connectedGift.GiftRecipient!="厄什栗" ||
+           giftOptions.GetProperty("recipient").GetString()!="厄什栗" || connectedGift.GiftRecipient!="厄什栗" || connectedGift.GiftRarity!="favorite" ||
            connectedGift.CoffeeReserve!=20 || queuedCoffee.GetProperty("stage").GetString()!="peak" ||
            !queuedCoffee.GetProperty("autoPeak").GetBoolean() || queuedCoffee.GetProperty("reserve").GetInt32()!=20 ||
            !queuedCoffee.GetProperty("claimReward").GetBoolean())
             throw new InvalidOperationException("Invalid activity request after reconnecting.");
         connectedGift.DeviceAddress="another-device";
-        if(connectedGift.CoffeeReserve!=0) throw new InvalidOperationException("Shared reserve across devices.");
+        if(connectedGift.CoffeeReserve!=0 || connectedGift.GiftRarity!="purple")
+            throw new InvalidOperationException("Shared activity settings across devices.");
         Named<RadioButton>("HomeNav").IsChecked=true;
         AddActivity("gift","complete",new {item="大耳兔奶糖",person="馨西亚二世",today=11,limit=2,trust="0/500",cost=1,have=1},
             new {today=10,limit=1,trust="200/500"},"2/5","赠礼进度已核对");

@@ -3,7 +3,7 @@
 import re
 
 from . import screens
-from .flow import Manual, stable
+from .flow import Manual
 from .vision import Hit
 
 
@@ -58,11 +58,15 @@ def _progress(view, y):
     return screens.value(view, r"进度\d+/\d+", x, y + dy, 48, 10, .85)
 
 
+def _blocked(view):
+    return screens.overlay(view) or screens.free_claim_blocked(view)
+
+
 def target(view):
     x, y = (104, 51) if view.pc else (164, 53)
     if (
         view.scene != "guide"
-        or screens.overlay(view)
+        or _blocked(view)
         or not screens.at(view, "城中漫游", x, y)
     ):
         return None
@@ -78,17 +82,25 @@ def next_target(runner):
     """Rows and chest markers may render after the guide heading."""
     view = runner.until({"guide"}, 10, "未回到城中漫游")
     pc = view.pc
-    for attempt in range(3):
+    empty = False
+    for attempt in range(6):
         if attempt:
             runner.wait(.32)
             view = runner.observe()
-        if (view.pc != pc or view.size != screens.BASE or screens.overlay(view)
-                or view.scene not in {"guide", "unknown"}):
+        if view.pc != pc or view.size != screens.BASE or _blocked(view):
             raise Manual("城中漫游页面已变化，未领取")
-        if view.scene == "guide" and runner.last_state.mode == "ready":
-            button = target(view)
-            if button or attempt == 2:
-                return view, button
+        if view.dark or view.transition or view.scene == "unknown":
+            empty = False
+            continue
+        if view.scene != "guide":
+            raise Manual("城中漫游页面已变化，未领取")
+        if runner.last_state.mode != "ready":
+            empty = False
+            continue
+        button = target(view)
+        if button or (empty and attempt >= 2):
+            return view, button
+        empty = True
     raise Manual("未确认城中漫游页面，未领取")
 
 
@@ -104,13 +116,16 @@ def claim_once(runner, view, button, taken):
         if not button.icon and _progress(page, row) not in ("", progress):
             raise Manual("城中漫游任务进度已变化，未领取")
         current = target(page)
-        if current and (claim_key(page, current) != key or not stable(view, button, page, current)):
+        # Keep the original row or chest, but compare positions only between
+        # consecutive samples. The list can finish sliding after the first hit.
+        if current and claim_key(page, current) != key:
             raise Manual("城中漫游奖励目标已变化，未领取")
         return current
 
     _, _, confirmed = runner.confirm_control(
-        view, same_target, "未连续确认城中漫游奖励，未领取", interval=.32
+        view, same_target, "未连续确认城中漫游奖励，未领取", interval=.32, blocked=_blocked
     )
+    runner.wait(0)
     taken.add(key)
     runner.claim_started = True
     runner.device.tap(*confirmed.point)
@@ -132,7 +147,7 @@ def open_guide(runner):
     if view.scene != "guide":
         _, _, button = runner.confirm_control(
             view, lambda page: tab_button(page, view.scene),
-            "未确认城中漫游页签，未点击", sliding=True,
+            "未确认城中漫游页签，未点击", sliding=True, blocked=_blocked,
         )
         runner.wait(0)
         runner.device.tap(*button.point)

@@ -159,7 +159,7 @@ public partial class MainWindow : Window
         {
             selection=vm.SelectBattle(battle,binding,singleStage!=null);
             battle=selection.Settings;
-            if(battle!=null && singleStage==null) farmRevision=binding.FarmRevision;
+            if(battle!=null) farmRevision=binding.FarmRevision;
         }
         var allowWeekly=singleStage==null && binding.AllowWeekly && battle is {WeeklyRounds:>0};
         if (battle != null)

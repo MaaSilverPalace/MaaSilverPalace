@@ -252,6 +252,8 @@ def _queue_activity(session, _context, _argv, params):
         message = _run_selection(session, kind, _STANDALONE[kind], session.request["activities"][kind])
     except ActivityLocked as exc:
         status, message = "failed", str(exc)
+        if session.trace:
+            session.trace.save(status, message)
         runner.emit("notice", message=message)
     except Manual as exc:
         from .context import is_stopped
@@ -261,6 +263,8 @@ def _queue_activity(session, _context, _argv, params):
                 or session.current_index + 1 >= len(session.queue)):
             session.scratch[f"{kind}.handoff_failed"] = True
             raise
+        if session.trace:
+            session.trace.save("manual", str(exc))
         if not runner._daily_handoff():
             session.scratch[f"{kind}.handoff_failed"] = True
             raise

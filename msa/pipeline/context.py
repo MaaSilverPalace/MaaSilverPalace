@@ -8,6 +8,7 @@ from pathlib import Path
 from time import monotonic
 from typing import Any
 
+from .. import failure_trace
 from ..adb import DeviceError, FocusLost
 from ..flow import Manual, Runner, classify_state
 from ..states import State
@@ -163,6 +164,7 @@ class FrameCache:
                     last_key if last_key == "coffee_wait" else "",
                 )
             view = runner.vision.read(snap.raw)
+            failure_trace.observed(snap.raw, view)
             state = classify_state(
                 runner,
                 view,
@@ -190,6 +192,7 @@ class PipelineSession:
     request: dict[str, Any]
     root: Path = field(default_factory=lambda: USER)
     cache: FrameCache = field(default_factory=FrameCache)
+    trace: failure_trace.FailureTrace | None = field(default=None, init=False, repr=False)
 
     # Resolved platform & request intent
     op: str = "run"
@@ -253,6 +256,8 @@ class PipelineSession:
             self.abort_requested = False
 
     def record_task(self, task: str, status: str, message: str) -> None:
+        if self.trace:
+            self.trace.save(status, message, task=task)
         self.task_results[task] = (status, message)
         self.terminal = (status, message)
 

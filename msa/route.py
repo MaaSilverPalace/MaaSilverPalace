@@ -4,6 +4,7 @@ from . import screens as s
 from .dungeons import GROUP_BY_NAME, GROUP_LABELS, GROUPS
 from .flow import Manual
 from .states import State, identify
+from .ui_stability import near, stable_pair
 
 
 def landmark(view, name):
@@ -78,7 +79,6 @@ def _pc_arrival(runner, name):
     """The verified map travel faces the entrance. Check identity on the tier page."""
     from .combat import read
     from .combat_nav import open_gate, wait_for
-    from .ui_stability import near, stable_pair
 
     in_range = False
 
@@ -193,7 +193,7 @@ def seek_gate(runner, name, *, after_travel=False):
                 break
             continue
         clear_frames = 0
-        if not previous or max(abs(a - b) for a, b in zip(point, previous)) > 12:
+        if not previous or not near(point, previous, 12):
             previous = point
             continue
         landing = False

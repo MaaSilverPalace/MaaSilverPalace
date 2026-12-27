@@ -324,12 +324,14 @@ def record_receipt(book, row, first, second):
     )
 
 
-def _unitemized(view):
-    return bool(
-        free_rewards.close_button(view)
-        and not view.rail_drops and not view.reward_rgb
-        and not any(h.text.isdecimal() and 420 <= h.point[1] <= 490 for h in view.hits)
+def _has_details(view):
+    return bool(view.rail_drops or view.reward_rgb) or any(
+        h.text.isdecimal() and 420 <= h.point[1] <= 490 for h in view.hits
     )
+
+
+def _unitemized(view):
+    return bool(free_rewards.close_button(view)) and not _has_details(view)
 
 
 def matches_receipt(row, view):
@@ -370,6 +372,26 @@ def matches_receipt(row, view):
         return False
 
 
+_POPUP_TRANSIENT = {"unknown", "black", "world_loading"}
+
+
+def _other_prompt(view):
+    return any(
+        re.search("购买|支付|消耗|是否|取消|充值|兑换|选择", h.text)
+        for h in view.hits if not h.icon and h.score >= .55
+    )
+
+
+def _popup_control(runner, view, origin, expected):
+    if (view.pc != origin.pc or view.size != origin.size or view.guard
+            or screens.free_claim_blocked(view) or _other_prompt(view)
+            or view.scene not in _POPUP_TRANSIENT | {expected}):
+        raise Manual("行录物品弹窗已变化，未操作")
+    if view.scene == expected and runner.last_state.mode == "ready":
+        return level_popup(view)
+    return None
+
+
 def finish(runner, book, row, *, popup=False):
     if (
         row != book.latest("level")
@@ -378,16 +400,21 @@ def finish(runner, book, row, *, popup=False):
     ):
         raise Manual("缺少行录领取回执，不会重复提交")
     if popup:
-        view = runner.observe()
-        button = level_popup(view)
-        if (
-            not button
-            or runner.last_state.mode != "ready"
-            or not matches_receipt(row, view)
-        ):
+        first = runner.observe()
+        expected = "item_received" if row.get("plain") else "reward"
+
+        def read(index):
+            view = runner.observe() if index else first
+            button = _popup_control(runner, view, first, expected)
+            if (button or view.rail_drops or view.reward_rgb) and not matches_receipt(row, view):
+                raise Manual("物品弹窗已变化，未操作")
+            return button
+
+        pair = stable_pair(runner.wait, read, lambda a, b: near(a.point, b.point, 6))
+        if not pair or row != book.latest("level"):
             raise Manual("物品弹窗已变化，未操作")
         runner.wait(0)
-        runner.device.tap(*button.point)
+        runner.device.tap(*pair[1].point)
         runner.wait(0.8)
         runner.until(
             {"warrant_book"},
@@ -414,22 +441,33 @@ def verify_popup(runner, book, row, *, inspect_items=False):
     )
     # A quantity becoming visible is not the same as two contradictory
     # receipts. Require a consecutive matching pair before saving or closing.
-    seen_drops = bool(first.rail_drops)
-    unitemized = _unitemized(first)
-    for _ in range(7 if first.scene == "item_received" else 4):
-        runner.wait(0.4)
-        second = runner.observe()
-        if not level_popup(second) or runner.last_state.mode != "ready":
-            raise Manual("行录物品弹窗已变化，未确认")
-        proof = receipt(first, second)
-        unitemized = unitemized and _unitemized(second)
-        seen_drops = seen_drops or bool(second.rail_drops)
-        if proof and (proof["drops"] or not seen_drops):
-            row = record_receipt(book, row, first, second)
-            break
-        first = second
+    attempts = 8 if first.scene == "item_received" else 5
+    seen_drops = False
+    unitemized = first.scene == "item_received"
+
+    def read(index):
+        nonlocal seen_drops, unitemized
+        view = runner.observe() if index else first
+        button = _popup_control(runner, view, first, first.scene)
+        seen_drops |= bool(view.rail_drops)
+        unitemized = unitemized and not _has_details(view)
+        return (view, button, index) if button else None
+
+    def same(a, b):
+        if not near(a[1].point, b[1].point, 6):
+            return False
+        proof = receipt(a[0], b[0])
+        return bool(proof and (proof["drops"] or not seen_drops)) or (
+            unitemized and b[2] == attempts - 1
+        )
+
+    pair = stable_pair(runner.wait, read, same, attempts=attempts, interval=.4)
+    if not pair:
+        raise Manual("已提交等级奖励领取，物品数量或图标不一致，未重复领取")
+    if not unitemized:
+        row = record_receipt(book, row, pair[0][0], pair[1][0])
     else:
-        if not unitemized or row["state"] != "pending" or row != book.latest("level"):
+        if row["state"] != "pending" or row != book.latest("level"):
             raise Manual("已提交等级奖励领取，物品数量或图标不一致，未重复领取")
         # Only acknowledge the stable receipt. finish still requires the same
         # level and XP, with the claim button and notification dot both gone.
@@ -538,7 +576,6 @@ def _dismiss_if_present(runner):
     runner.wait(1.1)
     view = runner.observe()
     receipts = {"reward", "item_received"}
-    transient = {"unknown", "black", "world_loading"}
     # The old Chronicle button can survive the tap for several frames. A settled
     # page without a popup needs no additional screenshot or receipt check.
     pos = (937, 658) if view.pc else (818, 664)
@@ -546,7 +583,7 @@ def _dismiss_if_present(runner):
     def old_log(page):
         return page.scene == "warrant_log" and screens.at(page, "一键收取", *pos, 18, 12, .92)
 
-    if not old_log(view) and view.scene not in receipts | transient:
+    if not old_log(view) and view.scene not in receipts | _POPUP_TRANSIENT:
         return
     receipt = None
 
@@ -558,9 +595,8 @@ def _dismiss_if_present(runner):
             raise Manual("行令奖励弹窗已变化，未点击确认")
         if receipt is None and fresh.scene in warrant.PAGES and not screens.overlay(fresh):
             return None if old_log(fresh) else (fresh, None)
-        if (fresh.scene not in transient | ({receipt} if receipt else receipts)
-                or any(re.search("购买|支付|消耗|是否|取消|充值|兑换|选择", h.text)
-                       for h in fresh.hits if not h.icon and h.score >= .55)):
+        if (fresh.scene not in _POPUP_TRANSIENT | ({receipt} if receipt else receipts)
+                or _other_prompt(fresh)):
             raise Manual("行令奖励弹窗已变化，未点击确认")
         if fresh.scene in receipts:
             receipt = fresh.scene

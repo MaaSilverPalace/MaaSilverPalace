@@ -364,11 +364,14 @@ def test_batch_preview_rechecks_all_cards_and_submits_once_without_reselecting(t
     assert not route and device.taps.count((1107, 663)) == 1
 
 
-def test_batch_keeps_focus_when_preferred_gift_is_right_of_fallback(tmp_path):
+@pytest.mark.parametrize("strategy, quality", [
+    ("purple", "gift_purple"), ("gold", "gift_gold"), ("favorite", "gift_gold"),
+])
+def test_batch_keeps_focus_when_preferred_gift_is_right_of_fallback(tmp_path, strategy, quality):
     bag_view = gift_bag(12, 3)
-    bag_view.hits += [h("普通", 123, 583, "gift_purple"), h("偏好", 202, 583, "gift_purple")]
+    bag_view.hits += [h("普通", 123, 583, "gift_purple"), h("偏好", 202, 583, quality)]
     runner, device, events = _make_runner([bag_view])
-    options = {"recipient": GUEST, "rarity": "purple", "count": 2, "fillDaily": True}
+    options = {"recipient": GUEST, "rarity": strategy, "count": 2, "fillDaily": True}
     route = [
         ((202, 583), gift_selected(12, 3, {2: (1, 1)}, "永生花束", 200)),
         ((123, 583), gift_selected(12, 3, {2: (1, 1), 1: (1, 9)}, "特别顾问聘书", 300)),
@@ -387,6 +390,7 @@ def test_batch_keeps_focus_when_preferred_gift_is_right_of_fallback(tmp_path):
     assert run_pipeline(runner, request, root=tmp_path) == "done", events[-4:]
     book = Ledger(runner.serial, runner.emit, tmp_path)
     plan = book.latest("gift")
+    assert plan["options"]["rarity"] == strategy
     assert [i["slot"] for i in plan["before"]["items"]] == [202, 123]
     execute = dict(request, mode="execute", token=plan["id"])
     assert run_pipeline(runner, execute, root=tmp_path) == "done", events[-4:]

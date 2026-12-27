@@ -317,7 +317,7 @@ def test_pc_previous_gate_map_requires_a_new_plan_and_matching_observations():
     assert taps == ["Esc"]
     for changed in (home, replace(previous, hits=previous.hits[:-1]),
                     replace(previous, hits=previous.hits[:3] + [hit("快速移动", 1083, 657)])):
-        r, taps = replay(changed)
+        r, taps = replay(*([changed] * 5))
         r.expected_name = target
         with pytest.raises(Manual):
             combat_nav.other_stage(r, previous, target)

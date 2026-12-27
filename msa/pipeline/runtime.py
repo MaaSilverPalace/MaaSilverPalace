@@ -13,6 +13,7 @@ from maa.define import LoggingLevelEnum
 from maa.resource import Resource
 from maa.tasker import Tasker
 
+from .. import failure_trace
 from ..adb import DeviceError, FocusLost
 from ..flow import NAMES, Manual, Runner
 from ..states import inactive
@@ -266,12 +267,27 @@ def run_pipeline(
     if entry not in graph:
         raise RuntimeError(f"任务图缺少入口节点：{entry}")
 
+    session.trace = failure_trace.FailureTrace(runner, session.root, session.op)
+    with failure_trace.recording(session.trace):
+        try:
+            return _run_session(session, entry, override, active_registry, target_dir)
+        except Exception as exc:
+            if not is_stopped(exc):
+                session.trace.save("failed", str(exc))
+            raise
+        finally:
+            session.trace = None
+
+
+def _run_session(session, entry, override, active_registry, target_dir):
+    runner, data = session.runner, session.request
     if session.op != "run":
         succeeded, session = execute_graph(
             session, entry, override, active_registry, pipeline_dir=target_dir
         )
         result = _finalize_outcome(session, succeeded)
         if result in ("done", "skip") and runner.monthly_unconfirmed:
+            failure_trace.fail("manual", "月卡已点击，未看到奖励回执", task="enter")
             runner.emit("task", task="enter", status="manual", message="月卡已点击，未看到奖励回执")
             return "manual"
         return result
@@ -292,6 +308,7 @@ def run_pipeline(
             if result == "done" and check_resources:
                 result = _check_resources(runner)
             if result == "done" and runner.monthly_unconfirmed:
+                failure_trace.fail("manual", "月卡已点击，未看到奖励回执", task="enter")
                 runner.emit("task", task="enter", status="manual",
                             message="月卡已点击，未看到奖励回执，未自动关闭游戏")
                 return "manual"
@@ -369,6 +386,7 @@ def run_pipeline(
             and next_index < len(session.queue)
         ):
             runner.task = task
+            failure_trace.fail("manual", str(exc), task=task)
             runner.emit("task", task=task, status="manual", message=str(exc))
             if runner._daily_handoff():
                 session.record_task(task, "manual", str(exc))
@@ -394,10 +412,14 @@ def _check_resources(runner: Runner) -> str:
 
     runner.emit("task", task="resources", status="running", message="正在检查精力和空闲行程")
     missing = []
+    failure_trace.begin("resources", "energy_clock")
     if not energy_clock.report(runner):
         missing.append("精力")
+        failure_trace.fail("manual", "未能核实精力", task="resources")
+    failure_trace.begin("resources", "leisure")
     if not leisure.report(runner):
         missing.append("空闲行程")
+        failure_trace.fail("manual", "未能核实空闲行程", task="resources")
     if missing:
         runner.emit("task", task="resources", status="manual", message="未能核实" + "和".join(missing))
         return "manual"
@@ -408,12 +430,14 @@ def _check_resources(runner: Runner) -> str:
 def _close_after_run(runner: Runner) -> str:
     """Only a successfully completed queue may request a client shutdown."""
     runner.wait(0)
+    failure_trace.begin("exit", "close_game")
     runner.emit("task", task="exit", status="running", message="正在关闭游戏")
     try:
         runner.device.close_game()
     except DeviceError as exc:
         if is_stopped(exc):
             raise Stopped() from exc
+        failure_trace.fail("manual", str(exc), task="exit")
         runner.emit("task", task="exit", status="manual", message=str(exc))
         return "manual"
     runner.emit("task", task="exit", status="done", message="游戏已关闭")
@@ -490,6 +514,10 @@ def _finalize_outcome(session: PipelineSession, succeeded: bool = False) -> str:
     if exc is not None:
         if is_stopped(exc):
             raise exc
+        status = "manual" if isinstance(exc, (Manual, FocusLost)) or (
+            session.op == "practice" and isinstance(exc, DeviceError)
+        ) else "failed"
+        failure_trace.fail(status, str(exc), task=session.current_task or session.op)
         if session.op in ("activity", "growth", "locate"):
             if isinstance(exc, Manual):
                 session.runner.emit("error", message=str(exc))
@@ -528,6 +556,7 @@ def _finalize_outcome(session: PipelineSession, succeeded: bool = False) -> str:
         session.op == "run" and (not session.reached_end or missing is not None)
     ):
         task = missing or session.current_task or session.op
+        failure_trace.fail("failed", "任务流程未产生有效终态", task=task)
         if session.op == "practice" or (session.op == "run" and missing is not None):
             label = NAMES.get(task, task)
             session.runner.emit(

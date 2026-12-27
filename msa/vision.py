@@ -12,8 +12,21 @@ from time import perf_counter
 
 from PIL import Image, ImageStat
 
-from . import diagnostics, gifting, pc_ui, profiling, screens, vision_fields, warrant
+from . import (
+    android_mail,
+    diagnostics,
+    failure_trace,
+    gifting,
+    pc_ui,
+    profiling,
+    screens,
+    training_grid,
+    vision_fields,
+    warrant,
+)
 from .dungeons import GROUPS
+from .page_readiness import check_content
+from .ui_stability import near
 from .viewport import upscaled_from
 from .vision_data import (
     ASSETS,
@@ -216,6 +229,50 @@ class Vision:
                                 name, as_bgr(icon.crop(crop_rect))
                             ):
                                 self.mail_parts.append((name, crop_rect[1]))
+                    if key == "close" and not pc and min(icon.size) >= 38:
+                        # On translucent pages the background shows through the
+                        # outer arms. Keep the central 21 × 22 of the stock 45 × 46.
+                        pad = round(min(icon.size) * .26)
+                        core = pattern[pad:-pad, pad:-pad].copy()
+                        if self.resource.override_image("estate_close_core.png", core):
+                            self._patterns["estate_close_core.png"] = core
+
+    def _recover_close(self, view, screen, data, params):
+        """Locate a single bright centre, then verify the full cross at that location."""
+        from maa.pipeline import JRecognitionType
+
+        if view.scene == "estate":
+            if not screens.income(view):
+                return None
+        elif view.scene == "gift_bag":
+            # Only the idle bag. The footer changes when a gift is selected.
+            if (view.size != screens.BASE or screens.overlay(view) or screens.free_claim_blocked(view)
+                    or not screens.at(view, "赠送礼物", 163, 44)
+                    or not screens.at(view, "请选择要赠送的礼物", 1120, 670)
+                    or any(h.icon == "gift_mark" or h.text in {"清空选择", "赠送"} for h in view.hits)):
+                return None
+        else:
+            return None
+        name = "estate_close_core.png"
+        if name not in self._patterns or "close" not in self.edges:
+            return None
+        matches = self.recognize(JRecognitionType.TemplateMatch, replace(params, template=[name]), data)
+        if len(matches) != 1 or matches[0].score < RULES["template_score"]:
+            return None
+        x, y, w, h = matches[0].box
+        center = (x + w // 2, y + h // 2)
+        if not near(center, (1185, 42), 12):
+            return None
+        left, top, right, bottom = self.templates["close"][:4]
+        width, height = right - left, bottom - top
+        x, y = center[0] - width // 2, center[1] - height // 2
+        edge = self.edges["close"]
+        if edge.size != 2 * width * height:
+            return None
+        outline = icon_edges(screen.crop((x, y, x + width, y + height)))
+        if float(edge @ outline) < .80:
+            return None
+        return Hit.template("close", (x, y, width, height), matches[0].score)
 
     def menu_mail(self, view, data):
         """Recover one calibrated envelope on an independently identified menu."""
@@ -406,6 +463,11 @@ class Vision:
             tasker.clear_cache()
 
     def read(self, image: Image.Image) -> View:
+        view = self._profiled_read(image)
+        failure_trace.observed(image, view)
+        return view
+
+    def _profiled_read(self, image: Image.Image) -> View:
         if not profiling.enabled():
             return self._read(image)
         started = perf_counter()
@@ -445,11 +507,19 @@ class Vision:
             rows = read_lines(box, threshold)
             return re.sub(r"\s+", "", rows[0].text) if len(rows) == 1 else ""
 
-        texts = self.recognize(JRecognitionType.OCR, JOCR(threshold=0.5), data)
-        hits = [Hit(re.sub(r"\s+", "", t.text), raw(t.box), t.score) for t in texts]
+        def detect(region=(0, 0, 0, 0), *, line=False):
+            if line:
+                texts = read_lines(region, .90)
+            else:
+                texts = self.recognize(JRecognitionType.OCR, JOCR(roi=region, threshold=0.5), data)
+            return [Hit(re.sub(r"\s+", "", t.text), raw(t.box), t.score) for t in texts]
+
+        hits = detect()
         view = View(image.size, hits, pc=pc)
         vision_fields.recover_scene_cues(view, screen, read_lines)
         vision_fields.recover_navigation_labels(view, screen, raw, read_lines, RULES)
+        if not pc and view.size == screens.BASE:
+            estate_fields(view, read_field)
         mail_ambiguous = self._match_templates(view, screen, data, raw)
 
         result = View(image.size, hits, pc=pc)
@@ -485,13 +555,18 @@ class Vision:
                 if len(rows) == 1 and rows[0].score >= 0.94:
                     return Hit(rows[0].text.strip(), rect, rows[0].score)
 
-            split_training_buttons(result, read_control)
-            vision_fields.recover_training_costs(result, scale, raw, read_control, read_lines)
+            if not training_grid.recover(result, read_control):
+                split_training_buttons(result, read_control)
+                vision_fields.recover_training_costs(result, scale, raw, read_control, read_lines)
+        if not pc and screen.size == screens.BASE and (
+            result.scene == "mailbox" or (result.scene == "unknown" and result.find("mail_context"))
+        ):
+            android_mail.recover(result, detect)
         if result.scene == "mailbox":
             self.check_empty_mail(result, image)
         from .entry import mark_home_button
         mark_home_button(result, screen)
-        return result
+        return check_content(result, screen)
 
     def _match_templates(self, view, screen, data, raw) -> bool:
         """Append unique template hits and report an ambiguous mail icon."""
@@ -523,6 +598,9 @@ class Vision:
                 order_by="Score",
             )
             results = self.recognize(JRecognitionType.TemplateMatch, params, data)
+            if (key == "close" and not results and not view.pc and pre_scene in {"estate", "gift_bag"}
+                    and (close := self._recover_close(view, screen, data, params))):
+                hits.append(close)
             if key == "mail" and len(results) > 1:
                 mail_ambiguous = True
             if len(results) == 1:
@@ -610,8 +688,6 @@ class Vision:
                 from . import pc_gift
 
                 pc_gift.verify_name(result, read_field)
-        else:
-            estate_fields(result, read_field)
         if any(h.text in ("侧写", "选择角色", "角色身份", "角色列表") for h in result.hits):
             from . import gift_profile
 
@@ -664,25 +740,31 @@ class Vision:
 
     @staticmethod
     def check_empty_mail(view, image):
-        """Compare adjacent controls so a dim overlay cannot masquerade as disabled mail."""
-        target = view.single("mail_all", bottom=0.85)
-        ref = next(
-            (
-                t
-                for t in view.hits
-                if t.text == "删除已读" and t.point[1] > 0.85 * image.height
-            ),
-            None,
-        )
-        if not target or not ref or not 0.19 < target.point[0] / image.width < 0.37:
+        """Compare verified labels so a dim overlay cannot masquerade as disabled mail."""
+        if view.find("mail_empty"):
             return
-        if abs(ref.point[1] - target.point[1]) > image.height * 0.025:
-            return
+        if view.pc:
+            target = view.single("mail_all", bottom=.85)
+            ref = next(
+                (h for h in view.hits if h.text == "删除已读" and h.point[1] > .85 * image.height),
+                None,
+            )
+            if (not target or not ref or not .19 < target.point[0] / image.width < .37
+                    or abs(ref.point[1] - target.point[1]) > image.height * .025):
+                return
+        else:
+            footer = android_mail.footer(view)
+            target, ref = footer.claim, footer.reference
+            if not target or not ref:
+                return
 
         def level(hit):
             x, y, w, h = hit.box
             values = sorted(image.crop((x, y, x + w, y + h)).convert("L").tobytes())
-            return values[int(0.975 * len(values))]
+            return values[int(0.975 * len(values))] if values else 0
 
-        if level(ref) >= 190 and level(target) < 150:
-            view.hits.append(Hit("领取全部不可用", target.box, 1.0, "mail_empty"))
+        if level(target) < 150:
+            if level(ref) >= 190:
+                view.hits.append(Hit("领取全部不可用", target.box, 1.0, "mail_empty"))
+            elif not view.pc:
+                view.mail_issue = "领取按钮偏暗，缺少亮度对照"

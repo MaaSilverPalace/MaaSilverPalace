@@ -109,7 +109,9 @@ def _confirmed_exit(runner, view):
     def current_exit(index):
         fresh = runner.observe() if index else view
         if (fresh.pc != view.pc or fresh.size != view.size or fresh.guard
-                or (scene != "gift_visit" and screens.overlay(fresh))):
+                or (scene != "gift_visit" and (
+                    screens.overlay(fresh) or screens.free_claim_blocked(fresh)
+                ))):
             raise Manual("页面或返回按钮已变化，未点击")
         if fresh.dark or fresh.transition:
             return None

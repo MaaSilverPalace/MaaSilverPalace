@@ -97,7 +97,7 @@ public sealed partial class Workspace
     private StageGoal[] MaterialGoals => Estimate.Lines.Where(l=>l.Price is >0 &&
         FarmStages.Any(s=>s.Category==l.Goal.Category && s.Name==l.Goal.Name && s.Cost==l.Price))
         .Select(l=>l.Goal).ToArray();
-    public bool CanUseGoal => FarmEditable && PlanId==FarmSerial && MaterialGoals.Length>0;
+    public bool CanUseGoal => FarmEditable && MaterialGoals.Length>0;
     public string GoalHint => CanUseGoal ?
         $"导入 {MaterialGoals.Length} 个副本共 {MaterialGoals.Sum(g=>g.Count)} 局、预留与上限，跳过未确认项" :
         "添加已知标价的副本后可导入";

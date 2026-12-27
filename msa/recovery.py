@@ -4,7 +4,7 @@ import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from .ui_stability import near
+from .ui_stability import near, stable_pair
 from .warrant import inside
 
 
@@ -49,37 +49,51 @@ class RecoveryClock:
         return (f"{label} · 预计 {end:%m-%d %H:%M:%S} 回满"
                 f" · 剩余 {hours:02}:{rest // 60:02}:{rest % 60:02}")
 
-    def read(self, runner, have, icon, cancel_point, balance):
+    def read(self, runner, have, icon, cancel_point, balance, *, pc=None):
         """The only allowed inputs are the verified resource icon and Cancel."""
+        from .flow import Manual
+
         now = datetime.now()
         if have == self.cap or icon is None:
             return have, now, None
         runner.wait(0)
         runner.device.tap(*icon)
-        previous = None
-        for attempt in range(9):
-            runner.wait(.75 if not attempt else .25)
+        runner.wait(.75)
+        initial = have
+
+        def sample(attempt):
+            nonlocal have
             image = runner.device.screenshot()
             captured = datetime.now()
             view = runner.vision.read(image)
+            if pc is not None and view.pc != pc:
+                raise Manual(f"{self.name}补充窗口平台已变化，未点击")
             point = cancel_point(view)
-            ready = point and previous and near(point, previous, 4)
-            previous = point
-            if not ready:
-                continue
+            if not point:
+                return None
             current = balance(view)
-            seconds = None
-            if current in (have, have + 1):
-                have, now = current, captured
-                seconds = self.countdown(view, have)
-            if seconds is None and attempt < 7 and have < self.cap:
-                continue
+            if current is not None:
+                if not have <= current <= initial + 1:
+                    raise Manual(f"{self.name}补充窗口余额变化，未点击")
+                have = current
+            seconds = self.countdown(view, have) if current is not None else None
+            return point, current, captured, seconds, attempt
+
+        def matches(a, b):
+            # Allow the countdown to finish rendering. If it stays unreadable,
+            # close only a confirmed Cancel pair and estimate from the balance.
+            return (a[1] == b[1] and near(a[0], b[0], 4)
+                    and (b[3] is not None or b[1] == self.cap or b[4] >= 7))
+
+        pair = stable_pair(runner.wait, sample, matches, attempts=9, interval=.25)
+        if pair:
+            point, current, captured, seconds, _ = pair[1]
             runner.wait(0)
             runner.device.tap(*point)
             runner.wait(.55)
-            return have, now, seconds
+            return (current, captured, seconds) if current is not None else (initial, now, None)
         runner.log(f"未确认{self.name}补充窗口的取消按钮，未继续点击")
-        return have, now, None
+        return initial, now, None
 
 
 ENERGY = RecoveryClock("精力", 240, 6 * 60)

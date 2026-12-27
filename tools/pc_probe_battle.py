@@ -17,6 +17,7 @@ TRIAL_ROUNDS = (1, 2, 3)
 def trial_settings(book, name, mode=None):
     """Read the desktop's combat inputs, keeping all spending terms isolated."""
     from msa import farming
+    from msa.farm_plan import load_plan
     from msa.practice import Practice
 
     path = book.root / "settings.json"
@@ -27,11 +28,8 @@ def trial_settings(book, name, mode=None):
         except (KeyError, TypeError, ValueError) as exc:
             raise ValueError("settings.json 中的战斗设置无法核实，未开始实测") from exc
 
-    path = book.root / "battle-plans.json"
-    plans = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    if not isinstance(plans, dict) or not isinstance(plans.get(book.serial, {}), dict):
-        raise ValueError("刷本计划格式异常，未开始实测")
-    revision = plans.get(book.serial, {}).get("Revision")
+    saved_plan = load_plan(book.root)
+    revision = saved_plan["Revision"] if saved_plan is not None else None
     plan = farming.read_plan(book, revision, include_complete=True)
     if mode is None:
         mode = plan[name].apply(saved).mode if plan and name in plan else saved.mode
@@ -102,12 +100,12 @@ def play_trials(worker, serial, name, rounds, log, *, mode=None):
             log(f"{label} · 开始 · 最高已解锁 · {MODE_LABELS[settings.mode]} · 时限 {settings.seconds} 秒"
                 f" · 间隔 {settings.interval_ms} 毫秒 · 短按 {settings.hold_ms} 毫秒"
                 f" · 长按 {settings.burst_ms} 毫秒 · 不领奖、不补充")
-            status = worker.handle(dict(
-                op="run", tasks=["enter", "battle"], serial=serial, pc=True,
-                intent="stage_single", singleStage=name, farmTargets=[name],
-                farmRevision=revision, allowWeekly=False, battle=asdict(settings),
-                autoLaunch=False, closeAfterRun=False, restartAfterUpdate=False,
-            ))
+            status = worker.handle({
+                "op": "run", "tasks": ["enter", "battle"], "serial": serial, "pc": True,
+                "intent": "stage_single", "singleStage": name, "farmTargets": [name],
+                "farmRevision": revision, "allowWeekly": False, "battle": asdict(settings),
+                "autoLaunch": False, "closeAfterRun": False, "restartAfterUpdate": False,
+            })
             worker.wait()
             if not exited or status not in ("manual", "done"):
                 raise RuntimeError(f"{label} · 未核实退出，停止后续实测 · {status}")

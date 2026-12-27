@@ -32,15 +32,9 @@ def anchor(view):
     if (view.scene not in PAGES or view.size != screens.BASE or view.dark
             or view.transition or view.guard or screens.overlay(view)):
         raise Manual("未确认历练精力栏")
-    value = screens.energy(view)
-    # energy() also returns an empty string for conflicting counters. Only
-    # resample an absent field, never an ambiguous or out-of-range reading.
-    if not value and not any(
-        not h.icon and h.score >= .9 and "/" in h.text
-        and h.point[0] >= 955 and 28 <= h.point[1] <= 52 for h in view.hits
-    ):
+    have = energy.checked_balance(view)
+    if have is None:
         return None
-    have = energy.balance(value)
     return (view.scene, have), screens.refill_icon(view)
 
 
@@ -78,7 +72,10 @@ def read_clock(runner):
         if page.scene not in GUIDE_PAGES | {"home"}:
             runner.return_home(page)
         page = training(runner)
+    identity = None
+
     def sample(index):
+        nonlocal identity
         fresh = read(runner) if index else page
         if fresh.pc != page.pc or fresh.size != page.size or screens.overlay(fresh):
             raise Manual("历练页面已变化，未查看精力")
@@ -86,15 +83,28 @@ def read_clock(runner):
             return None
         if fresh.scene != page.scene:
             raise Manual("历练页面已变化，未查看精力")
+        if page.scene == "battle_stage":
+            stage = screens.stage_name(fresh), screens.tier(fresh)
+            if not all(stage):
+                return None
+            if identity and stage != identity:
+                raise Manual("历练副本或难度已变化，未查看精力")
+            identity = stage
         return anchor(fresh)
 
-    pair = stable_pair(runner.wait, sample, lambda a, b: a[0] == b[0], attempts=5)
+    def matches(a, b):
+        # Two absent icons permit a balance-only estimate. A single missing
+        # icon or a jump in position must not reuse the last visible control.
+        if a[0] != b[0]:
+            return False
+        return (not a[1] and not b[1]) or (a[1] and b[1] and near(a[1], b[1], 4))
+
+    pair = stable_pair(runner.wait, sample, matches, attempts=5)
     if not pair:
         raise Manual("精力余额不稳定")
-    (_, first), ((scene, have), point) = pair
-    verified = point if point and first and near(point, first, 4) else None
-    reading = CLOCK.read(runner, have, verified, cancel_point, popup_balance)
-    if verified and have < CLOCK.cap:
+    (scene, have), point = pair[1]
+    reading = CLOCK.read(runner, have, point, cancel_point, popup_balance, pc=page.pc)
+    if point and have < CLOCK.cap:
         wait_page(runner, {scene}, 7)
     return summary(*reading)
 

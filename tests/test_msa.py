@@ -227,6 +227,7 @@ def test_enter_mail_sign():
         reward,
         reward,
         inbox,
+        inbox,  # Confirm the empty inbox after dismissal, before the return guard.
         inbox,
         inbox,
         home,

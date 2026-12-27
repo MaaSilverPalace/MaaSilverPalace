@@ -10,6 +10,7 @@ from typing import Any
 from maa.context import Context
 from maa.custom_action import CustomAction
 
+from .. import failure_trace
 from .context import PipelineSession
 from .recognition import RecognitionHandler
 
@@ -81,7 +82,8 @@ class SafeAction(CustomAction):
             try:
                 from .. import profiling
 
-                with profiling.node(getattr(argv, "node_name", "")):
+                node = getattr(argv, "node_name", "")
+                with profiling.node(node), failure_trace.recording(session.trace, node):
                     result = self._handler(session, context, argv, params)
             finally:
                 runner.pipeline_navigation = previous
@@ -194,6 +196,8 @@ def begin_task(session: PipelineSession, task: str, *, checking_daily: bool = Fa
     from ..flow import NAMES
 
     runner = session.runner
+    if session.trace:
+        session.trace.begin(task)
     runner.task = task
     runner.claim_started = False
     session.current_task = task

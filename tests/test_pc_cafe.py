@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from msa import coffee, jobs, mission, orders, pc, pc_coffee, pc_orders
+from msa import coffee, mission, orders, pc, pc_coffee, pc_orders
 from msa.adb import DeviceError
 from msa.flow import Manual
 from msa.ledger import Ledger
@@ -117,14 +117,15 @@ def test_ticket_icon_joined_to_balance_needs_two_matching_full_width_crops(offse
 def test_post_receipt_balance_must_be_consecutive_after_missing_frame():
     first = menu()
     missing = replace(first, hits=[h for h in first.hits if h.icon != "schedule"])
+    before = replace(missing, hits=[*missing.hits, hit("13/300", 1118, 39, "schedule")])
     settled = replace(missing, hits=[*missing.hits, hit("14/300", 1118, 39, "schedule")])
-    runner, taps = replay(first, missing, settled, settled)
-    assert jobs.stable(runner, coffee._menu_balance) == (14, (0, 0))
+    runner, taps = replay(before, missing, settled, settled)
+    assert coffee._stable_schedule(runner, coffee._menu_balance) == (14, (0, 0))
     assert not taps
-    for frames in ((first, settled), (missing,) * 6):
+    for frames in ((first, settled), (first, missing, settled, settled), (missing,) * 6):
         runner, taps = replay(*frames)
         with pytest.raises(Manual):
-            jobs.stable(runner, coffee._menu_balance)
+            coffee._stable_schedule(runner, coffee._menu_balance)
         assert not taps
 
 

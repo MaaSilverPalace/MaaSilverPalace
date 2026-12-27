@@ -289,14 +289,71 @@ def test_city_route_reads_independent_shop_with_no_start():
     )
     coffee.prepare(runner, coffee.STAGES["intro"])
     assert calls == [
-        (215, 413),
-        (640, 326),
+        (222, 408),
+        (633, 331),
         (183, 566),
         (995, 663),
         (226, 569, 226, 469, 430),
         (226, 569, 226, 469, 430),
         (751, 378),
     ]
+
+
+@pytest.mark.parametrize("pc", [False, True], ids=["android", "pc"])
+@pytest.mark.parametrize("case", ["gap", "animation", "moving", "missing", "target", "charge", "page"])
+def test_shop_counter_rechecks_after_approach_without_another_walk(pc, case):
+    from tests.pipeline_daily_replay import _make_runner
+    from tests.test_pc_cafe import menu as pc_menu
+    from tests.test_pc_gate_arrival import world as pc_world
+
+    def world(*labels):
+        if pc:
+            return pc_world(*labels)
+        return View(BASE, [h("菜单", 1188, 47, "menu"), *(h(*label) for label in labels)])
+
+    def prompt(dx=0, label="咖啡工坊"):
+        if pc:
+            return world(("F", 630 + dx, 374), (label, 731 + dx, 375))
+        return world((label, 751 + dx, 378))
+
+    far = world(("咖啡工坊", 559, 187))
+    first = prompt()
+    gap = world()
+    if case == "animation":
+        gap = prompt()
+        gap.transition = True
+    elif case == "target":
+        gap = prompt(label="开启历练")
+    elif case == "charge":
+        gap = prompt()
+        gap.hits.append(h("消耗：10", 640, 390))
+    elif case == "page":
+        gap = pc_menu() if pc else menu(coffee.STAGES["intro"])
+
+    latest = prompt(11)
+    checks = [first, gap, prompt(8), latest]
+    if case == "moving":
+        checks = [prompt(dx) for dx in (0, 10, 0, 10, 0, 10)]
+    elif case == "missing":
+        checks = [first, gap]
+    # A single walk brings up the prompt. The same HUD lingers after input.
+    views = [far] * 3 + [first] + checks
+    if case in ("gap", "animation"):
+        views += [latest, pc_menu() if pc else menu(coffee.STAGES["intro"])]
+    runner, device, _, _ = _make_runner(views, is_pc=pc)
+    device.interact = lambda: device.inputs.append("F")
+    device.walk = lambda *args: device.inputs.append(("walk", *args))
+    walk = ("walk", 0, -100, 430) if pc else ("gesture", 226, 569, 226, 469, 430)
+    if case in ("gap", "animation"):
+        coffee.prepare(runner, coffee.STAGES["intro"])
+        assert device.inputs == [walk, "F" if pc else (762, 378)]
+        assert device.captures == len(views)
+    else:
+        failures = {"moving": "位置尚未稳定", "missing": "未连续显示", "target": "交互目标已变化",
+                    "charge": "消耗提示", "page": "页面已变化"}
+        with pytest.raises(Manual, match=failures[case]):
+            coffee.prepare(runner, coffee.STAGES["intro"])
+        assert device.inputs == [walk]
 
 
 def test_autoselected_next_stage_has_title_but_list_reset_to_top():

@@ -154,15 +154,22 @@ class EnterTasks:
         claim = action == "monthly_card_claim"
         days = screens.monthly_card_days(view)
         control = screens.monthly_card_claim if claim else screens.monthly_card_close
+        amount = ""
 
         def button(frame):
+            nonlocal amount
             observed = screens.monthly_card_days(frame)
             if observed is not None and observed != days:
                 raise Manual("月卡剩余天数已变化，未点击")
+            if not claim and (qty := screens.monthly_card_amount(frame)):
+                if amount and amount != qty:
+                    raise Manual("月卡奖励数量已变化，未点击")
+                amount = qty
             return control(frame)
 
-        _, fresh, target = self.confirm_control(
-            view, button, "未能连续确认月卡画面，未点击", interval=.35
+        previous, fresh, target = self.confirm_control(
+            view, button, "未能连续确认月卡画面，未点击", interval=.35,
+            blocked=lambda f: screens.overlay(f) or screens.free_claim_blocked(f),
         )
         self.wait(0)
         self.sent[action] += 1
@@ -173,7 +180,7 @@ class EnterTasks:
             self.log(f"检测到月卡每日奖励（剩余 {days} 天），已点击领取")
         else:
             qty = screens.monthly_card_amount(fresh)
-            extra = f" · 数量 {qty}" if qty else ""
+            extra = f" · 数量 {qty}" if qty and qty == screens.monthly_card_amount(previous) else ""
             self.log(f"已关闭月卡奖励弹窗（剩余 {days} 天{extra}）")
         self.wait(self.timing.post_tap_ms / 1000)
 

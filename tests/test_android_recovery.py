@@ -220,6 +220,7 @@ def test_crash_after_opening_events_continues_only_current_daily():
     replay = DailyCrash(
         empty,
         empty,
+        empty,  # Confirm the empty inbox before starting the next task.
         empty,
         empty,
         menu,

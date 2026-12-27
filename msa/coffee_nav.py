@@ -14,6 +14,10 @@ class ScheduleTooLow(Manual):
     """No order was started. A queue may proceed to its next task."""
 
 
+def _navigation_blocked(view):
+    return screens.overlay(view) or screens.free_claim_blocked(view)
+
+
 def route_to_shop(runner, first, *, city_only=False, peak_reserve=None):
     """An independent visit need not have a still-open season mission."""
     from .jobs import button, stable
@@ -47,20 +51,22 @@ def route_to_shop(runner, first, *, city_only=False, peak_reserve=None):
         if first.scene != scene:
             continue
 
-        def item(f, scene=scene, label=label, x=x, y=y):
-            if f.pc != pc or f.scene != scene or (scene == "home" and not f.in_menu) or screens.overlay(f):
+        def item(f, scene=scene, label=label, x=x, y=y, size=first.size):
+            if f.pc != pc or f.size != size or f.scene != scene or (scene == "home" and not f.in_menu):
                 raise Manual("工坊入口已变化，没有继续点击")
+            if any(not h.icon and h.score >= .92 and inside(h, (x, y), 24, 14)
+                   and h.text not in label and re.fullmatch(r"[\u4e00-\u9fff]{2,}", h.text)
+                   for h in f.hits):
+                raise Manual(f"「{label}」位置出现其他入口，未点击")
             have = None
             if pc and peak_reserve is not None and scene == "city_events":
                 from .leisure import balance
 
                 have = balance(f)
-            point = button(f, label, x, y, 24, 14)
-            # Android's calibrated navigation tiles are fixed even when their
-            # text boxes wobble. Confirm an exact, unique label on each read.
-            return have, point if pc else (x, y)
+            return have, button(f, label, x, y, 24, 14)
 
-        have, pt = stable(runner, item)
+        # The wide Android tiles tolerate up to 7 px of observed label drift.
+        have, pt = stable(runner, item, tolerance=4 if pc else 8, blocked=_navigation_blocked)
         if have is not None and have - peak_reserve < STAGES["peak"].reward:
             # Only skip on a stable low balance. A missing value still goes
             # through the usual shop price and balance checks before a run.
@@ -91,7 +97,7 @@ def prepare(runner, stage, *, peak_reserve=None):
                 raise Manual("请核对咖啡工坊的快速移动入口")
             return f.scene, button(f, "快速移动", *((1079, 657) if f.pc else (995, 663)))
 
-        _, pt = stable(runner, travel)
+        _, pt = stable(runner, travel, blocked=_navigation_blocked)
         runner.device.tap(*pt)
         runner.log("正在前往临河区 · 等待咖啡工坊招牌")
         runner.wait(2)
@@ -120,7 +126,7 @@ def prepare(runner, stage, *, peak_reserve=None):
                 return label, button(f, label, 130 if label == "日常营业" else 300, 92, 95, 36)
             return label, button(f, label, x, 92, 22, 12)
 
-        _, pt = stable(runner, tab)
+        _, pt = stable(runner, tab, blocked=_navigation_blocked)
         runner.device.tap(*pt)
         first = runner.until({destination}, 12, "未确认切换到" + label)
     _select_stage(runner, first, stage)
@@ -128,6 +134,7 @@ def prepare(runner, stage, *, peak_reserve=None):
 
 def _enter_shop(runner, first):
     from .jobs import button, stable
+    from .pc_hud import prompt
 
     def near(f):
         return bool(counter(f))
@@ -135,29 +142,19 @@ def _enter_shop(runner, first):
     if not near(first):
 
         def landmark(f):
-            if f.scene != "home" or f.in_menu or near(f):
+            if f.pc != first.pc or f.size != first.size or f.scene != "home" or f.in_menu:
                 raise Manual("请走近咖啡工坊")
-            return f.scene, button(f, "咖啡工坊", 559, 249, 84, 92)
+            if hit := counter(f):
+                return "counter", hit.point
+            return "sign", button(f, "咖啡工坊", 559, 249, 84, 92)
 
         origin = None
         for step in range(2):
             # The camera can still be settling after fast travel. Re-read
             # only while the same landmark remains in view, without moving.
-            sign = None
-            for attempt in range(4):
-                try:
-                    _, sign = stable(runner, landmark)
-                    break
-                except Manual:
-                    if attempt == 3:
-                        raise
-                    runner.wait(.35)
-                    fresh = runner.observe()
-                    if fresh.scene != "home" or fresh.in_menu or not shop_anchor(fresh):
-                        raise
-                    if near(fresh):
-                        break
-            if sign is None:
+            kind, sign = stable(runner, landmark, same=lambda a, b: a == b, blocked=_navigation_blocked,
+                                timeout_message="未连续确认咖啡工坊招牌，未继续移动")
+            if kind == "counter":
                 break
             if origin is not None and not (
                 520 <= sign[0] <= 575
@@ -184,14 +181,41 @@ def _enter_shop(runner, first):
             if near(page):
                 break
 
+    missing = "咖啡工坊柜台入口未连续显示，未进入营业页"
+    reason = missing
+
+    def blocked(f):
+        if _navigation_blocked(f):
+            return True
+        if (f.pc != first.pc or f.size != first.size or f.in_menu
+                or (not f.dark and not f.transition and f.scene not in ("home", "unknown"))):
+            raise Manual("咖啡工坊附近的页面已变化，未进入营业页")
+        return False
+
     def enter(f):
-        if f.pc != first.pc or f.scene != "home" or f.in_menu or not near(f):
-            raise Manual("请走到咖啡工坊旁并打开日常营业")
+        # The interaction label can disappear again as the camera stops.
+        # Discard that sample without walking or using the earlier position.
+        nonlocal reason
+        if f.scene != "home":
+            return None
+        for h in f.hits:
+            if (h.icon or h.score < .92 or h.text in "咖啡工坊"
+                    or not re.fullmatch(r"[\u4e00-\u9fff]{2,}", h.text)):
+                continue
+            other = prompt(f, h.text) if f.pc else inside(h, (759, 380), 64, 25)
+            if other:
+                raise Manual("柜台交互目标已变化，未进入营业页")
+        hit = counter(f)
+        if not hit or hit.score < .92:
+            reason = missing
+            return None
+        reason = "咖啡工坊柜台入口位置尚未稳定，未进入营业页"
         if f.pc:
-            return "F", counter(f).point
+            return "F", hit.point
         return f.scene, button(f, "咖啡工坊", 759, 380, 64, 25)
 
-    action, pt = stable(runner, enter)
+    action, pt = stable(runner, enter, blocked=blocked, timeout_message=lambda: reason)
+    runner.wait(0)
     if action == "F":
         runner.device.interact()
     else:
@@ -210,7 +234,8 @@ def _select_stage(runner, first, stage):
                                 and any(h.icon == "coffee_best" and h.text == "暂无记录"
                                         for h in first.hits)):
         def visible(f):
-            if f.scene != "coffee_menu" or screens.overlay(f):
+            if (f.pc != first.pc or f.size != first.size
+                    or f.scene != "coffee_menu" or screens.overlay(f)):
                 raise Manual("请打开日常营业")
             if f.pc:
                 match = pc_coffee.row(f, stage)
@@ -223,29 +248,36 @@ def _select_stage(runner, first, stage):
                 and abs(h.point[0] - stage.menu[0]) <= 24 and 150 <= h.point[1] <= 636
             ]
 
-        if not visible(first):
-            if first.pc:
-                raise Manual("当前 PC 列表未显示所选关卡，未开始营业")
-            def list_anchor(f):
-                if visible(f):
-                    raise Manual("关卡列表正在变化")
-                return f.scene, button(f, "奶与咖的交织", 162, 302, 26, 70)
-
-            stable(runner, list_anchor)
-            up = stage.id in ("theory", "challenge")
-            runner.device.gesture(248, 539 if up else 231, 248, 231 if up else 539, 620)
-            runner.wait(1.3)
-
-        if already_selected:
-            return
-
         def target(f):
             hits = visible(f)
-            if len(hits) != 1:
+            if not hits:
+                return None
+            if len(hits) > 1:
                 raise Manual(f"未唯一定位「{stage.name}」，未开始营业")
             return stage.id, hits[0]
 
-        _, pt = stable(runner, target)
+        # The menu header can appear before the list. Only scroll if the
+        # requested row is still absent on two frames with the same anchor.
+        scroll = not first.pc and not visible(first)
+
+        def row_or_anchor(f):
+            row = target(f)
+            if row or not scroll:
+                return row
+            return "scroll", button(f, "奶与咖的交织", 162, 302, 26, 70)
+
+        action, pt = stable(
+            runner, row_or_anchor, blocked=_navigation_blocked, same=lambda a, b: a == b,
+            timeout_message="当前 PC 列表未显示所选关卡，未开始营业" if first.pc else None,
+        )
+        if action == "scroll":
+            up = stage.id in ("theory", "challenge")
+            runner.device.gesture(248, 539 if up else 231, 248, 231 if up else 539, 620)
+            runner.wait(1.3)
+            if not already_selected:
+                _, pt = stable(runner, target, blocked=_navigation_blocked)
+        if already_selected:
+            return
         runner.device.tap(*pt)
         runner.wait(0.8)
 
@@ -260,13 +292,14 @@ def exit_menu(runner):
                 raise Manual("未确认 PC 咖啡工坊关卡页")
             return "Esc", button(f, "日常营业", 130, 92, 95, 36)
         icon = f.single("close")
-        if f.scene not in ("coffee_menu", "coffee_peak") or not icon or not inside(icon, (1185, 42), 12, 10):
+        if (f.scene not in ("coffee_menu", "coffee_peak") or len(f.find("close")) > 1
+                or (icon and not inside(icon, (1185, 42), 12, 10))):
             raise Manual("未确认工坊关卡页关闭按钮")
         if f.scene == "coffee_menu":
             ensure(f)
         elif any(re.search("确认|是否|取消|支付", h.text) for h in f.hits):
             raise Manual("峰值营业存在弹窗，未退出")
-        return f.scene, icon.point
+        return (f.scene, icon.point) if icon else None
 
     def leave(f):
         if f.scene != "coffee_exit":
@@ -274,7 +307,7 @@ def exit_menu(runner):
         ensure(f)
         return f.scene, button(f, "退出", *((754, 426) if f.pc else (782, 443)))
 
-    action, pt = stable(runner, close)
+    action, pt = stable(runner, close, blocked=_navigation_blocked)
     if action == "Esc":
         runner.device.back()
     else:

@@ -7,7 +7,7 @@ from dataclasses import dataclass, field, replace
 
 from PIL import Image
 
-from . import mission, pc_ui, screens, warrant
+from . import android_mail, mission, pc_ui, screens, warrant
 from .dungeons import GROUPS
 from .vision_data import EVENT_NAMES, ICONS, RULES
 
@@ -31,6 +31,15 @@ class Hit:
         return x + w // 2, y + h // 2
 
 
+@dataclass(frozen=True)
+class PendingContent:
+    """Evidence of an unfinished page. Its hits are never exposed to actions."""
+
+    scene: str
+    reason: str
+    hits: tuple[Hit, ...] = field(repr=False)
+
+
 @dataclass
 class View:
     size: tuple[int, int]
@@ -49,6 +58,8 @@ class View:
     gift_roster: Image.Image | None = field(default=None, repr=False, compare=False)
     gift_origin: int = 123
     refill_plus: tuple[int, int] | None = None
+    mail_issue: str = ""
+    pending_content: PendingContent | None = field(default=None, repr=False, compare=False)
 
     def find(self, key: str, *, partial=False, bottom=0.0) -> list[Hit]:
         test = re.search if partial else re.fullmatch
@@ -96,18 +107,7 @@ class View:
                 return None
             if self.pc:
                 return pc_ui.mail_claim(self, hits)
-            # A letter may quote the button label verbatim. Verify the same
-            # bottom row that check_empty_mail uses to assess disabled text.
-            if len(hits) != 1 or self.transition or screens.overlay(self):
-                return None
-            target = hits[0]
-            delete = screens.at(self, "删除已读", 111, 661, 36, 22, .85)
-            if (delete and screens.at(self, "邮件|邮箱|信箱|我的邮件", 118, 45, 50, 19, .85)
-                    and target.score >= .9 and abs(target.point[0] - 338) <= 48
-                    and abs(target.point[1] - 661) <= 22
-                    and abs(target.point[1] - delete.point[1]) <= 16):
-                return target
-            return None
+            return android_mail.footer(self).claim if len(hits) == 1 else None
         if key in warrant.BUTTONS:
             if self.size != (1280, 720):
                 return None

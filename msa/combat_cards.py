@@ -6,6 +6,7 @@ import re
 from itertools import pairwise
 
 from . import screens as s
+from . import training_grid
 from .combat_nav_controls import stable_tap
 from .combat_read import read
 from .dungeons import GROUP_BY_NAME, GROUPS, card_controls, catalogue, energy_cost
@@ -17,15 +18,17 @@ from .vision import as_bgr
 
 def card(view, name):
     """Join a single title, cost and button within the same catalogue card."""
+    return _read_card(view, name)[0]
+
+
+def _read_card(view, name):
     group = GROUP_BY_NAME[name]
     if view.scene != "training" or view.transition or view.guard or s.overlay(view):
-        return None
+        return None, ""
     listing = catalogue(view)
-    if listing.group != group or not any(
-        stage.name == name and stage.cost == energy_cost(name) and stage.entry == "前往"
-        for stage in listing.stages
-    ):
-        return None
+    if listing.group != group:
+        return None, "未确认历练分组"
+    stage = next((stage for stage in listing.stages if stage.name == name), None)
     titles = [
         h
         for h in view.hits
@@ -35,13 +38,24 @@ def card(view, name):
         and h.point[0] > 294
         and 155 < h.point[1] < 575
     ]
-    if len(titles) != 1:
-        return None
+    if not stage or len(titles) != 1:
+        return None, "未确认唯一关卡标题"
     x, y = titles[0].point
     cx, cy, bx, by = card_controls(view, GROUPS[group]["layout"], x, y)
-    if by > 630 or not s.at(view, str(energy_cost(name)), cx, cy, 36, 18, 0.83):
-        return None
-    return s.at(view, "前往", bx, by, 45, 22, 0.92)
+    if by > 630:
+        return None, "卡片未完全显示"
+    cost = energy_cost(name)
+    if not view.pc and group == "technique":
+        if len(training_grid.titles_near(view, (x, y))) != 1:
+            return None, "未确认唯一关卡标题"
+        if training_grid.merged_controls(view, cx, cy, bx):
+            return None, "标价和前往按钮未能分开确认"
+    if stage.cost != cost or not s.at(view, str(cost), cx, cy, 36, 18, 0.83):
+        return None, f"未确认同一卡片的 {cost} 精力标价"
+    button = s.at(view, "前往", bx, by, 45, 22, 0.92)
+    if stage.entry != "前往" or not button:
+        return None, "未确认同一卡片的唯一前往按钮"
+    return button, ""
 
 
 def _scroll_titles(page, order):
@@ -143,6 +157,46 @@ def _pc_scroll_preview(runner, name, title_y):
     return read(runner, image)
 
 
+def _scroll_pair(runner, page, name, order, *, interval, direction=None):
+    """Pair complete title windows before a swipe, never compare stale coordinates."""
+    group = GROUP_BY_NAME[name]
+    initial = dict(_scroll_titles(page, order))
+
+    def observe(index):
+        view = page if index == 0 else read(runner)
+        if (view.size != s.BASE or view.pc != page.pc or s.overlay(view)
+                or s.unexpected_charge(view)):
+            raise Manual("历练目录发生变化，未滑动")
+        if view.transition or view.dark or identify(view).key == "unknown":
+            return None
+        if identify(view).key not in (group, "training") or any(
+            not h.icon and h.score >= .78 and h.text in GROUP_BY_NAME
+            and GROUP_BY_NAME[h.text] != group and h.point[0] > 294 and 155 < h.point[1] < 575
+            for h in view.hits
+        ):
+            raise Manual("已离开目标历练目录，未滑动")
+        current = dict(_scroll_titles(view, order))
+        if card(view, name):
+            return 0, current, view
+        if direction is not None:
+            if current.keys() - initial.keys():
+                raise Manual("历练目录仍在变化，未滑动")
+            if current.keys() != initial.keys():
+                return None
+        heading = _scroll_direction(view, name)
+        if heading and (direction is None or direction == heading):
+            return heading, current, view
+
+    def settled(a, b):
+        return (a[0] == b[0] and a[1].keys() == b[1].keys()
+                and all(near(point, b[1][key], 8) for key, point in a[1].items()))
+
+    pair = stable_pair(runner.wait, observe, settled, interval=interval)
+    if not pair:
+        raise Manual(f"未能稳定核对「{name}」所在目录，未滑动，未点击")
+    return pair[1]
+
+
 def _find_pc_horizontal_card(runner, page, name, order):
     """Track the scrolling strip by title positions, including partial-card moves."""
     group = GROUP_BY_NAME[name]
@@ -157,24 +211,6 @@ def _find_pc_horizontal_card(runner, page, name, order):
             positions = "、".join(f"{order[k]} x={point[0]}" for k, point in titles.items())
             runner.log(f"{label} · {positions}")
 
-    def observe(index):
-        view = page if index == 0 else read(runner)
-        if view.size != s.BASE or view.guard or s.overlay(view):
-            raise Manual("历练目录发生变化，未滑动")
-        if view.transition or view.dark or identify(view).key == "unknown":
-            return None
-        if not view.pc or identify(view).key != group:
-            raise Manual("已离开目标历练目录，未滑动")
-        if card(view, name):
-            return 0, dict(_scroll_titles(view, order)), view
-        direction = _scroll_direction(view, name)
-        if direction:
-            return direction, dict(_scroll_titles(view, order)), view
-
-    def settled(a, b):
-        return (a[0] == b[0] and a[1].keys() == b[1].keys()
-                and all(near(point, b[1][key], 8) for key, point in a[1].items()))
-
     # Wheel movement can be smaller than one card. Every subsequent
     # action requires a fresh pair and measured progress.
     limit = 2 * len(order)
@@ -185,10 +221,7 @@ def _find_pc_horizontal_card(runner, page, name, order):
             return page
         # Only observation zero can be a preview. The latest matching frame
         # must always pass full-page recognition before any further movement.
-        pair = stable_pair(runner.wait, observe, settled, interval=.06)
-        if not pair:
-            raise Manual(f"未能稳定核对「{name}」所在目录，未点击")
-        direction, current, page = pair[1]
+        direction, current, page = _scroll_pair(runner, page, name, order, interval=.06)
         if not direction:
             log_positions("移动后", current)
             return page
@@ -263,18 +296,11 @@ def find_card(runner, page, name, *, wait_for):
         if previous_edge is not None and (edge - previous_edge) * direction <= 0:
             break
         previous_edge = edge
-        runner.wait(.25)
-        fresh = read(runner)
-        if fresh.pc != page.pc:
-            raise Manual("历练目录平台变化，未滑动")
-        if card(fresh, name):
+        heading, _, fresh = _scroll_pair(
+            runner, page, name, order, interval=.25, direction=direction,
+        )
+        if not heading:
             return fresh
-        current = _scroll_titles(fresh, order)
-        if (_scroll_direction(fresh, name) != direction
-                or len(current) != len(window)
-                or any(i != j or abs(x - u) > 8 or abs(y - v) > 8
-                       for (i, (x, y)), (j, (u, v)) in zip(window, current))):
-            raise Manual("历练目录仍在变化，未滑动")
         runner.wait(0)
         if spec["scroll"] == "x":
             start, end = (1000, 508) if direction > 0 else (508, 1000)
@@ -303,10 +329,16 @@ def select_stage(runner, page, name, *, wait_for):
         if not page.pc and not _scroll_titles(page, (name,)):
             runner.wait(0.52)
             page = read(runner)
+            # A loading frame has no title window from which to infer a swipe.
+            if page.transition:
+                page = wait_for(runner, {group})
+            if page.pc:
+                raise Manual("历练目录平台变化，未点击")
         page = find_card(runner, page, name, wait_for=wait_for)
 
     anchors = _scroll_titles(page, (name,))
     anchor = anchors[0][1] if len(anchors) == 1 else None
+    reported = set()
 
     def target(view):
         # Check for replaced or competing labels before accepting either
@@ -317,21 +349,32 @@ def select_stage(runner, page, name, *, wait_for):
             anchor = titles[0][1]
         if anchor and view.scene == "training":
             cx, cy, bx, by = card_controls(view, spec["layout"], *anchor)
+            android_grid = not view.pc and group == "technique"
+            title_radius = training_grid.TITLE_TOLERANCE if android_grid else 16
+            if android_grid and any(
+                h.score >= .78 and h.text != f"{energy_cost(name)}前往"
+                for h in training_grid.merged_controls(view, cx, cy, bx)
+            ):
+                raise Manual(f"「{name}」标价变化，未点击")
             for h in view.hits:
                 if h.icon or h.score < .78:
                     continue
-                if h.text in GROUP_BY_NAME and h.text != name and near(h.point, anchor, 16):
+                if h.text in GROUP_BY_NAME and h.text != name and near(h.point, anchor, title_radius):
                     raise Manual("历练卡片标题变化，未点击")
-                if h.text in ("未解锁", "暂未开放", "未开放") and (
+                if h.text in training_grid.LOCKED and (
                         abs(h.point[0] - bx) < 45 and abs(h.point[1] - by) < 22):
                     raise Manual(f"「{name}」入口不可用，未点击")
                 price = re.fullmatch(r"(\d{1,3})(前往)?", h.text)
-                if not price or int(price[1]) == energy_cost(name):
+                if not price or (android_grid and price[2]) or int(price[1]) == energy_cost(name):
                     continue
                 x, tolerance = ((cx + bx) // 2, 17) if price[2] else (cx, 36)
                 if abs(h.point[0] - x) < tolerance and abs(h.point[1] - cy) < 18:
                     raise Manual(f"「{name}」标价变化，未点击")
-        return card(view, name)
+        button, issue = _read_card(view, name)
+        if issue and not view.pc and group == "technique" and issue not in reported:
+            runner.log(f"{name} · {issue}")
+            reported.add(issue)
+        return button
 
     def settling(view):
         # A missing grid button or a final snap of the sliding list requires

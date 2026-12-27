@@ -342,6 +342,15 @@ internal static class PlanningChecks
             Check(cold.CheckRunBinding(draft,address)==null && cold.CoffeeReserve==40 &&
                 cold.GiftCount==2 && cold.GiftRarity=="gold" && cold.GiftRecipient=="红蔷薇",
                 "The selected instance's first offline draft was not applied.");
+            Check(new Workspace {Online=true,DeviceAddress=address}.GiftRarity=="gold",
+                "The saved gold preference was not restored.");
+            cold.GiftRarity="favorite";
+            var gift=cold.CaptureRun(["gift"]);
+            Check(cold.CheckRunBinding(draft,address)?.Contains("赠礼")==true &&
+                JsonSerializer.SerializeToElement(draft.Activities["gift"]).GetProperty("rarity").GetString()=="gold" &&
+                JsonSerializer.SerializeToElement(gift.Activities["gift"]).GetProperty("rarity").GetString()=="favorite" &&
+                new Workspace {Online=true,DeviceAddress=address}.GiftRarity=="favorite",
+                "Changing the gift priority must persist and require a fresh queue snapshot.");
             cold.Records.Insert(0,new("","","","",[],[],address,Instance:"ld/fixture/other"));
             cold.SaveStartup(cold.Startup with {LastSerial=""});
             cold.Online=false;

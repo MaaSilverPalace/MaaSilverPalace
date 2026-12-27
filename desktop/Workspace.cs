@@ -313,8 +313,7 @@ public sealed partial class Workspace : Bindable
                 new StageInfo(group.Value.GetProperty("label").GetString()!, stage.Name, stage.Value.GetString()!,
                     group.Value.GetProperty("energy").GetInt32(), "参考"))).ToArray();
     }
-    private StageInfo[] DirectoryItems => catalogue != null && catalogue.Serial == PlanId
-        ? catalogue.Items : ReferenceStages;
+    private StageInfo[] DirectoryItems => PlanScan?.Items ?? ReferenceStages;
     // Keep the same ItemsSource on unrelated property notifications. The
     // active directory changes when a new scan or another device is selected.
     private (StageInfo[] Source, string[] Values)? categories;
@@ -370,7 +369,7 @@ public sealed partial class Workspace : Bindable
             return items;
         }
     }
-    public string Energy => catalogue?.Serial == PlanId && !string.IsNullOrWhiteSpace(catalogue.Energy) ? catalogue.Energy : "未读到";
+    public string Energy => PlanScan is {} scan && !string.IsNullOrWhiteSpace(scan.Energy) ? scan.Energy : "未读到";
     public string ScanInfo => $"本地目录 · {DirectoryItems.Length} 个副本" +
         (DirectoryItems == ReferenceStages ? "" : $"    ·    {catalogue!.At.Replace('T', ' ')}");
     public string ScanHint => Stages.Any() ? "" : "当前分类没有匹配的副本或材料";
@@ -415,7 +414,7 @@ public sealed partial class Workspace : Bindable
         new("battle", "自动战斗", "实战锻炼"),
         new("roam", "城中漫游", "领取任务奖励和活跃度宝箱"),
         new("warrant", "侦探行令", "领取纪事和等级奖励"),
-        new("gift", "赠礼", "按设定数量与品质优先赠送，同一角色每天最多 3 件"),
+        new("gift", "赠礼", "按角色喜好或礼物品质选礼，同一角色每天最多 3 件"),
         new("coffee", "咖啡工坊", "连续峰值营业，保留指定行程")
     ];
     public TaskRow EnterTask => Tasks[0];

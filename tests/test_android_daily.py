@@ -433,7 +433,9 @@ def test_disabled_sign_never_starts_game_or_reads_a_frame(tasks, options):
     assert handle({"op": "run", "tasks": tasks, "options": options, "closeAfterRun": True}) == "done"
 
 
-def test_scheduled_check_returns_home_and_hands_off_to_battle(monkeypatch):
+def test_scheduled_check_returns_home_and_hands_off_to_battle(monkeypatch, tmp_path):
+    # The replay has no plan revision. Isolate it from the user's local farm plan.
+    monkeypatch.setattr("msa.pipeline.runtime.USER", tmp_path)
     home = page("邮件", "城中大事", "背包", "设置")
     home.hits.append(hit("待办事项", 310, 290))
     mail = android_mailbox("一键领取")

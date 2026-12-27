@@ -9,7 +9,7 @@ from maa.custom_action import CustomAction
 from maa.custom_recognition import CustomRecognition
 
 from ..flow import Manual
-from ..flow_rewards import sign_card_settled
+from ..flow_rewards import claim_returned
 from ..vision import EVENT_NAMES
 from .context import PipelineSession
 from .daily_common import _open_page_for_platform, blocked_message
@@ -358,7 +358,7 @@ def _sign_claim_state(
             return True
         return None
     if branch == "settled":
-        if sign_card_settled(view, claim_view, pending_hit):
+        if claim_returned(view, state, claim_view, pending_hit):
             if dismissed or not pending_hit:
                 return True
             if settled_since is not None and runner.clock() - settled_since >= 2.5:
@@ -406,6 +406,7 @@ def _sign_dismiss_award(
     else:
         return True
     session.scratch["sign.dismissed"] = True
+    session.scratch["sign.settled_since"] = None
     session.scratch["sign.claim_deadline"] = max(
         session.scratch.get("sign.claim_deadline", 0.0), runner.clock() + 5
     )
@@ -457,16 +458,11 @@ def _sign_claim_poll(
     _params: dict[str, Any],
 ) -> bool:
     runner = session.runner
-    view, _ = session.cache.observe(runner, raise_manual=False)
+    view, state = session.cache.observe(runner, raise_manual=False)
     claim_view = session.scratch["sign.claim_view"]
     pending_hit = session.scratch.get("sign.claim_pending")
-    dismissed = bool(session.scratch.get("sign.dismissed", False))
-    if sign_card_settled(view, claim_view, pending_hit):
-        if (
-            not dismissed
-            and pending_hit
-            and session.scratch.get("sign.settled_since") is None
-        ):
+    if claim_returned(view, state, claim_view, pending_hit):
+        if session.scratch.get("sign.settled_since") is None:
             session.scratch["sign.settled_since"] = runner.clock()
     else:
         session.scratch["sign.settled_since"] = None

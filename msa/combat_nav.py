@@ -35,7 +35,7 @@ from .combat_reward_view import (
     prize_edges,
     reward_field,
 )
-from .combat_stage import check_stage_labels
+from .combat_stage import check_stage_labels, settle_difficulty
 from .dungeons import GROUP_BY_NAME, GROUPS, energy_cost
 from .flow import GUIDE_PAGES, Manual
 from .states import State, identify
@@ -72,6 +72,7 @@ __all__ = [
     "open_refill_preview",
     "other_stage",
     "pc_reopen_in_place",
+    "preview_refill_option",
     "prize_edges",
     "refill",
     "repeat_at_gate",
@@ -82,6 +83,7 @@ __all__ = [
     "training",
     "travel_to",
     "wait_for",
+    "wait_refill_closed",
     "waypoint",
     "world_motion",
 ]
@@ -152,20 +154,20 @@ def _map_action(view, name):
 
 
 def travel_to(runner, view, name):
-    action = _map_action(view, name)
-    if not action:
-        raise Manual(f"地图未匹配「{name}」及标价，未移动")
-    if action.text != "快速移动":
-        raise Manual(f"「{name}」没有快速移动，请靠近目标沙漏或在该副本难度页重新运行")
-
     def settling(v):
         return s.map_target(v, name) and not any(
             h.text in ("追踪", "取消追踪", "前往") for h in v.hits
         )
 
+    action = _map_action(view, name)
+    if not action and not settling(view):
+        raise Manual(f"地图未匹配「{name}」及标价，未移动")
+    if action and action.text != "快速移动":
+        raise Manual(f"「{name}」没有快速移动，请靠近目标沙漏或在该副本难度页重新运行")
+
     def same(v):
         hit = _map_action(v, name)
-        return hit if hit and hit.text == action.text and settling(v) else None
+        return hit if hit and hit.text == "快速移动" and settling(v) else None
 
     stable_tap(runner, view, same, name + " · 快速移动", settling=settling)
     runner.report(State("battle_travel", "等待到达" + name, "wait"))
@@ -198,18 +200,20 @@ def approach(runner):
     # Never replay a movement if the next landmark is missing.
     steps = {"far": (225, 460, 400), "near": (218, 460, 465)}
     allowed = set(steps)
+
+    def observe(_):
+        img = runner.device.screenshot()
+        view = runner.vision.read(img)
+        key = gate_step(runner, img, view)
+        return (key, view) if key else None
+
     for _ in range(3):
-        previous = None
-        for _ in range(5):
-            runner.wait(0.38)
-            img = runner.device.screenshot()
-            view = runner.vision.read(img)
-            key = gate_step(runner, img, view)
-            if key and previous == key:
-                break
-            previous = key
-        else:
+        runner.wait(.38)
+        pair = stable_pair(runner.wait, observe, lambda a, b: a[0] == b[0],
+                           attempts=5, interval=.38)
+        if not pair:
             raise Manual("未定位到实战锻炼沙漏，请手动靠近")
+        key, view = pair[1]
         if key == "gate":
             stable_tap(runner, view, open_gate, "开启历练")
             return wait_for(runner, {"battle_stage"})
@@ -285,12 +289,12 @@ def navigation_start(runner, target):
         runner.pc_returned_stage = ""
     view = read(runner)
     planned = getattr(runner, "expected_name", None) == target
-    # Black and loading frames have no platform metadata. Keep a pending
-    # same-stage return through the transition, never through an input.
+    # A loading frame has no usable route. Wait before dispatching either
+    # platform, preserving a pending same-stage return through the transition.
     pc = getattr(runner.device, "is_pc", False) is True
-    if planned and pc and identify(view).key in ("unknown", "black", "world_loading"):
-        # The world legends can fade between the entry and navigation reads.
-        # Never hand a blank frame to the difficulty selector.
+    if view.transition or (
+        planned and pc and identify(view).key in ("unknown", "black", "world_loading")
+    ):
         view = wait_for(runner, {"home", "menu", "battle_map", "battle_stage",
                                  *GUIDE_PAGES, "growth", *GROUPS}, 10)
     if returned and planned and returned == target and view.pc:
@@ -359,11 +363,19 @@ def local_stage(runner, view, target, *, pc=None):
         runner.return_home(view)
         view = wait_for(runner, {"home", "menu"}, 8)
     if view.scene == "home" and view.in_menu and use_pc:
-        if not view.pc:
+        def menu(index):
+            page = read(runner) if index else view
+            if not page.pc or page.size != s.BASE or s.overlay(page) or s.unexpected_charge(page):
+                raise Manual("PC 菜单已变化，未按 Esc")
+            if page.dark or page.transition or page.scene == "unknown":
+                return None
+            if not page.in_menu:
+                raise Manual("PC 菜单已变化，未按 Esc")
+            return identify(page).key
+
+        if not stable_pair(runner.wait, menu, lambda a, b: a == b == "menu"):
             raise Manual("PC 菜单已变化，未按 Esc")
-        fresh = read(runner)
-        if not fresh.pc or not fresh.in_menu or s.overlay(fresh):
-            raise Manual("PC 菜单已变化，未按 Esc")
+        runner.wait(0)
         runner.device.back()
         view = wait_for(runner, {"home"}, 10)
     elif view.scene == "home" and view.in_menu:
@@ -411,15 +423,27 @@ def other_stage(runner, view, target, *, from_repeat=False):
 def close_map(runner, view):
     """Return to the catalogue without selecting travel or tracking."""
     name = s.map_name(view)
-    if (view.scene != "battle_map" or s.overlay(view)
-            or not (action := _map_action(view, name))):
+    if not name or not s.map_target(view, name):
         raise Manual("未核实当前副本地图，未退出")
-    runner.wait(.25)
-    fresh = read(runner)
-    if (fresh.pc != view.pc or fresh.transition or fresh.scene != "battle_map" or s.overlay(fresh)
-            or not (current := _map_action(fresh, name))
-            or current.text != action.text
-            or max(abs(a - b) for a, b in zip(action.point, current.point)) > 6):
+    kind = None
+
+    def observe(index):
+        nonlocal kind
+        page = read(runner) if index else view
+        if page.pc != view.pc or page.size != s.BASE or s.overlay(page):
+            raise Manual("副本地图已变化，未退出")
+        action = _map_action(page, name)
+        if page.dark or page.transition or not page.hits:
+            return None
+        if not s.map_target(page, name) or page.scene not in ("battle_map", "unknown"):
+            raise Manual("副本地图已变化，未退出")
+        if action:
+            if kind and kind != action.text:
+                raise Manual("副本地图已变化，未退出")
+            kind = action.text
+            return action.point
+
+    if not stable_pair(runner.wait, observe, lambda a, b: near(a, b, 6)):
         raise Manual("副本地图已变化，未退出")
     runner.wait(0)
     runner.device.back()
@@ -456,13 +480,21 @@ def locate_training(runner, target, settings=None):
             settings, current, remaining, energy_cost(target) == 60
         ) and not energy.may_restore(runner, settings, current, remaining):
             # Avoid travelling when we already know there's no playable round.
-            runner.wait(0.25)
-            fresh = read(runner)
-            if (
-                fresh.scene != "training"
-                or s.overlay(fresh)
-                or s.energy(fresh) != have
-            ):
+            def sample(index):
+                fresh = read(runner) if index else page
+                if (fresh.pc != page.pc or fresh.size != page.size or s.overlay(fresh)
+                        or s.unexpected_charge(fresh)):
+                    raise Manual("历练页面已变化，尚未前往历练")
+                if fresh.transition or fresh.dark or not fresh.hits:
+                    return None
+                if fresh.scene != "training":
+                    raise Manual("历练页面已变化，尚未前往历练")
+                value = energy.checked_balance(fresh)
+                if value is not None and value != current:
+                    raise Manual("精力读数变化，尚未前往历练")
+                return value
+
+            if not stable_pair(runner.wait, sample, lambda a, b: a == b):
                 raise Manual("精力读数变化，尚未前往历练")
             raise energy.Insufficient(
                 f"精力 {have} · 预留 {settings.reserve} · 不足一局，未前往"
@@ -475,15 +507,11 @@ def select_tier(runner, view, target, tier):
     if type(tier) is not int or tier not in range(7):
         raise Manual("阶数无效，未进入历练")
 
-    # On arrival the difficulty title can precede the price and lock icons.
-    # Recheck that same page before considering any difficulty selection.
-    if (not view.pc and view.scene == "battle_stage" and s.stage_name(view) == target
-            and not view.unlocked_tier and not s.stage_price(view) and not s.overlay(view)):
-        initial = s.tier(view)
-        runner.wait(.35)
-        view = read(runner)
-        if s.tier(view) != initial or s.overlay(view):
-            raise Manual("难度页正在变化，未进入历练")
+    # The price can already be readable while the entry and locks are moving.
+    if (not view.unlocked_tier and not s.overlay(view)
+            and (view.dark or view.transition or not view.hits
+                 or (view.scene == "battle_stage" and s.stage_name(view) == target))):
+        view = settle_difficulty(runner, view, target)
 
     def level_of(page):
         if s.stage_name(page) != target:
@@ -500,21 +528,23 @@ def select_tier(runner, view, target, tier):
     level = level_of(view)
     name = s.TIERS[level]
     if s.tier(view) != name:
+        original = s.tier(view)
 
         def choice(page):
-            if level_of(page) == level and s.tier(page) == s.tier(view):
-                return s.at(
-                    page,
-                    re.escape(target) + r"·?" + name,
-                    107 if page.pc else 173,
-                    s.tier_row(target, level, pc=page.pc),
-                    38,
-                    14,
-                    0.81,
-                )
-            return None
+            check_stage_labels(page, target, original, energy_cost(target))
+            if page.unlocked_tier and page.unlocked_tier != view.unlocked_tier:
+                raise Manual("最高已解锁阶数读数冲突，未选择难度")
+            if (page.scene != "battle_stage" or not page.unlocked_tier
+                    or not s.entrance(page, original, target)):
+                return None
+            return s.at(
+                page, re.escape(target) + r"·?" + name, 107 if page.pc else 173,
+                s.tier_row(target, level, pc=page.pc), 38, 14, .81,
+            )
 
-        stable_tap(runner, view, choice, name)
+        stable_tap(runner, view, choice, name, settling=lambda page: (
+            page.scene in ("battle_stage", "unknown") and s.stage_name(page) in ("", target)
+        ))
 
         # The game may render the old difficulty for multiple frames after
         # accepting the change. Never re-tap or accept a different target.
@@ -640,27 +670,69 @@ def open_refill_preview(runner):
     runner.wait(0.95)
 
 
-def refill(runner):
-    # No positive dialog button. Only the two known option tiles and Cancel.
-    from .energy import preview_valid
+def preview_refill_option(runner, option):
+    """Inspect one offer, then switch to crystal preview or cancel. Never confirm."""
+    from .energy import checked_balance, preview_valid
 
-    open_refill_preview(runner)
-    info = []
-    for i, pattern in enumerate(
-        ("消耗1稳定剂补充60精力", "消耗60反应釜晶体补充60精力")
-    ):
-        for _ in range(2):
-            view = read(runner)
-            if not preview_valid(view, pattern):
-                raise Manual("补充方式未核实，已停止，不会点击确认")
-            runner.wait(0.15)
-        info.append(s.refill_detail(view))
-        runner.device.tap(
-            *(s.refill_layout(view).preview if i == 0 else s.refill_cancel(view).point)
-        )
-        runner.wait(0.85)
-    if read(runner).scene != "training":
+    patterns = {
+        "stabilizer": "消耗1稳定剂补充60精力",
+        "crystal": "消耗60反应釜晶体补充60精力",
+    }
+    error = "补充方式未核实，已停止，不会点击确认"
+    if option not in patterns:
+        raise Manual(error)
+    expected = patterns[option]
+    pc = getattr(runner.device, "is_pc", False) is True
+    initial = previous = None
+
+    def preview(_):
+        nonlocal initial, previous
+        view = read(runner)
+        if view.pc != pc or view.size != s.BASE or view.guard or any(
+            not h.icon and ("消耗" in h.text and h.text != expected
+                            or re.search("购买|支付|兑换|充值|花费|付费", h.text))
+            for h in view.hits
+        ):
+            raise Manual(error)
+        if view.dark or view.transition or not view.hits:
+            return None
+        if view.scene != "energy_refill":
+            raise Manual(error)
+        have = checked_balance(view)
+        if have is None:
+            return None
+        if initial is None:
+            initial = have
+        elif not previous <= have <= initial + 1:
+            raise Manual("精力读数变化，已停止，不会点击确认")
+        previous = have
+        if preview_valid(view, expected):
+            point = (s.refill_layout(view).preview if option == "stabilizer"
+                     else s.refill_cancel(view).point)
+            return point, s.refill_detail(view), have
+
+    pair = stable_pair(runner.wait, preview,
+                       lambda a, b: a[1:] == b[1:] and near(a[0], b[0], 5), interval=.15)
+    if not pair:
+        raise Manual(error)
+    point, detail, _ = pair[1]
+    runner.wait(0)
+    runner.device.tap(*point)
+    runner.wait(0.85)
+    return detail
+
+
+def wait_refill_closed(runner):
+    page = wait_for(runner, {"training", "growth", *GROUPS}, 7, transient=("energy_refill",))
+    if (page.scene != "training" or page.pc != (getattr(runner.device, "is_pc", False) is True)
+            or s.overlay(page) or s.unexpected_charge(page)):
         raise Manual("未确认返回历练目录，未点补充")
+
+
+def refill(runner):
+    open_refill_preview(runner)
+    info = [preview_refill_option(runner, option) for option in ("stabilizer", "crystal")]
+    wait_refill_closed(runner)
     return "仅预览，已取消 · " + " / ".join(info)
 
 

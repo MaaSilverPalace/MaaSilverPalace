@@ -11,6 +11,7 @@ from .flow import Manual
 from .recovery import ENERGY
 from .states import identify
 from .ui_stability import near, stable_pair
+from .vision_view import Hit
 
 COST = {"single": 30, "double": 60, "weekly": 60}
 LABEL = {"single": "单倍", "double": "双倍", "weekly": "周奖励"}
@@ -355,6 +356,14 @@ def pc_double_grid(view):
     )
 
 
+@dataclass(frozen=True)
+class _Receipt:
+    loot: dict[str, int]
+    button: Hit | None = None
+    slots: frozenset[int] = frozenset()
+    counters: tuple[str, int] | None = None
+
+
 def finish(runner, book, pending, *, review=False):
     saved = (
         review
@@ -369,16 +378,22 @@ def finish(runner, book, pending, *, review=False):
         or pending != book.latest("battle")
     ):
         raise Manual("没有待核对的领奖记录")
-    previous = None
-    counters = None
     started = runner.clock()
     deadline = started + 22
-    while runner.clock() < deadline:
-        runner.wait(0.48)
+    double = pending["claim"] == "double"
+    timeout = "等待结算超时，本次已停止"
+
+    def observe(_):
+        if runner.clock() >= deadline:
+            raise Manual(timeout)
         image = runner.device.screenshot()
         view = runner.vision.read(image)
         state = identify(view)
         runner.report(state)
+        if view.pc != (getattr(runner.device, "is_pc", False) is True):
+            raise Manual("结算平台变化，未退出历练")
+        if _blank(view):
+            return None
         button = s.victory(view) if state.key == "battle_success" else None
         if view.pc and pending["claim"] == "weekly" and not review:
             from . import pc_weekly
@@ -387,27 +402,18 @@ def finish(runner, book, pending, *, review=False):
             # without a replay button, or a return to the same difficulty page.
             if state.key == "battle_stage":
                 current = pc_weekly.returned_balance(view, pending)
-                if current and counters == current:
-                    return book.save(
-                        pending, "verified", "已核实周奖励次数与精力扣减",
-                        loot={}, receipt=True, evidence="weekly_counters",
-                    )
-                counters = current
-                previous = None
-                continue
-            counters = None
+                return _Receipt({}, counters=current) if current else None
             button = button or pc_weekly.result_exit(view)
         if not button:
             if review:
                 raise Manual("核对时结算画面发生变化，未退出历练")
-            previous = None
             # The PC world HUD briefly fades back in between claiming at
             # the marker and the victory panel. Wait without sending input.
             arena = pending["claim"] == "weekly" and state.key in {"weekly_arrived", "weekly_complete"}
             if (view.pc and (state.key == "home" or arena) and not view.in_menu
                     and not view.guard and not s.overlay(view)
                     and runner.clock() - started <= 4):
-                continue
+                return None
             if state.key not in (
                 "unknown",
                 "black",
@@ -415,19 +421,19 @@ def finish(runner, book, pending, *, review=False):
                 "weekly_claim",
                 "world_loading",
             ):
-                break
-            continue
-        if view.pc != (getattr(runner.device, "is_pc", False) is True):
-            raise Manual("结算平台变化，未退出历练")
-        double = pending["claim"] == "double"
+                raise Manual("结算画面发生变化，未退出历练")
+            return None
+        if view.dark or view.transition:
+            return None
+        if s.unexpected_charge(view, allow_cost=True):
+            raise Manual("结算页出现额外消耗或提示，未退出历练")
         if not double and any(h.text == "双倍" for h in view.hits if not h.icon):
             raise Manual("结算档位与选择不一致，未操作")
         # The buttons can fade in before the badges. Wait for evidence of
         # the submitted multiplier, without reopening or repeating the claim.
-        slots = _bonus_slots(view) if double else None
+        slots = _bonus_slots(view) if double else frozenset()
         if double and not slots:
-            previous = None
-            continue
+            return None
         # Keep unknown layouts unlabelled. Require two identical observations.
         items = {}
         if pending.get("task") == s.BATTLE:
@@ -438,27 +444,35 @@ def finish(runner, book, pending, *, review=False):
             raise Manual("未能核对上次单倍结算的掉落清单，未退出历练")
         if saved and items != pending["loot"]:
             raise Manual("掉落与上次记录不符，未退出历练")
-        if (
-            previous is None
-            or previous[0] != items
-            or not near(previous[1], button.point, 5)
-            or previous[2] != button.text
-            or (double and slots.isdisjoint(previous[3]))
-        ):
-            previous = (items, button.point, button.text, slots)
-            continue
-        message = "历练成功 · " + (
-            "、".join(f"{k} +{n}" for k, n in items.items()) or "已获得奖励"
+        return _Receipt(items, button, slots)
+
+    def matches(a, b):
+        if a.counters or b.counters:
+            return a.counters == b.counters
+        return (
+            a.loot == b.loot and a.button.text == b.button.text
+            and near(a.button.point, b.button.point, 5)
+            and (not double or not a.slots.isdisjoint(b.slots))
         )
-        # Keep the original receipt and timestamp if the previous process
-        # already persisted them. A review never generates a second credit.
-        result = (
-            pending
-            if saved
-            else book.save(pending, "verified", message, loot=items, receipt=True)
+
+    runner.wait(.48)
+    pair = stable_pair(runner.wait, observe, matches, attempts=46, interval=.48)
+    if not pair:
+        raise Manual(timeout)
+    latest = pair[1]
+    if latest.counters:
+        return book.save(
+            pending, "verified", "已核实周奖励次数与精力扣减",
+            loot={}, receipt=True, evidence="weekly_counters",
         )
-        runner.wait(0)
-        runner.device.tap(*button.point)
-        runner.wait(1.2)
-        return result
-    raise Manual("等待结算超时，本次已停止")
+    message = "历练成功 · " + (
+        "、".join(f"{k} +{n}" for k, n in latest.loot.items()) or "已获得奖励"
+    )
+    # Preserve an already-saved receipt and timestamp on manual review.
+    result = pending if saved else book.save(
+        pending, "verified", message, loot=latest.loot, receipt=True
+    )
+    runner.wait(0)
+    runner.device.tap(*latest.button.point)
+    runner.wait(1.2)
+    return result

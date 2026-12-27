@@ -8,6 +8,7 @@ from dataclasses import asdict, dataclass, replace
 from PIL import ImageStat
 
 from .probes import native_frame, regions_still, settled_list_frame
+from .ui_stability import near, stable_pair
 
 TABS = {"day": "当日纪事", "week": "本周纪事", "season": "本期纪事"}
 PAGES = {"warrant_book": "行录", "warrant_log": "纪事", "warrant_preview": "动机预览"}
@@ -331,37 +332,37 @@ def _list_still(first, second):
 
 def walk_tab(runner, view, tab, *, compact=False):
     """Yield settled frames only, stopping at confirmed list boundaries."""
+    from . import screens
     from .flow import Manual
 
     def verify(v):
-        from . import screens
-
-        if (
-            runner.last_state.mode != "ready"
-            or screens.overlay(v)
-            or v.scene != "warrant_log"
-            or v.active_warrant != tab
-            or not missions(v)
-        ):
+        if (v.size != view.size or v.pc != view.pc or screens.overlay(v)
+                or screens.free_claim_blocked(v)
+                or (v.active_warrant and v.active_warrant != tab)):
             raise Manual("纪事列表或选中页签不明确，已停止滚动")
+        if v.dark or v.transition or v.scene == "unknown":
+            return None
+        if v.scene != "warrant_log":
+            raise Manual("纪事列表或选中页签不明确，已停止滚动")
+        if runner.last_state.mode != "ready" or v.active_warrant != tab or not missions(v):
+            return None
         return v
 
-    def signature(v):
-        return tuple(name for name, _ in anchors(v))
-
     def unchanged(first, second):
-        return signature(first) == signature(second) and all(
-            abs(a[1] - b[1]) < 8 for a, b in zip(anchors(first), anchors(second))
-        )
+        names, ys = zip(*anchors(first))
+        other_names, other_ys = zip(*anchors(second))
+        return names == other_names and near(ys, other_ys, 7)
 
     def settled(v):
-        for _ in range(3):
-            guard = verify(runner.observe())
-            if unchanged(v, guard):
-                return guard
-            runner.wait(0.35)
-            v = guard
-        raise Manual("纪事列表尚未稳定，已停止滚动")
+        def read(index):
+            if index > 1:
+                runner.wait(.35)
+            return verify(runner.observe() if index else v)
+
+        pair = stable_pair(runner.wait, read, unchanged, interval=0)
+        if not pair:
+            raise Manual("纪事列表尚未稳定，已停止滚动")
+        return pair[1]
 
     def swipe(up):
         if up and compact:
@@ -371,13 +372,14 @@ def walk_tab(runner, view, tab, *, compact=False):
         # The gesture has completed. Use two fresh crops to detect inertia;
         # only a full read of the latest frame can supply rows or authorize input.
         image = settled_list_frame(runner, _list_still, .65 if view.pc else 1.45)
-        if image is not None:
-            return verify(runner.observe(image=image))
-        # Original two-read check for animations and unsupported resolutions.
-        return settled(verify(runner.observe()))
+        fresh = runner.observe(image=image)
+        if image is not None and verify(fresh):
+            return fresh
+        # A blank crop can look still. Reacquire the list, never repeat the swipe.
+        return settled(fresh)
 
     # Tab changes can retain the previous vertical offset.
-    v = settled(verify(view))
+    v = settled(view)
     if tab == "day":
         from .daily import progress
 
@@ -563,7 +565,6 @@ def collect_all(runner, view) -> Inspection:
     """Submit the game's aggregate action once, without a post-claim row scan."""
     from . import screens, warrant_rewards
     from .flow import Manual, stable
-    from .ui_stability import stable_pair
 
     if runner.task != "warrant" or not runner.serial or not bulk_authorized(runner):
         raise Manual("本次未授权全部纪事收取")
@@ -653,7 +654,12 @@ def inspect(runner, tabs, *, claim=False, root=None, opened=None) -> Inspection:
             f"{TABS[tab]} · 识别 {len(rows)} 项，已领取 {sum(r.status == '已领取' for r in rows)} 项"
         )
         if tab != order[-1]:
-            view = runner.observe()
+            for attempt in range(5):
+                if attempt:
+                    runner.wait(.3)
+                view = runner.observe()
+                if not (view.dark or view.transition):
+                    break
             if view.scene != "warrant_log" or view.active_warrant != tab:
                 raise Manual("行令页签已变化，请重新检查")
     if "day" in tabs and day != game_day.start():

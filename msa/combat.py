@@ -5,7 +5,16 @@ from __future__ import annotations
 import re
 from dataclasses import asdict, dataclass, replace
 
-from . import energy, farming, pc_hud, pc_weekly, profiling, rewards, roles
+from . import (
+    energy,
+    failure_trace,
+    farming,
+    pc_hud,
+    pc_weekly,
+    profiling,
+    rewards,
+    roles,
+)
 from . import screens as s
 from .combat_hud import Controls, read_controls
 from .combat_inputs import FightInputs
@@ -188,6 +197,8 @@ def _capture_battle_frame(runner, progress, inputs):
             now = runner.clock()
     if hud and hud.kills == hud.total and now - tick > 0.8:
         hud = None
+    if hud and view is None:
+        failure_trace.observed_hud(image, hud)
     return _CombatFrame(tick, now, image, hud, view, sampled)
 
 

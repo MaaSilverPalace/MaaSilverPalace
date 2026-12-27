@@ -66,22 +66,29 @@ def cancel_point(view):
 
 def read_clock(runner):
     origin = None
+    last = None
+
+    def blocked(view):
+        return (view.size != screens.BASE or (origin and view.pc != origin[1])
+                or screens.overlay(view) or screens.free_claim_blocked(view))
 
     def same_page(view):
-        nonlocal origin
+        nonlocal origin, last
         if origin is None:
             origin = view.scene, view.pc
         elif (view.scene, view.pc) != origin:
             raise Manual("空闲行程页面已变化，未点击")
-        return anchor(view)
+        reading = anchor(view)
+        if reading:
+            have = reading[0][1]
+            if last is not None and have not in (last, last + 1):
+                raise Manual("空闲行程读数变化，未点击")
+            last = have
+        return reading
 
-    def same_balance(a, b):
-        if a[0] != b[0] or b[1] not in (a[1], a[1] + 1):
-            raise Manual("空闲行程读数变化，未点击")
-        return a[1] == b[1]
-
-    (scene, have), icon = stable(runner, same_page, same=same_balance)
-    reading = CLOCK.read(runner, have, icon, cancel_point, lambda view: balance(view, popup=True))
+    (scene, have), icon = stable(runner, same_page, same=lambda a, b: a == b, blocked=blocked)
+    reading = CLOCK.read(runner, have, icon, cancel_point, lambda view: balance(view, popup=True),
+                         pc=origin[1])
     if icon and have < CAP:
         runner.until({scene}, 7, "未确认返回行程页面")
     return CLOCK.summary(*reading)

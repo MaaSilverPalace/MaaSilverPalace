@@ -225,8 +225,9 @@ public sealed partial class Workspace
     public static TaskChoice[] GiftChoices { get; } = LoadGiftChoices();
     public static int[] GiftCounts { get; } = [1, 2, 3];
     public static TaskChoice[] GiftRarityChoices { get; } = [
-        new("purple", "优先紫色"),
-        new("gold", "优先金色")
+        new("favorite", "喜爱优先"),
+        new("purple", "紫色优先"),
+        new("gold", "金色优先")
     ];
     // Old settings and the fallback portrait palette used the skin name.
     private static string GiftCharacter(string name) => name=="灰姑娘" ? "厄什栗" : name;
@@ -274,11 +275,10 @@ public sealed partial class Workspace
         string? serial=requiredSerial;
         if(spending && serial==null)
             serial=Online ? DeviceAddress : SavedInstanceSerial is {Length:>0} saved ? saved : null;
-        var plan=serial!=null ? farmPlans.GetValueOrDefault(serial) : null;
         // Connecting also applies offline activity drafts. Even a mail-only
         // run must reject a port known to belong to another instance.
         return new(IsPlayer ? PlayerChoice?.Key : null, serial,
-            plan?.Revision.ToString("D"), plan?.AllowWeekly==true, activities);
+            FarmRevision, AllowWeekly, activities);
     }
 
     private string? CheckRunIdentity(RunBinding binding, string serial)
@@ -360,10 +360,17 @@ public sealed partial class Workspace
                !GiftRarityChoices.Any(c=>c.Id==value)) return;
             giftRarities[ActivityKey]=value;
             try { LocalStore.Save(GiftRarityFile,giftRarities); }
-            catch(Exception ex) when(LocalStore.StorageError(ex)) { Log("礼物优先设置仅在本次运行有效","warning"); }
+            catch(Exception ex) when(LocalStore.StorageError(ex)) { Log("选礼顺序仅在本次运行有效","warning"); }
             Changed(nameof(GiftRarity));
+            Changed(nameof(GiftOrderHint));
         }
     }
+    public string GiftOrderHint => GiftRarity switch
+    {
+        "favorite" => "先送带爱心的礼物，再送普通礼物。两组都先紫色、后金色。",
+        "gold" => "先送金色礼物，再送紫色礼物。同一品质先送带爱心的礼物。",
+        _ => "先送紫色礼物，再送金色礼物。同一品质先送带爱心的礼物。"
+    };
     public static int[] CoffeeReserves { get; } = [0,2,4,10,20,40,60,80,100,150,200,250,300];
     public int CoffeeReserve
     {
@@ -556,7 +563,7 @@ public sealed partial class Workspace
             if(storedRarity!=null) giftRarities=storedRarity.Where(p=>GiftRarityChoices.Any(c=>c.Id==p.Value))
                 .ToDictionary(p=>p.Key,p=>p.Value);
         }
-        catch(Exception ex) when(LocalStore.StorageError(ex)) { Log("未能读取礼物优先设置","warning"); }
+        catch(Exception ex) when(LocalStore.StorageError(ex)) { Log("未能读取选礼顺序","warning"); }
         try { reserves=LocalStore.Load<Dictionary<string,int>>(ActivityFile) ?? []; }
         catch (Exception ex) when (LocalStore.StorageError(ex)) { Log("未能读取任务预留数量","warning"); }
     }
