@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import re
-from dataclasses import asdict, replace
+from dataclasses import asdict, dataclass, replace
 
 from . import energy, farming, pc_hud, pc_weekly, profiling, rewards, roles
 from . import screens as s
 from .combat_hud import Controls, read_controls
+from .combat_inputs import FightInputs
 from .combat_modes import COMBAT_MODES
+from .combat_progress import FightProgress, HudUpdate
 from .combat_read import (
     BUTTONS,
     Hud,
@@ -37,6 +39,7 @@ from .combat_settlement import (
     return_to_balance,
     review,
 )
+from .combat_stage import _check_stage_labels, stage
 from .dungeons import energy_cost
 from .flow import Manual
 from .ledger import Ledger, exclusive, needs_review
@@ -49,8 +52,10 @@ from .vision import USER, as_bgr
 
 __all__ = [
     "BUTTONS",
+    "WAIT",
     "Defeated",
     "Hud",
+    "_check_stage_labels",
     "_recent",
     "_same_day",
     "alternate_controls",
@@ -104,44 +109,17 @@ def line(vision, image, box, *, threshold=0.85):
     )
 
 
-def fight(runner, settings):
-    from .combat_nav import (
-        REWARD_POLL,
-        RewardSearch,
-        confirm_field_reward,
-        reward_field,
-    )
+@dataclass(frozen=True, slots=True)
+class _CombatFrame:
+    tick: float
+    now: float
+    image: object
+    hud: Hud | None
+    view: object | None
+    sampled: Controls | None
 
-    start = runner.clock()
-    last_seen = last_change = start
-    last_full = start
-    next_frame = start
-    next_input = start
-    prev = -1
-    pending_jump = None
-    finishing = False
-    restored = None
-    rollback = False
-    last_confirmed = None
-    loading = 0
-    runner.battle_total = 0
-    runner.reward_search = RewardSearch()
-    can_search = False
-    searching = False
-    runner.weekly_arena = False
-    runner.weekly_offer_id = None
-    weekly = s.GROUP_BY_NAME.get(runner.battle_name) == "cases"
-    remaining = 601 if weekly else 301
-    cancelled = False
-    tutorials = set()
-    squad_started = False
-    counts = {"普攻": 0, "技能": 0, "绝技": 0}
-    rotation = Rotation(settings.mode)
-    active_since = None
-    last_role = ""
-    party = Party()
-    pc = getattr(runner.device, "is_pc", False) is True
-    adaptive_pc = pc and settings.mode == "adaptive"
+
+def _log_strategy(runner, settings, pc):
     if settings.mode == "basic":
         runner.log("实战普攻 · 仅短按普攻。自动蓄力可选「角色蓄力」「多角色轮换」或「角色适配」")
     else:
@@ -155,563 +133,345 @@ def fight(runner, settings):
             runner.log("角色适配 · 按当前角色和资源选择连招，未匹配时仅短按普攻")
         else:
             runner.log("战斗优先级 · 技能 → 绝技 → 技能 → 普攻，资源不足时跳过")
+
+
+def _capture_battle_frame(runner, progress, inputs):
+    runner.wait(max(0, inputs.next_frame - runner.clock()))
+    tick = runner.clock()
+    profiling.combat_frame_mark(tick, backend=getattr(runner.vision, "backend", ""))
+    # A supported PC role can use crops until a scan is inconclusive.
+    rotation = inputs.rotation
+    local_hud = (
+        progress.pc and inputs.settings.mode == "adaptive"
+        and not progress.weekly and rotation.previous.role in roles.PC_ADAPTIVE
+    )
+    image = runner.device.screenshot(pc_crops=True) if local_hud else runner.device.screenshot()
+    feedback = rotation.feedback if local_hud else None
+    sampled = None
+    if feedback is not None:
+        from .combat_hud import pc_controls
+
+        # A matching meter can request a new capture, never authorize a shot.
+        seen = runner.clock()
+        if seen - tick <= 0.8 and pc_hud.visible_timer(image):
+            sampled = pc_controls(image, adaptive=True)
+            if feedback.preview(sampled, seen - inputs.active_since):
+                inputs.next_frame = seen + 0.04
+                return None
+    view_out = {} if progress.pc else None
+    hud = scan(
+        runner.vision,
+        image,
+        weekly=progress.weekly,
+        expected_total=runner.battle_total,
+        previous=progress.kills,
+        **({"stage": runner.battle_name} if progress.weekly else {}),
+        view_out=view_out,
+    )
+    view = view_out.get("view") if view_out is not None else None
+    now = runner.clock()
+    if isinstance(image, PCFrame) and (not hud or view is not None or now - tick > 0.8):
+        image = image.full()
+    if hud and runner.battle_total and runner.battle_total != hud.total:
+        hud = None
+    return _CombatFrame(tick, now, image, hud, view, sampled)
+
+
+def _battle_controls(frame, mode, pc):
+    if mode == "basic":
+        return Controls()
+    if frame.sampled is not None:
+        # The same capture has now passed the full HUD checks.
+        controls = frame.sampled
+    elif pc:
+        from .combat_hud import pc_controls
+
+        controls = pc_controls(frame.image, adaptive=True) if mode == "adaptive" else pc_controls(frame.image)
+    else:
+        controls = read_controls(frame.image)
+    if pc and mode == "adaptive":
+        controls = replace(controls, health=s.health(frame.hud.hp))
+    return controls
+
+
+def _check_battle_timeout(runner, progress, frame, mode):
+    if progress.missing_too_long(frame.now):
+        detail = ""
+        if progress.kills >= 0:
+            image = frame.image.full() if isinstance(frame.image, PCFrame) else frame.image
+            view = frame.view if frame.view is not None else runner.vision.read(image)
+            state = identify(view)
+            if state.key == "battle_defeat":
+                runner.report(state)
+                if s.defeat(view) or (progress.weekly and s.weekly_exit(view)):
+                    raise Defeated("战斗失败")
+            detail = f" · 上次击败 {progress.kills}/{runner.battle_total}"
+        raise Manual(f"战斗标志持续消失{detail}，已停止操作，不重新进本")
+    progress.check_stall(frame.now, runner.battle_total, mode)
+
+
+def _search_battle_reward(runner, progress, frame, view, deadline):
+    """Return True for a verified reward, False for another scan, None for other pages."""
+    from .combat_nav import REWARD_POLL, confirm_field_reward, reward_field
+
+    if not progress.can_search or frame.hud:
+        return None
+    ended = (
+        progress.pc and not progress.weekly and frame.view is not None
+        and pc_hud.arena_ended(runner.vision, frame.image, view)
+    )
+    if view.pc != progress.pc or not (ended or reward_field(view)):
+        return None
+    confirmed = confirm_field_reward(
+        runner, frame.image, view, min(deadline, progress.last_seen + 35),
+        gap=frame.now - progress.last_seen,
+    )
+    if confirmed:
+        runner.weekly_arena = progress.weekly
+        runner.report(State(
+            "battle_finished", runner.battle_name + " · 已核实战后奖励",
+            "wait", hint="尚未领取",
+        ))
+        return True
+    if confirmed is False or ended:
+        # Route every subsequent turn through scan(). A live HUD needs a fresh pair.
+        if not progress.searching:
+            runner.report(State("battle_search", "战斗控件已消失，正在寻找历练奖励", "wait"))
+        progress.searching = True
+        progress.rollback = True
+        runner.wait(REWARD_POLL)
+        return False
+    return None
+
+
+def _handle_battle_prompt(runner, progress, state, view):
+    from .combat_nav import stable_tap
+
+    if state.key == "battle_squad" and not progress.squad_started and progress.kills < 0:
+        runner.report(state)
+        stable_tap(runner, view, s.squad_button, "沿用当前队伍开始战斗")
+        progress.squad_started = True
+        progress.last_seen = runner.clock()
+        return True
+    if state.key == "battle_tip":
+        step = s.tip_step(view)
+        if not step or step in progress.tutorials:
+            raise Manual("战斗教学未正常翻页，未重复点击")
+        runner.report(state)
+
+        def verified_tip(v):
+            return s.combat_tip(v) if s.tip_step(v) == step else None
+
+        stable_tap(runner, view, verified_tip, "战斗教学 · " + step)
+        progress.tutorials.add(step)
+        progress.last_change = progress.last_seen = runner.clock()
+        return True
+    return False
+
+
+def _wait_for_controls(runner, progress, frame, state, view):
+    prev = progress.kills
+    gap = frame.now - progress.last_seen
+    if state.key == "battle_assist" and not progress.cancelled:
+        runner.report(state)
+        cancel_assist(runner, view)
+        progress.cancelled = True
+        progress.last_seen = runner.clock()
+    elif (
+        state.key == "home" and not progress.weekly and prev >= 0 and not progress.rollback
+        and not s.overlay(view)
+        and not any(h.text in ("开启历练", "领取奖励", "对话", "咖啡工坊", "F") for h in view.hits)
+    ):
+        # One stray home view requires two fresh living HUDs. A second stops input.
+        progress.rollback = True
+        runner.report(State("battle_wait", "疑似离开战斗，暂停输入并复核", "wait"))
+    elif state.key not in (
+        "unknown", "battle_hud", "battle_goal", "black", "world_loading", "battle_stage",
+    ):
+        runner.report(state)
+        raise Manual(state.summary + "，已停止战斗输入")
+    elif (
+        not progress.weekly and prev >= 0 and gap >= 4
+        and same_encounter(
+            runner.vision, frame.image, view, prev, runner.battle_total, progress.remaining, gap,
+        )
+    ):
+        progress.last_confirmed = frame.now
+        runner.report(State(
+            "battle_recover", "本局仍在进行，等待战斗按钮恢复", "wait",
+            f"{prev}/{runner.battle_total}", "暂停输入",
+        ))
+    elif gap > 1.0:
+        runner.report(State(
+            "battle_wait", "等待战斗画面稳定", "wait",
+            f"{prev}/{runner.battle_total}" if prev >= 0 else "",
+        ))
+    runner.wait(0.08)
+
+
+def _recheck_missing_hud(runner, progress, frame, deadline):
+    """Classify a missing/stale HUD. Only independent end evidence can finish."""
+    progress.interrupt()
+    if not progress.needs_full_read(
+        frame.now, has_view=frame.view is not None, missing=not frame.hud
+    ):
+        runner.wait(0.08)
+        return False
+    profiling.bump("combat.recheck_branch")
+    if frame.view is not None:
+        # Reuse the PC observation. Approach always acquires a fresh pair.
+        view = frame.view
+        profiling.bump("combat.full_read_reused")
+    else:
+        view = runner.vision.read(frame.image)
+    state = identify(view)
+    progress.last_full = runner.clock()
+
+    result = _search_battle_reward(runner, progress, frame, view, deadline)
+    if result is not None:
+        return result
+    if progress.searching:
+        runner.reward_search.reset_pair()
+        progress.searching = False
+    if state.key in ("battle_defeat", "battle_stage", "world_loading"):
+        progress.can_search = False
+    if progress.kills < 0:
+        if state.key == "item_received" and getattr(runner, "refill_result_pending", False) is True:
+            runner.report(state)
+            energy.dismiss_refill_result(runner, view)
+            progress.last_seen = runner.clock()
+            return False
+        if state.key == "world_loading" and state.progress:
+            # Only advancing loading frames extend the initial HUD timeout.
+            percent = float(state.progress.rstrip("%"))
+            if progress.loading < percent <= 100:
+                progress.loading = percent
+                progress.last_seen = runner.clock()
+            runner.report(state)
+            return False
+    elif progress.weekly:
+        if progress.pc and runner.battle_total == 1 and pc_hud.completed_trial(view):
+            runner.wait(0.25)
+            if pc_hud.completed_trial(read(runner)):
+                runner.weekly_arena = True
+                runner.report(State("weekly_complete", "历练完成，正在定位周奖励", "wait"))
+                return True
+            return False
+        if state.key in ("weekly_claim", "battle_success"):
+            runner.report(state)
+            return True
+    if (
+        state.key == "battle_goal" and runner.battle_total
+        and s.goal_meter(view) == (runner.battle_total, runner.battle_total)
+    ):
+        runner.report(state)
+        return True
+    if state.key == "battle_defeat":
+        # The title fades in before the labels and the no-cost exit.
+        runner.report(state)
+        if s.defeat(view) or progress.weekly and s.weekly_exit(view):
+            raise Defeated("战斗失败")
+        if frame.now - progress.last_seen < 8 and not s.overlay(view):
+            runner.wait(0.3)
+            return False
+        raise Manual("战斗结束，未确认免费复苏按钮")
+    if not _handle_battle_prompt(runner, progress, state, view):
+        _wait_for_controls(runner, progress, frame, state, view)
+    return False
+
+
+def _confirm_battle_hud(runner, progress, inputs, frame):
+    hud = frame.hud
+    prev = progress.kills
+    gap = frame.now - progress.last_seen
+    update = progress.observe(hud, frame.now)
+    if update is HudUpdate.ROLLBACK:
+        inputs.interrupt()
+        runner.log(
+            f"暂停输入，复核击败数和倒计时 · {prev}/{hud.total}、{progress.remaining} 秒"
+            f" → {hud.kills}/{hud.total}、{hud.seconds} 秒"
+        )
+        runner.wait(0.12)
+        return False
+    if update is HudUpdate.RECHECK:
+        runner.report(State(
+            "battle_recheck", "正在复核本局进度和生命", "wait", f"{hud.kills}/{hud.total}",
+        ))
+        runner.wait(0.12)
+        return False
+    if update is HudUpdate.JUMP:
+        inputs.interrupt()
+        runner.report(State("battle_wait", "正在复核击败数变化", "wait", f"{prev}/{hud.total}"))
+        runner.wait(0.08)
+        return False
+    if update is HudUpdate.RECOVERED:
+        inputs.resume(frame.now)
+        runner.log(f"本局已恢复 · 核对两帧后继续 · 中断 {gap:.1f} 秒")
+    if hud.kills > prev:
+        runner.log(f"{runner.battle_name} · 已击败 {hud.kills}/{hud.total} · 剩余 {hud.seconds} 秒")
+    # PC weekly arenas have their own objective and orb, never a normal pin.
+    progress.can_search = not progress.weekly or (not progress.pc and getattr(runner, "allow_weekly", False))
+    runner.report(State(
+        "battle_active", runner.battle_name + " · " + runner.battle_tier, "wait",
+        f"{hud.kills}/{hud.total}", "生命 " + hud.hp if hud.hp else "", f"剩余 {hud.seconds} 秒",
+    ))
+    return True
+
+
+def fight(runner, settings):
+    from .combat_nav import RewardSearch
+
+    start = runner.clock()
+    runner.battle_total = 0
+    runner.reward_search = RewardSearch()
+    runner.weekly_arena = False
+    runner.weekly_offer_id = None
+    progress = FightProgress(
+        start,
+        weekly=s.GROUP_BY_NAME.get(runner.battle_name) == "cases",
+        pc=getattr(runner.device, "is_pc", False) is True,
+    )
+    inputs = FightInputs(runner, settings, progress, Rotation(settings.mode), Party())
+    _log_strategy(runner, settings, progress.pc)
     input_limit = max(300, settings.seconds * 2)
     profiling.combat_reset()
-    while (
-        runner.clock() - start < settings.seconds and sum(counts.values()) < input_limit
-    ):
-        runner.wait(max(0, next_frame - runner.clock()))
-        tick = runner.clock()
-        profiling.combat_frame_mark(
-            tick, backend=getattr(runner.vision, "backend", "")
-        )
-        # Once a supported role is on screen, the normal live HUD checks and
-        # its meters all read crops. An inconclusive scan expands this frame.
-        local_hud = adaptive_pc and not weekly and rotation.previous.role in roles.PC_ADAPTIVE
-        image = runner.device.screenshot(pc_crops=True) if local_hud else runner.device.screenshot()
-        feedback = rotation.feedback if local_hud else None
-        sampled = None
-        if feedback is not None:
-            from .combat_hud import pc_controls
-
-            # Inspect only the changing meter while waiting for a shot to land.
-            # Even a perfect match must go around the loop for a new capture
-            # and the normal target, clock, life, control and freshness checks.
-            seen = runner.clock()
-            if seen - tick <= .8 and pc_hud.visible_timer(image):
-                sampled = pc_controls(image, adaptive=True)
-                if feedback.preview(sampled, seen - active_since):
-                    next_frame = seen + .04
-                    continue
-        view_out = {} if pc else None
-        hud = scan(
-            runner.vision,
-            image,
-            weekly=weekly,
-            expected_total=runner.battle_total,
-            previous=prev,
-            **({"stage": runner.battle_name} if weekly else {}),
-            view_out=view_out,
-        )
-        frame_view = view_out.get("view") if view_out is not None else None
-        now = runner.clock()
-        if isinstance(image, PCFrame) and (not hud or frame_view is not None or now - tick > .8):
-            image = image.full()
-        if now - start >= settings.seconds:
+    while runner.clock() - start < settings.seconds and sum(inputs.counts.values()) < input_limit:
+        frame = _capture_battle_frame(runner, progress, inputs)
+        if frame is None:
+            continue
+        if frame.now - start >= settings.seconds:
             break
-        if hud and runner.battle_total and runner.battle_total != hud.total:
-            hud = None
+        hud = frame.hud
         if hud:
-            if searching:
+            if progress.searching:
                 runner.reward_search.reset_pair()
-                searching = False
+                progress.searching = False
             runner.battle_total = hud.total
-        fading = bool(pc and hud and hud.kills == hud.total and not hud.seconds)
-        if fading and not finishing:
-            finishing = True
-            rotation.interrupt()
-            party.interrupt()
-            next_frame = now + 0.09
+        fading = bool(progress.pc and hud and hud.kills == hud.total and not hud.seconds)
+        if fading and not progress.finishing:
+            progress.finishing = True
+            inputs.interrupt()
+            inputs.next_frame = frame.now + 0.09
             continue
-        finishing = fading
+        progress.finishing = fading
         if hud and hud.kills == hud.total:
-            runner.report(
-                State(
-                    "battle_finished",
-                    runner.battle_name + " · 已击败全部敌人",
-                    "wait",
-                    f"{hud.total}/{hud.total}",
-                )
-            )
+            runner.report(State(
+                "battle_finished", runner.battle_name + " · 已击败全部敌人", "wait",
+                f"{hud.total}/{hud.total}",
+            ))
             profiling.combat_flush(backend=getattr(runner.vision, "backend", ""))
-            return counts
-        gap = now - last_seen
-        # A long animation can outlast the normal 10 s timeout. Only
-        # recent, independent proof of this same fight allows more waiting.
-        grace = last_confirmed is not None and now - last_confirmed <= 4
-        if searching and gap >= 35:
-            raise Manual("战斗控件消失后未能核实历练奖励，已停止移动，不会重开")
-        if not searching and gap > (42 if prev < 0 or (pc and weekly) else 18 if grace or (pc and can_search) else 10):
-            if prev >= 0:
-                if isinstance(image, PCFrame):
-                    image = image.full()
-                fr = frame_view if frame_view is not None else runner.vision.read(image)
-                state = identify(fr)
-                if state.key == "battle_defeat":
-                    runner.report(state)
-                    if s.defeat(fr) or (weekly and s.weekly_exit(fr)):
-                        raise Defeated("战斗失败")
-            detail = f" · 上次击败 {prev}/{runner.battle_total}" if prev >= 0 else ""
-            raise Manual(f"战斗标志持续消失{detail}，已停止操作，不重新进本")
-        if (
-            not weekly
-            and not searching
-            and prev >= 0
-            and now - last_change
-            > (
-                100
-                if runner.battle_total <= 2
-                else 60
-                if runner.battle_total - prev == 1
-                else 48
-                if pc and settings.mode == "party"
-                else 28
-            )
-        ):
-            raise Manual(f"击败数停在 {prev}/{runner.battle_total}，已停止操作")
-        if not hud or now - tick > 0.8:
-            party.interrupt()
-            rotation.interrupt()
-            pending_jump = None
-            restored = None
-            if searching or (pc and frame_view is not None and can_search and not hud) or (
-                now - last_seen >= 0.65 and now - last_full >= 0.85
-            ):
-                profiling.bump("combat.recheck_branch")
-                if frame_view is not None:
-                    # Reuse the PC observation for classification and passive
-                    # reward checks. Approach always acquires a fresh pair.
-                    fr = frame_view
-                    profiling.bump("combat.full_read_reused")
-                else:
-                    fr = runner.vision.read(image)
-                state = identify(fr)
-                last_full = runner.clock()
-                # Look for the field prompt or pin if the final count vanished.
-                # A missing HUD on its own never completes a fight.
-                ended = (pc and not weekly and can_search and not hud and frame_view is not None
-                         and pc_hud.arena_ended(runner.vision, image, fr))
-                if can_search and not hud and fr.pc == pc and (ended or reward_field(fr)):
-                    confirmed = confirm_field_reward(
-                        runner, image, fr, min(start + settings.seconds, last_seen + 35), gap=gap
-                    )
-                    if confirmed:
-                        runner.weekly_arena = weekly
-                        runner.report(State(
-                            "battle_finished", runner.battle_name + " · 已核实战后奖励",
-                            "wait", hint="尚未领取",
-                        ))
-                        profiling.combat_flush(backend=getattr(runner.vision, "backend", ""))
-                        return counts
-                    if confirmed is False or ended:
-                        # Always route the next capture through scan() before
-                        # another camera turn. A live HUD needs a fresh pair.
-                        if not searching:
-                            runner.report(State("battle_search", "战斗控件已消失，正在寻找历练奖励", "wait"))
-                        searching = True
-                        rollback = True
-                        runner.wait(REWARD_POLL)
-                        continue
-                if searching:
-                    runner.reward_search.reset_pair()
-                    searching = False
-                if state.key in ("battle_defeat", "battle_stage", "world_loading"):
-                    can_search = False
-                if (prev < 0 and state.key == "item_received"
-                        and getattr(runner, "refill_result_pending", False) is True):
-                    runner.report(state)
-                    energy.dismiss_refill_result(runner, fr)
-                    last_seen = runner.clock()
-                    continue
-                if prev < 0 and state.key == "world_loading" and state.progress:
-                    # A slow transfer can last longer than the normal HUD
-                    # timeout. Only advancing, positively recognised loading
-                    # frames extend it. Keep the overall session limit.
-                    percent = float(state.progress.rstrip("%"))
-                    if loading < percent <= 100:
-                        loading = percent
-                        last_seen = runner.clock()
-                    runner.report(state)
-                    continue
-                if (
-                    weekly
-                    and pc
-                    and prev >= 0
-                    and runner.battle_total == 1
-                    and pc_hud.completed_trial(fr)
-                ):
-                    runner.wait(.25)
-                    if pc_hud.completed_trial(read(runner)):
-                        runner.weekly_arena = True
-                        runner.report(State("weekly_complete", "历练完成，正在定位周奖励", "wait"))
-                        profiling.combat_flush(backend=getattr(runner.vision, "backend", ""))
-                        return counts
-                    continue
-                if (
-                    weekly
-                    and prev >= 0
-                    and state.key in ("weekly_claim", "battle_success")
-                ):
-                    runner.report(state)
-                    profiling.combat_flush(backend=getattr(runner.vision, "backend", ""))
-                    return counts
-                if (
-                    state.key == "battle_goal"
-                    and runner.battle_total
-                    and s.goal_meter(fr) == (runner.battle_total, runner.battle_total)
-                ):
-                    runner.report(state)
-                    profiling.combat_flush(backend=getattr(runner.vision, "backend", ""))
-                    return counts
-                if state.key == "battle_defeat":
-                    # The title fades in before the four labels and the
-                    # no-cost exit. Never act on the title by itself.
-                    runner.report(state)
-                    if s.defeat(fr) or weekly and s.weekly_exit(fr):
-                        raise Defeated("战斗失败")
-                    if now - last_seen < 8 and not s.overlay(fr):
-                        runner.wait(.3)
-                        continue
-                    raise Manual("战斗结束，未确认免费复苏按钮")
-                if state.key == "battle_squad" and not squad_started and prev < 0:
-                    from .combat_nav import stable_tap
-
-                    runner.report(state)
-                    stable_tap(runner, fr, s.squad_button, "沿用当前队伍开始战斗")
-                    squad_started = True
-                    last_seen = runner.clock()
-                    continue
-                if state.key == "battle_tip":
-                    from .combat_nav import stable_tap
-
-                    step = s.tip_step(fr)
-                    if not step or step in tutorials:
-                        raise Manual("战斗教学未正常翻页，未重复点击")
-                    runner.report(state)
-
-                    def verified_tip(v, expected=step):
-                        return s.combat_tip(v) if s.tip_step(v) == expected else None
-
-                    stable_tap(runner, fr, verified_tip, "战斗教学 · " + step)
-                    tutorials.add(step)
-                    last_change = last_seen = runner.clock()
-                    continue
-                if state.key == "battle_assist" and not cancelled:
-                    runner.report(state)
-                    cancel_assist(runner, fr)
-                    cancelled = True
-                    last_seen = runner.clock()
-                elif (
-                    state.key == "home" and not weekly and prev >= 0 and not rollback
-                    and not s.overlay(fr)
-                    and not any(h.text in ("开启历练", "领取奖励", "对话", "咖啡工坊", "F")
-                                for h in fr.hits)
-                ):
-                    # One stray world view can interrupt a live HUD. Keep the
-                    # original timeout and require the same two-frame recovery
-                    # as a contradictory counter. A second home stops input.
-                    rollback = True
-                    runner.report(State("battle_wait", "疑似离开战斗，暂停输入并复核", "wait"))
-                elif state.key not in (
-                    "unknown",
-                    "battle_hud",
-                    "battle_goal",
-                    "black",
-                    "world_loading",
-                    "battle_stage",
-                ):
-                    runner.report(state)
-                    raise Manual(state.summary + "，已停止战斗输入")
-                elif (
-                    not weekly
-                    and prev >= 0
-                    and gap >= 4
-                    and same_encounter(
-                        runner.vision,
-                        image,
-                        fr,
-                        prev,
-                        runner.battle_total,
-                        remaining,
-                        gap,
-                    )
-                ):
-                    last_confirmed = now
-                    runner.report(
-                        State(
-                            "battle_recover",
-                            "本局仍在进行，等待战斗按钮恢复",
-                            "wait",
-                            f"{prev}/{runner.battle_total}",
-                            "暂停输入",
-                        )
-                    )
-                elif now - last_seen > 1.0:
-                    runner.report(
-                        State(
-                            "battle_wait",
-                            "等待战斗画面稳定",
-                            "wait",
-                            f"{prev}/{runner.battle_total}" if prev >= 0 else "",
-                        )
-                    )
-            runner.wait(0.08)
+            return inputs.counts
+        _check_battle_timeout(runner, progress, frame, settings.mode)
+        if not hud or frame.now - frame.tick > 0.8:
+            inputs.interrupt()
+            if _recheck_missing_hud(runner, progress, frame, start + settings.seconds):
+                profiling.combat_flush(backend=getattr(runner.vision, "backend", ""))
+                return inputs.counts
             continue
-        if hud.kills < prev or hud.seconds > remaining + 1:
-            if weekly or rollback or not living_hud(hud):
-                raise Manual("战斗进度或倒计时回退，停止输入")
-            # Discard an isolated contradictory read. Do not replace the
-            # previous trusted progress or the clock with these values.
-            rollback = True
-            pending_jump = restored = None
-            party.interrupt()
-            rotation.interrupt()
-            runner.log(
-                f"暂停输入，复核击败数和倒计时 · {prev}/{hud.total}、{remaining} 秒"
-                f" → {hud.kills}/{hud.total}、{hud.seconds} 秒"
-            )
-            runner.wait(0.12)
-            continue
-        recovering = not weekly and prev >= 0 and (gap >= 4 or rollback)
-        if recovering:
-            if not restored_pair(restored, hud, now):
-                # Kills can advance while a cut-in hides the controls. A
-                # fresh full HUD may extend the bounded wait, never a tap.
-                if living_hud(hud) and 0 <= remaining - hud.seconds <= gap + 3:
-                    last_confirmed = now
-                restored = (hud, now)
-                runner.report(
-                    State(
-                        "battle_recheck",
-                        "正在复核本局进度和生命",
-                        "wait",
-                        f"{hud.kills}/{hud.total}",
-                    )
-                )
-                runner.wait(0.12)
-                continue
-            if remaining - hud.seconds > gap + 3:
-                raise Manual("恢复时倒计时变化异常，停止输入")
-            # Retain per-character cooldowns, clear stale switch attempts and
-            # combos. Restart with a basic attack, never the last requested move.
-            party = Party(last_switch=now - active_since, next_slot=party.next_slot)
-            rotation.interrupt()
-            rollback = False
-            last_role = ""
-            runner.log(f"本局已恢复 · 核对两帧后继续 · 中断 {gap:.1f} 秒")
-        restored = last_confirmed = None
-        # A damage number over the counter can make both crops read 6/7
-        # for a single frame at 0/7. Never advance on a lone multi-kill jump.
-        if (
-            prev >= 0
-            and not recovering
-            and hud.kills > prev + 1
-            and not (
-                pending_jump
-                and pending_jump[0] <= hud.kills
-                and now - pending_jump[1] <= 1.5
-            )
-        ):
-            pending_jump = (hud.kills, now)
-            party.interrupt()
-            rotation.interrupt()
-            runner.report(
-                State(
-                    "battle_wait", "正在复核击败数变化", "wait", f"{prev}/{hud.total}"
-                )
-            )
-            runner.wait(0.08)
-            continue
-        pending_jump = None
-        last_seen = now
-        if hud.kills > prev:
-            last_change = now
-            prev = hud.kills
-            runner.log(
-                f"{runner.battle_name} · 已击败 {prev}/{hud.total} · 剩余 {hud.seconds} 秒"
-            )
-        remaining = hud.seconds
-        # PC weekly arenas have their own objective and orb, never a normal pin.
-        can_search = not weekly or (not pc and getattr(runner, "allow_weekly", False))
-        runner.report(
-            State(
-                "battle_active",
-                runner.battle_name + " · " + runner.battle_tier,
-                "wait",
-                f"{prev}/{hud.total}",
-                "生命 " + hud.hp if hud.hp else "",
-                f"剩余 {remaining} 秒",
-            )
-        )
-        # Do not charge the initial loading screen against the first rotation.
-        if active_since is None:
-            active_since = now
-        elapsed = now - active_since
-        status = party.observe(hud.hp, elapsed)
-        if status == "timeout":
-            raise Manual("未能确认下一名角色上场，已停止战斗输入")
-        if status == "wait":
-            rotation.interrupt()
-            runner.report(State("battle_switch", "等待下一名角色上场", "wait"))
-            runner.wait(0.16)
-            continue
-        if status == "changed":
-            rotation.interrupt()
-            last_role = ""
-            runner.log("已识别新上场角色 · 生命 " + hud.hp + " · 重新判断技能")
-        if settings.mode == "basic":
-            controls = Controls()
-        elif sampled is not None:
-            # The very same capture has now passed the full HUD checks.
-            controls = sampled
-        elif pc:
-            from .combat_hud import pc_controls
-
-            controls = pc_controls(image, adaptive=True) if settings.mode == "adaptive" else pc_controls(image)
-        else:
-            controls = read_controls(image)
-        if adaptive_pc:
-            controls = replace(controls, health=s.health(hud.hp))
-        if settings.mode != "basic" and controls.role == rotation.previous.role:
-            label = controls.role or "未匹配手法，保留普攻"
-            if label != last_role:
-                last_role = label
-                runner.log("战斗角色 · " + last_role)
-        switch = (
-            party.candidate(image, hud.hp, elapsed, reactor=controls.reactor, pc=pc)
-            if settings.mode == "party"
-            else None
-        )
-        urgent = bool(switch and int(hud.hp.split("/")[0]) * 10 <= party.maximum * 3)
-        move = rotation.choose(controls, elapsed, hud.seconds, switch, urgent, kills=prev)
-        if move == WAIT:
-            next_frame = runner.clock() + 0.1
-            continue
-        if now < next_input:
-            # On fast machines never act early or sleep on the verified image.
-            # Discard it and verify a fresh frame when the interval has elapsed.
-            next_frame = next_input
-            continue
-        name, point = move.name, move.point or hud.attack
-        runner.wait(0)
-        frame_age = runner.clock() - tick
-        profiling.combat_input_gate(
-            frame_age, backend=getattr(runner.vision, "backend", "")
-        )
-        if frame_age > 0.8 or runner.clock() - start >= settings.seconds:
-            party.interrupt()
-            rotation.interrupt()
-            continue
-        duration = settings.burst_ms if move.hold else settings.hold_ms
-        input_started = runner.clock()
-        if pc:
-            runner.device.combat_action(move, duration)
-        elif move.hold:
-            runner.device.gesture(*point, *point, duration)
-        else:
-            runner.device.short_press(*point, settings.hold_ms)
-        rotation.sent(move, controls, elapsed, hud.seconds)
-        if name == "切换角色":
-            party.sent(switch, elapsed)
-            reason = (
-                "低生命"
-                if urgent
-                else ("反应釜高亮" if controls.reactor else "定时轮换")
-            )
-            slot_index = {157: 1, 237: 2, 317: 3}.get(switch, 2)
-            target = f"{switch} 号位" if pc else f"第 {slot_index} 名候补"
-            runner.log(f"{reason} · 尝试切换到{target} · 当前生命 {hud.hp}")
-        elif move.reason:
-            detail = f" {duration} 毫秒" if move.hold else ""
-            runner.log(f"{controls.role} · {move.reason} · 已发送{name}{detail}")
-        counts[name] = counts.get(name, 0) + 1
-        if pc and name == "普攻" and (counts[name] == 1 or counts[name] % 20 == 0):
-            runner.log(f"本局已发送普攻 {counts[name]} 次 · 击败 {prev}/{hud.total}")
-        # Leave time for the charged skill to resolve before a tap or swap.
-        recovery = 0.7 if name == "技能长按" else 0.06
-        interval = settings.interval_ms / 1000
-        if pc and not weekly and rotation.feedback is not None:
-            # A pending combo observes the meter during the attack animation.
-            # Ordinary basic attacks still use the configured attack interval.
-            next_input = input_started + interval
-            interval = 0
-        if pc and controls.role == roles.CINDER and name == "普攻":
-            interval = max(interval, .65)
-        next_frame = max(tick + interval, runner.clock() + recovery)
+        if _confirm_battle_hud(runner, progress, inputs, frame) and inputs.ready(hud, frame.now):
+            inputs.act(frame, _battle_controls(frame, settings.mode, progress.pc))
     profiling.combat_flush(backend=getattr(runner.vision, "backend", ""))
     raise Manual("已到本局操作上限，停止战斗输入")
-
-
-def _check_stage_labels(view, name, tier, cost):
-    """Missing fields can recover. A contradictory label vetoes even a partial frame."""
-    if s.stage_name(view) not in ("", name) or s.tier(view) not in ("", tier):
-        raise Manual("副本或难度发生变化，未进本")
-    # The selected title can still be visible while the left header fades.
-    title_x, title_y = (1026, 81) if view.pc else (931, 91)
-    balances = set()
-    for h in view.hits:
-        if h.icon or h.score < .85:
-            continue
-        x, y = h.point
-        if (abs(x - title_x) <= 32 and abs(y - title_y) <= 13
-                and (title := re.fullmatch(r"(.+?)·?([一二三四五六]阶)", h.text))
-                and title[1] in s.GROUP_BY_NAME and title.groups() != (name, tier)):
-            raise Manual("副本或难度发生变化，未进本")
-        if (re.fullmatch(r"消耗[：:]\d+", h.text) and h.text[3:] != str(cost)):
-            raise Manual("历练标价发生变化，未进本")
-        if 955 <= x <= 1210 and 28 <= y <= 52 and re.fullmatch(r"\d+/\d+[+＋]?", h.text):
-            balances.add(h.text.rstrip("+＋"))
-    if len(balances) > 1:
-        raise Manual("难度页精力读数冲突，未进本")
-
-
-def stage(runner, *, expected=None, first=None):
-    """Keep resource checks across gaps, but never reuse a stale tap target."""
-    from .ui_stability import near, stable_pair
-
-    name, tier = runner.battle_name, runner.battle_tier
-    cost = energy_cost(name)
-    pc = getattr(runner.vision, "pc", False) is True
-    left = runner.weekly_left if cost == 60 else None
-    gained = False
-
-    def observe(index):
-        nonlocal expected, gained, left
-        view = first if index == 0 and first is not None else read(runner)
-        if view.pc != pc or view.size != s.BASE or s.overlay(view):
-            raise Manual("难度页发生变化，未进本")
-        if view.dark or view.transition:
-            return None
-        state = identify(view).key
-        if state not in ("battle_stage", "unknown"):
-            raise Manual("已离开难度页，未进本")
-        _check_stage_labels(view, name, tier, cost)
-        current_left = s.weekly_left(view)
-        if current_left is not None:
-            if cost != 60 or (left is not None and left != current_left):
-                raise Manual("本周奖励次数发生变化，未进本")
-            if current_left == 0:
-                raise farming.LimitReached("本周可收取奖励次数已用完，未进本")
-            left = current_left
-
-        have = s.energy(view)
-        if have:
-            energy.balance(have)
-            if expected and expected != have:
-                if gained or not energy.gained_one(expected, have):
-                    raise Manual("进本前精力读数发生变化，未进本")
-                runner.log("进本前精力增加 1 点，重新确认难度和余额")
-                gained = True
-            expected = have
-        hit = s.entrance(view, tier, name)
-        if state != "battle_stage" or not hit or not have:
-            runner.log("难度页识别不全，等待重新确认入口和精力")
-            return None
-        return hit.point, have
-
-    def matches(first, second):
-        if first[1] != second[1]:
-            return False
-        if not near(first[0], second[0], 5):
-            runner.log("入场按钮移动，等待位置稳定")
-            return False
-        return True
-
-    pair = stable_pair(runner.wait, observe, matches, interval=.26)
-    if not pair:
-        raise Manual(f"未确认「{name}」的难度、标价和精力")
-    runner.weekly_left = left
-    return pair[1]
 
 
 def once(runner, settings, root):

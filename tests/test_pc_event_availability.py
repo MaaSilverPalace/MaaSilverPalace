@@ -6,7 +6,7 @@ from msa import screens
 from msa.flow import Manual, TaskOptions
 from msa.pipeline import run_pipeline
 from msa.vision import Hit, View
-from tests.test_pipeline_daily import (
+from tests.pipeline_daily_replay import (
     _daily_registry,
     _make_runner,
     _prepare_daily_pipeline_dir,

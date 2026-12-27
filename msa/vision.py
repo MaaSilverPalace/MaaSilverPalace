@@ -6,14 +6,13 @@ import json
 import os
 import re
 import sys
-import unicodedata
 from contextlib import contextmanager
 from dataclasses import replace
 from time import perf_counter
 
 from PIL import Image, ImageStat
 
-from . import diagnostics, gifting, pc_ui, profiling, screens, warrant
+from . import diagnostics, gifting, pc_ui, profiling, screens, vision_fields, warrant
 from .dungeons import GROUPS
 from .viewport import upscaled_from
 from .vision_data import (
@@ -423,7 +422,7 @@ class Vision:
             )
 
     def _read(self, image: Image.Image) -> View:
-        from maa.pipeline import JOCR, JRecognitionType, JTemplateMatch
+        from maa.pipeline import JOCR, JRecognitionType
 
         screen = normalized(image)
         data = as_bgr(screen)
@@ -436,63 +435,68 @@ class Vision:
         def raw(box):
             return tuple(round(n * scale) for n in box)
 
+        def read_lines(box, threshold):
+            return self.recognize(
+                JRecognitionType.OCR, JOCR(roi=box, only_rec=True, threshold=threshold), data
+            )
+
+        def read_field(box, threshold=0.94):
+            rows = read_lines(box, threshold)
+            return re.sub(r"\s+", "", rows[0].text) if len(rows) == 1 else ""
+
         texts = self.recognize(JRecognitionType.OCR, JOCR(threshold=0.5), data)
         hits = [Hit(re.sub(r"\s+", "", t.text), raw(t.box), t.score) for t in texts]
         view = View(image.size, hits, pc=getattr(self, "pc", False))
-        if not view.pc and image.size == screens.BASE and (hint := screens.reward_energy_hint(view)):
-            box = (1106, 26, 72, 30)
-            lines = self.recognize(
-                JRecognitionType.OCR, JOCR(roi=box, only_rec=True, threshold=0.96), data
-            )
-            if len(lines) == 1 and lines[0].text.strip() == hint.text[:-1]:
-                hits[hits.index(hint)] = Hit(hint.text[:-1], box, lines[0].score)
-        if image.size == screens.BASE and screens.blue_intro(view):
-            import numpy as np
+        vision_fields.recover_scene_cues(view, screen, read_lines)
+        vision_fields.recover_navigation_labels(view, screen, raw, read_lines, RULES)
+        mail_ambiguous = self._match_templates(view, screen, data, raw)
 
-            # Only the first page has a bright right arrow and a dim left one.
-            def bright(x):
-                return (
-                    np.asarray(screen.crop((x - 8, 296, x + 8, 314))).min(2) > 148
-                ).sum()
-
-            if 20 < bright(1034) < 100 and bright(246) < 12:
-                hits.append(Hit("下一页", (1026, 296, 16, 18), 1, "blue_next"))
+        result = View(image.size, hits, pc=getattr(self, "pc", False))
         if (
-            view.guide_header
-            and not view.single("training")
-            and screen.size == (1280, 720)
+            screen.size == (1280, 720)
+            and not result.pc
+            and result.in_menu
+            and not result.guard
+            and result.single("close")
         ):
-            # The icon beside this word is sometimes joined to the text by full-frame OCR.
-            roi = (438, 146, 41, 28) if view.pc else tuple(RULES["guide"]["training_roi"])
-            for match in self.recognize(
-                JRecognitionType.OCR, JOCR(roi=roi, only_rec=True, threshold=0.92), data
-            ):
-                if match.text.strip() == "历练":
-                    hits.append(Hit("历练", raw(roi), match.score))
-        # The spaced English letters are often split or missed by the text detector.
-        # Read this region directly, only after confirming the title menu.
-        if view.pc and view.on_title and view.size == screens.BASE and not view.guard:
-            # The PC prompt uses spaced letters and a higher baseline. A
-            # full-screen detector often returns only "LI", "C" and "K".
-            roi = (489, 493, 302, 32)
-            prompt = self.recognize(
-                JRecognitionType.OCR, JOCR(roi=roi, only_rec=True, threshold=0.89), data
-            )
-            if (len(prompt) == 1 and not view.find("start") and not screens.overlay(view)
-                    and re.sub(r"\s+", "", prompt[0].text).upper() == "CLICKTOSTART"):
-                hits.append(Hit("CLICKTOSTART", roi, prompt[0].score, "start"))
-        elif view.on_title and not view.single("start") and screen.width >= 820:
-            x, y, w, h = RULES["title"]["start_roi"]
-            roi = (x + (screen.width - 1280) // 2, y, w, h)
-            prompt = self.recognize(
-                JRecognitionType.OCR, JOCR(roi=roi, only_rec=True, threshold=0.84), data
-            )
-            for match in prompt:
-                text = unicodedata.normalize(
-                    "NFKC", re.sub(r"\s+", "", match.text)
-                ).upper()
-                if text == RULES["title"]["expected"]:
-                    hits.append(Hit(text, raw(match.box), match.score, "start"))
+            vision_fields.recover_menu_labels(result, raw, read_lines)
+            if not mail_ambiguous and (envelope := self.menu_mail(result, data)):
+                hits.append(envelope)
+        if result.size == screens.BASE:
+            self._read_base_fields(result, screen, read_field)
+        self._read_activity_fields(result, screen, read_lines, read_field)
+
+        # Stage crops use the normalized screen even on a scaled source frame.
+        if screen.size == screens.BASE:
+            vision_fields.recover_stage_labels(result, read_field)
+        if result.scene == "battle_stage":
+            result.unlocked_tier = screens.unlocked_tier(result, screen)
+        if result.size == screens.BASE and (
+            result.scene == "battle_stage" or (not result.pc and result.scene == "training")
+        ):
+            verify_stage_energy(result, read_field, screen)
+        if result.scene == "energy_refill":
+            result.stabilizer_selected = screens.stabilizer_selected(screen, pc=result.pc)
+        if result.scene == "training" and screen.size == (1280, 720):
+
+            def read_control(rect):
+                rows = read_lines(rect, 0.94)
+                if len(rows) == 1 and rows[0].score >= 0.94:
+                    return Hit(rows[0].text.strip(), rect, rows[0].score)
+
+            split_training_buttons(result, read_control)
+            vision_fields.recover_training_costs(result, scale, raw, read_control, read_lines)
+        if result.scene == "mailbox":
+            self.check_empty_mail(result, image)
+        from .entry import mark_home_button
+        mark_home_button(result, screen)
+        return result
+
+    def _match_templates(self, view, screen, data, raw) -> bool:
+        """Append unique template hits and report an ambiguous mail icon."""
+        from maa.pipeline import JRecognitionType, JTemplateMatch
+
+        hits = view.hits
         # The translucent menu can lose contrast in daylight. Only relax that
         # one template, after independently recognizing both home anchors.
         mail_ambiguous = False
@@ -530,130 +534,107 @@ class Vision:
                 hits.append(Hit.template(key, raw(match.box), match.score))
         if allowed_templates is None and not view.pc:
             self.daylight_menu(screen, hits, raw)
-        result = View(image.size, hits, pc=getattr(self, "pc", False))
+        return mail_ambiguous
+
+    @staticmethod
+    def _read_base_fields(result, screen, read_field):
+        """Read controls with positions calibrated on a native 1280x720 frame."""
+        hits = result.hits
+        if result.pc:
+            from .pc_hud import enrich
+
+            pc_ui.enrich(result, screen, read_field)
+            enrich(result)
+            if any(h.text == "领取奖励" for h in hits):
+                verify_pc_reward_energy(result, read_field)
+        # On PC the gold crest obscures the final glyph after the fade.
         if (
-            screen.size == (1280, 720)
-            and not result.pc
-            and result.in_menu
-            and not result.guard
-            and result.single("close")
+            result.pc and not result.guard
+            and screens.at(result, "获得", 639, 189)
+            and screens.at(result, "再来一次", 809, 657, 16, 7, .95)
+            and screens.at(result, "退出历练", 469, 658, 16, 7, .95)
+            and not screens.at(result, "历练成功", 639, 159, 23, 10, .84)
         ):
-            for key, label, region in (
-                ("estate", "地产", (946, 404, 48, 24)),
-                ("guide", "待办事项", (259, 302, 91, 26)),
-            ):
-                if result.single(key):
+            for rect in ((592, 146, 96, 28), (591, 145, 98, 30)):
+                if read_field(rect, .84) == "历练成功":
+                    hits.append(Hit("历练成功", rect, .84))
+                    break
+        if (
+            result.pc and not result.guard and not screens.map_name(result)
+            and screens.at(result, "快速移动", 1083, 657, 18, 10, .94)
+            and screens.at(result, "可获得奖励[：:]?", 964, 513, 32, 12)
+            and screens.at(result, r"消耗精力[：:]\d+", 1083, 613, 25, 12, .88)
+            and not any(h.text in screens.GROUP_BY_NAME and abs(h.point[0] - 984) <= 44
+                        and abs(h.point[1] - 42) <= 13 for h in hits)
+        ):
+            # Full-frame OCR can drop 手 from 凶手的执意 even at 99%.
+            # Only accept an exact catalogue match in both title crops.
+            rect = (945, 28, 106, 27)
+            name = read_field(rect)
+            if name in screens.GROUP_BY_NAME and read_field((943, 27, 111, 29)) == name:
+                hits.append(Hit(name, rect, .94))
+        if not result.pc and result.single("menu") and not result.guard:
+            rect = (720, 366, 80, 28)
+            if not screens.at(result, "开启历练", 756, 379, 14, 9, .95) and read_field(rect) == "开启历练":
+                hits.append(Hit("开启历练", rect))
+        if result.pc and result.single("menu") and not result.guard:
+            # Small floating gate titles can lose a character in full-frame OCR.
+            # Anchor the crop to the category and require an exact catalogue entry.
+            for h in tuple(hits):
+                x, y = h.point
+                if h.icon or h.score < .85 or not (300 <= x < 1040 and 78 <= y <= 405):
                     continue
-                matches = self.recognize(
-                    JRecognitionType.OCR,
-                    JOCR(roi=region, only_rec=True, threshold=0.94),
-                    data,
-                )
-                if len(matches) == 1 and matches[0].text == label:
-                    hits.append(Hit(label, raw(region), matches[0].score))
-            if not mail_ambiguous and (envelope := self.menu_mail(result, data)):
-                hits.append(envelope)
-        if result.size == screens.BASE:
-
-            def read_field(box, threshold=0.94):
-                rows = self.recognize(
-                    JRecognitionType.OCR,
-                    JOCR(roi=box, only_rec=True, threshold=threshold),
-                    data,
-                )
-                return re.sub(r"\s+", "", rows[0].text) if len(rows) == 1 else ""
-
-            if result.pc:
-                from .pc_hud import enrich
-
-                pc_ui.enrich(result, screen, read_field)
-                enrich(result)
-                if any(h.text == "领取奖励" for h in hits):
-                    verify_pc_reward_energy(result, read_field)
-            # On PC the gold crest obscures the final glyph after the fade.
-            if (
-                result.pc and not result.guard
-                and screens.at(result, "获得", 639, 189)
-                and screens.at(result, "再来一次", 809, 657, 16, 7, .95)
-                and screens.at(result, "退出历练", 469, 658, 16, 7, .95)
-                and not screens.at(result, "历练成功", 639, 159, 23, 10, .84)
-            ):
-                for rect in ((592, 146, 96, 28), (591, 145, 98, 30)):
-                    if read_field(rect, .84) == "历练成功":
-                        hits.append(Hit("历练成功", rect, .84))
+                group = next((g for g in GROUPS.values() if h.text == g["label"]), None)
+                if not group or any(t.text in group["stages"] and abs(t.point[0]-x) < 24
+                                    and abs(t.point[1]-y+20) < 10 for t in hits):
+                    continue
+                for rect in ((x-37,y-26,76,18),(x-38,y-27,80,21)):
+                    label = read_field(rect, threshold=.84)
+                    if label in group["stages"]:
+                        hits.append(Hit(label,rect))
                         break
-            if (
-                result.pc and not result.guard and not screens.map_name(result)
-                and screens.at(result, "快速移动", 1083, 657, 18, 10, .94)
-                and screens.at(result, "可获得奖励[：:]?", 964, 513, 32, 12)
-                and screens.at(result, r"消耗精力[：:]\d+", 1083, 613, 25, 12, .88)
-                and not any(h.text in screens.GROUP_BY_NAME and abs(h.point[0] - 984) <= 44
-                            and abs(h.point[1] - 42) <= 13 for h in hits)
-            ):
-                # Full-frame OCR can drop 手 from 凶手的执意 even at 99%.
-                # Only accept an exact catalogue match in both title crops.
-                rect = (945, 28, 106, 27)
-                name = read_field(rect)
-                if name in screens.GROUP_BY_NAME and read_field((943, 27, 111, 29)) == name:
-                    hits.append(Hit(name, rect, .94))
-            if not result.pc and result.single("menu") and not result.guard:
-                rect = (720, 366, 80, 28)
-                if not screens.at(result, "开启历练", 756, 379, 14, 9, .95) and read_field(rect) == "开启历练":
-                    hits.append(Hit("开启历练", rect))
-            if result.pc and result.single("menu") and not result.guard:
-                # Small floating gate titles can lose a character in full-frame OCR.
-                # Anchor the crop to the category and require an exact catalogue entry.
-                for h in tuple(hits):
-                    x, y = h.point
-                    if h.icon or h.score < .85 or not (300 <= x < 1040 and 78 <= y <= 405):
-                        continue
-                    group = next((g for g in GROUPS.values() if h.text == g["label"]), None)
-                    if not group or any(t.text in group["stages"] and abs(t.point[0]-x) < 24
-                                        and abs(t.point[1]-y+20) < 10 for t in hits):
-                        continue
-                    for rect in ((x-37,y-26,76,18),(x-38,y-27,80,21)):
-                        label = read_field(rect, threshold=.84)
-                        if label in group["stages"]:
-                            hits.append(Hit(label,rect))
-                            break
-            event = result.event_name
-            if result.pc and event:
-                pc_sign_sidebar(result, read_field)
-            if event == "fortnight" and not result.guard:
-                fortnight_arrows(result, screen)
-            elif event == "opening" and not result.guard:
-                opening_arrows(result, screen)
-            if result.scene == "guide":
-                from .roam import mark_chests
-                mark_chests(result, screen)
-            if result.pc:
-                pc_ui.estate_fields(result, read_field, screen)
-                if result.scene in ("gift_talk", "gift_bag", "gift_selected"):
-                    from . import pc_gift
+        event = result.event_name
+        if result.pc and event:
+            pc_sign_sidebar(result, read_field)
+        if event == "fortnight" and not result.guard:
+            fortnight_arrows(result, screen)
+        elif event == "opening" and not result.guard:
+            opening_arrows(result, screen)
+        if result.scene == "guide":
+            from .roam import mark_chests
+            mark_chests(result, screen)
+        if result.pc:
+            pc_ui.estate_fields(result, read_field, screen)
+            if result.scene in ("gift_talk", "gift_bag", "gift_selected"):
+                from . import pc_gift
 
-                    pc_gift.verify_name(result, read_field)
-            else:
-                estate_fields(result, read_field)
-            if any(h.text in ("侧写", "选择角色", "角色身份", "角色列表") for h in result.hits):
-                from . import gift_profile
+                pc_gift.verify_name(result, read_field)
+        else:
+            estate_fields(result, read_field)
+        if any(h.text in ("侧写", "选择角色", "角色身份", "角色列表") for h in result.hits):
+            from . import gift_profile
 
-                gift_profile.enrich(result, screen, read_field)
-            if result.scene == "item_received":
-                from .free_rewards import read_center_count
+            gift_profile.enrich(result, screen, read_field)
+        if result.scene == "item_received":
+            from .free_rewards import read_center_count
 
-                read_center_count(result, screen, read_field)
-                if not result.reward_rgb:
-                    from .warrant_rewards import read_drops
-
-                    read_drops(result, screen, read_field)
-            elif result.scene == "reward":
+            read_center_count(result, screen, read_field)
+            if not result.reward_rgb:
                 from .warrant_rewards import read_drops
 
                 read_drops(result, screen, read_field)
-            elif result.scene in ("item_detail", "coffee_item"):
-                from . import warrant_items
+        elif result.scene == "reward":
+            from .warrant_rewards import read_drops
 
-                warrant_items.enrich(result, screen)
+            read_drops(result, screen, read_field)
+        elif result.scene in ("item_detail", "coffee_item"):
+            from . import warrant_items
+
+            warrant_items.enrich(result, screen)
+
+    @staticmethod
+    def _read_activity_fields(result, screen, read_lines, read_field):
+        """Keep the digit reader separate from text labels that remove internal spaces."""
         if result.scene in warrant.PAGES or result.scene in (
             "gift_bag",
             "gift_selected",
@@ -664,11 +645,7 @@ class Vision:
         ):
 
             def digits(rect):
-                results = self.recognize(
-                    JRecognitionType.OCR,
-                    JOCR(roi=rect, only_rec=True, threshold=0.87),
-                    data,
-                )
+                results = read_lines(rect, 0.87)
                 return results[0].text.strip() if len(results) == 1 else ""
 
             if result.scene in ("coffee_menu", "coffee_peak", "coffee_result", "coffee_clear"):
@@ -683,114 +660,6 @@ class Vision:
                     from . import warrant_rewards
 
                     warrant_rewards.enrich(result, screen, read_field)
-        if (
-            screen.size == screens.BASE
-            and (name := screens.stage_name(result))
-            and screens.enemies(result)
-            and screens.at(result, "进入历练", *((1112, 657) if result.pc else (1038, 663)))
-        ):
-            # A gold divider and the energy icon often split the selected title
-            # and price. A cropped OCR read must corroborate the panel title.
-            def region(box):
-                rows = self.recognize(
-                    JRecognitionType.OCR,
-                    JOCR(roi=box, only_rec=True, threshold=0.84),
-                    data,
-                )
-                return re.sub(r"\s+", "", rows[0].text) if len(rows) == 1 else ""
-
-            if not screens.tier(result):
-                regions = ((963, 68, 160, 27), (963, 66, 168, 30)) if result.pc else (
-                    (853, 77, 175, 30), (847, 75, 183, 33)
-                )
-                for rect in regions:
-                    label = region(rect)
-                    if re.fullmatch(re.escape(name) + r"·?[一二三四五六]阶", label):
-                        hits.append(Hit(label, rect))
-                        break
-            if not result.pc and not screens.stage_price(result):
-                title = screens.at(
-                    result, r"消耗[：:][.。·]?\d+", 1039, 617, 20, 10, 0.79
-                )
-                price = region((1067, 606, 27, 24))
-                if title and price in ("30", "60") and title.text.endswith(price):
-                    hits.remove(title)
-                    hits.append(Hit("消耗：" + price, title.box))
-            if screens.tier(result):
-                for i, level in enumerate(screens.TIERS[1:], 1):
-                    y = screens.tier_row(name, i, pc=result.pc)
-                    rect = (65, y - 12, 103, 23) if result.pc else (115, y - 15, 128, 29)
-                    if not screens.at(
-                        result, re.escape(name) + r"·?" + level, 107 if result.pc else 173, y, 38, 14, 0.81
-                    ):
-                        label = region(rect)
-                        if re.fullmatch(re.escape(name) + r"·?" + level, label):
-                            hits.append(Hit(label, rect))
-        if result.scene == "battle_stage":
-            result.unlocked_tier = screens.unlocked_tier(result, screen)
-        if result.size == screens.BASE and (
-            result.scene == "battle_stage" or (not result.pc and result.scene == "training")
-        ):
-            verify_stage_energy(result, read_field, screen)
-        if result.scene == "energy_refill":
-            result.stabilizer_selected = screens.stabilizer_selected(screen, pc=result.pc)
-        if result.scene == "training" and screen.size == (1280, 720):
-
-            def read_control(rect):
-                rows = self.recognize(
-                    JRecognitionType.OCR,
-                    JOCR(roi=rect, only_rec=True, threshold=0.94),
-                    data,
-                )
-                if len(rows) == 1 and rows[0].score >= 0.94:
-                    return Hit(rows[0].text.strip(), rect, rows[0].score)
-
-            split_training_buttons(result, read_control)
-            # On weekly cards the energy icon can merge with the cost in full-frame OCR.
-            if not result.pc and not result.guard and not screens.overlay(result):
-                for title in list(hits):
-                    x, y = title.point
-                    if (title.icon or title.score < .87 or not (294 < x < 1100 and 155 < y < 200)
-                            or screens.GROUP_BY_NAME.get(title.text) != "cases"):
-                        continue
-                    if any(h.text.isdecimal() and abs(h.point[0]-x-122) < 36
-                           and abs(h.point[1]-y) < 18 for h in hits):
-                        continue
-                    cost = read_control((x + 118, y - 11, 30, 24))
-                    if cost and cost.text == str(screens.energy_cost(title.text)):
-                        hits.append(cost)
-            # The energy icon sometimes merges with the amount. Retry just the digits.
-            for button in [
-                t
-                for t in hits
-                if t.text == "前往"
-                and 170 < t.point[1] / scale < 600
-                and t.score > 0.85
-            ]:
-                bx, by = [round(n / scale) for n in button.point]
-                if any(
-                    t.text.isdecimal()
-                    and t.score >= 0.78
-                    and abs(t.point[0] / scale - (bx - 78)) < 30
-                    and abs(t.point[1] / scale - by) < 17
-                    for t in hits
-                ):
-                    continue
-                roi = (bx - 97, by - 11, 37, 25)
-                if roi[0] < 0:
-                    continue
-                for match in self.recognize(
-                    JRecognitionType.OCR,
-                    JOCR(roi=roi, only_rec=True, threshold=0.90),
-                    data,
-                ):
-                    if re.fullmatch(r"[1-9]\d{0,2}", match.text):
-                        hits.append(Hit(match.text, raw(roi), match.score))
-        if result.scene == "mailbox":
-            self.check_empty_mail(result, image)
-        from .entry import mark_home_button
-        mark_home_button(result, screen)
-        return result
 
     @staticmethod
     def check_empty_mail(view, image):

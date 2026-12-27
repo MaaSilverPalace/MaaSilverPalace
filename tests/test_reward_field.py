@@ -8,7 +8,14 @@ from msa import combat, combat_nav
 from msa.dungeons import GROUP_BY_NAME
 from msa.flow import Manual
 from msa.practice import Practice
-from tests.test_combat import Replay, defeat_page, field_after_combat, hit, offer, panel
+from tests.combat_replay import (
+    Replay,
+    defeat_page,
+    field_after_combat,
+    hit,
+    offer,
+    panel,
+)
 
 PROMPT = ("领取奖励", 757, 379)
 

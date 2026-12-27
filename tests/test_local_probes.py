@@ -15,9 +15,9 @@ from msa.probes import (
 )
 from msa.viewport import BASE
 from msa.vision import Hit, View, icon_edges
-from tests.test_combat import Replay as FightReplay
-from tests.test_combat import board, offer, panel
-from tests.test_msa import Replay, configured, goal, hit, mail_menu, warrant_frame
+from tests.combat_replay import Replay as FightReplay
+from tests.combat_replay import board, offer, panel
+from tests.msa_replay import Replay, configured, goal, hit, mail_menu, warrant_frame
 
 
 def frame():

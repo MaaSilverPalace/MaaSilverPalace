@@ -9,7 +9,7 @@ from msa.dungeons import GROUP_BY_NAME, GROUPS
 from msa.flow import Manual
 from msa.pipeline import PipelineSession, execute_graph
 from msa.practice import Practice
-from tests.test_pipeline_battle import (
+from tests.pipeline_battle_replay import (
     _battle_registry,
     _hit,
     _isolated_pipeline_dir,

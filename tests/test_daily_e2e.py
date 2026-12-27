@@ -8,9 +8,9 @@ import pytest
 from msa import combat, jobs, rewards, screens, warrant_claim
 from msa.flow import Manual
 from msa.ledger import Ledger
-from tests.test_combat import hit, offer, panel
+from tests.combat_replay import hit, offer, panel, travel_panel
+from tests.msa_replay import Replay, configured, mail_menu
 from tests.test_daily import BATTLE, TASKS, page
-from tests.test_msa import Replay, configured, mail_menu
 
 CITY = ("菜单", 1188, 47, "menu")
 CLOSE = ("关闭", 1185, 42, "close")
@@ -31,14 +31,14 @@ def difficulty(energy):
     return view
 
 
-def directory():
+def directory(energy=90):
     return panel(
         ("待办事项", 155, 31),
         ("历练", 144, 52),
         ("日常筹备", 137, 267, "daily"),
         ("行装整顿", 124, 290, "equipment"),
         ("燃烧实验", 505, 182),
-        ("90/240+", 985, 40),
+        (f"{energy}/240+", 985, 40),
         CLOSE,
     )
 
@@ -53,9 +53,14 @@ class DailyGame(Replay):
         before = page()
         before.hits.append(hit(*CLOSE))
         super().__init__(before)
+        # A planned first round must select its named card even if a gate
+        # is visible nearby. Low energy stops the route at the directory.
+        listing = directory(energy)
+        listing.hits.extend([hit("30", 447, 296), hit("前往", 527, 296)])
         self.steps = [
             ((1185, 42), panel(CITY, ("开启历练", 756, 379))),
-            ((756, 379), difficulty(energy)),
+            ((1188, 47), mail_menu()),
+            ((304, 314), listing),
         ]
         if energy >= 30:
             reward = offer()
@@ -66,6 +71,9 @@ class DailyGame(Replay):
             settled_after.hits.append(hit(*CLOSE))
             self.steps.extend(
                 [
+                    ((527, 296), travel_panel()),
+                    ((1002, 663), panel(CITY, ("开启历练", 756, 379))),
+                    ((756, 379), difficulty(energy)),
                     ((1038, 663), panel(CITY, ("领取奖励", 757, 379))),
                     ((757, 379), reward),
                     (

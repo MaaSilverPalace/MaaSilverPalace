@@ -5,7 +5,7 @@ from PIL import Image, ImageDraw
 
 from msa import free_rewards
 from msa.ledger import Ledger
-from tests.test_msa import Replay, hit, page
+from tests.msa_replay import Replay, hit, page
 
 
 def popup(number="10", *extra):

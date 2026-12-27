@@ -7,20 +7,20 @@ from PIL import Image, ImageDraw
 
 from msa import gift_profile, gifting
 from msa.flow import Manual
-from tests.test_gift_profile import (
+from tests.gift_replay import (
     GUEST,
     OTHER,
     Journey,
     bag,
     client,
     grid,
-    hit,
     identity,
     profile,
     roles,
     talk,
     visit,
 )
+from tests.msa_replay import hit
 from tools import collect_gift_avatars as collector
 from tools import probe_gift_avatars as probe
 
@@ -343,7 +343,8 @@ def test_no_templates_uses_existing_picker(monkeypatch):
 
 
 def test_pc_template_uses_scaled_visible_grid_and_rejects_conflicting_palette(locate, monkeypatch):
-    from tests.test_pc_layout import hit as pc_hit, page
+    from tests.test_pc_layout import hit as pc_hit
+    from tests.test_pc_layout import page
 
     target = avatar(GUEST, "default", 73)
     monkeypatch.setattr(gift_profile, "portrait_templates", lambda: (target,))

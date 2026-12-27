@@ -10,11 +10,12 @@ from msa.ledger import Ledger, exclusive
 from msa.pipeline import handlers_activity as activities
 from msa.pipeline import run_pipeline
 from msa.pipeline.context import PipelineSession
+from msa.viewport import BASE
 from msa.vision import View
-from tests.test_coffee import BASE, h, menu, peak_result
-from tests.test_gift_profile import GUEST, OTHER, bag, detective_identity, locked, week
-from tests.test_gift_profile import TASK as GIFT_TASK
-from tests.test_pipeline_tools_activity import _make_runner
+from tests.coffee_replay import h, menu, peak_result
+from tests.gift_replay import GUEST, OTHER, bag, detective_identity, locked, week
+from tests.gift_replay import TASK as GIFT_TASK
+from tests.pipeline_tools_replay import _make_runner
 
 PEAK = {"stage": "peak", "claimReward": True, "autoPeak": True, "reserve": 20}
 GIFT = {"recipient": GUEST, "reserve": 0, "slot": 1, "fillDaily": True}
@@ -140,7 +141,7 @@ def test_android_gift_receipt_waits_for_final_zero_quota_frame(tmp_path):
 
 
 def test_android_gift_level_up_popup_is_closed_then_receipt_verified(tmp_path):
-    from tests.test_msa import hit
+    from tests.msa_replay import hit
 
     award = View(
         BASE,

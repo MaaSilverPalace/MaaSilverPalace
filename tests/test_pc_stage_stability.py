@@ -8,10 +8,10 @@ import pytest
 from msa import combat, energy, farming, pc_hud
 from msa.flow import Manual
 from msa.practice import Practice
-from tests.test_combat import Replay, stage as android_stage
+from tests.combat_replay import Replay
+from tests.combat_replay import stage as android_stage
 from tests.test_pc_adaptation import replay, stage
 from tests.test_pc_layout import city, hit, page
-
 
 NAME = "证人的裁决"
 SETTINGS = Practice(mode="skills", tier=4, cap=30)

@@ -9,9 +9,9 @@ from msa import combat, daily, energy, farming, game_day, screens, warrant
 from msa.flow import Manual
 from msa.ledger import Ledger
 from msa.practice import Practice
+from tests.msa_replay import DailyCrash, Replay, configured, hit
+from tests.msa_replay import page as city
 from tests.test_chronicle import log_page
-from tests.test_msa import DailyCrash, Replay, configured, hit
-from tests.test_msa import page as city
 
 BATTLE = Practice(mode="party", reward="single", tier=2, rounds=1, cap=30)
 TASKS = ["enter", "battle", "warrant"]

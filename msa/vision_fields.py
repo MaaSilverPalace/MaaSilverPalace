@@ -1,0 +1,162 @@
+"""Local evidence for scene and control detection on the current frame.
+
+read_lines returns OCR matches in normalized coordinates. raw maps those boxes
+back to the source image. read_field strips whitespace from a single match and
+returns an empty string for missing or ambiguous text.
+"""
+
+import re
+import unicodedata
+
+from . import screens
+from .vision_view import Hit
+
+
+def recover_scene_cues(view, screen, read_lines):
+    """Check reward energy and tutorial arrows before template selection."""
+    hits = view.hits
+    if not view.pc and view.size == screens.BASE and (hint := screens.reward_energy_hint(view)):
+        box = (1106, 26, 72, 30)
+        lines = read_lines(box, 0.96)
+        if len(lines) == 1 and lines[0].text.strip() == hint.text[:-1]:
+            hits[hits.index(hint)] = Hit(hint.text[:-1], box, lines[0].score)
+    if view.size == screens.BASE and screens.blue_intro(view):
+        import numpy as np
+
+        # Only the first page has a bright right arrow and a dim left one.
+        def bright(x):
+            return (
+                np.asarray(screen.crop((x - 8, 296, x + 8, 314))).min(2) > 148
+            ).sum()
+
+        if 20 < bright(1034) < 100 and bright(246) < 12:
+            hits.append(Hit("下一页", (1026, 296, 16, 18), 1, "blue_next"))
+
+
+def recover_navigation_labels(view, screen, raw, read_lines, rules):
+    """Recheck the guide and title prompt only after finding their page anchors."""
+    hits = view.hits
+    if (
+        view.guide_header
+        and not view.single("training")
+        and screen.size == (1280, 720)
+    ):
+        # The icon beside this word is sometimes joined to the text by full-frame OCR.
+        roi = (438, 146, 41, 28) if view.pc else tuple(rules["guide"]["training_roi"])
+        for match in read_lines(roi, 0.92):
+            if match.text.strip() == "历练":
+                hits.append(Hit("历练", raw(roi), match.score))
+    # The spaced English letters are often split or missed by the text detector.
+    # Read this region directly, only after confirming the title menu.
+    if view.pc and view.on_title and view.size == screens.BASE and not view.guard:
+        # The PC prompt uses spaced letters and a higher baseline. A
+        # full-screen detector often returns only "LI", "C" and "K".
+        roi = (489, 493, 302, 32)
+        prompt = read_lines(roi, 0.89)
+        if (len(prompt) == 1 and not view.find("start") and not screens.overlay(view)
+                and re.sub(r"\s+", "", prompt[0].text).upper() == "CLICKTOSTART"):
+            hits.append(Hit("CLICKTOSTART", roi, prompt[0].score, "start"))
+    elif view.on_title and not view.single("start") and screen.width >= 820:
+        x, y, w, h = rules["title"]["start_roi"]
+        roi = (x + (screen.width - 1280) // 2, y, w, h)
+        prompt = read_lines(roi, 0.84)
+        for match in prompt:
+            text = unicodedata.normalize(
+                "NFKC", re.sub(r"\s+", "", match.text)
+            ).upper()
+            if text == rules["title"]["expected"]:
+                hits.append(Hit(text, raw(match.box), match.score, "start"))
+
+
+def recover_menu_labels(view, raw, read_lines):
+    """Look for missing shortcuts on the already verified Android menu."""
+    for key, label, region in (
+        ("estate", "地产", (946, 404, 48, 24)),
+        ("guide", "待办事项", (259, 302, 91, 26)),
+    ):
+        if view.single(key):
+            continue
+        matches = read_lines(region, 0.94)
+        if len(matches) == 1 and matches[0].text == label:
+            view.hits.append(Hit(label, raw(region), matches[0].score))
+
+
+def recover_stage_labels(view, read_field):
+    """Confirm the selected stage, price and tier labels from local OCR."""
+    if not (
+        (name := screens.stage_name(view))
+        and screens.enemies(view)
+        and screens.at(view, "进入历练", *((1112, 657) if view.pc else (1038, 663)))
+    ):
+        return
+    hits = view.hits
+    # A gold divider and the energy icon often split the selected title
+    # and price. A cropped OCR read must corroborate the panel title.
+    if not screens.tier(view):
+        regions = ((963, 68, 160, 27), (963, 66, 168, 30)) if view.pc else (
+            (853, 77, 175, 30), (847, 75, 183, 33)
+        )
+        for rect in regions:
+            label = read_field(rect, 0.84)
+            if re.fullmatch(re.escape(name) + r"·?[一二三四五六]阶", label):
+                hits.append(Hit(label, rect))
+                break
+    if not view.pc and not screens.stage_price(view):
+        title = screens.at(
+            view, r"消耗[：:][.。·]?\d+", 1039, 617, 20, 10, 0.79
+        )
+        price = read_field((1067, 606, 27, 24), 0.84)
+        if title and price in ("30", "60") and title.text.endswith(price):
+            hits.remove(title)
+            hits.append(Hit("消耗：" + price, title.box))
+    if screens.tier(view):
+        for i, level in enumerate(screens.TIERS[1:], 1):
+            y = screens.tier_row(name, i, pc=view.pc)
+            rect = (65, y - 12, 103, 23) if view.pc else (115, y - 15, 128, 29)
+            if not screens.at(
+                view, re.escape(name) + r"·?" + level, 107 if view.pc else 173, y, 38, 14, 0.81
+            ):
+                label = read_field(rect, 0.84)
+                if re.fullmatch(re.escape(name) + r"·?" + level, label):
+                    hits.append(Hit(label, rect))
+
+
+def recover_training_costs(view, scale, raw, read_control, read_lines):
+    """Look for costs obscured by an energy icon on the training page."""
+    hits = view.hits
+    # On weekly cards the energy icon can merge with the cost in full-frame OCR.
+    if not view.pc and not view.guard and not screens.overlay(view):
+        for title in list(hits):
+            x, y = title.point
+            if (title.icon or title.score < .87 or not (294 < x < 1100 and 155 < y < 200)
+                    or screens.GROUP_BY_NAME.get(title.text) != "cases"):
+                continue
+            if any(h.text.isdecimal() and abs(h.point[0]-x-122) < 36
+                   and abs(h.point[1]-y) < 18 for h in hits):
+                continue
+            cost = read_control((x + 118, y - 11, 30, 24))
+            if cost and cost.text == str(screens.energy_cost(title.text)):
+                hits.append(cost)
+    # The energy icon sometimes merges with the amount. Retry just the digits.
+    for button in [
+        t
+        for t in hits
+        if t.text == "前往"
+        and 170 < t.point[1] / scale < 600
+        and t.score > 0.85
+    ]:
+        bx, by = [round(n / scale) for n in button.point]
+        if any(
+            t.text.isdecimal()
+            and t.score >= 0.78
+            and abs(t.point[0] / scale - (bx - 78)) < 30
+            and abs(t.point[1] / scale - by) < 17
+            for t in hits
+        ):
+            continue
+        roi = (bx - 97, by - 11, 37, 25)
+        if roi[0] < 0:
+            continue
+        for match in read_lines(roi, 0.90):
+            if re.fullmatch(r"[1-9]\d{0,2}", match.text):
+                hits.append(Hit(match.text, raw(roi), match.score))

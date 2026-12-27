@@ -1,0 +1,231 @@
+"""Reward marker and interaction evidence. These readers never send input."""
+
+from __future__ import annotations
+
+import re
+
+from . import screens as s
+from .states import identify
+from .vision import as_bgr
+
+
+def prize_edges(vision, image, x, y, w, h, *, threshold=.84):
+    import numpy as np
+    from PIL import Image, ImageFilter
+
+    from .vision import ASSETS, USER
+
+    def edge(icon):
+        gray = icon.convert("L")
+        a = np.asarray(gray, dtype=np.float32)
+        low = np.asarray(gray.filter(ImageFilter.GaussianBlur(2)), dtype=np.float32)
+        return a - low
+
+    def core(detail):
+        inner = detail[3:-3, 3:-3].ravel()
+        return inner - inner.mean()
+
+    def phases(detail, axis):
+        # A 1080p pin resampled to 720p can land halfway between pixels.
+        # Only interpolate the template. The cropped border excludes wraparound.
+        yield detail
+        for direction in (-1, 1):
+            yield (detail + np.roll(detail, direction, axis=axis)) * 0.5
+
+    if min(w, h) < 14:
+        return False
+    if not hasattr(vision, "prize_reference"):
+        try:
+            folder = "templates-pc" if getattr(vision, "pc", False) else "templates"
+            user_path = USER / folder / "battle_prize.png"
+            path = user_path if user_path.is_file() else ASSETS / folder / "battle_prize.png"
+            with Image.open(path) as source:
+                if source.size != (w, h):
+                    return False
+                refs = np.stack([
+                    core(shifted)
+                    for row in phases(edge(source), 0)
+                    for shifted in phases(row, 1)
+                ])
+                vision.prize_reference = refs / np.maximum(
+                    1, np.linalg.norm(refs, axis=1, keepdims=True)
+                )
+        except OSError:
+            return False
+    a = vision.prize_reference
+    b = core(edge(image.crop((x, y, x + w, y + h))))
+    return (
+        a.shape[1] == b.size
+        and b.std() >= 10
+        and (a @ b).max() > threshold * np.linalg.norm(b)
+    )
+
+
+def _pc_prize_core(vision, image, x, y, w, h):
+    """A clamped side marker can overlap the bright text of a tracked quest."""
+    import numpy as np
+    from PIL import Image
+
+    from .vision import ASSETS, USER
+
+    if getattr(vision, "pc", False) is not True or (w, h) != (28, 22):
+        return False
+    try:
+        user_path = USER / "templates-pc" / "battle_prize.png"
+        prize_path = user_path if user_path.is_file() else ASSETS / "templates-pc" / "battle_prize.png"
+        with Image.open(prize_path) as source:
+            if source.size != (w, h):
+                return False
+            ref = np.asarray(source.convert("L"))[3:-3, 3:-3]
+    except OSError:
+        return False
+    crop = image.crop((x + 3, y + 3, x + w - 3, y + h - 3))
+    live = np.asarray(crop.convert("L"))
+    return bool(
+        (ref > 191).sum() >= 100 and (ref < 80).sum() >= 80
+        and (live[ref > 191] > 165).mean() > .82
+        and (live[ref < 80] < 117).mean() > .70
+        and np.corrcoef(ref.ravel(), live.ravel())[0, 1] > .78
+    )
+
+
+def _pc_pin_on_bright_background(vision, image, params):
+    """Look inside the icon first, then verify the original outline."""
+    from dataclasses import replace
+
+    from maa.pipeline import JRecognitionType
+    from PIL import Image
+
+    from .vision import ASSETS, USER
+
+    if getattr(vision, "pc", False) is not True:
+        return None
+    key = "pc_prize_center.png"
+    if not getattr(vision, "_prize_center_loaded", False):
+        path = USER / "templates-pc" / "battle_prize.png"
+        try:
+            with Image.open(path if path.is_file() else ASSETS / "templates-pc" / "battle_prize.png") as source:
+                if source.size != (28, 22):
+                    return None
+                core = source.convert("RGB").crop((4, 4, 24, 18))
+                if not vision.resource.override_image(key, as_bgr(core)):
+                    return None
+        except OSError:
+            return None
+        vision._prize_center_loaded = True
+    query = replace(params, template=[key], threshold=[.76])
+    matches = vision.recognize(JRecognitionType.TemplateMatch, query, as_bgr(image))
+    pins = []
+    for match in matches:
+        x, y, w, h = match.box
+        if (w, h) == (20, 14) and prize_edges(
+                vision, image, x - 4, y - 4, 28, 22, threshold=.78):
+            pins.append((x + 10, y + 7))
+    return pins
+
+
+def reward_field(view):
+    """Reject interruptions before a post-battle turn, step or interaction."""
+    if (view.size != s.BASE or view.dark or view.transition or view.guard
+            or view.in_menu or s.energy(view)
+            or any(h.icon in ("battle_exit", "battle_attack", "close", "inner_home")
+                   or h.text in ("开启历练", "对话", "咖啡工坊", "战斗失败", "复苏", "重试")
+                   for h in view.hits)):
+        return False
+    if view.pc:
+        # An F prompt takes priority over 'home' in identify(). A partial
+        # reward prompt must not fall through to steering by a pin.
+        if s.overlay(view) or any(
+            s.GOAL.fullmatch(h.text) or s.CLOCK.fullmatch(h.text) or s.health(h.text)
+            or re.search("击败|放弃|支付|购买|消耗|补充精力|是否|重试", h.text)
+            for h in view.hits if not h.icon and h.score >= .60
+        ):
+            return False
+        state = identify(view).key
+        if not view.single("menu"):
+            # After combat, grass can mask the entire right control strip.
+            # Only a verified, stable pin can authorize movement here.
+            return bool(state == "unknown"
+                        and s.at(view, "(?i)alt", 1225, 68, 22, 12, .82)
+                        and s.at(view, "(?i)(?:…|\\.{3})?enter", 84, 687, 27, 13, .88)
+                        and not any(h.text in ("领取奖励", "化解", "闪避", "Esc", "Q", "E")
+                                    for h in view.hits))
+        if state == "battle_arrived":
+            return bool(s.reward_button(view))
+        return state == "home" and not any(h.text == "领取奖励" for h in view.hits)
+    # A washed-out compass can leave the entire image unclassified. Only
+    # veto other pages; never require an Android menu icon or a quest label.
+    if identify(view).key not in ("unknown", "home", "battle_arrived"):
+        return False
+    return bool(s.world_reward_label(view)) or not (
+        s.overlay(view) or any(re.search("放弃|支付|购买|消耗|补充精力", h.text) for h in view.hits)
+    )
+
+
+def field_reward_button(view):
+    if view.pc:
+        return s.reward_button(view)
+    if reward_field(view):
+        return s.world_reward_label(view)
+
+
+def _turn_background(image):
+    """Sample scenery outside the character, corner controls and side pins."""
+    if getattr(image, "size", None) != s.BASE or not hasattr(image, "crop"):
+        return None
+    import numpy as np
+    from PIL import Image
+
+    patch = image.crop((528, 108, 1008, 396)).convert("L")
+    return np.asarray(patch.resize((60, 36), Image.Resampling.BOX), dtype=np.int16)
+
+
+def _background_changed(before, after):
+    if before is None or after is None:
+        return False
+    import numpy as np
+
+    # Ignore overall brightness changes and small moving objects.
+    delta = (after - before).reshape(3, 12, 3, 20)
+    delta = delta - np.median(delta, axis=(1, 3), keepdims=True)
+    return (np.mean(np.abs(delta) > 14, axis=(1, 3)) > 0.30).sum() >= 5
+
+
+def _reward_minimap(image):
+    """Keep only terrain inside the Android compass on the normalized HUD."""
+    if getattr(image, "size", None) != s.BASE or not hasattr(image, "crop"):
+        return None
+    import numpy as np
+
+    return np.asarray(image.crop((139, 65, 243, 169)).convert("L"), dtype=np.float32)
+
+
+def _minimap_shift(before, after):
+    """Require three terrain patches to agree, excluding the player arrow and rim."""
+    if before is None or after is None:
+        return None
+    import numpy as np
+
+    shifts = []
+    for y in (10, 66):
+        for x in (10, 66):
+            tile = before[y:y + 28, x:x + 28]
+            template = tile - tile.mean()
+            contrast = template.std()
+            if contrast < 6:
+                continue
+            # A short approach step normally shifts the terrain by 1–3 pixels.
+            region = after[y - 5:y + 33, x - 5:x + 33]
+            windows = np.lib.stride_tricks.sliding_window_view(region, tile.shape)
+            centered = windows - windows.mean(axis=(2, 3), keepdims=True)
+            norm = np.sqrt((centered ** 2).mean(axis=(2, 3))) * contrast
+            scores = (centered * template).mean(axis=(2, 3)) / np.maximum(norm, 1)
+            row, col = np.unravel_index(scores.argmax(), scores.shape)
+            best = scores[row, col]
+            if best >= .86 and best - scores[5, 5] >= .05:
+                shifts.append((int(col) - 5, int(row) - 5))
+    for dx, dy in shifts:
+        if sum(max(abs(x - dx), abs(y - dy)) <= 1 and x * dx + y * dy > 0
+               for x, y in shifts) >= 3:
+            return dx, dy
+    return None

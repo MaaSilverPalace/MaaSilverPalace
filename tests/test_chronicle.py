@@ -9,7 +9,7 @@ from PIL import Image, ImageDraw
 from msa import jobs, warrant, warrant_claim
 from msa.flow import Manual, TaskOptions
 from msa.ledger import Ledger
-from tests.test_msa import Replay, configured, hit, warrant_frame
+from tests.msa_replay import Replay, configured, hit, warrant_frame
 
 
 def log_page(claimed=(), order=None):

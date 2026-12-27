@@ -6,12 +6,12 @@ import pytest
 
 from msa import combat, free_rewards, rewards, warrant_claim
 from msa.ledger import Ledger
+from tests.combat_replay import board, earning, hit, panel
+from tests.msa_replay import activity, configured, mail_menu
+from tests.msa_replay import page as inbox
 from tests.test_chronicle import log_page
-from tests.test_combat import board, earning, hit, panel
 from tests.test_daily import BATTLE
 from tests.test_daily_e2e import CLOSE, DailyGame
-from tests.test_msa import activity, configured, mail_menu
-from tests.test_msa import page as inbox
 
 QUEUE = ["enter", "mail", "sign", "estate", "battle", "warrant"]
 

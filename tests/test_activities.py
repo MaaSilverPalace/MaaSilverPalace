@@ -290,7 +290,7 @@ def test_wait_for_cafe_does_not_lose_goal_state():
 
 
 def test_review_independent_cafe_without_reopening_or_redeeming(tmp_path):
-    from tests.test_msa import Replay, configured
+    from tests.msa_replay import Replay, configured
 
     page = View(
         BASE,

@@ -10,8 +10,9 @@ from msa import coffee, farming, game_day, jobs, ledger, warrant_items
 from msa import warrant_rewards as rail
 from msa.flow import Manual
 from msa.ledger import Ledger
-from tests import test_gift_profile as gift
-from tests.test_coffee import menu
+from tests import gift_replay as gift
+from tests.coffee_replay import menu
+from tests.msa_replay import Replay, configured, hit, warrant_frame
 from tests.test_daily_e2e import difficulty, interrupted
 from tests.test_level_rewards import (
     RailDevice,
@@ -21,7 +22,6 @@ from tests.test_level_rewards import (
     reward,
     runner,
 )
-from tests.test_msa import Replay, configured, hit, warrant_frame
 
 
 def loading(frame):

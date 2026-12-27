@@ -1,0 +1,94 @@
+"""Verify the selected stage, weekly quota and energy before entering a fight."""
+
+from __future__ import annotations
+
+import re
+
+from . import energy, farming
+from . import screens as s
+from .combat_read import read
+from .dungeons import energy_cost
+from .flow import Manual
+from .states import identify
+
+
+def _check_stage_labels(view, name, tier, cost):
+    """Missing fields can recover. A contradictory label vetoes even a partial frame."""
+    if s.stage_name(view) not in ("", name) or s.tier(view) not in ("", tier):
+        raise Manual("副本或难度发生变化，未进本")
+    # The selected title can still be visible while the left header fades.
+    title_x, title_y = (1026, 81) if view.pc else (931, 91)
+    balances = set()
+    for h in view.hits:
+        if h.icon or h.score < .85:
+            continue
+        x, y = h.point
+        if (abs(x - title_x) <= 32 and abs(y - title_y) <= 13
+                and (title := re.fullmatch(r"(.+?)·?([一二三四五六]阶)", h.text))
+                and title[1] in s.GROUP_BY_NAME and title.groups() != (name, tier)):
+            raise Manual("副本或难度发生变化，未进本")
+        if (re.fullmatch(r"消耗[：:]\d+", h.text) and h.text[3:] != str(cost)):
+            raise Manual("历练标价发生变化，未进本")
+        if 955 <= x <= 1210 and 28 <= y <= 52 and re.fullmatch(r"\d+/\d+[+＋]?", h.text):
+            balances.add(h.text.rstrip("+＋"))
+    if len(balances) > 1:
+        raise Manual("难度页精力读数冲突，未进本")
+
+
+def stage(runner, *, expected=None, first=None):
+    """Keep resource checks across gaps, but never reuse a stale tap target."""
+    from .ui_stability import near, stable_pair
+
+    name, tier = runner.battle_name, runner.battle_tier
+    cost = energy_cost(name)
+    pc = getattr(runner.vision, "pc", False) is True
+    left = runner.weekly_left if cost == 60 else None
+    gained = False
+
+    def observe(index):
+        nonlocal expected, gained, left
+        view = first if index == 0 and first is not None else read(runner)
+        if view.pc != pc or view.size != s.BASE or s.overlay(view):
+            raise Manual("难度页发生变化，未进本")
+        if view.dark or view.transition:
+            return None
+        state = identify(view).key
+        if state not in ("battle_stage", "unknown"):
+            raise Manual("已离开难度页，未进本")
+        _check_stage_labels(view, name, tier, cost)
+        current_left = s.weekly_left(view)
+        if current_left is not None:
+            if cost != 60 or (left is not None and left != current_left):
+                raise Manual("本周奖励次数发生变化，未进本")
+            if current_left == 0:
+                raise farming.LimitReached("本周可收取奖励次数已用完，未进本")
+            left = current_left
+
+        have = s.energy(view)
+        if have:
+            energy.balance(have)
+            if expected and expected != have:
+                if gained or not energy.gained_one(expected, have):
+                    raise Manual("进本前精力读数发生变化，未进本")
+                runner.log("进本前精力增加 1 点，重新确认难度和余额")
+                gained = True
+            expected = have
+        hit = s.entrance(view, tier, name)
+        if state != "battle_stage" or not hit or not have:
+            runner.log("难度页识别不全，等待重新确认入口和精力")
+            return None
+        return hit.point, have
+
+    def matches(first, second):
+        if first[1] != second[1]:
+            return False
+        if not near(first[0], second[0], 5):
+            runner.log("入场按钮移动，等待位置稳定")
+            return False
+        return True
+
+    pair = stable_pair(runner.wait, observe, matches, interval=.26)
+    if not pair:
+        raise Manual(f"未确认「{name}」的难度、标价和精力")
+    runner.weekly_left = left
+    return pair[1]

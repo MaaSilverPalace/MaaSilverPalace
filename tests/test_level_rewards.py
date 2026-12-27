@@ -11,7 +11,7 @@ from msa.flow import Manual, TaskOptions
 from msa.ledger import Ledger
 from msa.screens import BASE
 from msa.vision import Hit, View
-from tests.test_msa import Replay, configured, hit, warrant_frame
+from tests.msa_replay import Replay, configured, hit, warrant_frame
 
 
 def icon(key, x, y, text=""):
@@ -411,7 +411,7 @@ def test_chronicle_level_up_is_claimed_in_the_same_pass(tmp_path):
 def test_free_daily_can_resume_its_own_level_receipt_before_mail(
     tmp_path, monkeypatch, interrupted
 ):
-    from tests.test_msa import mail_menu, page
+    from tests.msa_replay import mail_menu, page
 
     class Daily(RailDevice):
         def tap(self, x, y):

@@ -343,7 +343,7 @@ def test_android_missing_or_clipped_balance_needs_two_matching_crops(hint, secon
 
 
 def test_android_directory_uses_its_own_balance_and_button():
-    from tests.test_pipeline_battle import _training_view
+    from tests.pipeline_battle_replay import _training_view
 
     page = _training_view("13/240")
     _, wrong = android_bar()

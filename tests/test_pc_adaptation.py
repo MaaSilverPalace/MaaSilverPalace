@@ -36,8 +36,8 @@ from msa.pipeline.runtime import _can_recover_task, _prepare_pc_recovery
 from msa.practice import Practice
 from msa.states import identify
 from msa.vision import Hit
+from tests.pipeline_daily_replay import pc_estate_board
 from tests.test_pc_layout import city, hit, page, training
-from tests.test_pipeline_daily import pc_estate_board
 
 
 def replay(*frames):
@@ -284,7 +284,7 @@ def test_pc_two_step_refill_records_one_exchange_and_checks_actual_return_page(t
 
 
 def test_pc_skipping_battle_keeps_explicit_resource_check_but_cancels_shutdown():
-    data = dict(op="run", tasks=["enter", "battle"], reportSchedule=True, closeAfterRun=True)
+    data = {"op": "run", "tasks": ["enter", "battle"], "reportSchedule": True, "closeAfterRun": True}
     planned = capabilities.pc_request(data, TaskOptions(), Mock(), ready=False)
     assert planned["tasks"] == ["enter"] and planned["reportSchedule"] and not planned["closeAfterRun"]
 

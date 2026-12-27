@@ -6,7 +6,7 @@ import pytest
 
 from msa import combat_nav
 from msa.flow import Manual
-from tests.test_combat import Replay, equipment_cards, hit, panel
+from tests.combat_replay import Replay, equipment_cards, hit, panel
 from tests.test_pc_layout import training as pc_training
 
 

@@ -1,17 +1,11 @@
-"""Tests for `enter` task and dual-platform navigation MaaFramework 6.0.0 pipelines."""
+"""Startup, update, recovery and task handoff for the entry pipeline."""
 
 from __future__ import annotations
 
-import shutil
-from pathlib import Path
-
 import pytest
 
-from msa import pc_hud, pc_ui
-from msa.adb import FocusLost
-from msa.flow import Manual, Runner, TaskOptions, Timing, paced_delay
+from msa.flow import Manual, TaskOptions, Timing, paced_delay
 from msa.pipeline import (
-    PIPELINE_DIR,
     PipelineSession,
     execute_graph,
     load_pipeline_graph,
@@ -19,10 +13,25 @@ from msa.pipeline import (
     run_pipeline,
     validate_pipeline_graph,
 )
-from msa.pipeline.handlers_enter import open_page, register, return_home
-from msa.pipeline.runtime import build_base_registry
 from msa.states import State
-from msa.vision import Hit, View
+from msa.vision import View
+from tests.pipeline_enter_replay import (
+    RestartDevice,
+    _android_home,
+    _android_mailbox,
+    _android_title,
+    _android_warrant_log,
+    _download_notice,
+    _hit,
+    _icon,
+    _make_runner,
+    _pc_city,
+    _pc_mailbox,
+    _pipeline_dir,
+    _registry,
+    _text_view,
+    _update_notice,
+)
 
 
 def test_wait_jitter_is_bounded_and_preserves_precise_actions(monkeypatch):
@@ -35,319 +44,8 @@ def test_wait_jitter_is_bounded_and_preserves_precise_actions(monkeypatch):
     assert paced_delay(0, "mail", ready) == 0
     assert paced_delay(0.5, "mail", State("loading", "加载", "wait")) == 0.5
 
-# ---------------------------------------------------------------------------
-# Test helpers & fixtures
-# ---------------------------------------------------------------------------
 
-
-def _registry():
-    reg = build_base_registry()
-    register(reg)
-    return reg
-
-
-def _pipeline_dir(tmp_path: Path) -> Path:
-    dest = tmp_path / "pipeline"
-    dest.mkdir(exist_ok=True)
-    for name in ("core.json", "enter.json", "nav_pc.json", "nav_android.json"):
-        shutil.copy2(PIPELINE_DIR / name, dest / name)
-    return dest
-
-
-def _hit(text, x, y, score=0.98, icon=""):
-    return Hit(text, (x - 10, y - 10, 20, 20), score, icon)
-
-
-def _icon(name, x, y, score=0.98):
-    return _hit(name, x, y, score, name)
-
-
-def _android_home(*, in_menu=False, icons=()):
-    hits = [_icon("menu", 1190, 46)]
-    if in_menu:
-        hits.extend(
-            [
-                _icon("mail", 1040, 213),
-                _icon("events", 280, 310),
-                _icon("warrant", 960, 310),
-            ]
-        )
-    hits.extend(icons)
-    return View((1280, 720), hits)
-
-
-def _android_title():
-    return View((1280, 720), [_hit("进入游戏", 500, 531)])
-
-
-def _android_mailbox(*, with_close=True, empty=True):
-    hits = [_hit("邮件", 120, 42)]
-    if empty:
-        hits.append(_hit("暂无邮件", 640, 360))
-    else:
-        hits.append(_hit("一键领取", 1100, 660))
-    if with_close:
-        hits.append(_icon("close", 1185, 42))
-    return View((1280, 720), hits)
-
-
-def _android_signin():
-    return View(
-        (1280, 720),
-        [
-            _hit("城中大事", 120, 42),
-            _hit("开幕签到", 640, 120),
-            _hit("明日可领", 640, 500),
-            _hit("已领取", 500, 500),
-            _icon("close", 1185, 42),
-        ],
-    )
-
-
-def _android_warrant_log():
-    return View(
-        (1280, 720),
-        [
-            _hit("侦探行令", 154, 30),
-            _hit("纪事", 144, 54),
-            _hit("当日纪事", 285, 289),
-            _hit("本周纪事", 285, 369),
-            _hit("本期纪事", 285, 449),
-            _icon("warrant_log", 100, 200),
-            _icon("warrant_book", 100, 126),
-            _icon("close", 1185, 42),
-        ],
-    )
-
-
-def _pc_warrant_log():
-    return View(
-        (1280, 720),
-        [
-            _hit("侦探行令", 97, 32),
-            _hit("纪事", 89, 51),
-            _hit("当日纪事", 285, 289),
-            _hit("本周纪事", 285, 369),
-            _hit("本期纪事", 285, 449),
-        ],
-        pc=True,
-    )
-
-
-def _pc_city():
-    view = View(
-        (1280, 720),
-        [
-            _hit("功能轮盘Tab", 1201, 690),
-            _hit("缓行Ctrl", 1214, 662),
-            _hit("抓取", 1210, 522),
-            _hit("观察", 1210, 550),
-            _hit("召唤马匹V", 1210, 578),
-            _hit("跳跃", 1210, 606),
-            _hit("冲刺Shift", 1212, 634),
-            _hit("…Enter", 84, 687),
-        ],
-        pc=True,
-    )
-    pc_hud.enrich(view)
-    return view
-
-
-def _pc_esc_menu(*, with_mail=True):
-    hits = [
-        _hit("城中大事", 300, 319),
-        _hit("角色", 445, 319),
-        _hit("地图", 1050, 319),
-        _hit("侦探行令", 976, 319),
-        _hit("待办事项", 371, 319),
-    ]
-    if with_mail:
-        hits.append(_hit("邮箱", 944, 217, 0.99, "mail"))
-    return View((1280, 720), hits, pc=True)
-
-
-def _pc_mailbox():
-    return View(
-        (1280, 720),
-        [_hit("邮件", 89, 43), _hit("暂无邮件", 640, 360)],
-        pc=True,
-    )
-
-
-def _pc_signin():
-    return View(
-        (1280, 720),
-        [
-            _hit("城中大事", 86, 43),
-            _hit("开幕签到", 640, 120),
-            _hit("明日可领", 640, 500),
-            _hit("已领取", 500, 500),
-        ],
-        pc=True,
-    )
-
-
-def _pc_training():
-    return View(
-        (1280, 720),
-        [
-            _hit("待办事项", 97, 32),
-            _hit("历练", 89, 51),
-            _hit("日常筹备", 233, 281),
-            _hit("潜质探索", 233, 347),
-            _hit("94/240+", 1079, 38),
-        ],
-        pc=True,
-    )
-
-
-def _update_notice():
-    return View(
-        (1280, 720),
-        [
-            _hit("更新已完成，请重新启动游戏。", 640, 356),
-            _hit("提示", 643, 238),
-            _hit("确认", 643, 504),
-        ],
-    )
-
-
-def _download_notice():
-    return View(
-        (1280, 720),
-        [
-            _hit("需要下载 120MB 资源更新", 640, 300),
-            _hit("确认下载", 760, 500),
-        ],
-    )
-
-
-def _text_view(*texts, dark=False, pc=False):
-    hits = [_hit(t, 640, 300 + i * 40) for i, t in enumerate(texts)]
-    return View((1280, 720), hits, dark=dark, pc=pc)
-
-
-class FakeDevice:
-    def __init__(
-        self,
-        frames,
-        *,
-        is_pc=False,
-        foreground=True,
-        launcher=True,
-        self_start=None,
-        exit_code=None,
-    ):
-        self.frames = list(frames)
-        self.is_pc = is_pc
-        self.focus = foreground
-        self.launcher = launcher
-        self.self_start = self_start
-        self.exit_code = exit_code
-        self.exit_time = None
-        self.now = 0.0
-        self.taps = []
-        self.shortcuts = []
-        self.backs = 0
-        self.launches = 0
-        self.captures = 0
-
-    def foreground(self):
-        return self.focus
-
-    def at_launcher(self):
-        return self.launcher
-
-    def exit_reason(self):
-        return self.exit_code
-
-    def launch(self):
-        self.launches += 1
-        self.focus = True
-
-    def screenshot(self):
-        self.captures += 1
-        if not self.focus:
-            if self.self_start is None or (
-                self.exit_time is not None and self.now - self.exit_time < self.self_start
-            ):
-                raise FocusLost("Game not in foreground")
-            self.focus = True
-        return self.frames.pop(0) if len(self.frames) > 1 else self.frames[0]
-
-    def tap(self, x, y):
-        self.taps.append((x, y))
-        if (x, y) == (643, 504) and (self.self_start is not None or self.launcher is not None):
-            # Simulate update restart exit when configured via RestartFakeDevice
-            pass
-
-    def back(self):
-        self.backs += 1
-        self.taps.append("back")
-
-    def shortcut(self, name):
-        self.shortcuts.append(name)
-        self.taps.append(("key", name))
-
-
-class RestartDevice(FakeDevice):
-    def tap(self, x, y):
-        self.taps.append((x, y))
-        if (x, y) == (643, 504):
-            self.exit_time = self.now
-            self.focus = False
-
-
-class PassthroughVision:
-    def __init__(self):
-        self.reads = 0
-
-    def read(self, image):
-        self.reads += 1
-        return image
-
-
-def _make_runner(
-    frames,
-    *,
-    device_cls=FakeDevice,
-    is_pc=False,
-    serial="",
-    auto_launch=True,
-    restart_after_update=True,
-    timeout=30,
-    timing=None,
-    options=None,
-    **device_kw,
-):
-    dev = device_cls(frames, is_pc=is_pc, **device_kw)
-    events = []
-
-    def emit(kind, **fields):
-        events.append((kind, fields))
-
-    def wait(seconds=0):
-        dev.now += seconds
-
-    runner = Runner(
-        dev,
-        PassthroughVision(),
-        emit,
-        wait=wait,
-        clock=lambda: dev.now,
-        serial=serial or ("pc-cn-1" if is_pc else "127.0.0.1:16416"),
-        auto_launch=auto_launch,
-        restart_after_update=restart_after_update,
-        timeout=timeout,
-        timing=timing or Timing(page_seconds=10, poll_ms=500, post_tap_ms=500),
-        options=options or TaskOptions(),
-    )
-    return runner, dev, events
-
-
-# ---------------------------------------------------------------------------
-# 1. Static validation & platform isolation
-# ---------------------------------------------------------------------------
+# Static validation & platform isolation
 
 
 def test_static_validation_and_strict_platform_isolation(tmp_path):
@@ -414,9 +112,7 @@ def test_cross_platform_nav_entry_is_rejected(tmp_path):
     assert pc_dev.taps == []
 
 
-# ---------------------------------------------------------------------------
-# 2. Normal title -> home entry, foreground prep, and auto-launch
-# ---------------------------------------------------------------------------
+# Normal title -> home entry, foreground prep, and auto-launch
 
 
 def test_enter_title_to_home_android_and_pc(tmp_path):
@@ -508,9 +204,7 @@ def test_enter_auto_launch_and_foreground_guards(tmp_path):
     assert pc_dev.launches == 0
 
 
-# ---------------------------------------------------------------------------
-# 3. Already-at-target-page entry, cleanup, recovery, and daily_stage rewrite
-# ---------------------------------------------------------------------------
+# Already-at-target-page entry, cleanup, recovery, and daily_stage rewrite
 
 
 def test_enter_already_at_target_page_skips_return_home(tmp_path):
@@ -697,9 +391,7 @@ def test_enter_reward_receipt_blocking_and_claim_levels_handoff(tmp_path):
     assert dev2.taps == []
 
 
-# ---------------------------------------------------------------------------
-# 4. Update download confirm & restart flows
-# ---------------------------------------------------------------------------
+# Update download confirm & restart flows
 
 
 @pytest.mark.parametrize("self_start,expected_launches", [(2, 0), (None, 1)])
@@ -786,9 +478,7 @@ def test_enter_update_rejects_second_restart_prompt(tmp_path):
     assert any("再次出现重启提示" in d.get("message", "") for _, d in events)
 
 
-# ---------------------------------------------------------------------------
-# 5. Timeout & 12s login_pending handling
-# ---------------------------------------------------------------------------
+# Timeout & 12s login_pending handling
 
 
 def test_enter_timeout_and_login_pending_12s(tmp_path):
@@ -830,284 +520,6 @@ def test_enter_timeout_and_login_pending_12s(tmp_path):
     )
     assert status3 == "manual"
     assert any("进入游戏后未确认主界面" in d.get("message", "") for _, d in events3)
-
-
-# ---------------------------------------------------------------------------
-# 6. Dual-platform navigation: PC vs Android open_page & return_home
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    "key,hotkey,label,dest_scene,dest_view_fn",
-    [
-        ("events", "F1", "城中大事", "signin", _pc_signin),
-        ("guide", "F2", "待办事项", "training", _pc_training),
-        ("warrant", "L", "侦探行令", "warrant_log", _pc_warrant_log),
-    ],
-)
-def test_pc_open_page_uses_shortcuts_with_two_frame_world_anchor(
-    tmp_path, key, hotkey, label, dest_scene, dest_view_fn
-):
-    pdir = _pipeline_dir(tmp_path)
-    reg = _registry()
-
-    city = _pc_city()
-    dest = dest_view_fn()
-    runner, dev, _ = _make_runner([city, city, dest], is_pc=True)
-    runner.task = "sign" if key == "events" else "warrant" if key == "warrant" else "battle"
-    session = PipelineSession(runner=runner, request={"op": "run", "tasks": ["enter"]})
-    session.scratch["nav.open"] = {"key": key, "label": label, "scenes": {dest_scene}}
-
-    ok, session = execute_graph(session, "PC_OpenPage", {}, reg, pipeline_dir=pdir)
-    assert ok and session.error is None
-    assert dev.shortcuts == [hotkey]
-    assert dev.backs == 0
-    assert dev.taps == [("key", hotkey)]
-    assert session.scratch["nav.result_view"].scene == dest_scene
-
-    # If the second frame changes (e.g. popup appears), shortcut must NOT be pressed.
-    runner2, dev2, _ = _make_runner([city, _text_view("确认", pc=True)], is_pc=True)
-    runner2.task = runner.task
-    session2 = PipelineSession(runner=runner2, request={"op": "run", "tasks": ["enter"]})
-    session2.scratch["nav.open"] = {"key": key, "label": label, "scenes": {dest_scene}}
-    _ok, session2 = execute_graph(session2, "PC_OpenPage", {}, reg, pipeline_dir=pdir)
-    assert isinstance(session2.error, Manual)
-    assert dev2.shortcuts == []
-
-
-def test_android_menu_and_close_reacquire_after_short_gaps(tmp_path):
-    pdir = _pipeline_dir(tmp_path)
-    reg = _registry()
-    menu = _android_home(in_menu=True)
-    box = _android_mailbox()
-    runner, dev, _ = _make_runner([
-        _android_home(), _android_home(), menu, _text_view(), _android_home(), menu, menu,
-        box, box, _android_mailbox(with_close=False), box, box, _android_home(),
-    ])
-    runner.task = "mail"
-    session = PipelineSession(runner=runner, request={"op": "run", "tasks": ["mail"]})
-    session.scratch["nav.open"] = {"key": "mail", "label": "邮箱", "scenes": {"mailbox"}}
-    ok, session = execute_graph(session, "Android_OpenPage", {}, reg, pipeline_dir=pdir)
-    assert ok and session.error is None
-    ok, session = execute_graph(session, "Android_ReturnHome", {}, reg, pipeline_dir=pdir)
-    assert ok and session.error is None
-    assert dev.taps == [(1190, 46), (1040, 213), (1185, 42)]
-
-
-def test_pc_shortcut_and_exit_need_fresh_pairs_after_gaps(tmp_path):
-    pdir = _pipeline_dir(tmp_path)
-    reg = _registry()
-    city, training, gap = _pc_city(), _pc_training(), _text_view(pc=True)
-    runner, dev, _ = _make_runner([
-        city, gap, city, city, training, training, gap, training, training, city,
-    ], is_pc=True)
-    runner.task = "battle"
-    session = PipelineSession(runner=runner, request={"op": "run", "tasks": ["battle"]})
-    session.scratch["nav.open"] = {"key": "guide", "label": "待办事项", "scenes": {"training"}}
-    ok, session = execute_graph(session, "PC_OpenPage", {}, reg, pipeline_dir=pdir)
-    assert ok and session.error is None
-    ok, session = execute_graph(session, "PC_ReturnHome", {}, reg, pipeline_dir=pdir)
-    assert ok and session.error is None
-    assert dev.taps == [("key", "F2"), "back"]
-
-
-def test_pc_open_page_esc_menu_for_mail_and_transition_grace(tmp_path):
-    pdir = _pipeline_dir(tmp_path)
-    reg = _registry()
-
-    city = _pc_city()
-    esc_menu = _pc_esc_menu(with_mail=True)
-    pc_mb = _pc_mailbox()
-    # Provide enough slow frames after clicking mail to trigger +20s transition grace once!
-    slow_frames = [View((1280, 720), [], pc=True)] * 22
-    runner, dev, events = _make_runner(
-        [city, city, esc_menu, esc_menu, *slow_frames, pc_mb],
-        is_pc=True,
-        timing=Timing(page_seconds=10, poll_ms=500, post_tap_ms=500),
-    )
-    runner.task = "mail"
-    session = PipelineSession(runner=runner, request={"op": "run", "tasks": ["mail"]})
-    session.scratch["nav.open"] = {"key": "mail", "label": "邮箱", "scenes": {"mailbox"}}
-
-    ok, session = execute_graph(session, "PC_OpenPage", {}, reg, pipeline_dir=pdir)
-    assert ok and session.error is None
-    assert dev.shortcuts == []
-    assert dev.backs == 1
-    assert dev.taps == ["back", (944, 217)]
-    assert session.scratch["nav.result_view"].scene == "mailbox"
-    assert any("继续等待 20 秒，不重复点击" in d.get("message", "") for _, d in events)
-
-
-def test_pc_return_home_waits_for_stable_exit_anchor_and_rejects_changed_page(tmp_path):
-    pdir = _pipeline_dir(tmp_path)
-    reg = _registry()
-
-    first = _pc_training()
-    shifted = _pc_training()
-    shifted.hits[0] = _hit("待办事项", 112, 32)
-    runner, dev, _ = _make_runner([first, shifted, shifted, _pc_city()], is_pc=True)
-    session = PipelineSession(runner=runner, request={"op": "run", "tasks": ["enter"]})
-    ok, session = execute_graph(session, "PC_ReturnHome", {}, reg, pipeline_dir=pdir)
-    assert ok and session.error is None
-    assert dev.backs == 1
-    assert dev.taps == ["back"]
-
-    # Changed page mid-check must abort without sending Esc.
-    runner2, dev2, _ = _make_runner([first, _pc_city()], is_pc=True)
-    session2 = PipelineSession(runner=runner2, request={"op": "run", "tasks": ["enter"]})
-    _ok, session2 = execute_graph(session2, "PC_ReturnHome", {}, reg, pipeline_dir=pdir)
-    assert isinstance(session2.error, Manual)
-    assert "PC 页面已变化" in str(session2.error)
-    assert dev2.backs == 0
-
-
-def test_pc_return_from_fortnight_when_header_ocr_includes_the_icon(tmp_path):
-    def event(header):
-        return View(
-            (1280, 720),
-            [
-                header,
-                _hit("十四日推演", 92, 143),
-                _hit("十四日推演", 1144, 157),
-                _hit("已领取", 983, 383),
-                _hit("明日可领", 694, 416),
-                _icon("close", 1230, 40),
-            ],
-            pc=True,
-        )
-
-    wide = event(Hit("城中大事", (26, 25, 118, 37)))
-    narrow = event(Hit("城中大事", (60, 31, 80, 24)))
-    runner, dev, _ = _make_runner([wide, narrow, _pc_city()], is_pc=True)
-    session = PipelineSession(runner=runner, request={"op": "run", "tasks": ["enter"]})
-    ok, session = execute_graph(session, "PC_ReturnHome", {}, _registry(), pipeline_dir=_pipeline_dir(tmp_path))
-    assert ok and session.error is None
-    assert dev.taps == ["back"]
-
-    narrow.hits.pop(0)
-    assert pc_ui.exit_anchor(narrow) is None
-
-
-def test_android_open_page_uses_icons_never_shortcuts(tmp_path):
-    pdir = _pipeline_dir(tmp_path)
-    reg = _registry()
-
-    home = _android_home(in_menu=False)
-    menu = _android_home(in_menu=True)
-    signin = _android_signin()
-    runner, dev, _ = _make_runner([home, home, menu, menu, signin], is_pc=False)
-    runner.task = "sign"
-    session = PipelineSession(runner=runner, request={"op": "run", "tasks": ["sign"]})
-    session.scratch["nav.open"] = {
-        "key": "events",
-        "label": "城中大事",
-        "scenes": {"event_list", "signin"},
-    }
-    ok, session = execute_graph(session, "Android_OpenPage", {}, reg, pipeline_dir=pdir)
-    assert ok and session.error is None
-    assert dev.shortcuts == []
-    assert dev.taps == [(1190, 46), (280, 310)]
-    assert session.scratch["nav.result_view"].scene == "signin"
-
-
-def test_android_return_home_close_icon_and_mailbox_back_fallback(tmp_path):
-    pdir = _pipeline_dir(tmp_path)
-    reg = _registry()
-
-    # Mailbox with close icon -> taps close icon.
-    mb_close = _android_mailbox(with_close=True)
-    runner, dev, _ = _make_runner([mb_close, mb_close, _android_home()], is_pc=False)
-    session = PipelineSession(runner=runner, request={"op": "run", "tasks": ["enter"]})
-    ok, session = execute_graph(session, "Android_ReturnHome", {}, reg, pipeline_dir=pdir)
-    assert ok and session.error is None
-    assert dev.taps == [(1185, 42)]
-    assert dev.backs == 0
-
-    # Mailbox without close icon -> 2nd frame check + Android back.
-    mb_no_close = _android_mailbox(with_close=False)
-    runner2, dev2, _ = _make_runner(
-        [mb_no_close, mb_no_close, _android_home()], is_pc=False
-    )
-    session2 = PipelineSession(
-        runner=runner2, request={"op": "run", "tasks": ["enter"]}
-    )
-    ok, session2 = execute_graph(
-        session2, "Android_ReturnHome", {}, reg, pipeline_dir=pdir
-    )
-    assert ok and session2.error is None
-    assert dev2.backs == 1
-    assert dev2.taps == ["back"]
-
-
-def test_nav_timeout_after_transition_grace(tmp_path):
-    pdir = _pipeline_dir(tmp_path)
-    reg = _registry()
-
-    # Android menu tap -> target never arrives -> waits page_seconds + 20s grace -> Manual.
-    menu = _android_home(in_menu=True)
-    runner, dev, events = _make_runner(
-        [menu, menu, View((1280, 720), [])],
-        is_pc=False,
-        timing=Timing(page_seconds=10, poll_ms=500, post_tap_ms=500),
-    )
-    runner.task = "sign"
-    session = PipelineSession(runner=runner, request={"op": "run", "tasks": ["sign"]})
-    session.scratch["nav.open"] = {
-        "key": "events",
-        "label": "城中大事",
-        "scenes": {"event_list", "signin"},
-    }
-    _ok, session = execute_graph(session, "Android_OpenPage", {}, reg, pipeline_dir=pdir)
-    assert isinstance(session.error, Manual)
-    assert "城中大事页面未打开" in str(session.error)
-    assert dev.taps == [(280, 310)]  # Never taps a second time!
-    assert dev.now >= 30.0
-    assert any("继续等待 20 秒，不重复点击" in d.get("message", "") for _, d in events)
-
-
-def test_open_page_and_return_home_subgraph_helpers_dual_platform(tmp_path):
-    pdir = _pipeline_dir(tmp_path)
-    reg = _registry()
-
-    def outer_flow(session, context, _argv, _params):
-        view = open_page(session, context, "events", "城中大事", {"signin", "event_list"})
-        assert view.scene in {"signin", "event_list"}
-        return_home(session, context, view)
-        session.record_task("growth", "done", "nav_ok")
-        return True
-
-    reg.register_action("Test_OuterNav", outer_flow)
-    (pdir / "test_outer.json").write_text(
-        '{"Growth_Start": {"recognition": {"type": "DirectHit"}, "action": {"type": "Custom", "param": {"custom_action": "Test_OuterNav"}}, "pre_delay": 0, "post_delay": 0}}',
-        encoding="utf-8",
-    )
-
-    # PC: F1 -> signin -> Esc -> city
-    city = _pc_city()
-    pc_sign = _pc_signin()
-    pc_runner, pc_dev, _ = _make_runner(
-        [city, city, pc_sign, pc_sign, city], is_pc=True
-    )
-    assert (
-        run_pipeline(pc_runner, {"op": "growth"}, registry=reg, pipeline_dir=pdir)
-        == "done"
-    )
-    assert pc_dev.shortcuts == ["F1"]
-    assert pc_dev.backs == 1
-
-    # Android: tap menu -> tap events -> signin -> tap close -> home
-    home = _android_home(in_menu=False)
-    menu = _android_home(in_menu=True)
-    and_sign = _android_signin()
-    and_runner, and_dev, _ = _make_runner(
-        [home, home, menu, menu, and_sign, and_sign, home], is_pc=False
-    )
-    assert (
-        run_pipeline(and_runner, {"op": "growth"}, registry=reg, pipeline_dir=pdir)
-        == "done"
-    )
-    assert and_dev.shortcuts == []
-    assert and_dev.taps == [(1190, 46), (280, 310), (1185, 42)]
 
 
 def test_enter_cleanup_item_received_and_warrant_return_home(tmp_path):

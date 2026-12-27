@@ -9,8 +9,7 @@ from msa.ledger import Ledger
 from msa.pipeline import PipelineSession, execute_graph
 from msa.practice import Practice
 from msa.vision import verify_stage_energy
-from tests.test_energy import android_bar
-from tests.test_pipeline_battle import (
+from tests.pipeline_battle_replay import (
     _battle_registry,
     _isolated_pipeline_dir,
     _make_runner,
@@ -19,6 +18,7 @@ from tests.test_pipeline_battle import (
     _view,
     _write_plan,
 )
+from tests.test_energy import android_bar
 
 
 @pytest.mark.parametrize("stock", [0, 3])

@@ -12,15 +12,15 @@ from msa.ledger import Ledger
 from msa.pipeline import PipelineSession, execute_graph, run_pipeline
 from msa.practice import Practice
 from msa.states import identify
-from tests.test_pc_adaptation import replay, stage
-from tests.test_pc_layout import city, hit, page, training
-from tests.test_pipeline_battle import (
+from tests.pipeline_battle_replay import (
     _battle_registry,
     _isolated_pipeline_dir,
     _make_runner,
     _stage_view,
     _write_plan,
 )
+from tests.test_pc_adaptation import replay, stage
+from tests.test_pc_layout import city, hit, page, training
 
 
 def arena(*, prompt=False):
