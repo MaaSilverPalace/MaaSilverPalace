@@ -5,6 +5,7 @@ from __future__ import annotations
 import itertools
 import json
 import re
+import unicodedata
 from dataclasses import dataclass
 
 from . import pc_coffee, screens
@@ -54,6 +55,29 @@ def selected(view):
         and inside(h, (stage.title_x, 202), 20, 12)
     ]
     return matches[0] if len(matches) == 1 else None
+
+
+def _schedule_label(text):
+    text = re.sub(r"\s+", "", unicodedata.normalize("NFKC", text))
+    match = re.fullmatch(r"-?(\d{1,3})/300\+?", text)
+    return f"{int(match[1])}/300" if match else ""
+
+
+def _schedule(view):
+    """Reconcile only the top-right Android ticket field with its line crop."""
+    labels = {h.text for h in view.hits if h.icon == "schedule"}
+    if not view.pc:
+        labels = {_schedule_label(text) for text in labels}
+        labels.discard("")
+        x = 1137 if view.scene in {"coffee_result", "coffee_clear"} else 1043
+        labels.update(
+            text for h in view.hits
+            if not h.icon and h.score >= .90 and inside(h, (x, 40), 48, 16)
+            and (text := _schedule_label(h.text))
+        )
+    if len(labels) > 1:
+        raise Manual("行程余额读数冲突，已停止操作")
+    return next(iter(labels), "")
 
 
 def add_fields(view, read, screen=None):
@@ -132,6 +156,8 @@ def add_fields(view, read, screen=None):
                         )
     for kind, rect, pattern in fields:
         value = re.sub(r"\s+", "", read(rect))
+        if kind == "schedule":
+            value = _schedule_label(value)
         if kind == "coffee_cost" and view.scene == "coffee_result" and not first:
             # A two-digit price can extend left of the single-digit crop.
             if layout == "peak":
@@ -148,7 +174,11 @@ def add_fields(view, read, screen=None):
                         labels.add(other)
                 if value:
                     labels.add(value)
-                value = next(iter(labels)) if len(labels) == 1 else ""
+                # Keep distinct numeric reads so a conflict never becomes a
+                # recoverable missing field in the settlement loop.
+                if all(re.fullmatch(pattern, label) for label in labels):
+                    view.hits.extend(Hit(label, rect, 1, kind) for label in sorted(labels))
+                continue
             else:
                 wide = read((948, 607, 34, 28)).strip()
                 if wide in {"15", "20"} and value in {"", wide, wide[-1]}:
@@ -182,7 +212,7 @@ def info(view, stage_id="intro", allow_first=False):
     def get(k):
         return unique(h.text for h in view.hits if h.icon == k)
 
-    balance, cost = get("schedule"), get("coffee_cost")
+    balance, cost = _schedule(view), get("coffee_cost")
     # Two readings of the same PT field must agree if both are available.
     scores = {
         h.text.upper().replace(".PT", "PT")
@@ -242,7 +272,7 @@ def peak_info(view, stage):
     def field(icon):
         return unique(h.text for h in view.hits if h.icon == icon)
 
-    balance, best, start = field("schedule"), field("coffee_best"), field("coffee_start")
+    balance, best, start = _schedule(view), field("coffee_best"), field("coffee_start")
     if (overlay(view) or field("coffee_cost") != str(stage.reward)
             or not balance or not re.fullmatch(r"\d{1,3}/300", balance)
             or int(balance.split("/")[0]) > 300 or not best
@@ -319,6 +349,64 @@ def peak_summary(view):
     return (score, int(count.text) if count else None), point
 
 
+def settlement_terms(view):
+    """Visible terms can veto a claim even on a frame too incomplete to authorize it."""
+    if view.guard or screens.unexpected_charge(view, allow_cost=True):
+        return None
+    # The exit and claim captions are mirrored. Use the opposite caption only
+    # to locate the printed cost during a gap, never to infer a tap position.
+    anchors = [
+        (hit.point[0] if hit.text == "领取奖励" else view.size[0] - hit.point[0], hit.point[1] - 42)
+        for hit in view.hits
+        if hit.text in ("领取奖励", "跳过并退出", "跳过") and hit.point[1] >= 620
+    ]
+    prices = {h.text for h in view.hits if h.icon == "coffee_cost"}
+    balances = {_schedule_label(h.text) for h in view.hits if h.icon == "schedule"}
+    balances.discard("")
+    portions = set()
+    for hit in view.hits:
+        if hit.icon or hit.score < .55:
+            continue
+        if re.search("购买|支付|兑换|充值|不足|确认|取消|是否", hit.text):
+            return None
+        near_cost = any(inside(hit, anchor, 94, 24) for anchor in anchors)
+        if match := re.fullmatch(r"消耗[:：x×X]?(\d*)", hit.text):
+            if not near_cost:
+                return None
+            if match[1]:
+                prices.add(match[1])
+        elif near_cost and hit.score >= .85 and re.fullmatch(r"\d{1,3}", hit.text):
+            prices.add(hit.text)
+        if (hit.score >= .90 and inside(hit, (1137, 40), 140 if view.pc else 48, 20)
+                and (balance := _schedule_label(hit.text))):
+            balances.add(balance)
+        if (hit.score >= .92 and inside(hit, (640, 400 if view.pc else 415), 30, 15)
+                and re.fullmatch(r"\d{1,2}/\d{1,2}", hit.text.replace(" ", ""))):
+            portions.add(hit.text.replace(" ", ""))
+    if len(balances) > 1:
+        raise Manual("行程余额读数冲突，已停止操作")
+    if len(prices) > 1 or len(portions) > 1:
+        raise Manual("结算标价或份数读数冲突，已停止操作")
+    terms = {}
+    if prices:
+        terms["cost"] = prices.pop()
+    if balances:
+        terms["have"] = int(balances.pop().split("/")[0])
+    if portions:
+        terms["portions"] = portions.pop()
+    return terms
+
+
+def settlement_pending(view):
+    """Incomplete frames may shed the result classification along with a caption."""
+    prompt = any("需要耗费空闲行程领取" in h.text and h.score >= .9 for h in view.hits)
+    if view.scene in ("reward", "unknown"):
+        return prompt or any(h.text == "营业完成" for h in view.hits)
+    return view.scene == "coffee_result" and (
+        not prompt or not _schedule(view) or not any(h.icon == "coffee_cost" for h in view.hits)
+    )
+
+
 def settlement(view, price=4, *, claim=False, score=None, portions=None, auto_peak=False):
     from .jobs import button
     from .mission import coffee_buttons, peak_portions
@@ -330,7 +418,7 @@ def settlement(view, price=4, *, claim=False, score=None, portions=None, auto_pe
     layout = coffee_buttons(view)
     if not layout or (layout == "peak") != (price == STAGES["peak"].reward):
         raise Manual("营业模式与结算布局不符，未领取奖励")
-    balance = unique(h.text for h in view.hits if h.icon == "schedule")
+    balance = _schedule(view)
     if not balance or not re.fullmatch(r"\d{1,3}/300", balance):
         raise Manual("结算标价或行程不明，请核对")
     have = int(balance.split("/")[0])
@@ -351,8 +439,7 @@ def settlement(view, price=4, *, claim=False, score=None, portions=None, auto_pe
         if auto_peak and price > have:
             raise Manual("所选奖励超过当前行程，未领奖")
     cost = unique(h.text for h in view.hits if h.icon == "coffee_cost")
-    if (cost != str(price) or have > 300 or view.guard
-            or any(re.search("购买|支付|兑换|充值|不足|确认|取消|是否", h.text) for h in view.hits)):
+    if cost != str(price) or have > 300 or settlement_terms(view) is None:
         raise Manual("结算标价或行程不明，请核对")
     if view.pc:
         label = "领取奖励" if claim else "跳过" if layout == "skip" else "跳过并退出"
@@ -371,10 +458,9 @@ def settlement(view, price=4, *, claim=False, score=None, portions=None, auto_pe
 
 
 def _menu_balance(view):
-    if (view.pc and view.scene in {"coffee_menu", "coffee_peak"}
-            and not any(h.icon == "schedule" for h in view.hits)):
-        return None  # Wait for two fresh readings after the PC receipt fades.
-    value = unique(h.text for h in view.hits if h.icon == "schedule")
+    value = _schedule(view)
+    if view.scene in {"coffee_menu", "coffee_peak"} and not value:
+        return None  # The header can fade in after the receipt on either platform.
     if (view.scene not in {"coffee_menu", "coffee_peak"} or not re.fullmatch(r"\d{1,3}/300", value)
             or int(value.split("/")[0]) > 300):
         raise Manual("未读到结算后的行程，未重复操作")
