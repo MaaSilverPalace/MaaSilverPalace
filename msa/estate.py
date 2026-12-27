@@ -3,7 +3,7 @@
 from datetime import datetime
 from itertools import pairwise
 
-from . import game_day, screens
+from . import screens
 from .flow import Manual
 from .ledger import Ledger, exclusive
 from .screens import ESTATE, income
@@ -100,13 +100,15 @@ def _missed(row, samples):
     )
 
 
-def _archive_stale(book, row, first, second, *, review):
-    # A later harvest cannot prove an earlier deposit. Preserve it as unknown.
-    # In an unattended run only a different game day may start a new harvest.
+def _archive_stale(book, row, first, second):
+    # Harvests can recur within a game day. A fresh board after cooldown
+    # can authorize a new collection without proving the old deposit.
     submitted = datetime.fromisoformat(row["at"])
     if (
         (datetime.now() - submitted).total_seconds() < COOLDOWN_SECONDS
-        or (not review and game_day.start(submitted) >= game_day.start())
+        or row.get("state") != "pending"
+        or row.get("task") != ESTATE
+        or not row.get("id")
         or not first
         or not second
         or not first.ready
@@ -136,7 +138,7 @@ def reconcile(runner, book, row, *, collect=False):
         result = checked(runner)
         samples.append(result)
         if not collect and len(samples) >= 2:
-            note = _archive_stale(book, row, samples[-2], result, review=True)
+            note = _archive_stale(book, row, samples[-2], result)
             if note:
                 return note
         if not result or result.ready:
@@ -316,17 +318,19 @@ def process_board(runner, scene, root):
     with exclusive(root):
         book = Ledger(runner.serial, runner.emit, root)
         last = book.latest("estate")
+        stale = None
         if last and last["state"] == "pending":
-            submitted = datetime.fromisoformat(last["at"])
-            now = datetime.now()
-            same_day = game_day.start(submitted) >= game_day.start(now)
-            # A later cooldown cannot prove the outcome of the earlier tap.
-            # Leave the ledger intact for review and allow a safe queue handoff.
-            if same_day and (now - submitted).total_seconds() >= COOLDOWN_SECONDS:
-                raise Manual("上次收取已过收益冷却，未重复领取。请在「待核对」中核实地产记录")
-            if (not info.ready or same_day
-                    or not _archive_stale(book, last, info, checked(runner), review=False)):
+            try:
+                age = (datetime.now() - datetime.fromisoformat(last["at"])).total_seconds()
+            except (KeyError, ValueError, TypeError) as exc:
+                raise Manual("上次地产收取时间无效，未收取收益") from exc
+            if age < 0:
+                raise Manual("上次地产收取时间异常，未收取收益")
+            if age < COOLDOWN_SECONDS:
                 return "done", reconcile(runner, book, last, collect=True)
+            if not info.ready:
+                raise Manual("当前冷却无法核实上次收取，请在「待核对」中核实地产记录")
+            stale = last
         if info.wait:
             return "empty", "收益冷却中 · " + info.wait + " 后可领取"
 
@@ -346,6 +350,8 @@ def process_board(runner, scene, root):
                 return None
             if not current.ready:
                 raise Manual("地产已进入冷却，未收取收益")
+            if stale and not current.production:
+                return None
             if not _wallet_continuous(last_read, current):
                 raise Manual("地产余额读数跳变，未收取收益")
             if (last_read.production and current.production
@@ -356,8 +362,15 @@ def process_board(runner, scene, root):
 
         pair = stable_pair(runner.wait, read_income, lambda a, b: near(a.ready, b.ready, 8))
         if not pair:
+            if stale:
+                raise Manual("上次收取已过收益冷却，未连续确认新产出，请在「待核对」中核实地产记录")
             raise Manual("未连续确认地产余额和领取入口，未收取收益")
         previous, again = pair
+        if stale:
+            note = _archive_stale(book, stale, previous, again)
+            if not note:
+                raise Manual("上次地产记录或本轮产出已变化，未收取收益")
+            runner.log("地产 · " + note)
         if again.balances() != info.balances():
             runner.log("地产 · 余额小幅变动，使用本次收取前的最新读数")
         row = book.preview(
