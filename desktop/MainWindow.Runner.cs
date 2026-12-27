@@ -106,6 +106,7 @@ public partial class MainWindow : Window
     {
         if (active != null || tasks.Length == 0) return;
         CancelTaskDrag();
+        tasks=[..tasks];
         var battle = tasks.Contains("battle") ? scheduledBattle ?? (singleStage!=null ? vm.SingleBattle : vm.NextBattle) : null;
         if(singleStage!=null && (scheduledBattle!=null || tasks is not ["enter","battle"] ||
                                 options==null || !DailyProfile.Compatible(singleStage,battle)))
@@ -113,10 +114,30 @@ public partial class MainWindow : Window
             Fail("单次挑战的副本或消耗上限无效。");
             return;
         }
+        options=(options ?? vm.Options).ForRun();
+        var steps=closeAfterRun ? [..tasks, "exit"] : tasks;
+        var rows=vm.RowsFor(steps);
+        // No game input is authorized by this queue. In particular, avoid
+        // booting an emulator or triggering the monthly pass on entry.
+        if(options.SkipWarrantOnly(tasks))
+        {
+            foreach(var row in rows) row.Set("skip");
+            vm.WarrantTask.Set("quota","未开启行令领取");
+            vm.BeginRecord();
+            vm.Elapsed="00:00";
+            vm.CurrentRun="";
+            vm.Phase="已跳过 · 未开启行令领取";
+            vm.Log(vm.Phase,"warning");
+            FinishRecord(Record.RunOutcome("skip",rows),steps,options,source);
+            return;
+        }
+        var binding=vm.CaptureRun(clearCoffee ? [] : tasks,requiredSerial);
+        var launch=autoLaunch ?? vm.AutoLaunch;
+        var restartAfterUpdate=launch && vm.RestartAfterUpdate;
         if (vm.IsPc && !vm.PcReady) { ShowConnection(); return; }
         if (preparePlayer && vm.AutoBoot && tasks[0]=="enter" && vm.PlayerChoice is { } target)
         {
-            var prepared=await Perform("正在核对模拟器…",ct=>ConnectPlayer(target,ct,true,requiredSerial),
+            var prepared=await Perform("正在核对模拟器…",ct=>ConnectPlayer(target,ct,true,binding),
                 vm.Startup.Timeout+45);
             if(prepared!="done" || closing || vm.GameVersion=="未安装")
             {
@@ -124,70 +145,57 @@ public partial class MainWindow : Window
                 return;
             }
         }
-        if(requiredSerial!=null && device?.Serial!=requiredSerial) { Fail("设备不匹配，已停止。"); return; }
         if (!vm.Online || device == null || vm.GameVersion == "未安装") { ShowConnection(); return; }
         if (!vm.MatchesDevice(device.Serial)) { Fail("所选平台与连接设备不匹配，请重新连接。"); return; }
-        if (clearCoffee) { await RunCoffeeClear(); return; }
+        if (vm.CheckRunBinding(binding,device.Serial) is {} mismatch) { Fail(mismatch); return; }
+        vm.RefreshActivities();
+        if (clearCoffee) { await RunCoffeeClear(launch,restartAfterUpdate); return; }
         var practice = intent == "lesson"
             ? vm.Practice with { Mode = "lesson", Rounds = 1, Refill = false, RefillLimit = 1 }
             : vm.Practice;
-        string? skipBattle = null;
+        BattleSelection? selection = null;
         string? farmRevision = intent=="locate" ? vm.FarmRevision : null;
         if (battle != null)
         {
-            // Resolve the device first. A scheduled run may start with the emulator off.
-            vm.RefreshActivities();
-            farmRevision=vm.FarmRevision;
-            if(singleStage==null) battle=vm.EffectiveBattle(battle);
-            if (battle==null)
-            {
-                skipBattle=vm.FarmSummary;
-                if (scheduledBattle==null && tasks.All(id=>id is "enter" or "battle"))
-                {
-                    vm.BattleTask.Set("quota",skipBattle);
-                    vm.Log("跳过自动战斗 · "+skipBattle);
-                    vm.Phase=skipBattle;
-                    OpenCharge();
-                    vm.Changed();
-                    return;
-                }
-            }
-            else if(!battle.Valid)
-            {
-                Fail("请检查自动战斗设置，预留后须够领取一局。");
-                return;
-            }
+            selection=vm.SelectBattle(battle,binding,singleStage!=null);
+            battle=selection.Settings;
+            if(battle!=null && singleStage==null) farmRevision=binding.FarmRevision;
         }
-        var allowWeekly=singleStage==null && vm.AllowWeekly && battle is {WeeklyRounds:>0};
+        var allowWeekly=singleStage==null && binding.AllowWeekly && battle is {WeeklyRounds:>0};
         if (battle != null)
         {
             intent = singleStage!=null ? "stage_single" : battle.FightIntent;
         }
         LogTab.IsChecked = true;
-        options ??= vm.Options;
         var noWarrant = !options.ClaimWarrant && !options.ClaimLevels;
         var reportSchedule=tasks.Contains(vm.ResourceTask.Id);
-        var runTasks=tasks.Where(t=>t!=vm.ResourceTask.Id && (t!="battle" || skipBattle==null) && (t!="warrant" || !noWarrant)).ToArray();
-        if(!options.ClaimWarrant) options=options with {WarrantTabs=[]};
-        var steps=closeAfterRun ? [..tasks, "exit"] : tasks;
-        var rows=vm.RowsFor(steps);
-        var launch=autoLaunch ?? vm.AutoLaunch;
-        var close=closeAfterRun && (runTasks.Length>1 || reportSchedule);
+        var runTasks=tasks.Where(t=>t!=vm.ResourceTask.Id && (t!="battle" || battle!=null) && (t!="warrant" || !noWarrant)).ToArray();
+        var close=closeAfterRun && selection?.BlocksClose!=true && (runTasks.Length>1 || reportSchedule);
         foreach (var t in rows) t.Set("");
         vm.BeginRecord();
         vm.Elapsed = "00:00";
         string label = source.Length > 0 ? source : "运行队列";
-        vm.CurrentRun = singleStage!=null ? $"{label} · {singleStage} · {battle!.TierLabel}" : label;
+        vm.CurrentRun = singleStage!=null && battle!=null ? $"{label} · {singleStage} · {battle.TierLabel}" : label;
         vm.Log(label + " · " + string.Join("、", rows.Select(t => t.Label)));
         if(noWarrant && tasks.Contains("warrant"))
         {
             vm.WarrantTask.Set("quota","未开启行令领取");
             vm.Log("跳过侦探行令 · 未开启领取");
         }
-        if (skipBattle!=null)
+        if (selection is {Settings:null})
         {
-            vm.BattleTask.Set("quota",skipBattle);
-            vm.Log("跳过自动战斗 · "+skipBattle);
+            vm.BattleTask.Set(selection.Status,selection.Message);
+            vm.Log("跳过自动战斗 · "+selection.Message, selection.BlocksClose ? "warning" : "info");
+            if(closeAfterRun && selection.BlocksClose) vm.ExitTask.Set("skip","战斗未执行，保留游戏现场");
+            if(!reportSchedule && runTasks is ["enter"])
+            {
+                foreach(var row in rows.Where(row=>row.Status=="")) row.Set("skip");
+                vm.Phase=selection.Message;
+                vm.CurrentRun="";
+                FinishRecord(Record.RunOutcome(selection.Status=="failed" ? "failed" : "skip",rows),steps,options,source);
+                if(scheduledBattle==null) OpenCharge();
+                return;
+            }
         }
         else if(singleStage==null && battle!=null && vm.FarmEnabled) vm.Log(vm.FarmMessage(battle));
         if (battle != null) vm.Log(singleStage!=null ?
@@ -199,12 +207,12 @@ public partial class MainWindow : Window
         {
             op = tasks is ["practice"] ? "practice" : "run", serial, pc=vm.IsPc,
             reportSchedule,
-            activities=vm.OrderedTasks.Where(t=>t.IsActivity && runTasks.Contains(t.Id)).ToDictionary(t=>t.Id,t=>vm.ActivityOptions(t.Id)),
+            activities=binding.Activities,
             tasks=runTasks, closeAfterRun=close,
             pcDisplay=tasks.Contains("enter") ? vm.PcDisplayRequest(launch,close) : null,
             singleStage, farmRevision, farmTargets=singleStage!=null ? [singleStage] : battle!=null ? vm.BattleSequence(battle.Rounds) : null,
             allowWeekly, autoLaunch = launch,
-            restartAfterUpdate = launch && vm.RestartAfterUpdate,
+            restartAfterUpdate,
             timeout = vm.TimeoutSeconds, timing = vm.Timing, options,
             practice, battle, intent, fastCapture = vm.FastCapture
         };
@@ -214,13 +222,13 @@ public partial class MainWindow : Window
                 timer.Stop();
                 watch.Stop();
                 vm.Elapsed = watch.Elapsed.ToString(@"mm\:ss");
-                foreach (var t in rows)
-                {
-                    if (t.Status == "running") t.Set(result == "stopped" ? "stopped" : "failed", lastError);
-                    else if (t.Status == "") t.Set("skip");
-                }
-                var outcome = RunOutcome(result);
-                vm.Phase = lastError.Length > 0 ? lastError : "任务" + outcome;
+                foreach (var t in rows) t.FinishIfPending(result,lastError);
+                if(selection!=null) result=selection.Outcome(result);
+                var outcome = Record.RunOutcome(result,rows);
+                vm.Phase = lastError.Length==0 ? "任务"+outcome :
+                    result is "manual" or "partial" ? outcome+" · "+lastError : lastError;
+                if(result=="partial" && selection?.BlocksClose==true)
+                    vm.Phase="部分完成 · "+selection.Message;
                 var available=rows.Where(t=>t.Status=="available").Select(t=>t.Label).ToArray();
                 if(available.Length>0)
                 {
@@ -229,17 +237,13 @@ public partial class MainWindow : Window
                     if(result=="done") vm.Phase=note;
                 }
                 vm.CurrentRun = "";
-                FinishRecord(result, steps, options, source);
+                FinishRecord(outcome, steps, options, source);
             });
     }
 
-    private static string RunOutcome(string result) =>
-        result switch { "done" => "已完成", "partial" => "部分完成", "skip" => "已跳过", "stopped" => "已停止", _ => "失败" };
-
-    private void FinishRecord(string result, string[] steps, TaskOptions options, string source)
+    private void FinishRecord(string outcome, string[] steps, TaskOptions options, string source)
     {
-        var outcome = RunOutcome(result);
-        vm.Log($"运行结束 · {outcome} · {vm.Elapsed}", result == "done" ? "ok" : "warning");
+        vm.Log($"运行结束 · {outcome} · {vm.Elapsed}", outcome=="已完成" ? "ok" : "warning");
         vm.SaveRecord(outcome, steps, options, source);
         if (HistoryNav.IsChecked == true && RunHistory.SelectedIndex <= 1)
             SelectRecord(vm.Records[0]);

@@ -92,7 +92,7 @@ public partial class MainWindow : Window
         if(vm.Idle) await Execute(["enter","coffee"],clearCoffee:true);
     }
 
-    private async Task RunCoffeeClear()
+    private async Task RunCoffeeClear(bool autoLaunch,bool restartAfterUpdate)
     {
         if(device==null || !vm.MatchesDevice(device.Serial)) return;
         var row=vm.Tasks.Single(t=>t.Id=="coffee");
@@ -100,7 +100,7 @@ public partial class MainWindow : Window
         var request=new
         {
             op="activity", mode="run", clearCoffee=true, serial=device.Serial, pc=vm.IsPc,
-            autoLaunch=vm.AutoLaunch, fastCapture=vm.FastCapture, timing=vm.Timing, timeout=vm.TimeoutSeconds,
+            autoLaunch, restartAfterUpdate, fastCapture=vm.FastCapture, timing=vm.Timing, timeout=vm.TimeoutSeconds,
             mission=new { tab="coffee", name="咖啡工坊", progress="" }, activityOptions=new { }
         };
         HomeNav.IsChecked=true;
@@ -115,14 +115,15 @@ public partial class MainWindow : Window
         await Perform("正在"+label+"…", ct=>worker.Request(request,Handle,ct),3600,
             foregroundGame: vm.IsPc, onFinished: result =>
             {
-                vm.RefreshActivities();
-                vm.Phase=lastError.Length>0 ? lastError : label+" · "+RunOutcome(result);
+                var outcome=Record.RunOutcome(result,[row]);
+                vm.Phase=lastError.Length==0 ? label+" · "+outcome :
+                    result=="manual" ? outcome+" · "+lastError : lastError;
                 timer.Stop();
                 watch.Stop();
                 vm.Elapsed=watch.Elapsed.ToString(@"mm\:ss");
                 vm.CurrentRun="";
-                row.Set(result,vm.Phase);
-                FinishRecord(result, [row.Id], vm.Options.WithoutClaims(), label);
+                if(row.Status=="running" || result!="done") row.Set(result,vm.Phase);
+                FinishRecord(outcome, [row.Id], vm.Options.WithoutClaims(), label);
             });
     }
 

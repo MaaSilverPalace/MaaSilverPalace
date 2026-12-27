@@ -174,6 +174,19 @@ public sealed partial class Workspace
         Changed();
     }
 
+    public async Task<string> CompletePlayerConnection(Player player,string serial,RunBinding? binding,
+        Func<Task<string>> readDevice)
+    {
+        // The info event inside readDevice applies offline drafts to this address.
+        // A conflicting boot must leave both the drafts and LastSerial untouched.
+        if(PlayerChoice?.Key!=player.Key) throw new InvalidDataException("启动结果与所选实例不一致。");
+        if(binding!=null && CheckRunIdentity(binding,serial) is {} mismatch)
+            throw new InvalidDataException(mismatch);
+        var result=await readDevice();
+        if(result=="done") PlayerConnected(player,serial);
+        return result;
+    }
+
     public void PlayerConnected(Player p, string serial)
     {
         if(!IsPlayer || PlayerChoice?.Key!=p.Key) return;

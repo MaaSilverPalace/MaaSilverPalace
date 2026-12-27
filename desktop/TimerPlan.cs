@@ -88,14 +88,56 @@ public sealed partial class Workspace
     public int Minute { get; set { if (field != value) { field = value; TimerEdited(); } } }
     public bool TimerEnabled { get; set { if (field != value) { field = value; TimerEdited(); } } }
     public string TimerInfo { get; private set; } = "";
-    public string[] TimerQueueSteps => HasQueue
-        ? QueueRows.Where(t => t.Selected).Select((t,i) => (i==0 ? "" : " → ") + t.QueueLabel).ToArray()
-        : ["请先在任务中心勾选要运行的任务"];
+    private DayOfWeek[] SelectedDays() => Days.Where(d=>d.Selected).Select(d=>(DayOfWeek)int.Parse(d.Id)).ToArray();
+    // The saved scope remains active until SaveTimer. While editing a new
+    // time or weekday the lower preview shows what saving would activate.
+    private TimerPlan? LegacyPreview => schedule is {Enabled:true,FollowsQueue:false} plan &&
+        TimerEnabled && Hour==plan.Hour && Minute==plan.Minute && plan.Days.ToHashSet().SetEquals(SelectedDays())
+            ? plan : null;
+    private const string NoWarrantWork="未开启行令领取，到点跳过";
+
+    private string[] LegacyLabels(TimerPlan plan)
+    {
+        var tasks=plan.LegacyTasks(SelectedQueue);
+        if(tasks.Length==0) return ["无已勾选的旧任务，到点跳过"];
+        var options=plan.RunOptions(Options);
+        if(options.SkipWarrantOnly(tasks)) return [NoWarrantWork];
+        var labels=new List<string>();
+        foreach(var row in RowsFor(tasks))
+        {
+            if(row==EnterTask && !(plan.AutoLaunch ?? AutoLaunch)) continue;
+            if(row!=WarrantTask) { labels.Add(row.QueueLabel); continue; }
+            var rewards=(options.WarrantTabs ?? []).Select(tab=>tab switch
+            {
+                "day"=>"每日纪事", "week"=>"每周纪事", _=>"本期纪事"
+            }).ToList();
+            if(options.ClaimLevels) rewards.Add("等级奖励");
+            labels.Add(row.Label+"（"+(rewards.Count==0 ? "未开启，跳过" : string.Join("、",rewards))+"）");
+        }
+        if(labels.Count==0) labels.Add("检查游戏画面");
+        if(plan.CloseAfterRun && tasks.Length>1) labels.Add(ExitTask.QueueLabel);
+        return labels.ToArray();
+    }
+    public string[] TimerQueueSteps
+    {
+        get
+        {
+            var labels=LegacyPreview is {} legacy ? LegacyLabels(legacy) :
+                Options.SkipWarrantOnly(QueueTasks) ? [NoWarrantWork] :
+                HasQueue ? QueueRows.Where(t=>t.Selected).Select(t=>t.QueueLabel).ToArray() :
+                ["请先在任务中心勾选要运行的任务"];
+            return labels.Select((label,i)=>(i==0 ? "" : " → ")+label).ToArray();
+        }
+    }
     public string TimerQueuePreview => string.Concat(TimerQueueSteps);
     public string TimerQueueHint => schedule is { Enabled:true, FollowsQueue:false }
-        ? "当前仍按旧定时执行。重新保存后，将跟随任务中心的勾选、顺序和设置。"
+        ? LegacyPreview!=null ? "当前按旧定时执行。重新保存后，将跟随任务中心的勾选、顺序和设置。"
+            : "这里预览保存后的队列。保存前仍按上方旧定时执行。"
         : "到点按任务中心最新的勾选、顺序和设置执行，修改队列后无需重新保存定时。";
-    public string TimerBattleHint => NextBattle.Valid
+    public bool ShowTimerBattle => LegacyPreview is {} legacy ? legacy.Battle!=null : BattleTask.Selected;
+    public string TimerBattleHint => LegacyPreview is {} legacy
+        ? (legacy.Battle is {} saved ? $"旧定时自动战斗 · {saved.Budget}" : "")
+        : NextBattle.Valid
         ? $"自动战斗 · {NextBattle.Budget}{(AllowWeekly ? " · 可领周奖励" : "")}"
         : "请先检查自动战斗的消耗上限和预留精力";
     private void TimerEdited()
@@ -103,6 +145,11 @@ public sealed partial class Workspace
         TimerInfo = schedule is { Enabled: true } ? "修改未保存，仍按原定时运行" : "修改未保存，保存后生效";
         Changed(nameof(TimerInfo));
         Changed(nameof(TimerButton));
+        Changed(nameof(TimerQueueSteps));
+        Changed(nameof(TimerQueuePreview));
+        Changed(nameof(TimerQueueHint));
+        Changed(nameof(ShowTimerBattle));
+        Changed(nameof(TimerBattleHint));
     }
     public string ScheduleSummary => nextSlot is DateTime due ?
         (due.Date == DateTime.Today ? "今天 " : due.Date == DateTime.Today.AddDays(1) ? "明天 " : due.ToString("MM/dd ")) +
@@ -114,11 +161,10 @@ public sealed partial class Workspace
         "改绑当前设备" : "保存定时";
     public string TimerResult => string.IsNullOrWhiteSpace(schedule?.LastNote) ? "暂时没有触发记录" : StepResult.DisplayStatus(schedule.LastNote);
     public string TimerScope => schedule is not { Enabled: true } plan ? "保存并启用后按本机时间运行" :
-        plan.FollowsQueue ? (HasQueue ? $"跟随任务中心 · {QueueCount} 项" : "队列为空，到点跳过") :
-        plan.LegacyTasks(SelectedQueue) is not {Length:>0} tasks ? "无已勾选的旧任务，到点跳过" :
-        "旧定时 · " + string.Join("、", RowsFor(tasks).Select(t => t.Label)) +
-        (plan.CloseAfterRun ? "、关闭游戏" : "") +
-        (plan.Battle is {} battle ? $" · {battle.Budget}" : " · 按任务设置");
+        plan.FollowsQueue ? (Options.SkipWarrantOnly(QueueTasks) ? NoWarrantWork :
+            HasQueue ? $"跟随任务中心 · {QueueCount} 项" : "队列为空，到点跳过") :
+        "旧定时 · " + string.Join("、", LegacyLabels(plan)) +
+        (plan.Battle is {} battle ? $" · {battle.Budget}" : "");
     public string TimerDetails => schedule is { Enabled:true, FollowsQueue:true }
         ? TimerQueuePreview + (BattleTask.Selected ? "\n" + TimerBattleHint : "") : TimerScope;
 
@@ -172,7 +218,7 @@ public sealed partial class Workspace
 
     public bool SaveTimer(DateTime now)
     {
-        var days = Days.Where(d => d.Selected).Select(d => (DayOfWeek)int.Parse(d.Id)).ToArray();
+        var days = SelectedDays();
         var target = Online ? DeviceAddress : schedule?.Serial ?? "";
         var next = new TimerPlan(Guid.NewGuid(), target, TimerEnabled, Hour, Minute,
             days, [], false, schedule?.LastSlot, schedule?.LastNote ?? "",
@@ -183,7 +229,7 @@ public sealed partial class Workspace
         if (TimerEnabled && (!Online || GameVersion == "未安装"))
             TimerInfo = "请先连接已安装游戏的设备";
         else if (TimerEnabled && !HasQueue)
-            TimerInfo = TimerQueuePreview;
+            TimerInfo = "请先在任务中心勾选要运行的任务";
         else if (TimerEnabled && BattleTask.Selected && !NextBattle.Valid)
             TimerInfo = "请先检查自动战斗设置和预留精力";
         else if (!next.Valid)
@@ -283,12 +329,8 @@ public sealed partial class Workspace
         if(record!=null && record.Serial==due.Serial && record.Source==run.Source &&
            record.Steps.Select(s=>s.Key).SequenceEqual(run.CloseAfterRun ? [..run.Tasks,"exit"] : run.Tasks))
         {
-            var unresolved=record.Steps.FirstOrDefault(s=>s.Pending && s.Status!="skip");
-            var waiting=record.Steps.Count(s=>s.Available);
-            var detail=unresolved!=null ? unresolved.Label+" · "+unresolved.Detail :
-                waiting>0 ? $"{waiting} 项待领" : record.Daily?.Summary ??
-                record.Steps.FirstOrDefault(s=>s.Status is "limited" or "quota")?.Detail;
-            outcome=record.Outcome+" · "+record.Duration+(string.IsNullOrWhiteSpace(detail) ? "" : " · "+detail);
+            var detail=record.StepSummary;
+            outcome=record.DisplayOutcome+" · "+record.Duration+(string.IsNullOrWhiteSpace(detail) ? "" : " · "+detail);
         }
         try
         {

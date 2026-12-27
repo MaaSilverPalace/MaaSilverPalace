@@ -937,6 +937,9 @@
     <DockPanel>
      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
       <Button x:Name="CancelButton" Style="{StaticResource Flat}" Height="24" Padding="8,0" FontSize="12.5" Content="{Binding StopLabel}" Click="StartStop" Foreground="#A53A2E" Visibility="Collapsed" Margin="0,0,10,0"/>
+      <Button x:Name="ReviewPending" Style="{StaticResource Flat}" Height="24" Padding="8,0" FontSize="12.5"
+              Content="{Binding ReviewLabel}" ToolTip="{Binding ReviewHint}" Click="ShowPendingReviews" Foreground="#985113"
+              Visibility="{Binding ShowReviews,Converter={StaticResource VisibleWhenTrue}}" Margin="0,0,10,0"/>
       <TextBlock Style="{StaticResource Sub}" Text="{Binding PlatformLabel}" FontSize="12.5" Margin="0,0,10,0"/>
       <Border Background="#D2DCE7" Height="11" Width="1" Margin="0,0,10,0"/>
       <Border Background="#E4ECF6" CornerRadius="4" Padding="5,1" Margin="0,0,7,0" VerticalAlignment="Center"

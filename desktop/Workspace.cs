@@ -45,7 +45,7 @@ public record StepResult(string Key, string Label, string State, string Detail, 
 {
     // Keep the original receipt intact when showing runs from older versions.
     public static string DisplayStatus(string text) => (text ?? "").Replace("仍需处理", "失败").Replace("需处理", "失败");
-    [JsonIgnore] public string DisplayState => Status == "manual" ? "失败" : DisplayStatus(State);
+    [JsonIgnore] public string DisplayState => Status == "manual" ? "需确认" : Skipped ? "已跳过" : DisplayStatus(State);
     [JsonIgnore] public string DisplayDetail => DisplayStatus(FormatDetail(Key, Detail));
     public static string FormatDetail(string key, string detail)
     {
@@ -58,9 +58,13 @@ public record StepResult(string Key, string Label, string State, string Detail, 
     [JsonIgnore] public bool Available => Status=="available" ||
         Status=="done" && Key is "mail" or "sign" or "estate" &&
         (Detail?.Contains("仅检查")==true && (Detail.Contains("未领取") || Detail.Contains("可领取")));
+    // A blank skip is the runner's placeholder for a step it never reached.
+    [JsonIgnore] public bool Skipped => Status is "quota" or "limited" ||
+        Status=="skip" && !string.IsNullOrWhiteSpace(Detail);
+    [JsonIgnore] public bool Unstarted => Status=="skip" && !Skipped || Status=="" && State=="未执行";
     [JsonIgnore] public bool Pending => Status == "" ?
         DisplayState is "失败" or "已停止" or "未执行" :
-        Status is "manual" or "failed" or "stopped" or "skip";
+        Status is "manual" or "failed" or "stopped" || Unstarted;
 }
 public record AutomationTiming
 {
@@ -106,10 +110,39 @@ public record Record(string Date, string Device, string Outcome, string Duration
             };
         }
     }
-    [JsonIgnore] public string DisplayOutcome => StepResult.DisplayStatus(Outcome);
+    private static string SummarizeOutcome(string outcome,IEnumerable<StepResult> steps)
+    {
+        if(outcome!="已完成") return StepResult.DisplayStatus(outcome);
+        var tasks=steps.Where(s=>s.Key is not ("enter" or "exit")).ToArray();
+        if(!tasks.Any(s=>s.Skipped)) return outcome;
+        return tasks.All(s=>s.Skipped) ? "已跳过" : "队列结束";
+    }
+    public static string RunOutcome(string result,IEnumerable<TaskRow> rows) => SummarizeOutcome(
+        result switch { "done" => "已完成", "partial" => "部分完成", "skip" => "已跳过",
+            "manual" => "需确认", "stopped" => "已停止", _ => "失败" },rows.Select(t=>t.Snapshot()));
+    [JsonIgnore] public string DisplayOutcome => SummarizeOutcome(Outcome,Steps);
+    [JsonIgnore] public string StepSummary
+    {
+        get
+        {
+            var tasks=Steps.Where(s=>s.Key is not ("enter" or "exit")).ToArray();
+            var skipped=tasks.Where(s=>s.Skipped).ToArray();
+            var done=tasks.Count(s=>!s.Pending && !s.Skipped && !s.Available);
+            var waiting=tasks.Count(s=>s.Available);
+            var issue=Steps.FirstOrDefault(s=>s.Pending && !s.Unstarted);
+            var details=new List<string>();
+            if(issue!=null) details.Add($"{issue.Label} · {issue.DisplayState} · {issue.DisplayDetail}");
+            if(skipped.Length>0) details.Add($"完成 {done} 项，跳过 {skipped.Length} 项");
+            if(waiting>0) details.Add($"{waiting} 项待领");
+            foreach(var step in skipped)
+                details.Add($"{step.Label} · {(string.IsNullOrWhiteSpace(step.Detail) ? step.DisplayState : step.DisplayDetail)}");
+            if(Daily!=null) details.Add(Daily.Summary);
+            return string.Join(" · ",details);
+        }
+    }
     [JsonIgnore] public string Color => DisplayOutcome switch
     {
-        "已完成" => "#247661", "已停止" => "#5C6C83", _ => "#B34747"
+        "已完成" => "#247661", "已停止" => "#5C6C83", "需确认" or "已跳过" or "队列结束" => "#9D5823", _ => "#B34747"
     };
 }
 
@@ -119,6 +152,7 @@ public sealed class TaskRow(string id, string label, string description) : Binda
     public string Label { get; } = label;
     public string Description { get; private set; } = description;
     public bool IsActivity => Id is "gift" or "coffee";
+    internal StepResult Snapshot() => new(Id,Label,State,Detail,Status,FinishedAt);
     public bool CanReorder => Id is not ("enter" or "resources" or "exit" or "practice");
     internal bool PcExitSettings
     {
@@ -168,11 +202,11 @@ public sealed class TaskRow(string id, string label, string description) : Binda
     public string PlanState => !Enabled ? "未启用" : Status=="running" ? "进行中" : today.Length>0 ? today : Selected ? "待执行" : "未启用";
     public string PlanColor => PlanState switch
     {
-        "失败"=>"#B34B3D","精力不足" or "待领取"=>"#9D5823","已停止" or "未启用"=>"#718093","待执行" or "进行中"=>"#275780",_=>"#177460"
+        "失败"=>"#B34B3D","精力不足" or "待领取" or "已跳过" or "需确认"=>"#9D5823","已停止" or "未启用"=>"#718093","待执行" or "进行中"=>"#275780",_=>"#177460"
     };
     public string PlanFill => PlanState switch
     {
-        "失败"=>"#FFF1EF","精力不足" or "待领取"=>"#FFF2DD","已停止" or "未启用"=>"#F2F4F6","待执行" or "进行中"=>"#E9F1F9",_=>"#E6F5F0"
+        "失败"=>"#FFF1EF","精力不足" or "待领取" or "已跳过" or "需确认"=>"#FFF2DD","已停止" or "未启用"=>"#F2F4F6","待执行" or "进行中"=>"#E9F1F9",_=>"#E6F5F0"
     };
     public string RunHint => Enabled ? $"单独运行「{QueueLabel}」" : SettingsHint;
     public Action<TaskRow>? SelectionChanged;
@@ -210,17 +244,25 @@ public sealed class TaskRow(string id, string label, string description) : Binda
         "empty" when Id=="estate"=>"冷却中",
         "empty" when Id=="warrant"=>"暂无可领",
         "running" => "进行中", "done" => "已完成", "empty" => "无需领取", "limited"=>"精力不足",
-        "failed" => "失败", "stopped" => "已停止", "skip" => "未执行", "quota" => "已跳过", _ => Selected ? "待执行" : "未选择"
+        "failed" => "失败", "manual" => "需确认", "stopped" => "已停止",
+        "skip" when string.IsNullOrWhiteSpace(Detail) => "未执行",
+        "skip" or "quota" => "已跳过", _ => Selected ? "待执行" : "未选择"
     };
     public string Color => Status switch
     {
         "done" or "empty" or "claimed" or "clicked" or "reconciled" or "satisfied" => "#147659", "available" => "#AA691B", "failed" => "#B34B3D",
-        "running" => "#365D9A", _ => "#647286"
+        "running" => "#365D9A", "manual" or "skip" or "quota" or "limited" => "#AA691B", _ => "#647286"
     };
+    public void FinishIfPending(string result,string reason)
+    {
+        // A worker can end before the running row receives its terminal event.
+        if(Status=="running") Set(result is "manual" or "stopped" ? result : "failed",reason);
+        else if(Status=="") Set("skip");
+    }
     public void Set(string state, string detail = "")
     {
         FinishedAt = state is "" or "running" ? null : DateTime.Now;
-        Status = state == "manual" ? "failed" : state;
+        Status = state;
         Detail = detail;
         Changed();
     }
@@ -540,7 +582,8 @@ public sealed partial class Workspace : Bindable
         nameof(MainButton), nameof(QueueButton), nameof(PlaySymbol), nameof(RunHint), nameof(RunPreview),
         nameof(OverviewPlan), nameof(SelectedPercent), nameof(TodayCount), nameof(TodayAvailable), nameof(TodayPercent),
         nameof(TodayHint), nameof(DailyTasks), nameof(DailyQueue), nameof(DailyBattleQueue), nameof(DailyRunHint),
-        nameof(FreeHint), nameof(TimerQueueSteps), nameof(TimerQueuePreview), nameof(TimerScope), nameof(TimerDetails)
+        nameof(FreeHint), nameof(TimerQueueSteps), nameof(TimerQueuePreview), nameof(TimerScope), nameof(TimerDetails),
+        nameof(ShowTimerBattle), nameof(TimerBattleHint)
     ];
 
     private async void SelectionUpdated()
@@ -568,17 +611,19 @@ public sealed partial class Workspace : Bindable
 
     public void SaveRecord(string result, string[] ids, TaskOptions options, string source, DailyReceipt? daily=null)
     {
+        if(ActivityChangesPending) RefreshActivities();
         var logs=RunLog?.ToArray() ?? [];
         var actions=runActions.Count>0 ? runActions.ToArray() : null;
         RunLog=null;
         runPreviews.Clear();
         runActions.Clear();
-        var steps = RowsFor(ids)
-            .Select(t => new StepResult(t.Id, t.Label, t.State, t.Detail, t.Status,t.FinishedAt)).ToArray();
-        var instance = IsPlayer && PlayerChoice?.Key==Startup.Instance && Startup.LastSerial==DeviceAddress
+        var steps = RowsFor(ids).Select(t=>t.Snapshot()).ToArray();
+        // A queue skipped before boot still belongs to the bound timer device.
+        var serial=Online ? DeviceAddress : IsPlayer && PlayerChoice?.Key==Startup.Instance ? Startup.LastSerial : "";
+        var instance = IsPlayer && PlayerChoice?.Key==Startup.Instance && Startup.LastSerial==serial && serial.Length>0
             ? Startup.Instance : "";
         Records.Insert(0, new(DateTime.Now.ToString("yyyy-MM-dd  HH:mm:ss"), DeviceName, result, Elapsed, steps, logs,
-            DeviceAddress, options, source, daily, instance, actions));
+            serial, options, source, daily, instance, actions));
         if (Records.Count > 40) Records.RemoveAt(Records.Count - 1);
         UpdateTodayRows();
         Changed(nameof(RecentRun));

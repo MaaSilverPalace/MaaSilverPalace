@@ -4,6 +4,12 @@ using System.Text.Json.Serialization;
 
 namespace MSA;
 
+public sealed record BattleSelection(PracticeSettings? Settings, string Status="", string Message="")
+{
+    public bool BlocksClose => Status is "failed" or "skip";
+    public string Outcome(string result) => BlocksClose && result=="done" ? "partial" : result;
+}
+
 // The per-device plan is a ceiling. It can never authorize more runs than the
 // confirmed battle settings. Automatic credits are derived from the action log.
 public sealed record FarmGoal(string Category, string Name, int Limit, DateTime[] Marks,
@@ -172,6 +178,26 @@ public sealed partial class Workspace
         (battle.AutoEnergy ? "" : $" · 本次共 ≤ {battle.RoundLimit} 局");
     public string FarmCaption => !FarmInEffect ? Practice.Summary :
         FarmBlock!="" ? FarmBlock : $"{BattleName} · 剩 {NextFarm!.Left} 局";
+
+    public BattleSelection SelectBattle(PracticeSettings original, RunBinding binding, bool single=false)
+    {
+        if(ledgerError!="") return new(null,"failed",ledgerError);
+        if(!single)
+        {
+            if(farmError!="") return new(null,"failed",farmError);
+            if(binding.FarmRevision!=FarmRevision || FarmEnabled && AllowWeekly && !binding.AllowWeekly)
+                return new(null,"failed","刷本计划已变化，请重新核对目标和授权");
+            if(FarmEnabled && !HasFarmGoals) return new(null,"failed",FarmBlock);
+            if(FarmEnabled && NextFarm==null) return new(null,"quota",FarmBlock);
+        }
+        // A fresh ledger can reduce the remaining rounds without changing
+        // the plan itself. Never substitute the default drill for a bad plan.
+        var settings=single ? original : EffectiveBattle(original);
+        if(settings==null) return new(null,"skip",FarmBlock);
+        if(!settings.Valid) return new(null,"skip","请检查自动战斗设置，预留后须够领取一局");
+        return new(settings);
+    }
+
     public PracticeSettings? EffectiveBattle(PracticeSettings original)
     {
         if(FarmBlock!="") return null;

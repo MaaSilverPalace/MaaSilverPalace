@@ -278,6 +278,9 @@ public partial class MainWindow : Window
         try
         {
             var result = await RunWorker();
+            // Cancellation can interrupt the event stream after the durable
+            // write. A recording run always gets one final on-disk snapshot.
+            if (vm.ActivityChangesPending || onFinished != null) vm.RefreshActivities();
             // Persist the outcome before the UI is idle, including on manual stops.
             onFinished?.Invoke(result);
             return result;
@@ -301,6 +304,74 @@ public partial class MainWindow : Window
     }
 
     private int noticeVersion;
+
+    private void ShowPendingReviews(object sender, RoutedEventArgs e)
+    {
+        if (!vm.Idle || device==null || !vm.MatchesDevice(device.Serial)) return;
+        vm.RefreshActivities();
+        var menu=new ContextMenu
+        {
+            PlacementTarget=ReviewPending, Placement=System.Windows.Controls.Primitives.PlacementMode.Top
+        };
+        var archiveMenu=new MenuItem { Header="归档为未核实…" };
+        foreach (var entry in vm.PendingReviews)
+        {
+            var label=$"{entry.Label} · {entry.Task.Name} · {entry.At:MM/dd HH:mm}";
+            var item=new MenuItem
+            {
+                Header="核对"+label,
+                ToolTip=entry.Message
+            };
+            item.Click+=async (_,_)=>await ReviewActivity(entry);
+            menu.Items.Add(item);
+            if(!entry.CanArchiveUnverified) continue;
+            var archive=new MenuItem { Header=label, ToolTip="仅用于无法核实的旧记录。归档后不计入收益，无法再次核对。" };
+            archive.Click+=async (_,_)=>await ReviewActivity(entry,archive:true);
+            archiveMenu.Items.Add(archive);
+        }
+        if(archiveMenu.HasItems)
+        {
+            menu.Items.Add(new Separator());
+            menu.Items.Add(archiveMenu);
+        }
+        if (menu.HasItems) menu.IsOpen=true;
+        else ShowActivityNotice("记录已更新，请重新查看待核对项。");
+    }
+
+    private async Task ReviewActivity(ActivityEntry entry,bool archive=false)
+    {
+        if(archive)
+        {
+            var reason=entry.Kind switch
+            {
+                "level" => "请将行录页置于前台。仅当等级或经验已变化，无法核实原领取结果时才能归档。",
+                "warrant" => "这条本期纪事已跨游戏日，无法核实原领取结果。请将游戏置于前台。",
+                _ => "领奖扣费未核实。请将游戏置于前台，归档后仍保留原周期限制。"
+            };
+            if(MessageBox.Show(this,
+                $"{entry.Task.Name} · {entry.At:yyyy-MM-dd HH:mm:ss}\n设备 {entry.Serial}\n\n{reason}\n"+
+                "归档不会重新领取，原记录不计入收益，也无法再核对。确认归档为未核实？",
+                "归档为未核实",MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)!=MessageBoxResult.Yes)
+                return;
+        }
+        // Re-read the selected token and verify its device after the dialog.
+        if (active!=null || device?.Serial!=entry.Serial || vm.ReviewRequest(entry,archive) is not { } request)
+        {
+            ShowActivityNotice("设备或记录已变化，请重新选择待核对项。");
+            return;
+        }
+        HomeNav.IsChecked=true;
+        LogTab.IsChecked=true;
+        vm.Log(archive ? $"申请归档为未核实 · {entry.Task.Name}" : $"核对{entry.Label} · {entry.Task.Name}，不会重复提交消耗");
+        await Perform(archive ? "正在核对归档条件…" : "正在核对上次操作…", ct=>worker.Request(request,Handle,ct), 180,
+            foregroundGame:vm.IsPc, onFinished:result=>
+            {
+                vm.Phase=vm.ReviewResult(entry,result,lastError,archive);
+                vm.Log(vm.Phase, result=="done" && !archive ? "ok" : "warning");
+                if(result=="manual") ShowActivityNotice(vm.Phase);
+            });
+    }
+
     private async void ShowActivityNotice(string message)
     {
         var version=++noticeVersion;
@@ -323,7 +394,8 @@ public partial class MainWindow : Window
                 break;
             case "action":
                 var entry=e.GetProperty("item").Deserialize<ActivityEntry>(Workspace.JsonOptions);
-                if(entry==null || entry.Serial!=vm.DeviceAddress) throw new InvalidDataException("操作记录与设备不匹配");
+                if(entry is not { Task:not null, Id.Length:>0, Kind.Length:>0 } || entry.Serial!=vm.DeviceAddress)
+                    throw new InvalidDataException("操作记录与设备不匹配");
                 vm.ApplyActivity(entry);
                 break;
             case "warrant":
@@ -370,11 +442,11 @@ public partial class MainWindow : Window
                 vm.Changed(nameof(Workspace.WarrantAction));
                 var kind = state switch
                 {
-                    "failed" => "error", "available" or "skip" => "warning", "running" => "info", _ => "ok"
+                    "failed" => "error", "available" or "skip" or "manual" => "warning", "running" => "info", _ => "ok"
                 };
                 var prefix = row.Label + " · ";
                 vm.Log(state=="running" || msg.StartsWith(prefix, StringComparison.Ordinal) ? msg : prefix + msg, kind);
-                if (state == "failed") lastError = msg;
+                if (state is "failed" or "manual") lastError = msg;
                 vm.Phase = msg;
                 break;
             case "frame":
