@@ -128,6 +128,7 @@ def prepare(runner, stage, *, peak_reserve=None):
 
 def _enter_shop(runner, first):
     from .jobs import button, stable
+    from .pc_hud import prompt
 
     def near(f):
         return bool(counter(f))
@@ -184,14 +185,41 @@ def _enter_shop(runner, first):
             if near(page):
                 break
 
+    missing = "咖啡工坊柜台入口未连续显示，未进入营业页"
+    reason = missing
+
+    def blocked(f):
+        if screens.overlay(f) or screens.free_claim_blocked(f):
+            return True
+        if (f.pc != first.pc or f.size != first.size or f.in_menu
+                or (not f.dark and not f.transition and f.scene not in ("home", "unknown"))):
+            raise Manual("咖啡工坊附近的页面已变化，未进入营业页")
+        return False
+
     def enter(f):
-        if f.pc != first.pc or f.scene != "home" or f.in_menu or not near(f):
-            raise Manual("请走到咖啡工坊旁并打开日常营业")
+        # The interaction label can disappear again as the camera stops.
+        # Discard that sample without walking or using the earlier position.
+        nonlocal reason
+        if f.scene != "home":
+            return None
+        for h in f.hits:
+            if (h.icon or h.score < .92 or h.text in "咖啡工坊"
+                    or not re.fullmatch(r"[\u4e00-\u9fff]{2,}", h.text)):
+                continue
+            other = prompt(f, h.text) if f.pc else inside(h, (759, 380), 64, 25)
+            if other:
+                raise Manual("柜台交互目标已变化，未进入营业页")
+        hit = counter(f)
+        if not hit or hit.score < .92:
+            reason = missing
+            return None
+        reason = "咖啡工坊柜台入口位置尚未稳定，未进入营业页"
         if f.pc:
-            return "F", counter(f).point
+            return "F", hit.point
         return f.scene, button(f, "咖啡工坊", 759, 380, 64, 25)
 
-    action, pt = stable(runner, enter)
+    action, pt = stable(runner, enter, blocked=blocked, timeout_message=lambda: reason)
+    runner.wait(0)
     if action == "F":
         runner.device.interact()
     else:
