@@ -35,7 +35,7 @@ from .combat_reward_view import (
     prize_edges,
     reward_field,
 )
-from .combat_stage import check_stage_labels
+from .combat_stage import check_stage_labels, settle_difficulty
 from .dungeons import GROUP_BY_NAME, GROUPS, energy_cost
 from .flow import GUIDE_PAGES, Manual
 from .states import State, identify
@@ -475,15 +475,10 @@ def select_tier(runner, view, target, tier):
     if type(tier) is not int or tier not in range(7):
         raise Manual("阶数无效，未进入历练")
 
-    # On arrival the difficulty title can precede the price and lock icons.
-    # Recheck that same page before considering any difficulty selection.
+    # The price can already be readable while the entry and locks are moving.
     if (not view.pc and view.scene == "battle_stage" and s.stage_name(view) == target
-            and not view.unlocked_tier and not s.stage_price(view) and not s.overlay(view)):
-        initial = s.tier(view)
-        runner.wait(.35)
-        view = read(runner)
-        if s.tier(view) != initial or s.overlay(view):
-            raise Manual("难度页正在变化，未进入历练")
+            and not view.unlocked_tier and not s.overlay(view)):
+        view = settle_difficulty(runner, view, target)
 
     def level_of(page):
         if s.stage_name(page) != target:

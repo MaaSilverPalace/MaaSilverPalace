@@ -43,14 +43,28 @@ def check_stage_labels(view, name, tier, cost, action="未进本"):
 
 def stage(runner, *, expected=None, first=None):
     """Keep resource checks across gaps, but never reuse a stale tap target."""
-    name, tier = runner.battle_name, runner.battle_tier
+    _, point, have = _stage_pair(
+        runner, runner.battle_name, runner.battle_tier, expected=expected, first=first,
+    )
+    return point, have
+
+
+def settle_difficulty(runner, first, name):
+    """Wait for the opening animation without assuming the displayed tier is the highest."""
+    page, _, _ = _stage_pair(runner, name, s.tier(first), first=first, require_locks=True)
+    return page
+
+
+def _stage_pair(runner, name, tier, *, expected=None, first=None, require_locks=False):
     cost = energy_cost(name)
     pc = getattr(runner.vision, "pc", False) is True
-    left = runner.weekly_left if cost == 60 else None
+    left = getattr(runner, "weekly_left", None) if cost == 60 else None
     gained = False
+    highest = 0
+    reason = "难度页识别不全"
 
     def observe(index):
-        nonlocal expected, gained, left
+        nonlocal expected, gained, left, highest, reason
         view = first if index == 0 and first is not None else read(runner)
         if view.pc != pc or view.size != s.BASE or s.overlay(view):
             raise Manual("难度页发生变化，未进本")
@@ -78,21 +92,35 @@ def stage(runner, *, expected=None, first=None):
                 gained = True
             expected = have
         hit = s.entrance(view, tier, name)
+        if require_locks:
+            if view.unlocked_tier:
+                if highest and highest != view.unlocked_tier:
+                    raise Manual("最高已解锁阶数读数冲突，未选择难度")
+                highest = view.unlocked_tier
+            if not hit:
+                reason = "未确认难度页入口或标价"
+                return None
+            if not view.unlocked_tier:
+                reason = "选中高亮或各阶锁定状态未稳定"
+                return None
+            reason = "未连续确认相同的阶数、入口和精力"
         if state != "battle_stage" or not hit or not have:
             runner.log("难度页识别不全，等待重新确认入口和精力")
             return None
-        return hit.point, have
+        return view, hit.point, have
 
     def matches(first, second):
-        if first[1] != second[1]:
+        if first[2] != second[2]:
             return False
-        if not near(first[0], second[0], 5):
+        if not near(first[1], second[1], 5):
             runner.log("入场按钮移动，等待位置稳定")
             return False
         return True
 
     pair = stable_pair(runner.wait, observe, matches, interval=.26)
     if not pair:
+        if require_locks:
+            raise Manual(f"{reason}，未确认最高已解锁阶数")
         raise Manual(f"未确认「{name}」的难度、标价和精力")
     runner.weekly_left = left
     return pair[1]

@@ -254,14 +254,14 @@ def test_stage_price_can_fade_in_after_the_title_only_on_the_same_difficulty():
     opening.hits.pop(5)
     ready = stage()
     ready.unlocked_tier = 1
-    replay = Replay(ready)
+    replay = Replay(ready, ready)
     assert combat_nav.select_tier(replay.runner(), opening, screens.DRILL, 1) == (ready, "一阶")
     assert not replay.actions
 
     changed = stage()
     changed.hits[3] = hit("实战锻炼·二阶", 928, 91)
     for page in (opening, changed, panel(("确认", 640, 400))):
-        replay = Replay(page)
+        replay = Replay(*([page] * 5))
         with pytest.raises(Manual):
             combat_nav.select_tier(replay.runner(), opening, screens.DRILL, 1)
         assert not replay.actions
