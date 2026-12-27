@@ -12,7 +12,16 @@ from time import perf_counter
 
 from PIL import Image, ImageStat
 
-from . import diagnostics, gifting, pc_ui, profiling, screens, vision_fields, warrant
+from . import (
+    android_mail,
+    diagnostics,
+    gifting,
+    pc_ui,
+    profiling,
+    screens,
+    vision_fields,
+    warrant,
+)
 from .dungeons import GROUPS
 from .viewport import upscaled_from
 from .vision_data import (
@@ -445,8 +454,14 @@ class Vision:
             rows = read_lines(box, threshold)
             return re.sub(r"\s+", "", rows[0].text) if len(rows) == 1 else ""
 
-        texts = self.recognize(JRecognitionType.OCR, JOCR(threshold=0.5), data)
-        hits = [Hit(re.sub(r"\s+", "", t.text), raw(t.box), t.score) for t in texts]
+        def detect(region=(0, 0, 0, 0), *, line=False):
+            if line:
+                texts = read_lines(region, .90)
+            else:
+                texts = self.recognize(JRecognitionType.OCR, JOCR(roi=region, threshold=0.5), data)
+            return [Hit(re.sub(r"\s+", "", t.text), raw(t.box), t.score) for t in texts]
+
+        hits = detect()
         view = View(image.size, hits, pc=pc)
         vision_fields.recover_scene_cues(view, screen, read_lines)
         vision_fields.recover_navigation_labels(view, screen, raw, read_lines, RULES)
@@ -487,6 +502,10 @@ class Vision:
 
             split_training_buttons(result, read_control)
             vision_fields.recover_training_costs(result, scale, raw, read_control, read_lines)
+        if not pc and screen.size == screens.BASE and (
+            result.scene == "mailbox" or (result.scene == "unknown" and result.find("mail_context"))
+        ):
+            android_mail.recover(result, detect)
         if result.scene == "mailbox":
             self.check_empty_mail(result, image)
         from .entry import mark_home_button
@@ -664,25 +683,31 @@ class Vision:
 
     @staticmethod
     def check_empty_mail(view, image):
-        """Compare adjacent controls so a dim overlay cannot masquerade as disabled mail."""
-        target = view.single("mail_all", bottom=0.85)
-        ref = next(
-            (
-                t
-                for t in view.hits
-                if t.text == "删除已读" and t.point[1] > 0.85 * image.height
-            ),
-            None,
-        )
-        if not target or not ref or not 0.19 < target.point[0] / image.width < 0.37:
+        """Compare verified labels so a dim overlay cannot masquerade as disabled mail."""
+        if view.find("mail_empty"):
             return
-        if abs(ref.point[1] - target.point[1]) > image.height * 0.025:
-            return
+        if view.pc:
+            target = view.single("mail_all", bottom=.85)
+            ref = next(
+                (h for h in view.hits if h.text == "删除已读" and h.point[1] > .85 * image.height),
+                None,
+            )
+            if (not target or not ref or not .19 < target.point[0] / image.width < .37
+                    or abs(ref.point[1] - target.point[1]) > image.height * .025):
+                return
+        else:
+            footer = android_mail.footer(view)
+            target, ref = footer.claim, footer.reference
+            if not target or not ref:
+                return
 
         def level(hit):
             x, y, w, h = hit.box
             values = sorted(image.crop((x, y, x + w, y + h)).convert("L").tobytes())
-            return values[int(0.975 * len(values))]
+            return values[int(0.975 * len(values))] if values else 0
 
-        if level(ref) >= 190 and level(target) < 150:
-            view.hits.append(Hit("领取全部不可用", target.box, 1.0, "mail_empty"))
+        if level(target) < 150:
+            if level(ref) >= 190:
+                view.hits.append(Hit("领取全部不可用", target.box, 1.0, "mail_empty"))
+            elif not view.pc:
+                view.mail_issue = "领取按钮偏暗，缺少亮度对照"

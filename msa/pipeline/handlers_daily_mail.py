@@ -8,6 +8,7 @@ from maa.context import Context
 from maa.custom_action import CustomAction
 from maa.custom_recognition import CustomRecognition
 
+from .. import android_mail
 from ..flow import Manual
 from .context import PipelineSession
 from .daily_common import _open_page_for_platform
@@ -18,6 +19,7 @@ from .daily_common import _open_page_for_platform
 
 
 def _open_mail(session: PipelineSession, platform: str) -> bool:
+    session.scratch.pop("mail.read_issue", None)
     view = _open_page_for_platform(
         session,
         platform=platform,
@@ -61,6 +63,10 @@ def _mail_state(
     if branch == "blocked":
         if state.mode == "manual":
             return {"box": (0, 0, 1, 1), "detail": {"reason": "manual"}}
+        if not view.pc and view.scene == "mailbox":
+            # Retain only a reason from the last mailbox frame, never letter contents.
+            issue = "" if view.find("mail_empty") else android_mail.footer(view).reason
+            session.scratch["mail.read_issue"] = issue or "邮箱页面尚未稳定"
         if (
             state.mode == "ready"
             and view.scene == "mailbox"
@@ -100,12 +106,13 @@ def _mail_blocked(
 
 
 def _mail_timeout(
-    _session: PipelineSession,
+    session: PipelineSession,
     _context: Context,
     _argv: CustomAction.RunArg,
     _params: dict[str, Any],
 ) -> bool:
-    raise Manual("未能确认邮件附件状态")
+    issue = session.scratch.get("mail.read_issue")
+    raise Manual("未能确认邮件附件状态" + (f"（{issue}）" if issue else ""))
 
 
 def _record_mail(
