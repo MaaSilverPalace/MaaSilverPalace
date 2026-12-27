@@ -6,6 +6,7 @@ import re
 from itertools import pairwise
 
 from . import screens as s
+from . import training_grid
 from .combat_nav_controls import stable_tap
 from .combat_read import read
 from .dungeons import GROUP_BY_NAME, GROUPS, card_controls, catalogue, energy_cost
@@ -17,15 +18,17 @@ from .vision import as_bgr
 
 def card(view, name):
     """Join a single title, cost and button within the same catalogue card."""
+    return _read_card(view, name)[0]
+
+
+def _read_card(view, name):
     group = GROUP_BY_NAME[name]
     if view.scene != "training" or view.transition or view.guard or s.overlay(view):
-        return None
+        return None, ""
     listing = catalogue(view)
-    if listing.group != group or not any(
-        stage.name == name and stage.cost == energy_cost(name) and stage.entry == "前往"
-        for stage in listing.stages
-    ):
-        return None
+    if listing.group != group:
+        return None, "未确认历练分组"
+    stage = next((stage for stage in listing.stages if stage.name == name), None)
     titles = [
         h
         for h in view.hits
@@ -35,13 +38,24 @@ def card(view, name):
         and h.point[0] > 294
         and 155 < h.point[1] < 575
     ]
-    if len(titles) != 1:
-        return None
+    if not stage or len(titles) != 1:
+        return None, "未确认唯一关卡标题"
     x, y = titles[0].point
     cx, cy, bx, by = card_controls(view, GROUPS[group]["layout"], x, y)
-    if by > 630 or not s.at(view, str(energy_cost(name)), cx, cy, 36, 18, 0.83):
-        return None
-    return s.at(view, "前往", bx, by, 45, 22, 0.92)
+    if by > 630:
+        return None, "卡片未完全显示"
+    cost = energy_cost(name)
+    if not view.pc and group == "technique":
+        if len(training_grid.titles_near(view, (x, y))) != 1:
+            return None, "未确认唯一关卡标题"
+        if training_grid.merged_controls(view, cx, cy, bx):
+            return None, "标价和前往按钮未能分开确认"
+    if stage.cost != cost or not s.at(view, str(cost), cx, cy, 36, 18, 0.83):
+        return None, f"未确认同一卡片的 {cost} 精力标价"
+    button = s.at(view, "前往", bx, by, 45, 22, 0.92)
+    if stage.entry != "前往" or not button:
+        return None, "未确认同一卡片的唯一前往按钮"
+    return button, ""
 
 
 def _scroll_titles(page, order):
@@ -307,6 +321,7 @@ def select_stage(runner, page, name, *, wait_for):
 
     anchors = _scroll_titles(page, (name,))
     anchor = anchors[0][1] if len(anchors) == 1 else None
+    reported = set()
 
     def target(view):
         # Check for replaced or competing labels before accepting either
@@ -317,21 +332,32 @@ def select_stage(runner, page, name, *, wait_for):
             anchor = titles[0][1]
         if anchor and view.scene == "training":
             cx, cy, bx, by = card_controls(view, spec["layout"], *anchor)
+            android_grid = not view.pc and group == "technique"
+            title_radius = training_grid.TITLE_TOLERANCE if android_grid else 16
+            if android_grid and any(
+                h.score >= .78 and h.text != f"{energy_cost(name)}前往"
+                for h in training_grid.merged_controls(view, cx, cy, bx)
+            ):
+                raise Manual(f"「{name}」标价变化，未点击")
             for h in view.hits:
                 if h.icon or h.score < .78:
                     continue
-                if h.text in GROUP_BY_NAME and h.text != name and near(h.point, anchor, 16):
+                if h.text in GROUP_BY_NAME and h.text != name and near(h.point, anchor, title_radius):
                     raise Manual("历练卡片标题变化，未点击")
-                if h.text in ("未解锁", "暂未开放", "未开放") and (
+                if h.text in training_grid.LOCKED and (
                         abs(h.point[0] - bx) < 45 and abs(h.point[1] - by) < 22):
                     raise Manual(f"「{name}」入口不可用，未点击")
                 price = re.fullmatch(r"(\d{1,3})(前往)?", h.text)
-                if not price or int(price[1]) == energy_cost(name):
+                if not price or (android_grid and price[2]) or int(price[1]) == energy_cost(name):
                     continue
                 x, tolerance = ((cx + bx) // 2, 17) if price[2] else (cx, 36)
                 if abs(h.point[0] - x) < tolerance and abs(h.point[1] - cy) < 18:
                     raise Manual(f"「{name}」标价变化，未点击")
-        return card(view, name)
+        button, issue = _read_card(view, name)
+        if issue and not view.pc and group == "technique" and issue not in reported:
+            runner.log(f"{name} · {issue}")
+            reported.add(issue)
+        return button
 
     def settling(view):
         # A missing grid button or a final snap of the sliding list requires

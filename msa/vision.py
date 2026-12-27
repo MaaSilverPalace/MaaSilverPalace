@@ -19,6 +19,7 @@ from . import (
     pc_ui,
     profiling,
     screens,
+    training_grid,
     vision_fields,
     warrant,
 )
@@ -535,8 +536,9 @@ class Vision:
                 if len(rows) == 1 and rows[0].score >= 0.94:
                     return Hit(rows[0].text.strip(), rect, rows[0].score)
 
-            split_training_buttons(result, read_control)
-            vision_fields.recover_training_costs(result, scale, raw, read_control, read_lines)
+            if not training_grid.recover(result, read_control):
+                split_training_buttons(result, read_control)
+                vision_fields.recover_training_costs(result, scale, raw, read_control, read_lines)
         if not pc and screen.size == screens.BASE and (
             result.scene == "mailbox" or (result.scene == "unknown" and result.find("mail_context"))
         ):
