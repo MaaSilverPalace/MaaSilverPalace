@@ -5,6 +5,7 @@ import re
 import numpy as np
 
 from . import screens
+from .ui_stability import near
 from .warrant import inside
 
 
@@ -240,7 +241,7 @@ def grid_back(view):
     if view.pc:
         return screens.at(view, "选择角色", 67, 31, 18, 10)
     back = view.single("profile_back")
-    return back if back and inside(back, (1186, 41), 3, 3) else None
+    return back if back and near(back.point, (1186, 41), 4) else None
 
 
 def grid_name(view, pattern):

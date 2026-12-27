@@ -31,6 +31,15 @@ class Hit:
         return x + w // 2, y + h // 2
 
 
+@dataclass(frozen=True)
+class PendingContent:
+    """Evidence of an unfinished page. Its hits are never exposed to actions."""
+
+    scene: str
+    reason: str
+    hits: tuple[Hit, ...] = field(repr=False)
+
+
 @dataclass
 class View:
     size: tuple[int, int]
@@ -50,6 +59,7 @@ class View:
     gift_origin: int = 123
     refill_plus: tuple[int, int] | None = None
     mail_issue: str = ""
+    pending_content: PendingContent | None = field(default=None, repr=False, compare=False)
 
     def find(self, key: str, *, partial=False, bottom=0.0) -> list[Hit]:
         test = re.search if partial else re.fullmatch

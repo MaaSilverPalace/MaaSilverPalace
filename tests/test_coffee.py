@@ -289,8 +289,8 @@ def test_city_route_reads_independent_shop_with_no_start():
     )
     coffee.prepare(runner, coffee.STAGES["intro"])
     assert calls == [
-        (215, 413),
-        (640, 326),
+        (222, 408),
+        (633, 331),
         (183, 566),
         (995, 663),
         (226, 569, 226, 469, 430),

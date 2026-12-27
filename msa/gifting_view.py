@@ -463,11 +463,11 @@ def _bag_choices(view, slot, rarity, *, allow_empty=False):
         or int(limit) > PERSON_MAX
     ):
         raise Manual("未确认角色、可赠送次数或个人限额")
+    if any(h.icon == "gift_mark" for h in view.hits):
+        raise Manual("礼物页已有已选礼物，请先清空选择")
     today, limit = int(today), int(limit)
     if not today or not limit:
         raise NoGiftsLeft(f"{who} · 今日赠礼次数已用完")
-    if any(h.icon == "gift_mark" for h in view.hits):
-        raise Manual("礼物页已有已选礼物，请先清空选择")
     if slot:
         point = _slot_point(view, slot)
         choices = [point] if point else []

@@ -64,10 +64,14 @@ def _stage_pair(runner, name, tier, *, expected=None, first=None, require_locks=
     reason = "难度页识别不全"
 
     def observe(index):
-        nonlocal expected, gained, left, highest, reason
+        nonlocal expected, gained, left, highest, reason, tier
         view = first if index == 0 and first is not None else read(runner)
         if view.pc != pc or view.size != s.BASE or s.overlay(view):
             raise Manual("难度页发生变化，未进本")
+        if require_locks and not tier and not (view.dark or view.transition):
+            # A blank opening frame has no tier. Bind the first title we can
+            # read, then reject changes even across a later gap.
+            tier = s.tier(view)
         check_stage_labels(view, name, tier, cost)
         if view.dark or view.transition:
             return None

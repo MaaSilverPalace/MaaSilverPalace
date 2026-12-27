@@ -22,6 +22,17 @@ def balance(value):
     raise Manual("精力读数异常，未执行")
 
 
+def checked_balance(view):
+    """An empty field may recover, while competing counters veto input."""
+    value = s.energy(view)
+    if not value and not any(
+        not h.icon and h.score >= .9 and "/" in h.text
+        and h.point[0] >= 955 and 28 <= h.point[1] <= 52 for h in view.hits
+    ):
+        return None
+    return balance(value)
+
+
 def minimum(settings):
     return 60 if settings.reward == "double" else 30
 
@@ -323,43 +334,49 @@ def _selector_pair(runner, first, *, closing=False):
     """Wait through incomplete frames. Discard positions across a gap, not the stock check."""
     from .combat import read
 
-    baseline = None
+    known = {}
     reason = "补充窗口尚未稳定"
 
     def observe(attempt):
-        nonlocal reason, baseline
+        nonlocal reason
         view = read(runner) if attempt else first
         if view.pc != first.pc or view.size != first.size or view.guard:
             raise Manual("补充窗口或设备发生变化，已停止")
-        if view.dark or (view.scene == "unknown" and not view.hits):
-            reason = "等待补充窗口重新出现超时"
-            return None
-        if identify(view).key != "energy_refill":
+        fading = view.dark or view.transition or (view.scene == "unknown" and not view.hits)
+        if not fading and identify(view).key != "energy_refill":
             raise Manual("已离开精力补充窗口，已停止")
         layout = s.refill_layout(view)
         held = s.amount(view, *layout.item, 14)
         if not closing and held != 0 and _other_cost(view):
             raise Manual("补充窗口出现其他消耗或警告，未提交")
+        # A missing control invalidates its position, not the independent
+        # stock and price readings on the same frame.
+        for key, value in (("held", held), ("crystals", s.amount(view, *layout.crystal, 17)),
+                           ("crystals", s.amount(view, layout.wallet_x, 40, 26))):
+            if value is not None and known.setdefault(key, value) != value:
+                raise Manual("稳定剂库存或晶体余额发生变化，已停止")
+        have = checked_balance(view)
+        if have is not None:
+            previous = known.setdefault("have", have)
+            if have != previous and have != previous + 1:
+                raise Manual("补充页面精力读数冲突，已停止")
+            known["have"] = have
+        if fading:
+            reason = "等待补充窗口重新出现超时"
+            return None
         cancel = s.refill_cancel(view)
         confirm = s.at(view, "确认", *layout.confirm, 16, 9, .95)
         stock = inventory(view)
-        have = s.energy(view)
         needs_offer = not closing and held != 0
         if not cancel or (needs_offer and not confirm):
             reason = "未连续识别到补充窗口按钮"
-        elif not have or (stock is None and (closing or held != 0)):
+        elif have is None or (stock is None and (closing or held != 0)):
             reason = "未连续读清精力、稳定剂库存或晶体余额"
         elif needs_offer and not (view.stabilizer_selected and s.at(
             view, "消耗1稳定剂补充60精力", 640, layout.cost_y, 22, 10, .96
         )):
             reason = "未连续确认稳定剂选中框和消耗说明"
         else:
-            if baseline is None:
-                baseline = stock, held, have
-            if (stock, held) != baseline[:2]:
-                raise Manual("稳定剂库存或晶体余额发生变化，已停止")
-            if have != baseline[2] and not gained_one(baseline[2], have):
-                raise Manual("补充页面精力读数冲突，已停止")
             reason = "补充窗口按钮位置或精力读数持续不稳定"
             return view, cancel.point, confirm.point if needs_offer else None
         return None
@@ -392,49 +409,71 @@ def _leave_refill(runner, page, before, *, cancelled=False):
 def dismiss_refill_result(runner, view):
     """A PC energy receipt may only appear when loading into the fight."""
     from .combat import read
-    from .flow import stable
-    from .free_rewards import close_button
+    from .free_rewards import close_button, dismissal_blocked
 
-    def close(frame):
+    def close(index):
+        frame = read(runner) if index else view
+        if frame.pc != view.pc or frame.size != view.size or dismissal_blocked(frame):
+            raise Manual("精力回执已变化，未点击")
+        amounts = [h.text for h in frame.hits if not h.icon and h.text.isdecimal()]
+        if amounts and amounts != ["60"]:
+            raise Manual("精力回执已变化，未点击")
+        if frame.dark or frame.transition:
+            return None
+        if frame.scene not in ("item_received", "unknown"):
+            raise Manual("精力回执已变化，未点击")
         y, dx, dy = (439, 12, 11) if frame.pc else (465, 16, 14)
-        if (not frame.guard and not frame.transition
-                and s.at(frame, "60", 640, y, dx, dy, .95)
-                and sum(h.text.isdecimal() for h in frame.hits if not h.icon) == 1):
+        if s.at(frame, "60", 640, y, dx, dy, .95):
             return close_button(frame)
 
-    button = close(view)
-    if getattr(runner, "refill_result_pending", False) is not True or not button:
+    if getattr(runner, "refill_result_pending", False) is not True or view.scene != "item_received":
         raise Manual("未确认本局的 60 精力回执，未点击")
-    runner.wait(.25)
-    fresh = read(runner)
-    target = close(fresh)
-    if not target or not stable(view, button, fresh, target):
-        raise Manual("精力回执已变化，未点击")
+    pair = stable_pair(runner.wait, close, lambda a, b: near(a.point, b.point, 5))
+    if not pair:
+        raise Manual("未连续核实本局的 60 精力回执，未点击")
     runner.refill_result_pending = False
     runner.wait(0)
-    runner.device.tap(*target.point)
+    runner.device.tap(*pair[1].point)
     runner.log("已关闭补充 60 精力的物品结果")
     runner.wait(.65)
 
 
 def _refill_stage(runner, have):
-    """Recheck the active entrance and sample again only for a possible tick."""
+    """A missing control or a recovery tick invalidates the caller's stage pair."""
     from .combat import read
 
     page = read(runner)
-    if not s.entrance(page, runner.battle_tier, runner.battle_name):
-        raise Manual("补充前未核实原副本和难度，未补充")
-    current = s.energy(page)
-    if current == have:
-        return page, have
-    if current and gained_one(have, current):
-        runner.wait(.25)
-        fresh = read(runner)
-        if (page.pc == fresh.pc and s.energy(fresh) == current
-                and s.entrance(fresh, runner.battle_tier, runner.battle_name)):
-            runner.log("补充前精力自然恢复 1 点，已重新核实")
-            return fresh, current
-    raise Manual("补充前精力读数发生变化，未补充")
+    last = have
+
+    def sample(index):
+        nonlocal last
+        view = read(runner) if index else page
+        if view.pc != page.pc or view.size != s.BASE or s.overlay(view):
+            raise Manual("补充前历练页面发生变化，未补充")
+        if view.dark or view.transition or view.scene == "unknown":
+            return None
+        if view.scene != "battle_stage" or not s.entrance(view, runner.battle_tier, runner.battle_name):
+            raise Manual("补充前未核实原副本和难度，未补充")
+        if checked_balance(view) is None:
+            return None
+        current = s.energy(view)
+        if current != last and (last != have or not gained_one(have, current)):
+            raise Manual("补充前精力读数发生变化，未补充")
+        last = current
+        point = s.refill_icon(view)
+        return (view, current, point) if point else None
+
+    first = sample(0)
+    if first and first[1] == have:
+        return page, have  # Uninterrupted continuation of the verified entrance.
+    pair = stable_pair(runner.wait, lambda i: sample(i) if i else first,
+                       lambda a, b: a[1] == b[1] and near(a[2], b[2], 4))
+    if not pair:
+        raise Manual("未连续确认原副本精力加号或余额，未补充")
+    fresh, current, _ = pair[1]
+    if current != have:
+        runner.log("补充前精力自然恢复 1 点，已重新核实")
+    return fresh, current
 
 
 def restore(runner, book, have, settings):

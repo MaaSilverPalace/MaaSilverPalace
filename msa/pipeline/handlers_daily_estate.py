@@ -131,16 +131,8 @@ def _estate_check_only(
     _params: dict[str, Any],
 ) -> bool:
     view, _ = session.cache.observe(session.runner, raise_manual=True)
-    info = screens.income(view)
-    if not info:
-        raise Manual("未确认地产余额或领取状态")
-    if info.ready:
-        session.scratch["estate.result"] = ("available", info.summary + " · 可领取，仅检查")
-    else:
-        session.scratch["estate.result"] = (
-            "empty",
-            info.summary + " · " + info.wait + " 后可收取",
-        )
+    session.cache.invalidate()
+    session.scratch["estate.result"] = estate_mod.inspect_board(session.runner, view)
     return True
 
 

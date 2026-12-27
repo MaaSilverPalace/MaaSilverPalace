@@ -22,6 +22,25 @@ from tests.pipeline_battle_replay import (
     _view,
     _write_plan,
 )
+from tests.test_pc_layout import training as pc_training
+
+
+@pytest.mark.parametrize("pc", [False, True])
+def test_navigation_waits_for_catalogue_before_choosing_route(pc):
+    loading = View((1280, 720), [], transition=True, pc=pc)
+    if pc:
+        page = pc_training(("实战锻炼", 565, 216), ("30", 514, 307), ("前往", 581, 305))
+    else:
+        page = _training_view()
+        page.hits.extend([_hit("实战锻炼", 547, 187), _hit("30", 485, 299), _hit("前往", 565, 298)])
+    runner, dev = _make_runner([loading, loading, page], is_pc=pc)
+    assert combat_nav.navigation_start(runner, "实战锻炼")[0] is page
+    assert not dev.taps
+
+    runner, dev = _make_runner([loading], is_pc=pc)
+    with pytest.raises(Manual, match="未核实目标页面"):
+        combat_nav.navigation_start(runner, "实战锻炼")
+    assert not dev.taps
 
 
 def test_battle_nav_pc_vs_android_platform_dispatch(tmp_path):
@@ -147,8 +166,12 @@ def test_practice_refill_preview_verifies_options_and_never_clicks_confirm(tmp_p
     train = _training_view("120/240+")
     stab = _refill_dialog("消耗1稳定剂补充60精力", "120/240+", stock="3", crystals="1200")
     crys = _refill_dialog("消耗60反应釜晶体补充60精力", "120/240+", stock="3", crystals="1200")
-    # Sequence: 2x training, 2x stabilizer, 2x crystal, 1x closed training
-    runner, dev = _make_runner([train, train, stab, stab, crys, crys, train])
+    frames = [train, train, stab, stab, crys, crys, train]
+    if mode == "adaptive":
+        loading = View((1280, 720), [], transition=True)
+        frames = [loading, train, loading, train, train, loading, stab, loading, stab, stab,
+                  loading, crys, loading, crys, crys, crys, loading, train]
+    runner, dev = _make_runner(frames)
 
     outcome = run_pipeline(
         runner,
@@ -177,13 +200,20 @@ def test_practice_refill_preview_verifies_options_and_never_clicks_confirm(tmp_p
     assert practice_events[-1]["message"].startswith("仅预览，已取消 · ")
 
 
-def test_practice_refill_aborts_on_unverified_dialog_without_confirm(tmp_path):
+@pytest.mark.parametrize("issue", ["price", "loading", "debit"])
+def test_practice_refill_aborts_on_unverified_dialog_without_confirm(tmp_path, issue):
     pipe_dir = _isolated_pipeline_dir(tmp_path)
     reg = _battle_registry()
 
     train = _training_view("120/240+")
-    bad_dialog = _refill_dialog("消耗120反应釜晶体补充120精力", "120/240+")
-    runner, dev = _make_runner([train, train, bad_dialog])
+    loading = View((1280, 720), [], transition=True)
+    item = _refill_dialog("消耗1稳定剂补充60精力")
+    bad_dialog = {
+        "price": _refill_dialog("消耗120反应釜晶体补充120精力"),
+        "loading": loading,
+        "debit": _refill_dialog("消耗1稳定剂补充60精力", "90/240+"),
+    }[issue]
+    runner, dev = _make_runner([train, train, item, loading, bad_dialog])
 
     outcome = run_pipeline(
         runner,
@@ -206,6 +236,17 @@ def test_practice_refill_aborts_on_unverified_dialog_without_confirm(tmp_path):
     ]
     assert practice_events[-1]["status"] == "manual"
     assert "不会点击确认" in practice_events[-1]["message"]
+
+
+def test_refill_cancel_is_never_repeated_while_waiting_for_catalogue():
+    train = _training_view()
+    item = _refill_dialog("消耗1稳定剂补充60精力")
+    crystal = _refill_dialog("消耗60反应釜晶体补充60精力")
+    loading = View((1280, 720), [], transition=True)
+    runner, dev = _make_runner([train, train, item, item, crystal, crystal, loading])
+    with pytest.raises(Manual, match="未核实目标页面"):
+        combat_nav.refill(runner)
+    assert dev.taps == [("tap", 1049, 41), ("tap", 700, 281), ("tap", 495, 544)]
 
 
 def test_android_catalogue_taps_only_after_the_same_tab_settles():
@@ -240,8 +281,8 @@ def test_nav_subgraph_insufficient_energy_transitions_cleanly_to_battle_done(
     reg = _battle_registry()
 
     low_training = _training_view("20/240+")
-    # Inspect sees training -> Android_Battle_Nav_Training calls training() -> reads low energy twice
-    runner, dev = _make_runner([low_training, low_training, low_training])
+    loading = View((1280, 720), [], transition=True)
+    runner, dev = _make_runner([low_training, loading, low_training, low_training])
     monkeypatch.setattr(combat_nav, "training", lambda _r: low_training)
     monkeypatch.setattr(
         combat_nav, "select_stage", lambda *a: pytest.fail("精力不足不应前往选关")

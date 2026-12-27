@@ -11,7 +11,7 @@ from .combat_hud import mascot_attack
 from .flow import Manual
 from .practice import LANDMARKS
 from .states import identify
-from .ui_stability import near
+from .ui_stability import near, stable_pair
 from .viewport import upscaled_from
 
 BUTTONS = ("battle_exit", "battle_attack")
@@ -399,33 +399,27 @@ def scan(
 
 def cancel_assist(runner, view):
     # This prompt pauses the game. Only the twice-verified negative button is allowed.
-    def button(fr):
-        if (
-            fr.guard
-            or identify(fr).key != "battle_assist"
-            or not s.at(fr, "模式切[换換]", 273, 181)
-            or not s.at(
-                fr,
-                r"是否开启辅助化解[？?]即使暂不开启，后续也可在设置中自行更改",
-                640,
-                347,
-                30,
-                10,
-                0.93,
-            )
-            or not s.at(fr, "确认", 782, 515, 12, 9)
-        ):
+    def observe(index):
+        fr = read(runner) if index else view
+        if (fr.pc != view.pc or fr.size != s.BASE or fr.guard
+                or any(re.search("消耗|购买|支付|领取|补充|兑换|花费|付费", h.text)
+                       for h in fr.hits if not h.icon)):
+            raise Manual("战斗设置提示已变化，未操作")
+        if fr.dark or fr.transition or not fr.hits:
+            return None
+        if (identify(fr).key != "battle_assist"
+                or not s.at(fr, r"是否开启辅助化解[？?]即使暂不开启，后续也可在设置中自行更改",
+                            640, 347, 30, 10, .93)):
+            raise Manual("战斗设置提示未核实，请手动处理")
+        if not s.at(fr, "模式切[换換]", 273, 181) or not s.at(fr, "确认", 782, 515, 12, 9):
             return None
         return s.at(fr, "取消", 495, 515, 12, 9, 0.95)
 
-    if not button(view):
+    pair = stable_pair(runner.wait, observe, lambda a, b: near(a.point, b.point, 5), interval=.18)
+    if not pair:
         raise Manual("战斗设置提示未核实，请手动处理")
-    runner.wait(0.18)
-    cancel = button(read(runner))
-    if not cancel:
-        raise Manual("战斗设置提示已变化，未操作")
     runner.wait(0)
-    runner.device.tap(*cancel.point)
+    runner.device.tap(*pair[1].point)
     runner.log("已取消辅助化解提示，保留原设置")
 
 

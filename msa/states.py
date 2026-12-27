@@ -247,6 +247,9 @@ def identify(view: View) -> State:
             return State(key, "战斗教程 · " + title, "manual", hint=LESSONS[title])
         return State(key, SCENES[key], "manual")
     if key == "world_loading":
+        if pending := getattr(view, "pending_content", None):
+            label = SCENES.get(pending.scene, "游戏菜单")
+            return State(key, f"{label} · {pending.reason}", "wait")
         return State(key, SCENES[key], "wait")
     if key == "unknown" and view.loading_progress is not None:
         return State("world_loading", "加载游戏场景", "wait", view.loading_progress)

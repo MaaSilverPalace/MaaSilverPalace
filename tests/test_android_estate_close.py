@@ -1,20 +1,27 @@
-"""Android city estate close-button replay. No player screenshot is required."""
+"""Android translucent close-button replays. No player screenshot is required."""
 
 from types import SimpleNamespace
 
 import pytest
 from PIL import Image
 
-from msa import estate, screens
+from msa import entry, estate, screens
 from msa.flow import Manual
 from msa.vision import ASSETS, View, Vision, as_bgr, icon_edges
+from tests.gift_replay import GUEST, bag
 from tests.pipeline_daily_replay import _make_runner, estate_board, hit, pc_estate_board
 
 
-def read_board(x=1185, *, score=.953, problem=""):
+def read_board(x=1185, *, score=.953, problem="", gift=False):
     # The map showed through the outer arms of the gold cross. The full
     # template scored .836, while the centre scored .953 on a normalized frame.
-    board = pc_estate_board() if problem == "pc" else estate_board()
+    if gift:
+        board = bag(GUEST, selected=problem == "selected")
+        board.hits[:] = [h for h in board.hits if h.icon != "close"]
+        if problem == "mixed":
+            board.hits.append(hit("赠送", 1107, 663))
+    else:
+        board = pc_estate_board() if problem == "pc" else estate_board()
     if problem == "overlay":
         board.hits.append(hit("是否购买", 640, 350))
     if problem == "wallet":
@@ -43,9 +50,29 @@ def read_board(x=1185, *, score=.953, problem=""):
 
     reader.recognize = recognize
     reader._match_templates(board, frame, as_bgr(frame), tuple)
-    if problem in {"multiple_full", "wallet", "overlay", "pc"}:
+    if problem in {"multiple_full", "wallet", "overlay", "pc", "mixed", "selected"}:
         assert "estate_close_core.png" not in calls
     return board
+
+
+def test_idle_gift_bag_rechecks_the_cross_after_a_gap():
+    # MuMu replay. The moving backdrop lowered the full score to .926,
+    # while the central match stayed at .980 with the outline intact.
+    first = read_board(gift=True, score=.980)
+    home = View(screens.BASE, [hit("菜单", 1188, 47, icon="menu")])
+    runner, device, *_ = _make_runner([
+        read_board(gift=True, score=.86),
+        read_board(1186, gift=True), read_board(1188, gift=True), home,
+    ])
+    assert entry.unwind(runner, first) is home
+    assert device.inputs == [(1188, 42)]
+
+
+@pytest.mark.parametrize("problem", [
+    "multiple_full", "multiple_cores", "overlay", "centre_only", "selected", "mixed",
+])
+def test_no_recovered_exit_on_ambiguous_or_selected_gift(problem):
+    assert not read_board(gift=True, problem=problem).find("close")
 
 
 def test_estate_exit_rechecks_the_recovered_cross_after_animation_and_uses_latest_centre():

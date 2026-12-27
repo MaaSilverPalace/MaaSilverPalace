@@ -15,6 +15,7 @@ from PIL import Image, ImageStat
 from . import (
     android_mail,
     diagnostics,
+    failure_trace,
     gifting,
     pc_ui,
     profiling,
@@ -24,6 +25,7 @@ from . import (
     warrant,
 )
 from .dungeons import GROUPS
+from .page_readiness import check_content
 from .ui_stability import near
 from .viewport import upscaled_from
 from .vision_data import (
@@ -228,17 +230,29 @@ class Vision:
                             ):
                                 self.mail_parts.append((name, crop_rect[1]))
                     if key == "close" and not pc and min(icon.size) >= 38:
-                        # On the estate map the background shows through the
+                        # On translucent pages the background shows through the
                         # outer arms. Keep the central 21 × 22 of the stock 45 × 46.
                         pad = round(min(icon.size) * .26)
                         core = pattern[pad:-pad, pad:-pad].copy()
                         if self.resource.override_image("estate_close_core.png", core):
                             self._patterns["estate_close_core.png"] = core
 
-    def _estate_close(self, screen, data, params):
+    def _recover_close(self, view, screen, data, params):
         """Locate a single bright centre, then verify the full cross at that location."""
         from maa.pipeline import JRecognitionType
 
+        if view.scene == "estate":
+            if not screens.income(view):
+                return None
+        elif view.scene == "gift_bag":
+            # Only the idle bag. The footer changes when a gift is selected.
+            if (view.size != screens.BASE or screens.overlay(view) or screens.free_claim_blocked(view)
+                    or not screens.at(view, "赠送礼物", 163, 44)
+                    or not screens.at(view, "请选择要赠送的礼物", 1120, 670)
+                    or any(h.icon == "gift_mark" or h.text in {"清空选择", "赠送"} for h in view.hits)):
+                return None
+        else:
+            return None
         name = "estate_close_core.png"
         if name not in self._patterns or "close" not in self.edges:
             return None
@@ -449,6 +463,11 @@ class Vision:
             tasker.clear_cache()
 
     def read(self, image: Image.Image) -> View:
+        view = self._profiled_read(image)
+        failure_trace.observed(image, view)
+        return view
+
+    def _profiled_read(self, image: Image.Image) -> View:
         if not profiling.enabled():
             return self._read(image)
         started = perf_counter()
@@ -547,7 +566,7 @@ class Vision:
             self.check_empty_mail(result, image)
         from .entry import mark_home_button
         mark_home_button(result, screen)
-        return result
+        return check_content(result, screen)
 
     def _match_templates(self, view, screen, data, raw) -> bool:
         """Append unique template hits and report an ambiguous mail icon."""
@@ -579,8 +598,8 @@ class Vision:
                 order_by="Score",
             )
             results = self.recognize(JRecognitionType.TemplateMatch, params, data)
-            if (key == "close" and not results and not view.pc and pre_scene == "estate"
-                    and screens.income(view) and (close := self._estate_close(screen, data, params))):
+            if (key == "close" and not results and not view.pc and pre_scene in {"estate", "gift_bag"}
+                    and (close := self._recover_close(view, screen, data, params))):
                 hits.append(close)
             if key == "mail" and len(results) > 1:
                 mail_ambiguous = True

@@ -413,6 +413,10 @@ def test_vision_read_prunes_irrelevant_templates(monkeypatch):
         SimpleNamespace(text="行录", box=(140, 44, 40, 20), score=0.99),
         SimpleNamespace(text="等级购买", box=(760, 132, 72, 20), score=0.99),
     ]
+    # The title can precede the actual reward rail. Render both rows of cards.
+    for x in range(380, 1160, 140):
+        img.paste("silver", (x, 186, x + 85, 302))
+        img.paste("gold", (x, 390, x + 85, 516))
     view3 = v.read(img)
     assert view3.scene == "warrant_book"
     assert set(seen_templates) == {"close.png", "warrant_log.png"}

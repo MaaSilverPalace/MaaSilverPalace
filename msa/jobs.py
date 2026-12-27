@@ -3,7 +3,7 @@
 import re
 from dataclasses import asdict
 
-from . import gifting, mission, warrant
+from . import failure_trace, gifting, mission, warrant
 from .flow import Manual
 from .ledger import Ledger, exclusive
 from .ui_stability import near, stable_pair
@@ -23,12 +23,18 @@ def field(view, box, pattern):
     )
 
 
+class _MissingButton(Manual):
+    """Only a missing label can be sampled again inside a stable read."""
+
+
 def button(view, label, x, y, dx=42, dy=16):
     hits = [
         h
         for h in view.hits
         if h.text == label and h.score >= 0.92 and inside(h, (x, y), dx, dy)
     ]
+    if not hits:
+        raise _MissingButton("没有确认唯一的「" + label + "」")
     if len(hits) != 1:
         raise Manual("没有确认唯一的「" + label + "」")
     return hits[0].point
@@ -66,29 +72,65 @@ def validate(before, options):
     return reserve
 
 
-def stable(runner, read, *, attempts=6, keep=False, timeout_message=None, same=None, blocked=None):
+def stable(runner, read, *, attempts=6, timeout_message=None, same=None,
+           blocked=None, tolerance=4):
+    origin = None
+    known = None
+    missing = None
+
     # A loading overlay can leave both the old balance and button visible.
     def observe(_index):
+        nonlocal origin, known, missing
         view = runner.observe()
+        if origin is not None and (view.pc, view.size) != origin[:2]:
+            raise Manual("设备或画面尺寸发生变化，已停止")
         # A real dialog may itself make the underlying page unrecognizable.
         if blocked and blocked(view):
             raise Manual("出现其他弹窗或消耗提示，已停止操作")
-        return read(view) if runner.last_state.mode == "ready" else None
+        if getattr(runner.last_state, "key", "") == "loading":
+            # An explicit reload invalidates the displayed snapshot. Business
+            # rules independently retain the authorized terms across reloads.
+            known = None
+            return None
+        if view.dark or view.transition or runner.last_state.mode != "ready" or view.scene == "unknown":
+            return None
+        page = view.pc, view.size, view.scene
+        try:
+            value = read(view)
+        except _MissingButton as exc:
+            if origin is not None and page != origin:
+                raise Manual("页面发生变化，未点击") from exc
+            origin = page
+            missing = str(exc)
+            failure_trace.event("missing_button", detail=missing)
+            return None
+        # A domain reader can reject a fading receipt as a gap. Only a
+        # confirmed observation can establish the page for the following pair.
+        if value is None:
+            return None
+        if origin is not None and page != origin:
+            raise Manual("页面发生变化，已停止")
+        origin = page
+        if same is None:
+            # An unreadable frame drops the old coordinates, not the fact
+            # that a particular recipient, amount or price was already seen.
+            if known is not None and known != value[0]:
+                raise Manual("目标或库存正在变化，已停止")
+            known = value[0]
+        missing = None
+        return value
 
     def matches(previous, current):
-        if same is not None:
-            if not same(previous[0], current[0]):
-                return False
-        elif previous[0] != current[0]:
-            raise Manual("目标或库存正在变化，已停止")
-        return near(previous[1], current[1], 4)
+        if same is not None and not same(previous[0], current[0]):
+            return False
+        return near(previous[1], current[1], tolerance)
 
-    pair = stable_pair(runner.wait, observe, matches, attempts=attempts, interval=.3, keep=keep)
+    pair = stable_pair(runner.wait, observe, matches, attempts=attempts, interval=.3)
     if pair:
         return pair[1]
     if callable(timeout_message):
         timeout_message = timeout_message()
-    raise Manual(timeout_message or "页面仍在加载，未连续确认目标和库存，已停止")
+    raise Manual(timeout_message or missing or "页面仍在加载，未连续确认目标和库存，已停止")
 
 
 def check_coffee(runner, book, row):

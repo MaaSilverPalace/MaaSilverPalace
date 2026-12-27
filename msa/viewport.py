@@ -7,7 +7,7 @@ from time import perf_counter
 
 from PIL import Image
 
-from . import profiling
+from . import failure_trace, profiling
 
 BASE = (1280, 720)
 _combat_deadline = ContextVar("combat_deadline", default=None)
@@ -191,6 +191,7 @@ class ScreenDevice:
         return value
 
     def _timed(self, name, call, *args, **kwargs):
+        failure_trace.before_input(name)
         if not profiling.enabled():
             return call(*args, **kwargs)
         started = perf_counter()

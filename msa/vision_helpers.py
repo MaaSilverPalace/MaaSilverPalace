@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from itertools import pairwise
 
 from PIL import Image
 
@@ -361,7 +362,7 @@ def pc_sign_sidebar(view, read):
     )
     if len(rows) < 2:
         return
-    gaps = [(a + b) // 2 for a, b in zip(rows, rows[1:]) if abs(b - a - 142) <= 6]
+    gaps = [(a + b) // 2 for a, b in pairwise(rows) if abs(b - a - 142) <= 6]
     if abs(rows[0] - 212) <= 5 and abs(rows[1] - rows[0] - 71) <= 5:
         gaps.append(rows[0] - 71)
     if len(gaps) != 1:

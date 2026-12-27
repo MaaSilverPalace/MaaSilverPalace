@@ -157,5 +157,5 @@
 
 ## 安全边界与致谢
 
-- **本地运行与安全边界**：画面识别与输入全部在本机完成，默认不保存全屏截图和原始 OCR 全文；资源消耗操作前通过操作账本防重复提交。登录验证、协议确认和付费操作需手动处理。画面不明确时，助手会等待、复核或停止任务；若在提交后中断，请先核对游戏内余额和领取状态再决定是否重跑。
+- 画面识别与输入全部在本机完成。任务失败或需确认时，助手将最近的游戏关键帧和识别日志保存到数据目录的 `failures/`，最多保留 20 组，详见[使用说明](docs/usage.md)。资源消耗前通过操作账本防止重复提交。登录验证、协议确认和付费操作需手动处理。若在提交后中断，请先核对游戏内余额和领取状态再决定是否重跑。
 - **技术栈与致谢**：桌面端基于 C# / WPF（.NET 10），执行器基于 Python 3.12、[MaaFramework](https://github.com/MaaXYZ/MaaFramework) 与 [PP-OCRv5](https://github.com/MaaXYZ/MaaCommonAssets)。界面与任务设计参考了 [MAA](https://github.com/MaaAssistantArknights/MaaAssistantArknights)、[MaaEnd](https://github.com/MaaEnd/MaaEnd)、[March7thAssistant](https://github.com/moesnow/March7thAssistant) 与 [ZenlessZoneZero-OneDragon](https://github.com/OneDragon-Anything/ZenlessZoneZero-OneDragon)。

@@ -80,7 +80,7 @@ def test_titles_still_moving_prevent_a_swipe():
     moving = replace(page, hits=page.hits[:4] + [
         hit(h.text, h.point[0] + 40, h.point[1]) for h in page.hits[4:]
     ])
-    replay = CatalogueReplay(moving)
+    replay = CatalogueReplay(*([moving, page] * 3))
     with pytest.raises(Manual, match="未滑动"):
         combat_nav._find_card(replay.runner(), page, "逃犯的计谋")
     assert not replay.actions

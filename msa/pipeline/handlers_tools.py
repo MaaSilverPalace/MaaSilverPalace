@@ -11,7 +11,6 @@ from maa.custom_recognition import CustomRecognition
 
 from .. import gift_profile, growth, mission, practice, warrant
 from ..flow import Manual
-from ..probes import settled_list_frame
 from .actions import CallbackRegistry
 from .context import PipelineSession
 
@@ -49,8 +48,9 @@ def _practice_lesson_ready(
     _params: dict[str, Any],
 ) -> Any:
     view, state = session.cache.observe(session.runner, raise_manual=False)
-    if not practice.ready(view, state, session.is_pc):
+    if not practice.ready(view, state, session.is_pc) and not practice.lesson_gap(view, session.is_pc):
         return None
+    session.scratch["practice.first"] = view
     return True
 
 
@@ -61,7 +61,8 @@ def _practice_lesson_run(
     _params: dict[str, Any],
 ) -> bool:
     session.scratch["practice.sent"] = practice.send_presses(
-        session.runner, session.scratch["practice.settings"], session.cache.invalidate
+        session.runner, session.scratch["practice.settings"], session.cache.invalidate,
+        first=session.scratch.pop("practice.first"),
     )
     return True
 
@@ -175,42 +176,16 @@ def _growth_fail(
     )
 
 
-def _growth_read(session: PipelineSession, image=None) -> growth.GoalView:
-    runner = session.runner
-    session.cache.invalidate()
-    view = runner.observe(image=image)
-    frame = growth.growth_view(view)
-    target = session.scratch.get("growth.target", "")
-    if (
-        not frame
-        or runner.last_state.key != "growth"
-        or (target and target != frame.name)
-    ):
-        raise Manual("请打开「待办事项 → 历练 → 培养目标」，并保持同一角色")
-    energy = runner.last_state.amount.removeprefix("精力 ") or session.scratch.get(
-        "growth.energy", ""
-    )
-    session.scratch["growth.energy"] = energy
-    return frame
-
-
 def _growth_move(
     session: PipelineSession, page: growth.GoalView, up: bool
 ) -> growth.GoalView:
     runner = session.runner
-    guard = _growth_read(session)
-    if not growth.same_page(page, guard):
-        # A return swipe can coast for more than a second in MuMu.
-        # Permit settling within the same rows, never a different page.
-        runner.wait(0.42)
-        if [r.name for r in page.rows] != [
-            r.name for r in guard.rows
-        ] or not growth.same_page(guard, _growth_read(session)):
-            raise Manual("培养清单发生变化，已停止滚动")
     session.cache.invalidate()
-    runner.device.scroll_growth(up)
-    image = settled_list_frame(runner, growth._list_still, 1.15 if up else 1.65)
-    return _growth_read(session, image)
+    fresh = growth.move_page(runner, page, up)
+    session.scratch["growth.energy"] = runner.last_state.amount.removeprefix(
+        "精力 "
+    ) or session.scratch.get("growth.energy", "")
+    return fresh
 
 
 def _growth_rewind(

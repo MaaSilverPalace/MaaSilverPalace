@@ -342,6 +342,37 @@ def test_plain_receipt_accepts_multiple_stable_cards_and_rejects_an_icon_change(
     assert rail.receipt(view, changed) == {"drops": []}
 
 
+def test_level_receipt_reacquires_after_gaps_before_record_and_close(tmp_path):
+    d = RailDevice(tmp_path)
+    r = runner(d)
+    pending = rail.submit(r, d.book, rail.stable(r))
+    gap = View(BASE, [])
+    shifted = reward()
+    shifted.hits[3] = hit("确认", 774, 652)
+    d.frames = [reward(), gap, shifted, reward(), reward(), gap, shifted, reward()]
+    assert rail.verify_popup(r, d.book, pending)
+    assert d.inputs == [rail.CLAIM, (779, 654)]
+    assert d.book.latest("level")["state"] == "complete"
+    assert r.device.frames[0].scene == "warrant_book"
+
+
+@pytest.mark.parametrize("risk", ["unstable", "paid", "changed"])
+def test_level_receipt_cannot_close_on_one_valid_frame_or_after_conflict(tmp_path, risk):
+    d = RailDevice(tmp_path)
+    r = runner(d)
+    pending = rail.submit(r, d.book, rail.stable(r))
+    paid = reward()
+    paid.hits.append(hit("是否支付", 640, 336))
+    d.frames = [reward(), reward()] + (
+        [reward(), View(BASE, [])] * 3 if risk == "unstable"
+        else [reward(), paid if risk == "paid" else reward(True), reward(), reward()]
+    )
+    with pytest.raises(Manual):
+        rail.verify_popup(r, d.book, pending)
+    assert d.inputs == [rail.CLAIM]
+    assert d.book.latest("level")["state"] == "verified"
+
+
 def test_unitemized_plain_popup_checks_rail_without_crediting_items(tmp_path):
     d = RailDevice(tmp_path)
     r = runner(d)

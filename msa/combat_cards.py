@@ -157,6 +157,46 @@ def _pc_scroll_preview(runner, name, title_y):
     return read(runner, image)
 
 
+def _scroll_pair(runner, page, name, order, *, interval, direction=None):
+    """Pair complete title windows before a swipe, never compare stale coordinates."""
+    group = GROUP_BY_NAME[name]
+    initial = dict(_scroll_titles(page, order))
+
+    def observe(index):
+        view = page if index == 0 else read(runner)
+        if (view.size != s.BASE or view.pc != page.pc or s.overlay(view)
+                or s.unexpected_charge(view)):
+            raise Manual("历练目录发生变化，未滑动")
+        if view.transition or view.dark or identify(view).key == "unknown":
+            return None
+        if identify(view).key not in (group, "training") or any(
+            not h.icon and h.score >= .78 and h.text in GROUP_BY_NAME
+            and GROUP_BY_NAME[h.text] != group and h.point[0] > 294 and 155 < h.point[1] < 575
+            for h in view.hits
+        ):
+            raise Manual("已离开目标历练目录，未滑动")
+        current = dict(_scroll_titles(view, order))
+        if card(view, name):
+            return 0, current, view
+        if direction is not None:
+            if current.keys() - initial.keys():
+                raise Manual("历练目录仍在变化，未滑动")
+            if current.keys() != initial.keys():
+                return None
+        heading = _scroll_direction(view, name)
+        if heading and (direction is None or direction == heading):
+            return heading, current, view
+
+    def settled(a, b):
+        return (a[0] == b[0] and a[1].keys() == b[1].keys()
+                and all(near(point, b[1][key], 8) for key, point in a[1].items()))
+
+    pair = stable_pair(runner.wait, observe, settled, interval=interval)
+    if not pair:
+        raise Manual(f"未能稳定核对「{name}」所在目录，未滑动，未点击")
+    return pair[1]
+
+
 def _find_pc_horizontal_card(runner, page, name, order):
     """Track the scrolling strip by title positions, including partial-card moves."""
     group = GROUP_BY_NAME[name]
@@ -171,24 +211,6 @@ def _find_pc_horizontal_card(runner, page, name, order):
             positions = "、".join(f"{order[k]} x={point[0]}" for k, point in titles.items())
             runner.log(f"{label} · {positions}")
 
-    def observe(index):
-        view = page if index == 0 else read(runner)
-        if view.size != s.BASE or view.guard or s.overlay(view):
-            raise Manual("历练目录发生变化，未滑动")
-        if view.transition or view.dark or identify(view).key == "unknown":
-            return None
-        if not view.pc or identify(view).key != group:
-            raise Manual("已离开目标历练目录，未滑动")
-        if card(view, name):
-            return 0, dict(_scroll_titles(view, order)), view
-        direction = _scroll_direction(view, name)
-        if direction:
-            return direction, dict(_scroll_titles(view, order)), view
-
-    def settled(a, b):
-        return (a[0] == b[0] and a[1].keys() == b[1].keys()
-                and all(near(point, b[1][key], 8) for key, point in a[1].items()))
-
     # Wheel movement can be smaller than one card. Every subsequent
     # action requires a fresh pair and measured progress.
     limit = 2 * len(order)
@@ -199,10 +221,7 @@ def _find_pc_horizontal_card(runner, page, name, order):
             return page
         # Only observation zero can be a preview. The latest matching frame
         # must always pass full-page recognition before any further movement.
-        pair = stable_pair(runner.wait, observe, settled, interval=.06)
-        if not pair:
-            raise Manual(f"未能稳定核对「{name}」所在目录，未点击")
-        direction, current, page = pair[1]
+        direction, current, page = _scroll_pair(runner, page, name, order, interval=.06)
         if not direction:
             log_positions("移动后", current)
             return page
@@ -277,18 +296,11 @@ def find_card(runner, page, name, *, wait_for):
         if previous_edge is not None and (edge - previous_edge) * direction <= 0:
             break
         previous_edge = edge
-        runner.wait(.25)
-        fresh = read(runner)
-        if fresh.pc != page.pc:
-            raise Manual("历练目录平台变化，未滑动")
-        if card(fresh, name):
+        heading, _, fresh = _scroll_pair(
+            runner, page, name, order, interval=.25, direction=direction,
+        )
+        if not heading:
             return fresh
-        current = _scroll_titles(fresh, order)
-        if (_scroll_direction(fresh, name) != direction
-                or len(current) != len(window)
-                or any(i != j or abs(x - u) > 8 or abs(y - v) > 8
-                       for (i, (x, y)), (j, (u, v)) in zip(window, current))):
-            raise Manual("历练目录仍在变化，未滑动")
         runner.wait(0)
         if spec["scroll"] == "x":
             start, end = (1000, 508) if direction > 0 else (508, 1000)
@@ -317,6 +329,11 @@ def select_stage(runner, page, name, *, wait_for):
         if not page.pc and not _scroll_titles(page, (name,)):
             runner.wait(0.52)
             page = read(runner)
+            # A loading frame has no title window from which to infer a swipe.
+            if page.transition:
+                page = wait_for(runner, {group})
+            if page.pc:
+                raise Manual("历练目录平台变化，未点击")
         page = find_card(runner, page, name, wait_for=wait_for)
 
     anchors = _scroll_titles(page, (name,))

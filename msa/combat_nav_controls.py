@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from itertools import count
+from math import ceil
 
 from . import screens as s
 from .combat_read import read
 from .flow import Manual
 from .states import identify
-from .ui_stability import near
+from .ui_stability import near, stable_pair
+
+
+class _GateExpired(Exception):
+    """The repeat gate may fall back to the catalogue without an input."""
 
 
 def _gate_settling(view):
@@ -64,46 +68,54 @@ def _tap_charge(view, which):
 
 
 def stable_tap(runner, first, which, label, *, settling=None, settle_until=None):
-    def checked(view):
-        if view.pc != first.pc or view.size != s.BASE or s.overlay(view) or _tap_charge(view, which):
-            raise Manual("未确认" + label + "，没有点击")
-        if view.dark or view.transition:
-            return None
-        return which(view)
+    """Confirm the same control on consecutive frames, then issue one input."""
+    if settling is None:
+        if which is s.squad_button and first.pc:
+            settling = s.pc_squad_loading
+        elif which is open_gate:
+            settling = _gate_settling
+    error = "未确认" + label + "，没有点击"
+    attempts = 10
+    if settle_until is not None:
+        attempts = max(2, 1 + ceil((settle_until - runner.clock()) / .22))
 
-    a = checked(first)
-    if which is s.squad_button and first.pc and a and settling is None:
-        # The title can vanish between the initial panel and the final lineup.
-        # A missing title invalidates the pair, even when both buttons stay put.
-        settling = s.pc_squad_loading
-    if which is open_gate and settling is None:
-        settling = _gate_settling
-    # Only an explicitly recognised settling state may extend the read window.
-    # The tap itself is never retried.
-    for attempt in count():
-        runner.wait(0.22)
-        view = read(runner)
-        b = checked(view)
-        if a and b and near(a.point, b.point, 8):
-            runner.wait(0)
-            if which is open_gate and getattr(runner.device, "is_pc", False) is True:
-                runner.device.interact()
-            else:
-                runner.device.tap(*b.point)
-            runner.log(("已按 F " if which is open_gate and view.pc else "已点击") + label)
-            runner.wait(1.45)
-            return True
-        if not settling or not (view.dark or view.transition or settling(view)):
-            break
-        if settle_until is None:
-            if attempt >= 8:
-                break
-        elif runner.clock() >= settle_until:
-            return False
-        if not attempt:
+    def observe(index):
+        view = read(runner) if index else first
+        if view.pc != first.pc or view.size != s.BASE or s.overlay(view) or _tap_charge(view, which):
+            raise Manual(error)
+        if settle_until is not None and runner.clock() >= settle_until:
+            raise _GateExpired
+        if view.dark or view.transition or (not view.hits and view.scene == "unknown"):
+            return None
+        hit = which(view)
+        if not hit and not (settling and settling(view)):
+            raise Manual(error)
+        if not hit and index <= 1:
             runner.log(label + "尚未稳定，等待连续两帧确认")
-        a = b
-    raise Manual("未确认" + label + "，没有点击")
+        return hit
+
+    def matches(a, b):
+        if (a.text, a.icon) != (b.text, b.icon):
+            raise Manual(error)
+        return near(a.point, b.point, 8)
+
+    try:
+        pair = stable_pair(runner.wait, observe, matches, attempts=attempts, interval=.22)
+    except _GateExpired:
+        return False
+    if not pair:
+        if settle_until is not None:
+            return False
+        raise Manual(error)
+    runner.wait(0)
+    if which is open_gate and getattr(runner.device, "is_pc", False) is True:
+        runner.device.interact()
+        runner.log("已按 F " + label)
+    else:
+        runner.device.tap(*pair[1].point)
+        runner.log("已点击" + label)
+    runner.wait(1.45)
+    return True
 
 
 def world_motion(device, x, y, xx, yy, ms):

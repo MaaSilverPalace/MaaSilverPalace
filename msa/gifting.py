@@ -37,6 +37,34 @@ def _gift_blocked(view):
     return screens.overlay(view) or screens.free_claim_blocked(view)
 
 
+def _remember_bag(known, key, value):
+    from .flow import Manual
+
+    # Zero can be the placeholder while the visitor panel loads. A positive
+    # allowance, once visible, must never be replaced (even by a zero).
+    if key in ("今日余量", "个人限额") and key not in known and value in ("0", "00"):
+        return
+    if value and known.setdefault(key, value) != value:
+        raise Manual(f"赠礼{key}读数冲突，未选择")
+
+
+def _stable_bag(runner, first, read, **kwargs):
+    from .jobs import stable
+
+    def observe(view):
+        try:
+            return read(view)
+        except NoGiftsLeft:
+            # A no-action sample must agree on both counters and the recipient.
+            return (visitor(view), daily(view), icon(view, "gift_limit")), ()
+
+    observe(first)  # Preserve visible identity and terms before taking a fresh pair.
+    value, point = stable(runner, observe, same=lambda a, b: a == b, blocked=_gift_blocked, **kwargs)
+    if not point:
+        raise NoGiftsLeft(f"{value[0]} · 今日赠礼次数已用完")
+    return value, point
+
+
 def _wait_batch_selection(runner, plan, expected_counts, total, previous_gain):
     from .flow import Manual
     from .jobs import stable
@@ -85,9 +113,8 @@ def _wait_batch_selection(runner, plan, expected_counts, total, previous_gain):
 
 def _select_batch(runner, target, slot, rarity="", count=PERSON_MAX):
     from .flow import Manual
-    from .jobs import stable
 
-    _, name = _open_bag(runner, target)
+    first, name = _open_bag(runner, target)
     expected = name or target
     known = {}
 
@@ -102,8 +129,7 @@ def _select_batch(runner, target, slot, rarity="", count=PERSON_MAX):
             ("收礼人", who), ("今日余量", today),
             ("个人限额", limit), ("默契", icon(view, "trust")),
         ):
-            if value and known.setdefault(key, value) != value:
-                raise Manual(f"赠礼{key}读数冲突，未选择")
+            _remember_bag(known, key, value)
         if not (who and today and limit):
             return None
         result = _batch_plan(view, slot, rarity, count, allow_empty=True)
@@ -118,7 +144,7 @@ def _select_batch(runner, target, slot, rarity="", count=PERSON_MAX):
             view.gift_origin, *point
         )
 
-    plan, (origin, x, y) = stable(runner, read_plan, attempts=10, blocked=_gift_blocked)
+    plan, (origin, x, y) = _stable_bag(runner, first, read_plan, attempts=10)
     plan["origin"] = origin
     plan["trust"] = known.get("默契", "")
     want = plan["want"]
@@ -317,10 +343,10 @@ def _open_bag(runner, target):
     return first, name
 
 
-def _pc_bag_target(runner, first, name, slot, rarity):
+def _bag_target(runner, first, name, slot, rarity):
     """The visitor panel can be legible before the card bases finish fading in."""
     from .flow import Manual
-    from .jobs import ensure, stable
+    from .jobs import ensure
 
     # Gaps discard coordinates, not the previously verified spending limits.
     known = {"收礼人": name} if name else {}
@@ -328,14 +354,14 @@ def _pc_bag_target(runner, first, name, slot, rarity):
     reason = "礼物库存仍在变化，未选择"
 
     def remember(key, value):
-        if value and known.setdefault(key, value) != value:
-            raise Manual(f"赠礼{key}读数冲突，未选择")
+        _remember_bag(known, key, value)
 
     def read(view):
         nonlocal reason
         ensure(view)
-        if not view.pc or view.scene != "gift_bag" or screens.overlay(view):
-            raise Manual("已离开 PC 礼物库存，未选择")
+        _check_gift_readings(view)
+        if view.pc != first.pc or view.scene != "gift_bag" or screens.overlay(view):
+            raise Manual("已离开礼物库存，未选择")
         who, today, limit = visitor(view), daily(view), icon(view, "gift_limit")
         remember("收礼人", who)
         remember("今日余量", today)
@@ -344,9 +370,9 @@ def _pc_bag_target(runner, first, name, slot, rarity):
                 raise Manual("礼物页已有已选礼物，请先清空选择")
             if h.icon == "gift_limit":
                 remember("个人限额", h.text)
-            if not h.icon and h.score >= .93 and h.text.endswith("今日可接受"):
+            if view.pc and not h.icon and h.score >= .93 and h.text.endswith("今日可接受"):
                 remember("收礼人", h.text.removesuffix("今日可接受"))
-        if not (who and today and limit and pc_gift.recipient(view)):
+        if not (who and today and limit) or (view.pc and not pc_gift.recipient(view)):
             reason = "未连续确认收礼人、今日余量或个人限额，未选择"
             return None
         _, choices, _, _ = _bag_choices(view, slot, rarity, allow_empty=True)
@@ -354,28 +380,25 @@ def _pc_bag_target(runner, first, name, slot, rarity):
             reason = f"未确认可用的{wanted}礼物，未选择"
             return None
         point = choices[0]
+        if not view.pc:
+            remember("礼物位置", 1 + round((point[0] - view.gift_origin) / 79))
         for h in view.hits:
             if h.point == point and h.icon in ("gift_purple", "gift_gold", "gift_slot"):
                 remember("礼物位置" if h.icon == "gift_slot" else "品质或偏好", (h.icon, h.text))
         reason = "礼物位置尚未稳定，未选择"
         return who, point
 
-    read(first)
-    return stable(runner, read, blocked=_gift_blocked, timeout_message=lambda: (
+    return _stable_bag(runner, first, read, timeout_message=lambda: (
         reason if runner.last_state.mode == "ready" else "赠礼页面仍在切换，未选择"
     ))
 
 
 def prepare(runner, target="", slot=0, *, select=True, rarity=""):
     from .flow import Manual
-    from .jobs import stable
 
     first, name = _open_bag(runner, target)
     if first.scene == "gift_bag":
-        if first.pc:
-            who, pt = _pc_bag_target(runner, first, name, slot, rarity)
-        else:
-            who, pt = stable(runner, lambda view: candidate(view, slot, rarity), blocked=_gift_blocked)
+        who, pt = _bag_target(runner, first, name, slot, rarity)
         if name and name != who:
             raise Manual("当前赠礼对象与指定收礼人不符，未赠礼" if target else "访客已变化")
         name = who

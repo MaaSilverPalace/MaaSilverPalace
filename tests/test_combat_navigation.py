@@ -1,7 +1,6 @@
 """Stage selection, energy checks and travel from the training directory."""
 
 from dataclasses import replace
-from types import SimpleNamespace
 
 import pytest
 from PIL import Image, ImageDraw
@@ -291,21 +290,15 @@ def test_both_refills_are_preview_only():
             ("62", 700, 343),
         )
 
-    directory = SimpleNamespace(
-        scene="training",
-        size=(1280, 720),
-        hits=[hit("115/240", 1000, 39)],
-        refill_plus=(1049, 41),
-        dark=False,
-        guard="",
-    )
+    directory = equipment_cards(0)
+    directory.hits.append(hit("115/240", 1000, 39))
+    directory.refill_plus = (1049, 41)
     first = page("消耗1稳定剂补充60精力")
     second = page("消耗60反应釜晶体补充60精力")
     assert (
         "稳定剂 6" in identify(first).amount and "反应釜晶体" in identify(second).amount
     )
     assert identify(first).mode == "manual"
-    directory.find = lambda *a, **k: []
     replay = Replay(directory, directory, first, first, second, second, directory)
     assert "已取消" in combat_nav.refill(replay.runner())
     assert replay.actions == [("tap", 1049, 41), ("tap", 700, 281), ("tap", 495, 544)]

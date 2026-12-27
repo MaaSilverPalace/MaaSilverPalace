@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from . import screens
 from .capabilities import PC_LESSON_HINT
 from .combat_modes import COMBAT_MODES
 from .states import State, identify
+from .ui_stability import near, stable_pair
 from .vision import Hit, View, as_bgr
 
 # This is the verified landscape layout. A different character, exercise or
@@ -137,19 +139,15 @@ def local_view(vision, image, keys=None):
 
 
 def target(view):
-    if view.size != (1280, 720) or view.scene != "practice":
+    if (view.size != screens.BASE or view.dark or view.transition or view.scene != "practice"
+            or screens.overlay(view) or screens.unexpected_charge(view)):
         return None
     if view.pc:
         # PCDevice.short_press uses the locked mouse attack, never a UI click.
         return (640, 360)
     for key, (x, y) in LANDMARKS.items():
         hit = view.single(key)
-        if (
-            not hit
-            or hit.score < 0.90
-            or abs(hit.point[0] - x) > 5
-            or abs(hit.point[1] - y) > 5
-        ):
+        if not hit or hit.score < .90 or not near(hit.point, (x, y), 5):
             return None
     return view.single("battle_attack").point
 
@@ -159,7 +157,8 @@ def lesson_hint(pc):
 
 
 def ready(view, state, pc):
-    if view.pc != pc or state.key != "practice" or not target(view):
+    if (view.pc != pc or state.key != "practice" or not target(view)
+            or _different_instruction(view)):
         return False
     # PC classification already requires both titles, controls and aligned captions.
     return pc or (
@@ -181,7 +180,28 @@ def ready(view, state, pc):
     )
 
 
-def send_presses(runner, settings, invalidate=None):
+def _different_instruction(view):
+    return any(
+        "长按" in h.text or "蓄力" in h.text
+        or ("角色教学" in h.text and "侦探" not in h.text)
+        for h in view.hits if not h.icon
+    )
+
+
+def lesson_gap(view, pc):
+    """An incomplete first instruction can be observed, never acted on."""
+    if (view.pc != pc or view.size != screens.BASE or screens.overlay(view)
+            or screens.unexpected_charge(view) or _different_instruction(view)):
+        return False
+    if not view.hits or view.dark or view.transition:
+        return True
+    return view.scene in ("practice", "unknown", "battle_hud") and any(
+        "角色教学" in h.text and "侦探" in h.text and h.score >= .80
+        for h in view.hits if not h.icon
+    )
+
+
+def send_presses(runner, settings, invalidate=None, *, first=None):
     from .flow import Manual
 
     pc = getattr(runner.device, "is_pc", False) is True
@@ -189,25 +209,42 @@ def send_presses(runner, settings, invalidate=None):
     last_start = None
     sent = 0
     budget = runner.clock() + 12
+
+    def opening(index):
+        if index > 1:
+            runner.wait(.15)
+        before = runner.clock()
+        frame = first
+        if index or frame is None:
+            if invalidate:
+                invalidate()
+            frame = runner.vision.read(runner.device.screenshot())
+        if not ready(frame, identify(frame), pc):
+            if lesson_gap(frame, pc):
+                return None
+            raise Manual(lesson_hint(pc))
+        return target(frame), before
+
+    # The initial full-page check and the first press share a pair. Once the
+    # combo starts, retain the short-press cadence and stop on any HUD change.
+    pair = stable_pair(runner.wait, opening, lambda a, b: near(a[0], b[0], 5), interval=0)
+    if not pair:
+        raise Manual(lesson_hint(pc))
+    point, before = pair[1]
     for _ in range(settings.presses):
         if last_start is not None:
             # No catch-up presses when the renderer or transport was slow.
             runner.wait(
                 max(0, last_start + settings.interval_ms / 1000 - runner.clock())
             )
-        before = runner.clock()
-        if invalidate:
-            invalidate()
-        image = runner.device.screenshot()
-        if pc:
-            frame = runner.vision.read(image)
-            if not frame.pc or identify(frame).key != "practice":
+            before = runner.clock()
+            if invalidate:
+                invalidate()
+            image = runner.device.screenshot()
+            frame = runner.vision.read(image) if pc else local_view(runner.vision, image)
+            point = target(frame)
+            if not point or frame.pc != pc or (pc and identify(frame).key != "practice"):
                 break
-        else:
-            frame = local_view(runner.vision, image)
-        point = target(frame)
-        if not point:
-            break
         if runner.clock() - before > 0.8 or runner.clock() > budget:
             raise Manual(f"练习画面变化或截图超时，已停止 · 短按 {sent} 次")
         runner.wait(0)
@@ -230,10 +267,10 @@ def run_practice(runner, settings):
     initial = runner.vision.read(runner.device.screenshot())
     state = identify(initial)
     runner.report(state)
-    if not ready(initial, state, pc):
+    if not ready(initial, state, pc) and not lesson_gap(initial, pc):
         return "manual", lesson_hint(pc)
     try:
-        sent = send_presses(runner, settings)
+        sent = send_presses(runner, settings, first=initial)
     except Manual as error:
         return "manual", str(error)
     final = identify(runner.vision.read(runner.device.screenshot()))

@@ -17,7 +17,24 @@ from tests.pipeline_daily_replay import (
 )
 
 
-def read_frame(labels, local, *, size=screens.BASE, line=None):
+def _mail_panel(size, *, rendered, disabled):
+    """Represent list cards, the reading pane and footer without real mail."""
+    frame = Image.new("RGB", screens.BASE, "#171b29")
+    draw = ImageDraw.Draw(frame)
+    draw.rectangle((60, 18, 196, 72), fill="white")
+    draw.rectangle((45, 637, 177, 695), fill="white")
+    draw.rectangle((243, 637, 430, 695), fill="#777777" if disabled else "white")
+    if rendered:
+        for y in (112, 217, 322, 427):
+            draw.rectangle((64, y, 415, y + 88), fill="#494459")
+            draw.rectangle((98, y + 25, 322, y + 37), fill="#ddd5be")
+        draw.rectangle((461, 107, 1206, 579), fill="#e3dbc6")
+        for y in (154, 192, 230):
+            draw.rectangle((510, y, 983, y + 9), fill="#676068")
+    return frame.resize(size)
+
+
+def read_frame(labels, local, *, size=screens.BASE, line=None, rendered=True, disabled=False):
     from maa.pipeline import JRecognitionType
 
     vision = Vision.__new__(Vision)
@@ -38,8 +55,32 @@ def read_frame(labels, local, *, size=screens.BASE, line=None):
         return local
 
     vision.recognize = recognize
-    view = vision.read(Image.new("RGB", size, "white"))
+    view = vision.read(_mail_panel(size, rendered=rendered, disabled=disabled))
     return view, calls
+
+
+@pytest.mark.parametrize("size", [screens.BASE, (1920, 1080)])
+@pytest.mark.parametrize("disabled", [False, True])
+def test_mounted_footer_without_mail_content_neither_claims_nor_proves_empty(size, disabled):
+    view, _ = read_frame([
+        hit("邮件", 118, 45), hit("删除已读", 111, 661), hit("领取全部", 338, 661),
+    ], [], size=size, rendered=False, disabled=disabled)
+    assert view.transition and not view.single("mail_all") and not view.find("mail_empty")
+    runner, dev, *_ = _make_runner([view])
+    runner.task = "mail"
+    with pytest.raises(Manual):
+        runner.mail()
+    assert not dev.inputs
+
+
+@pytest.mark.parametrize("label", ["暂无邮件", "暂无可领取附件"])
+def test_explicit_empty_inbox_needs_no_list_or_message_body(label):
+    view, _ = read_frame([hit("邮件", 118, 45), hit(label, 640, 360)], [], rendered=False)
+    assert view.scene == "mailbox" and not view.transition and view.find("mail_empty")
+    runner, dev, *_ = _make_runner([view])
+    runner.task = "mail"
+    assert runner.mail() == ("empty", "无需领取")
+    assert dev.captures == 2 and not dev.inputs
 
 
 @pytest.mark.parametrize("missing", [0, 1, 2])

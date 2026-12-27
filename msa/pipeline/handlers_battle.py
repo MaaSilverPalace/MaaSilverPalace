@@ -455,32 +455,9 @@ def _practice_refill_check(
     _argv: CustomAction.RunArg,
     params: dict[str, Any],
 ) -> bool:
-    runner = session.runner
-    option = params["option"]
-    pattern = (
-        "消耗1稳定剂补充60精力"
-        if option == "stabilizer"
-        else "消耗60反应釜晶体补充60精力"
-    )
     try:
-        view = None
-        for _ in range(2):
-            view = combat.read(runner)
-            if not energy.preview_valid(view, pattern):
-                raise Manual("补充方式未核实，已停止，不会点击确认")
-            runner.wait(0.15)
-        assert view is not None
-        session.scratch.setdefault("practice.refill_info", []).append(
-            s.refill_detail(view)
-        )
-        if option == "stabilizer":
-            # Switch to the second tile (crystal) to inspect it; never tap confirm.
-            runner.device.tap(*s.refill_layout(view).preview)
-        else:
-            # Always tap Cancel after verifying crystal preview; never tap confirm.
-            cancel = s.refill_cancel(view)
-            runner.device.tap(*cancel.point)
-        runner.wait(0.85)
+        detail = combat_nav.preview_refill_option(session.runner, params["option"])
+        session.scratch.setdefault("practice.refill_info", []).append(detail)
     finally:
         session.cache.invalidate()
     return True
@@ -492,10 +469,8 @@ def _practice_refill_verify_closed(
     _argv: CustomAction.RunArg,
     _params: dict[str, Any],
 ) -> bool:
-    runner = session.runner
     try:
-        if combat.read(runner).scene != "training":
-            raise Manual("未确认返回历练目录，未点补充")
+        combat_nav.wait_refill_closed(session.runner)
     finally:
         session.cache.invalidate()
     info = session.scratch.get("practice.refill_info", [])

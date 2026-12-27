@@ -72,9 +72,33 @@ def sign_card_settled(view, claim_view, pending_hit):
     )))
 
 
+def _empty_mail_marker(view):
+    empty = view.single("mail_empty")
+    claims = view.find("mail_all", bottom=.42)
+    # A disabled footer keeps the OCR label. Only the matching grey marker
+    # can explain why an inbox shows both a claim label and an empty state.
+    if claims and not (empty and empty.icon == "mail_empty" and len(claims) == 1
+                       and near(empty.point, claims[0].point, 8)):
+        return None
+    return empty
+
+
+def claim_returned(view, state, submitted, pending=None):
+    """Only a clear return to the submitted page can start or extend a pair."""
+    if (state.mode != "ready" or view.dark or view.transition or view.pc != submitted.pc
+            or view.size != submitted.size or view.scene != submitted.scene
+            or screens.overlay(view) or screens.free_claim_blocked(view)):
+        return False
+    if submitted.scene == "mailbox":
+        return bool(_empty_mail_marker(view))
+    return sign_card_settled(view, submitted, pending)
+
+
 class RewardTasks:
     def claim(self, view, key, label, empty_key):
         if view.find(empty_key):
+            if key == "mail_all":
+                return self.empty_mail_result(view)
             return "empty", "无需领取"
         view = self.press(view, key, label, bottom=0.42 if key == "mail_all" else 0)
         pending = view.single(key) if key == "sign_take" and view.pending_sign else None
@@ -104,6 +128,7 @@ class RewardTasks:
                 deadline = max(deadline, self.clock() + 5)
                 continue
             if result.scene in ("reward", "item_received"):
+                settled_since = None
                 if dismissed:
                     if self.clock() > deadline:
                         raise Manual("奖励提示尚未消失，不重复点击")
@@ -121,42 +146,63 @@ class RewardTasks:
                 if dismissed:
                     deadline = max(deadline, self.clock() + 5)
                     continue
-            if key == "sign_take" and sign_card_settled(result, view, pending):
-                if dismissed or not pending:
+            if claim_returned(result, self.last_state, view, pending):
+                # A confirmed receipt and the matching original card form the
+                # restart boundary. sign_after_claim reads again before a switch.
+                if key == "sign_take" and (dismissed or not pending):
                     return "done", "已确认今日签到完成"
-                # Some reward overlays appear after the card itself has changed.
+                # A receipt can lag behind a changed card or a disabled mailbox.
                 if settled_since is None:
                     settled_since = self.clock()
-                if self.clock() - settled_since >= 2.5:
-                    return "done", "已确认今日签到完成"
-            elif key == "sign_take":
-                settled_since = None
-            if (
-                key == "mail_all"
-                and result.scene == view.scene
-                and result.find(empty_key)
-            ):
-                if dismissed:
+                    if key == "mail_all" and not dismissed:
+                        self.log("邮件领取已提交，等待物品结果")
+                elif key == "sign_take":
+                    if self.clock() - settled_since >= 2.5:
+                        return "done", "已确认今日签到完成"
+                elif dismissed:
                     return "done", "已确认奖励提示及邮箱无待领取附件"
-                # The receive-all button can dim before the result animation.
-                if settled_since is None:
-                    settled_since = self.clock()
-                    self.log("邮件领取已提交，等待物品结果")
-                if self.clock() - settled_since >= 3:
+                elif self.clock() - settled_since >= 3:
                     return "done", "已确认邮箱无待领取附件，未读到物品明细"
-            elif key == "mail_all":
+            else:
                 settled_since = None
             if self.clock() > deadline:
                 raise Manual("领取结果未确认，不重复点击")
             self.wait(self.timing.poll_ms / 1000)
 
 
+    def empty_mail_result(self, box):
+        """A dim footer may appear briefly before the first letter loads."""
+        error = "未能连续确认邮箱无待领取附件，未领取"
+
+        def read(index):
+            view = self.observe() if index else box
+            if (view.pc != box.pc or view.size != box.size or screens.overlay(view)
+                    or screens.free_claim_blocked(view)):
+                raise Manual(error)
+            if view.dark or view.transition or view.scene == "unknown":
+                return None
+            if view.scene != "mailbox":
+                raise Manual(error)
+            marker = _empty_mail_marker(view)
+            if not marker and (view.find("mail_all", bottom=.42) or view.find("mail_empty")):
+                raise Manual(error)
+            if marker and (not index or self.last_state.mode == "ready") and self._mailbox_ready(view):
+                return marker
+
+        def same(a, b):
+            return (a.icon, a.text) == (b.icon, b.text) and near(a.point, b.point, 16)
+
+        if not stable_pair(self.wait, read, same):
+            raise Manual(error)
+        return "empty", "无需领取" if self.options.claim_mail else "仅检查 · 无待领取附件"
+
     def mail(self):
         box = self.open_page("mail", "邮箱", {"mailbox"})
         if not self.options.claim_mail:
             if box.find("mail_empty"):
-                return "empty", "仅检查 · 无待领取附件"
-            if not box.single("mail_all", bottom=0.42):
+                return self.empty_mail_result(box)
+            if (screens.overlay(box) or screens.free_claim_blocked(box)
+                    or not box.single("mail_all", bottom=0.42)):
                 raise Manual("未能确认邮件附件状态")
             return "available", "仅检查 · 发现领取入口，未领取"
         return self.claim(box, "mail_all", "领取全部邮件附件", "mail_empty")
@@ -197,6 +243,7 @@ class RewardTasks:
         if page.sign_status != "other_week":
             return page
         if page.single("opening_next"):
+            arrow = "opening_next"
             start, end, other, label = (
                 (1050, 500),
                 (450, 500),
@@ -205,6 +252,7 @@ class RewardTasks:
             )
             direction = "向右滑动查看"
         elif page.single("opening_prev"):
+            arrow = "opening_prev"
             start, end, other, label = (
                 (450, 500),
                 (1050, 500),
@@ -214,16 +262,20 @@ class RewardTasks:
             direction = "向左滑动查看"
         else:
             return page
-        self.wait(0.25)
-        fresh = self.observe()
-        if (
-            self.last_state.mode != "ready"
-            or fresh.scene != "signin"
-            or fresh.event_name != "opening"
-            or fresh.sign_status != "other_week"
-            or screens.overlay(fresh)
-        ):
-            raise Manual("开幕签到画面已变化，未滑动卡片")
+
+        def edge(frame):
+            if frame.find(other) or frame.sign_status in ("blocked", "ambiguous", "available", "done"):
+                raise Manual("开幕签到画面已变化，未滑动卡片")
+            if frame.sign_status == "other_week":
+                if frame.opening_grid != page.opening_grid:
+                    raise Manual("开幕签到卡片已变化，未滑动")
+                return frame.single(arrow)
+
+        self.confirm_control(
+            page, edge, "未连续确认开幕签到翻页方向，未滑动", interval=.25,
+            blocked=lambda f: screens.overlay(f) or screens.free_claim_blocked(f),
+        )
+        self.wait(0)
         self.device.gesture(*start, *end, 450)
         self.log("开幕签到 · " + direction)
         self.wait(0.9)

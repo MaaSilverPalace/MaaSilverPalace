@@ -7,7 +7,7 @@ from dataclasses import replace
 from random import uniform
 from time import monotonic, sleep
 
-from . import entry, pc_ui, profiling, screens, warrant
+from . import entry, failure_trace, pc_ui, profiling, screens, warrant
 from .dungeons import GROUPS
 from .flow_enter import EnterTasks, LaunchBudget
 from .flow_rewards import RewardTasks
@@ -131,6 +131,7 @@ class Runner(EnterTasks, RewardTasks):
 
 
     def report(self, state):
+        failure_trace.event("state", page=state.key, mode=state.mode)
         self.last_state = state
         if self.on_state:
             self.on_state(state)
@@ -140,6 +141,7 @@ class Runner(EnterTasks, RewardTasks):
 
 
     def log(self, message):
+        failure_trace.event("log", detail=message)
         self.emit("log", message=message)
 
 
@@ -160,6 +162,7 @@ class Runner(EnterTasks, RewardTasks):
         if image is None:
             image = self.device.screenshot()
         view = self.vision.read(image)
+        failure_trace.observed(image, view)
         state = classify_state(self, view, accepted_entrances=accepted_entrances,
                                accept_update=accept_update)
         self.report(state)
@@ -299,11 +302,12 @@ class Runner(EnterTasks, RewardTasks):
         origin = view
         if blocked(origin):
             raise Manual(error)
-        initial = button(view)
+        initial = None if view.dark or view.transition else button(view)
+        identity = (initial.icon, initial.text) if initial else None
         tab = view.active_warrant
 
         def observe(index):
-            nonlocal tab
+            nonlocal tab, identity
             if index == 0:
                 return (origin, initial) if initial else None
             fresh = self.observe()
@@ -330,9 +334,10 @@ class Runner(EnterTasks, RewardTasks):
                 return None
             # A position change starts a fresh pair. A different control must
             # not inherit the original intent even when its position matches.
-            if (initial and verify and not sliding
-                    and (initial.icon, initial.text) != (verify.icon, verify.text)):
-                raise Manual(error)
+            if verify and not sliding:
+                if identity and identity != (verify.icon, verify.text):
+                    raise Manual(error)
+                identity = (verify.icon, verify.text)
             return (fresh, verify) if verify else None
 
         def matches(previous, current):
@@ -345,6 +350,7 @@ class Runner(EnterTasks, RewardTasks):
         raise Manual(error)
 
     def press(self, view: View, key: str, label: str, *, bottom=0.0, scope=""):
+        failure_trace.event("control", key=key)
         if self.task in {"warrant", "locate"}:
             allowed = {
                 "home": {"menu", "warrant"},
@@ -399,8 +405,11 @@ class Runner(EnterTasks, RewardTasks):
             return hit
 
         target = button(view)
+        # A missing label can fade in after the page heading. Conflicting
+        # matches and an unverified title/award are never a navigation hint.
         if (target is None and not group_tab and not sign_tab
-                and key not in {"mail_all", "sign_take", "close", "warrant_close"}):
+                and key not in {"mail_all", "sign_take", "close", "warrant_close"}
+                and (key in {"start", "dismiss"} or view.find(key, bottom=bottom))):
             raise Manual(f"未找到唯一的{label}，可在识别调试中检查或校准")
         action = (
             self.task,
@@ -527,8 +536,6 @@ class Runner(EnterTasks, RewardTasks):
             if not screen.in_menu:
                 if screen.find(key):
                     raise Manual(f"{label}入口不唯一，未点击")
-                if not screen.single("menu"):
-                    raise Manual("未确认主界面菜单图标，请在识别调试中检查菜单模板")
                 self.press(screen, "menu", "菜单")
             else:
                 self.log(f"菜单已打开，等待识别{label}入口")

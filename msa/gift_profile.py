@@ -15,6 +15,7 @@ from .gift_profile_entry import (
     open_companion,
     open_role_list,
     open_role_menu,
+    profile_blocked,
     stop_locked,
 )
 from .gift_profile_view import (
@@ -33,7 +34,7 @@ from .gift_profile_view import (
     pc_gift_entry,
     role_grid,
 )
-from .ui_stability import near
+from .ui_stability import near, stable_pair
 from .warrant import inside
 
 # Keep page readers available to the mission, gift and vision entry points.
@@ -317,6 +318,15 @@ _ROSTER_LAYOUTS = {"gift_roles": "identity", "gift_grid": "profile"}
 _ROSTER_SCROLL_LIMIT = 6
 
 
+def _cell(point, *, roles=False, pc=False):
+    """Compare grid identities, leaving the latest observed centre for input."""
+    offset = 6 if roles else 0
+    xs = PC_COLUMNS if pc else [2 * x for x in COLUMNS["identity" if roles else "profile"]]
+    ys = PC_ROWS if pc else [136 + offset + 138 * n for n in range(4)]
+    return next(((i, j) for i, x in enumerate(xs) for j, y in enumerate(ys)
+                 if near(point, (x, y), 4)), None)
+
+
 def _roster_visible(view, scene):
     return (not view.pc and view.scene == scene and view.gift_roster is not None
             and not view.transition and not screens.overlay(view))
@@ -332,19 +342,23 @@ def _portrait_selected(view, scene, candidate):
                 and abs(selected[1] - candidate.center[1]) <= 20)
 
 
-def _settled_roster(runner, scene):
+def _settled_roster(runner, scene, first=None):
     from .flow import Manual
-    previous = None
-    for attempt in range(5):
-        if attempt:
-            runner.wait(.35)
-        current = runner.observe()
-        if runner.last_state.mode != "ready" or not _roster_visible(current, scene):
-            previous = None
-            continue
-        if previous is not None and same_panel(previous, current.gift_roster):
-            return current
-        previous = current.gift_roster
+
+    def sample(index):
+        current = first if index == 0 and first is not None else runner.observe()
+        if current.pc or current.size != screens.BASE or profile_blocked(current):
+            raise Manual("角色列表已变化，未切换角色")
+        if current.dark or current.transition or current.scene == "unknown":
+            return None
+        if current.scene != scene:
+            raise Manual("已离开角色列表，未切换角色")
+        return current if _roster_visible(current, scene) else None
+
+    pair = stable_pair(runner.wait, sample, lambda a, b: same_panel(a.gift_roster, b.gift_roster),
+                       attempts=5, interval=.35)
+    if pair:
+        return pair[1]
     raise Manual("角色列表未停稳或页面已变化，未切换角色")
 
 
@@ -367,7 +381,7 @@ def _select_portrait(runner, first, target):
             raise Manual(f"「{target}」的头像有多个匹配，未切换角色")
         return hits[0] if hits else None
 
-    current = first
+    current = _settled_roster(runner, scene, first)
     hit = find(current)
     if hit is None:
         # The game may reopen part-way down. Search forward, then toward the top.
@@ -392,10 +406,11 @@ def _select_portrait(runner, first, target):
         runner.wait(.7)
         # The list can be visible before it accepts a selection. Retry only
         # if the same roster is still in place and the border did not move.
-        fresh = runner.observe()
-        if (_roster_visible(fresh, scene) and not _portrait_selected(fresh, scene, hit)
-                and same_panel(current.gift_roster, fresh.gift_roster)):
-            runner.device.tap(*point)
+        fresh = _settled_roster(runner, scene)
+        if (not _portrait_selected(fresh, scene, hit)
+                and same_panel(current.gift_roster, fresh.gift_roster)
+                and (again := find(fresh)) and near(again.center, hit.center, 2)):
+            runner.device.tap(*(2 * axis for axis in again.center))
             runner.wait(.7)
     runner.log(f"赠礼 · 头像候选 {target}，等待游戏内姓名确认")
     return hit
@@ -454,11 +469,13 @@ def open_profile_recipient(runner, first, target):
                     hint = candidate_name
         if portrait is not None:
             def selected(view):
+                if view.pc or view.scene != "gift_roles" or profile_blocked(view):
+                    raise Manual("角色列表已变化，未进入同谋")
                 if _portrait_selected(view, "gift_roles", portrait):
                     return target, (666, 160)
                 return None
         else:
-            def card(view, *, require_portrait=False):
+            def card(view):
                 found = [
                     h
                     for h in view.hits
@@ -466,31 +483,33 @@ def open_profile_recipient(runner, first, target):
                 ]
                 active = view.single("profile_selected")
                 if (
-                    view.scene != "gift_roles"
-                    or screens.overlay(view)
-                    or not active
-                    or active.point[0] not in (124, 244, 364, 484)
-                    or active.point[1] not in (142, 280, 418, 556)
+                    view.scene != "gift_roles" or view.pc or view.size != screens.BASE
+                    or len(view.find("profile_selected")) > 1
                 ):
                     raise Manual("未确认唯一的角色选框，请先选好收礼人")
                 if target and len(found) > 1:
                     raise Manual(f"「{target}」的头像有多个匹配，未切换角色")
-                if require_portrait and not found:
-                    raise Manual("切换后的头像未确认，未进入同谋")
+                if not active:
+                    return None
                 # A skin can change the portrait. Closing the list is reversible.
                 # Only the two matching names on the identity page authorize 同谋.
-                return active.point, found[0].point if target and found else active.point
+                point = found[0].point if target and found else active.point
+                old, new = _cell(active.point, roles=True), _cell(point, roles=True)
+                if old is None or new is None:
+                    raise Manual("未确认唯一的角色选框，请先选好收礼人")
+                return (old, new), point
 
-            active, point = stable(runner, card)
-            if active != point:
+            (old, new), point = stable(runner, card, blocked=profile_blocked)
+            if old != new:
                 runner.device.tap(*point)
                 runner.wait(0.8)
             else:
                 runner.log("赠礼 · 已定位当前选框，返回身份页核对姓名")
 
             def selected(view):
-                if view.scene != "gift_roles" or screens.overlay(view):
-                    return None
+                if (view.scene != "gift_roles" or view.pc or profile_blocked(view)
+                        or len(view.find("profile_selected")) > 1):
+                    raise Manual("角色列表或选框已变化，未进入同谋")
                 found = [
                     h
                     for h in view.hits
@@ -499,19 +518,19 @@ def open_profile_recipient(runner, first, target):
                 marker = view.single("profile_selected")
                 if target and len(found) > 1:
                     raise Manual(f"「{target}」的头像有多个匹配，未切换角色")
-                if (
-                    not marker
-                    or marker.point[0] not in (124, 244, 364, 484)
-                    or marker.point[1] not in (142, 280, 418, 556)
-                    or marker.point != point
-                ):
+                if not marker:
                     return None
-                if active != point and not any(h.point == point for h in found):
+                active = _cell(marker.point, roles=True)
+                if active not in (old, new):
+                    raise Manual("选中角色已变化，未进入同谋")
+                if active != new or (old != new and not found):
                     return None
+                if found and _cell(found[0].point, roles=True) != new:
+                    raise Manual("角色头像位置已变化，未进入同谋")
                 # Tapping the empty area outside the list reveals the identity and name.
                 return target, (666, 160)
 
-        _, outside = stable(runner, selected, attempts=10, keep=True)
+        _, outside = stable(runner, selected, attempts=10, blocked=profile_blocked)
         runner.wait(0.5)
         runner.device.tap(*outside)
         # A character entrance animation may consume the outside tap.
@@ -519,8 +538,15 @@ def open_profile_recipient(runner, first, target):
         runner.wait(.7)
         first = runner.observe()
         if first.scene != "gift_identity":
-            if first.scene == "gift_roles" and selected(first):
-                runner.device.tap(*outside)
+            if first.scene == "gift_roles":
+                def still_selected(index):
+                    current = runner.observe() if index else first
+                    return selected(current) if current.scene == "gift_roles" else None
+
+                pair = stable_pair(runner.wait, still_selected,
+                                   lambda a, b: a[0] == b[0] and near(a[1], b[1], 4), attempts=2)
+                if pair:
+                    runner.device.tap(*pair[1][1])
             first = runner.until({"gift_identity"}, 12, "未返回角色身份页")
         current_name = identity_name(first)
         if target and current_name and not recipient(first):
@@ -557,19 +583,15 @@ def choose(runner, first, target):
     def profile(view):
         who = name(view)
         mark = view.single("profile_grid")
-        if view.pc != first.pc or screens.overlay(view):
+        if (view.pc != first.pc or view.size != first.size or view.scene != "profile_gift"
+                or len(view.find("profile_grid")) > 1):
             raise Manual("侧写页面已变化，未切换")
-        if view.pc and view.scene == "profile_gift" and not who:
+        body = android_body(view) if not view.pc else None
+        if (who and who != name(first)) or (body and body.text != name(first)):
+            raise Manual("侧写角色名已变化，未切换")
+        if not who or not mark or not matching_body(view, who):
             return None
-        if view.pc and who == name(first) and not mark:
-            return None
-        if (
-            not who
-            or who != name(first)
-            or not mark
-            or not inside(mark, (1073, 40) if view.pc else (1186, 664), 3, 3)
-            or not matching_body(view, who)
-        ):
+        if not inside(mark, (1073, 40) if view.pc else (1186, 664), 4, 4):
             raise Manual("未确认侧写角色或角色列表入口，未切换")
         return who, mark.point
 
@@ -579,78 +601,59 @@ def choose(runner, first, target):
         else:
             runner.device.tap(*point)
 
-    def pc_cell(point):
-        return next(((i, j) for i, x in enumerate(PC_COLUMNS) for j, y in enumerate(PC_ROWS)
-                     if near(point, (x, y), 4)), None)
+    def check_grid(view):
+        if (view.pc != first.pc or view.size != first.size or view.scene != "gift_grid"
+                or len(view.find("profile_selected")) > 1 or len(view.find("profile_back")) > 1):
+            raise Manual("角色列表或选框已变化，未切换")
 
     expected_cell = previous_cell = None
 
     def card(view):
+        check_grid(view)
         candidates = [
             h for h in view.hits if h.icon == "profile_candidate" and h.text == target
         ]
         selected = view.single("profile_selected")
         back = grid_back(view)
-        if view.pc:
-            if not first.pc or view.scene != "gift_grid" or screens.overlay(view) or len(candidates) > 1:
-                raise Manual(f"未唯一识别「{target}」，请在侧写中选好角色")
-            if not selected or not back:
-                return None
-            point = candidates[0].point if candidates else _pc_portrait(view, target)
-            if not point:
-                return None
-            active = pc_cell(selected.point)
-            cell = pc_cell(point)
-            if not active or not cell or (expected_cell and cell != expected_cell):
-                raise Manual("角色列表位置已变化，未切换")
-            if expected_cell and active != expected_cell:
-                if active == previous_cell:
-                    return None  # The selection border has not moved yet.
-                raise Manual("选中的角色已变化，未继续操作")
-            return (active, cell), point
-        xs = (118, 238, 358, 478)
-        ys = (136, 274, 412, 550)
-        if (
-            view.scene != "gift_grid"
-            or view.pc != first.pc
-            or screens.overlay(view)
-            or not back
-            or not selected
-            or len(candidates) != 1
-            or candidates[0].point[0] not in xs
-            or candidates[0].point[1] not in ys
-            or selected.point[0] not in xs or selected.point[1] not in ys
-        ):
+        if len(candidates) > 1:
             raise Manual(f"未唯一识别「{target}」，请在侧写中选好角色")
-        return selected.point, candidates[0].point
+        point = candidates[0].point if candidates else None
+        if view.pc and not point:
+            point = _pc_portrait(view, target)
+        if not selected or not back or not point:
+            return None
+        active = _cell(selected.point, pc=view.pc)
+        cell = _cell(point, pc=view.pc)
+        if not active or not cell or (expected_cell and cell != expected_cell):
+            raise Manual("角色列表位置已变化，未切换")
+        if expected_cell and active != expected_cell:
+            if active == previous_cell:
+                return None  # The selection border has not moved yet.
+            raise Manual("选中的角色已变化，未继续操作")
+        return (active, cell), point
 
     if first.pc and first.scene == "profile_gift" and not name(first):
         first = runner.until({"profile_gift"}, 10, "未确认当前角色侧写姓名", check=name)
     switched = first.scene == "profile_gift" and bool(target) and name(first) != target
     if switched:
-        _, pt = stable(runner, profile)
+        _, pt = stable(runner, profile, blocked=profile_blocked)
         runner.log(f"赠礼 · 正在角色列表中查找{target}")
         runner.device.tap(*pt)
         first = runner.until({"gift_grid"}, 12, "未识别侧写角色列表")
     if first.scene == "gift_grid" and not target:
         def current(view):
+            check_grid(view)
             selected = view.single("profile_selected")
             back = grid_back(view)
             who = grid_name(view, r"[\u4e00-\u9fff·]{1,10}")
-            if (view.pc and first.pc and view.scene == "gift_grid" and not screens.overlay(view)
-                    and (not selected or not who or not back)):
+            if not selected or not who or not back:
                 return None
-            if (
-                view.scene != "gift_grid" or screens.overlay(view) or not selected
-                or not who or not back or view.pc != first.pc
-            ):
-                raise Manual("未确认侧写列表的选框和姓名，未赠礼")
-            slot = pc_cell(selected.point) if view.pc else selected.point
+            slot = _cell(selected.point, pc=view.pc)
             if slot is None:
                 raise Manual("未确认选中的角色位置")
             return (who, slot), back.point
 
-        (who, _), back = stable(runner, current)
+        (who, _), back = stable(runner, current, blocked=profile_blocked)
         leave_grid(back)
         first = runner.until(
             {"profile_gift", "gift_locked"}, 25, "未确认当前角色侧写",
@@ -658,41 +661,28 @@ def choose(runner, first, target):
         )
     elif first.scene == "gift_grid":
         portrait = _select_portrait(runner, first, target)
-        if first.pc:
-            (previous_cell, expected_cell), pt = stable(runner, card)
+        if portrait is None:
+            (previous_cell, expected_cell), pt = stable(runner, card, blocked=profile_blocked)
             if previous_cell != expected_cell:
                 runner.device.tap(*pt)
-        elif portrait is None:
-            active, pt = stable(runner, card)
-            if active != pt:
-                runner.device.tap(*pt)
-                runner.wait(0.7)
-                active2, pt2 = stable(runner, card)
-                if active2 != pt or pt2 != pt:
-                    raise Manual("未确认角色选框，未继续操作")
+                if not first.pc:
+                    runner.wait(0.7)
 
         def same_name(view):
             return grid_name(view, r"[\u4e00-\u9fff·]{1,10}") == target
 
         def checked_back(view):
-            if first.pc:
-                if not view.pc:
-                    raise Manual("角色列表平台已变化")
-                who = grid_name(view, r"[\u4e00-\u9fff·]{1,10}")
-                if who and who != target:
-                    raise Manual("选中头像与角色名不符")
-                if not who or card(view) is None:
-                    return None
-                return target, grid_back(view).point
-            selected = (_portrait_selected(view, "gift_grid", portrait) if portrait is not None
-                        else card(view) == (pt, pt))
-            back = grid_back(view)
-            if not selected or not back or not same_name(view):
+            check_grid(view)
+            who = grid_name(view, r"[\u4e00-\u9fff·]{1,10}")
+            if who and who != target:
                 raise Manual("选中头像与角色名不符")
-            return target, back.point
+            selected = (_portrait_selected(view, "gift_grid", portrait) if portrait is not None
+                        else card(view) is not None)
+            back = grid_back(view)
+            return (target, back.point) if who and selected and back else None
 
         runner.until({"gift_grid"}, 12, "未识别选中角色的姓名", check=same_name)
-        _, back = stable(runner, checked_back)
+        _, back = stable(runner, checked_back, blocked=profile_blocked)
         leave_grid(back)
         first = runner.until(
             {"profile_gift", "gift_locked"},

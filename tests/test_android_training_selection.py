@@ -120,7 +120,11 @@ def test_android_ocr_with_icon_joined_to_button_uses_the_latest_verified_positio
             return []
 
         vision.recognize = recognize
-        view = vision.read(Image.new("RGB", (1280, 720), "white"))
+        # Keep the two card bodies visible to the page readiness check.
+        image = Image.new("RGB", (1280, 720), "white")
+        image.paste("#646464", (398, 164, 654, 318))
+        image.paste("#646464", (398 + dx, 336 + dy, 654 + dx, 490 + dy))
+        view = vision.read(image)
         assert calls == crops
         return view
 

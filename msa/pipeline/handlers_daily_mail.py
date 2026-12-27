@@ -8,8 +8,9 @@ from maa.context import Context
 from maa.custom_action import CustomAction
 from maa.custom_recognition import CustomRecognition
 
-from .. import android_mail
+from .. import android_mail, screens
 from ..flow import Manual
+from ..flow_rewards import claim_returned
 from .context import PipelineSession
 from .daily_common import _open_page_for_platform
 
@@ -70,8 +71,9 @@ def _mail_state(
         if (
             state.mode == "ready"
             and view.scene == "mailbox"
-            and not view.find("mail_empty")
-            and len(view.find("mail_all", bottom=0.42)) > 1
+            and (screens.free_claim_blocked(view) or (
+                not view.find("mail_empty") and len(view.find("mail_all", bottom=0.42)) > 1
+            ))
         ):
             return {"box": (0, 0, 1, 1), "detail": {"reason": "ambiguous"}}
         return None
@@ -123,10 +125,9 @@ def _record_mail(
 ) -> bool:
     kind = params.get("kind")
     if kind == "empty":
-        if not session.runner.options.claim_mail:
-            session.scratch["mail.result"] = ("empty", "仅检查 · 无待领取附件")
-        else:
-            session.scratch["mail.result"] = ("empty", "无需领取")
+        view, _ = session.cache.observe(session.runner, raise_manual=True)
+        session.cache.invalidate()
+        session.scratch["mail.result"] = session.runner.empty_mail_result(view)
     elif kind == "available_check_only":
         session.scratch["mail.result"] = ("available", "仅检查 · 发现领取入口，未领取")
     else:
@@ -157,7 +158,9 @@ def _mail_claim(
     view = session.scratch.pop("mail.claim_view", None)
     if view is None:
         view, _ = session.cache.observe(runner, raise_manual=True)
-    runner.press(view, "mail_all", "领取全部邮件附件", bottom=0.42)
+    session.scratch["mail.claim_view"] = runner.press(
+        view, "mail_all", "领取全部邮件附件", bottom=0.42
+    )
     session.cache.invalidate()
     session.scratch["mail.claim_deadline"] = runner.clock() + runner.timing.page_seconds
     session.scratch["mail.settled_since"] = None
@@ -189,11 +192,9 @@ def _mail_claim_state(
             return True
         return None
     if branch == "settled":
-        if view.scene == "mailbox" and view.find("mail_empty"):
-            if dismissed:
-                return True
-            if settled_since is not None and runner.clock() - settled_since >= 3:
-                return True
+        if (settled_since is not None and claim_returned(view, state, session.scratch["mail.claim_view"])
+                and (dismissed or runner.clock() - settled_since >= 3)):
+            return True
         return None
     if branch == "timeout":
         return True if runner.clock() > deadline else None
@@ -217,6 +218,7 @@ def _mail_dismiss_award(
     else:
         return True
     session.scratch["mail.dismissed"] = True
+    session.scratch["mail.settled_since"] = None
     session.scratch["mail.claim_deadline"] = max(
         session.scratch.get("mail.claim_deadline", 0.0), runner.clock() + 5
     )
@@ -262,12 +264,15 @@ def _mail_claim_poll(
     _params: dict[str, Any],
 ) -> bool:
     runner = session.runner
-    view, _ = session.cache.observe(runner, raise_manual=False)
+    view, state = session.cache.observe(runner, raise_manual=False)
     dismissed = bool(session.scratch.get("mail.dismissed", False))
-    if view.scene == "mailbox" and view.find("mail_empty"):
-        if not dismissed and session.scratch.get("mail.settled_since") is None:
+    if claim_returned(view, state, session.scratch["mail.claim_view"]):
+        # A returning inbox must be empty on two successive polls, even
+        # when a receipt appeared. Never reuse the pre-popup observation.
+        if session.scratch.get("mail.settled_since") is None:
             session.scratch["mail.settled_since"] = runner.clock()
-            runner.log("邮件领取已提交，等待物品结果")
+            if not dismissed:
+                runner.log("邮件领取已提交，等待物品结果")
     else:
         # The reward title can appear before its dismiss control. Time on
         # that animation is not evidence that the mailbox stayed empty.

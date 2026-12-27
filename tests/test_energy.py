@@ -168,6 +168,18 @@ def test_energy_clock_waits_for_a_fresh_pair_after_missing_balance():
     assert clicks == [(1097, 41), (496, 544)]
 
 
+def test_energy_clock_waits_out_loading_before_and_after_each_input():
+    page = tier_panel(2)
+    page.hits[6] = hit("13/240", 1048, 40)
+    loading = View((1280, 720), [], transition=True)
+    popup = clock_popup()
+    runner, clicks = mock_runner(
+        loading, page, loading, page, page, loading, popup, loading, popup, popup, loading, page,
+    )
+    assert "22:41:26" in energy_clock.read_clock(runner)
+    assert clicks == [(1097, 41), (496, 544)]
+
+
 @pytest.mark.parametrize("change", ["missing", "out_of_range", "conflict", "popup"])
 def test_energy_clock_never_taps_across_a_gap_or_invalid_reading(change):
     page, other = tier_panel(2), tier_panel(2)
@@ -317,7 +329,7 @@ def test_android_ocr_plus_cannot_authorize_a_missing_or_wrong_icon(shape, x):
     page, image = android_bar("0/240+", x=x, shape=shape)
     verify_stage_energy(page, lambda _: "0/240", image)
     assert s.energy(page) == "0/240" and s.refill_icon(page) is None
-    runner, clicks = mock_runner(page)
+    runner, clicks = mock_runner(*([page] * 6))
     with pytest.raises(Manual, match="精力加号"):
         energy.restore(runner, None, "0/240", replace(AUTO, refill=True))
     assert not clicks
