@@ -580,9 +580,9 @@ internal static class Program
         Named<RadioButton>("HomeNav").IsChecked=true;
         Named<RadioButton>("HistoryNav").IsChecked = true;
         Save("records-highlights",874,523);
-        if (!historyLog.Items.Cast<Entry>().SequenceEqual(logs.Where(e=>e.Color=="#228465")) ||
+        if (!historyLog.Items.Cast<Entry>().SequenceEqual(logs.TakeLast(LogView.Limit)) ||
             !OnPage(Named<Button>("HistoryLogMode")))
-            throw new InvalidOperationException("The run did not open with its key outcomes.");
+            throw new InvalidOperationException("The run did not open with its key actions and results.");
         Named<Button>("HistoryLogMode").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Save("records");
         if(history.SelectedIndex!=0 || historyLog.Items.Count!=logs.Length || !Equals(historyLog.Items[0],logs[0]) ||

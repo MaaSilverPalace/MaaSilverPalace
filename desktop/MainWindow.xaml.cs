@@ -56,7 +56,7 @@ public partial class MainWindow : Window
         TimerPage.QueueRequested += () => HomeNav.IsChecked = true;
         SetSidebar(vm.SidebarCollapsed);
         timer.Tick += (_, _) => vm.Elapsed = watch.Elapsed.ToString(@"mm\:ss");
-        vm.Logs.CollectionChanged += (_, _) => FollowLiveLog();
+        vm.LiveView.RowAppended += () => FollowLiveLog();
         LiveLog.IsVisibleChanged += (_, _) => FollowLiveLog(force:true);
         liveTimer.Tick += (_, _) => UpdateLiveTime();
         liveTimer.Tick += (_, _) => vm.CheckCalendar(DateTime.Now);
@@ -209,11 +209,25 @@ public partial class MainWindow : Window
 
     private void ReceiveObservation(JsonElement e)
     {
-        var state = e.GetProperty("item").Deserialize<Observation>(Workspace.JsonOptions);
+        var item = e.GetProperty("item");
+        var state = item.Deserialize<Observation>(Workspace.JsonOptions);
         if (state == null) return;
-        if (state.Event == "进入" || state.Event == "进度") vm.Log(state.Info, "info");
+        // LiveDetail already shows changing percentages, countdowns and screen state.
+        if (state.Event is "进入" or "进度")
+        {
+            var action = state.Event == "进入" ? item.Text("key") switch
+            {
+                "world_loading" => "开始加载游戏场景",
+                "battle_active" => "战斗中 · " + state.Label,
+                "home" when vm.EnterTask.Status == "running" => "已到达游戏主界面",
+                "battle_finished" or "battle_arrived" or "weekly_arrived" or "battle_success" => state.Label,
+                _ when state.Source == "只读监测" => state.Label,
+                _ => ""
+            } : "";
+            vm.Log(state.Info, highlight: action);
+        }
         else if (state.Event == "结束" && state.Seconds > 0)
-            vm.Log($"{state.Label} · 持续 {state.Elapsed} · {state.Reason}");
+            vm.Log($"{state.Label} · 持续 {state.Elapsed} · {state.Reason}", highlight: "");
     }
 
     private static ScrollViewer? LogViewer(ItemsControl log) =>

@@ -134,9 +134,11 @@ internal static class UiLoadChecks
         void CheckHighlights(ItemsControl list, int last)
         {
             var rows = list.Items.Cast<Entry>().ToArray();
-            if (rows.Length != 10 || rows[0].Text != logs[0].Text || rows[1].Text != logs[1].Text ||
-                rows[^1].Text != logs[last].Text || rows.Skip(2).SkipLast(1).Any(e => e.Color != "#228465"))
-                throw new InvalidOperationException("Expected errors, warnings, results and only the latest phase.");
+            var expected = logs.Take(2)
+                .Concat(logs.Take(last-2).Where(e => e.Color == "#228465").TakeLast(5))
+                .Concat(logs.Skip(last-2).Take(3));
+            if (!rows.Select(e => e.Text).SequenceEqual(expected.Select(e => e.Text)))
+                throw new InvalidOperationException("Expected alerts, results and distinct recent actions in order.");
         }
         static void CheckMessage(ItemsControl list, bool expanded)
         {
@@ -166,6 +168,7 @@ internal static class UiLoadChecks
         vm.Log("重置");
         Layout();
         if (live.Items.Count != 1 || vm.Logs.Count != 2) throw new InvalidOperationException("Duplicate progress was not folded.");
+        var restoredLog = LogChecks.Run(window, vm, live, Layout, Toggle);
         Measure("Open 2000-line history", () =>
         {
             Named<RadioButton>("HistoryNav").IsChecked = true;
@@ -194,6 +197,16 @@ internal static class UiLoadChecks
         if (history.Items.Count != 300) throw new InvalidOperationException("Lost full history after selection.");
         Toggle("HistoryLogMode");
         CheckHighlights(history, 299);
+        vm.Records[2] = vm.Records[2] with {Logs = restoredLog};
+        Named<ListBox>("RunHistory").SelectedIndex = 2;
+        Layout();
+        string[] actions = [restoredLog[0].Text, restoredLog[2].Text, restoredLog[3].Text,
+            "开始加载游戏场景", restoredLog[^1].Text];
+        if (!history.Items.Cast<Entry>().Select(e => e.Text).SequenceEqual(actions))
+            throw new InvalidOperationException("Saved progress replaced a key action.");
+        Toggle("HistoryLogMode");
+        if (!history.Items.Cast<Entry>().SequenceEqual(restoredLog))
+            throw new InvalidOperationException("Incomplete history after toggling details.");
 
         var ledger = Path.Combine(Worker.UserFolder, "actions.jsonl");
         Directory.CreateDirectory(Worker.UserFolder);
@@ -307,7 +320,8 @@ internal static class UiLoadChecks
         }
         vm.Logs.Clear();
         foreach (var entry in logs.Take(200)) vm.Log(entry.Text);
-        if (live.Items.Count != 1) throw new InvalidOperationException("Progress updates flooded the compact view.");
+        if (!live.Items.Cast<Entry>().SequenceEqual(vm.Logs.TakeLast(10)))
+            throw new InvalidOperationException("Expected the ten latest distinct operations.");
         Toggle("LiveLogMode");
         CheckFollow(199);
         Viewer(live).ScrollToTop();

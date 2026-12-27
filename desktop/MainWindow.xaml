@@ -340,11 +340,13 @@
         <Border Grid.Row="1" BorderBrush="{StaticResource Separator}" BorderThickness="0,1" Padding="0,6">
          <Grid>
           <Grid local:Motion.Reveal="True" Visibility="{Binding ElementName=LogTab, Path=IsChecked, Converter={StaticResource VisibleWhenTrue}}">
-           <TextBlock Text="暂无日志" HorizontalAlignment="Center">
+           <TextBlock HorizontalAlignment="Center">
             <TextBlock.Style>
              <Style TargetType="TextBlock" BasedOn="{StaticResource Sub}">
+              <Setter Property="Text" Value="暂无日志"/>
               <Setter Property="Visibility" Value="Collapsed"/>
               <Style.Triggers>
+               <DataTrigger Binding="{Binding LiveView.HasEntries}" Value="True"><Setter Property="Text" Value="暂无关键操作，可查看全部日志"/></DataTrigger>
                <DataTrigger Binding="{Binding ElementName=LiveLog,Path=HasItems}" Value="False"><Setter Property="Visibility" Value="Visible"/></DataTrigger>
               </Style.Triggers>
              </Style>
@@ -466,8 +468,8 @@
           <TextBlock Text="本次用时" Style="{StaticResource Sub}" Margin="7,0"/>
           <TextBlock Text="{Binding Elapsed}" Style="{StaticResource Sub}" Foreground="{StaticResource Ink}" Typography.NumeralAlignment="Tabular"/>
           <Button x:Name="LiveLogMode" Style="{StaticResource InlineLink}" Margin="10,0,0,0"
-                  Content="{Binding LiveView.ToggleText}" Click="ToggleLogView" ToolTip="切换重点进展和最近 200 条实时日志"
-                  Visibility="{Binding ElementName=LiveLog,Path=HasItems,Converter={StaticResource VisibleWhenTrue}}"/>
+                  Content="{Binding LiveView.ToggleText}" Click="ToggleLogView" ToolTip="切换关键操作（最多 10 条）和最近 200 条实时日志"
+                  Visibility="{Binding LiveView.HasEntries,Converter={StaticResource VisibleWhenTrue}}"/>
          </StackPanel>
          <TextBlock Text="{Binding RecentRun.Device}" Style="{StaticResource Sub}" TextTrimming="CharacterEllipsis"
                     Visibility="{Binding ElementName=ResultTab, Path=IsChecked, Converter={StaticResource VisibleWhenTrue}}"/>
@@ -555,8 +557,8 @@
           <TextBlock x:Name="SelectedRunOutcome" Text="{Binding ElementName=RunHistory, Path=SelectedItem.DisplayOutcome}"
                      Foreground="{Binding ElementName=RunHistory, Path=SelectedItem.Color}" FontSize="12.5" VerticalAlignment="Center" Margin="0,0,8,0"/>
           <Button x:Name="HistoryLogMode" Style="{StaticResource InlineLink}" Margin="0,0,6,0"
-                  Content="{Binding HistoryView.ToggleText}" Click="ToggleLogView" ToolTip="切换重点进展和本次完整日志"
-                  Visibility="{Binding ElementName=HistoryLog,Path=HasItems,Converter={StaticResource VisibleWhenTrue}}"/>
+                  Content="{Binding HistoryView.ToggleText}" Click="ToggleLogView" ToolTip="切换关键操作（最多 10 条）和本次完整日志"
+                  Visibility="{Binding HistoryView.HasEntries,Converter={StaticResource VisibleWhenTrue}}"/>
           <Button x:Name="CopyRunLogButton" Style="{StaticResource SecondaryButton}" Content="复制本次日志" Height="32" Padding="10,0"
                   Margin="0,0,6,0" Click="CopySelectedLog" IsEnabled="False" ToolTip="复制本次完整日志，复制前自动脱敏"/>
           <Button x:Name="ExportDiagnosticsButton" Style="{StaticResource Action}" Content="导出诊断包" Height="32" Padding="12,0"
@@ -573,6 +575,7 @@
            <Style TargetType="TextBlock" BasedOn="{StaticResource Sub}">
             <Setter Property="Text" Value="本次运行没有日志"/>
             <Style.Triggers>
+              <DataTrigger Binding="{Binding HistoryView.HasEntries}" Value="True"><Setter Property="Text" Value="暂无关键操作，可查看全部日志"/></DataTrigger>
              <DataTrigger Binding="{Binding ElementName=RunHistory,Path=HasItems}" Value="False"><Setter Property="Text" Value="暂无运行记录"/></DataTrigger>
              <DataTrigger Binding="{Binding ElementName=HistoryLog,Path=HasItems}" Value="True"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
             </Style.Triggers>

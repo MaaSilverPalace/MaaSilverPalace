@@ -29,6 +29,9 @@ public record Entry(string Time, string Text, string Color)
     internal const string Error = "#BF493B", Warning = "#AD701D", Success = "#228465", Info = "#667993";
     // Older history only stores the display color, not a separate severity.
     internal int Priority => Color switch { Error => 3, Warning => 2, Success => 1, _ => 0 };
+    // null keeps the original line (including old records), "" is for details only.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Highlight { get; init; }
     [JsonIgnore] public string DisplayText => StepResult.DisplayStatus(Text);
 }
 public sealed record StageInfo(string Category, string Name, string Material, int? Cost, string Entry)
@@ -281,6 +284,7 @@ public sealed partial class Workspace : Bindable
     private static readonly object SettingsGate = new();
     private static Task<bool> settingsWriter = Task.FromResult(true);
     private static Settings? pendingSettings;
+    internal const int LiveLogLimit = 200;
     public ObservableCollection<Entry> Logs { get; } = [];
     public LogView LiveView { get; } = new();
     public LogView HistoryView { get; } = new();
@@ -639,7 +643,7 @@ public sealed partial class Workspace : Bindable
         if (!await saved) Log("任务选择保存失败","warning");
     }
 
-    public void Log(string text, string type = "info")
+    public void Log(string text, string type = "info", string? highlight = null)
     {
         DiagnosticLog.Write(text, type);
         if (type == "error") LastErrorSummary = text;
@@ -649,10 +653,10 @@ public sealed partial class Workspace : Bindable
         {
             "warning" => Entry.Warning, "error" => Entry.Error, "ok" => Entry.Success, _ => Entry.Info
         };
-        var entry = new Entry(DateTime.Now.ToString("HH:mm:ss"), text, c);
+        var entry = new Entry(DateTime.Now.ToString("HH:mm:ss"), text, c) { Highlight = highlight };
         Logs.Add(entry);
         RunLog?.Add(entry);
-        if (Logs.Count > 200) Logs.RemoveAt(0);
+        if (Logs.Count > LiveLogLimit) Logs.RemoveAt(0);
     }
 
     internal Task<bool> HistoryWrite { get; private set; } = Task.FromResult(true);
