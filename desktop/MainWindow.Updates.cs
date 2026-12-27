@@ -17,9 +17,9 @@ namespace MSA;
 
 public partial class MainWindow : Window
 {
-    private void ToggleUpdateChecks(object sender, RoutedEventArgs e)
+    private async void ToggleUpdateChecks(object sender, RoutedEventArgs e)
     {
-        if (!vm.SaveSettings()) vm.Log("无法保存自动检查更新设置", "warning");
+        if (!await vm.QueueSettingsWrite()) vm.Log("无法保存自动检查更新设置", "warning");
     }
 
     private async void CheckUpdates(object sender, RoutedEventArgs e)

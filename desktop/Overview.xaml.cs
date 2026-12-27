@@ -100,7 +100,7 @@ public sealed partial class Workspace
             DateTime.TryParse(stamp,out var at);
             foreach(var kind in new[]{"battle","refill"})
             {
-                if (latest.GetValueOrDefault(serial+"|"+kind) is not { } entry || entry.At<at) continue;
+                if (activities.Latest.GetValueOrDefault(serial+"|"+kind) is not { } entry || entry.At<at) continue;
                 if(entry.State!="complete" || entry.Settlement=="result" || entry.Claim!=null && !entry.Completed)
                 {
                     at=entry.At;

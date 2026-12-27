@@ -63,8 +63,6 @@ public sealed partial class Workspace
     private const string FarmFile="battle-plans.json";
     private Dictionary<string,FarmPlan> farmPlans=[];
     private string farmError="";
-    private Dictionary<(string Serial,string Name),DateTime[]> clearedDrills=[];
-    private Dictionary<string,ActivityEntry[]> settledBattles=[];
     private (string Serial,FarmPlan? Plan,DateTime Day) farmCache;
     private FarmLine[] farmLines=[];
     private string FarmSerial => IsPc && !PcReady ? "" : HistorySerial;
@@ -112,7 +110,7 @@ public sealed partial class Workspace
             var goals=CurrentFarm?.Goals ?? [];
             var since=FarmFrom;
             farmLines=goals.Select((g,i)=>new FarmLine(g,
-                clearedDrills.GetValueOrDefault((FarmSerial,g.Name))?.Count(at=>at>=since) ?? 0,
+                activities.Cleared.GetValueOrDefault((FarmSerial,g.Name))?.Count(at=>at>=since) ?? 0,
                 g.Marks.Count(at=>at>=since),i,goals.Length,
                 n=>ChangeFarm(g,"limit",n),IsPc)).ToArray();
             farmCache=snapshot;
@@ -158,7 +156,14 @@ public sealed partial class Workspace
     public string BattleRunSummary(PracticeSettings battle) =>
         SequenceSummary(battle)+" · "+(Planned(battle).Any(l=>l.Custom) ? "默认设置 · " : "")+
         battle.Strategy+" · "+battle.Budget;
-    public bool IsWeeklyStage(string name) => ReferenceStages.Any(s=>s.Category=="重案回顾" && s.Name==name);
+    private static class BattleStages
+    {
+        public static readonly HashSet<string> Weekly = ReferenceStages.Where(s=>s.Category=="重案回顾")
+            .Select(s=>s.Name).ToHashSet();
+        public static readonly HashSet<string> WithTier = ReferenceStages.SelectMany(s =>
+            PracticeSettings.Tiers.Skip(1).Select(t => s.Name+"·"+t)).ToHashSet();
+    }
+    public bool IsWeeklyStage(string name) => BattleStages.Weekly.Contains(name);
     public string FarmSummary => FarmBlock!="" ? FarmBlock :
         FarmSerial is "" or "—" ? "连接设备后可设置刷本计划" :
         !HasFarmGoals ? "添加副本后按顺序执行" :
@@ -214,21 +219,19 @@ public sealed partial class Workspace
         }
         return data;
     }
-    private void ReadFarmProgress(IEnumerable<ActivityEntry> events)
+    private static void ReadFarmProgress(IEnumerable<ActivityEntry> events, ActivitySnapshot snapshot)
     {
-        farmCache=default;
         var claims=events.Where(e=>e.Kind=="battle").GroupBy(e=>(e.Serial,e.Id)).Select(g=>g.Last())
             .Where(e=>!string.IsNullOrEmpty(e.Claim) && e.State!="failed" && e.Task.Tab=="battle" &&
-                ReferenceStages.Any(s=>PracticeSettings.Tiers.Skip(1).Any(t=>e.Task.Name==s.Name+"·"+t))).ToArray();
+                BattleStages.WithTier.Contains(e.Task.Name)).ToArray();
         bool Verified(ActivityEntry e) => e.State=="complete" && e.Settled && e.Receipt &&
-            (IsWeeklyStage(e.Task.Name.Split('·')[0]) ? e.Claim=="weekly" : e.Claim is "single" or "double");
+            (BattleStages.Weekly.Contains(e.Task.Name.Split('·')[0]) ? e.Claim=="weekly" : e.Claim is "single" or "double");
         var settled=claims.Where(Verified).ToArray();
-        settledBattles=settled.GroupBy(e=>e.Serial).ToDictionary(g=>g.Key,g=>g.ToArray());
-        clearedDrills=settled
+        snapshot.Settled=settled.GroupBy(e=>e.Serial).ToDictionary(g=>g.Key,g=>g.ToArray());
+        snapshot.Cleared=settled
             .GroupBy(e=>(e.Serial,e.Task.Name.Split('·')[0])).ToDictionary(g=>g.Key,g=>g.Select(e=>e.ClaimAt ?? e.At).ToArray());
-        try { farmPlans=ReadFarms(); farmError=""; }
-        catch(Exception ex) when(LocalStore.StorageError(ex))
-        { farmError="刷本计划读取失败，已暂停战斗"; }
+        try { snapshot.Plans=ReadFarms(); }
+        catch(Exception ex) when(LocalStore.StorageError(ex)) { snapshot.Plans=null; }
     }
     private void SaveFarm(FarmPlan next)
     {
@@ -262,6 +265,8 @@ public sealed partial class Workspace
             OptionFeedback="计划保存失败，请检查文件或运行中的任务";
             Log(OptionFeedback,"warning");
         }
+        // An idle report can be reading the old file while the editor saves.
+        if (!PendingActivities.IsCompleted) RequestActivityRefresh();
         Changed();
     }
     public void AddFarm(StageInfo stage, int limit=1)

@@ -13,9 +13,41 @@
     <Grid.ColumnDefinitions><ColumnDefinition Width="62"/><ColumnDefinition Width="16"/><ColumnDefinition/></Grid.ColumnDefinitions>
     <TextBlock Text="{Binding Time}" Foreground="{StaticResource Hint}" FontSize="12.5" Typography.NumeralAlignment="Tabular" LineHeight="21"/>
     <Ellipse Grid.Column="1" Width="6" Height="6" Fill="{Binding Color}" VerticalAlignment="Top" HorizontalAlignment="Left" Margin="0,8,0,0"/>
-    <TextBlock Grid.Column="2" Text="{Binding DisplayText}" TextWrapping="Wrap" LineHeight="21" FontSize="13.5"/>
+    <TextBlock x:Name="Message" Grid.Column="2" Text="{Binding DisplayText}" TextWrapping="Wrap" LineHeight="21" FontSize="13.5"/>
    </Grid>
+   <DataTemplate.Triggers>
+    <DataTrigger Binding="{Binding DataContext.Expanded,RelativeSource={RelativeSource AncestorType=ItemsControl}}" Value="False">
+     <Setter TargetName="Message" Property="TextWrapping" Value="NoWrap"/>
+     <Setter TargetName="Message" Property="TextTrimming" Value="CharacterEllipsis"/>
+     <Setter TargetName="Message" Property="MaxHeight" Value="21"/>
+     <Setter TargetName="Message" Property="ToolTip" Value="{Binding DisplayText}"/>
+    </DataTrigger>
+   </DataTemplate.Triggers>
   </DataTemplate>
+  <!-- The panel needs the viewport from the template's ScrollViewer. An outer
+       ScrollViewer would measure every wrapped line, including off-screen ones. -->
+  <Style x:Key="LogList" TargetType="ItemsControl">
+   <Setter Property="ItemsSource" Value="{Binding Rows}"/>
+   <Setter Property="ItemTemplate" Value="{StaticResource LogEntry}"/>
+   <Setter Property="VirtualizingPanel.IsVirtualizing" Value="True"/>
+   <Setter Property="VirtualizingPanel.VirtualizationMode" Value="Recycling"/>
+   <Setter Property="VirtualizingPanel.ScrollUnit" Value="Pixel"/>
+   <Setter Property="ItemsPanel">
+    <Setter.Value>
+     <ItemsPanelTemplate><VirtualizingStackPanel/></ItemsPanelTemplate>
+    </Setter.Value>
+   </Setter>
+   <Setter Property="Template">
+    <Setter.Value>
+     <ControlTemplate TargetType="ItemsControl">
+      <ScrollViewer x:Name="LogViewer" CanContentScroll="True" VerticalScrollBarVisibility="Auto"
+                    HorizontalScrollBarVisibility="Disabled">
+       <ItemsPresenter/>
+      </ScrollViewer>
+     </ControlTemplate>
+    </Setter.Value>
+   </Setter>
+  </Style>
  </Window.Resources>
  <Grid x:Name="Frame" Background="{StaticResource Surface}">
   <Grid.ColumnDefinitions><ColumnDefinition x:Name="SidebarWidth" Width="136"/><ColumnDefinition/></Grid.ColumnDefinitions>
@@ -296,7 +328,7 @@
         <Grid.RowDefinitions><RowDefinition Height="46"/><RowDefinition/><RowDefinition Height="44"/></Grid.RowDefinitions>
         <DockPanel Margin="0,0,-8,0">
          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Visibility="{Binding ElementName=LogTab, Path=IsChecked, Converter={StaticResource VisibleWhenTrue}}">
-          <Button Style="{StaticResource PanelIcon}" Content="&#xE8C8;" Click="CopyLog" ToolTip="复制运行日志"/>
+          <Button Style="{StaticResource PanelIcon}" Content="&#xE8C8;" Click="CopyLog" ToolTip="复制全部实时日志（最近 200 条）"/>
           <Button Style="{StaticResource PanelIcon}" Content="&#xE74D;" Click="ClearLog" IsEnabled="{Binding Idle}" ToolTip="清空当前日志"/>
          </StackPanel>
          <StackPanel Orientation="Horizontal">
@@ -313,14 +345,12 @@
              <Style TargetType="TextBlock" BasedOn="{StaticResource Sub}">
               <Setter Property="Visibility" Value="Collapsed"/>
               <Style.Triggers>
-               <DataTrigger Binding="{Binding Logs.Count}" Value="0"><Setter Property="Visibility" Value="Visible"/></DataTrigger>
+               <DataTrigger Binding="{Binding ElementName=LiveLog,Path=HasItems}" Value="False"><Setter Property="Visibility" Value="Visible"/></DataTrigger>
               </Style.Triggers>
              </Style>
             </TextBlock.Style>
            </TextBlock>
-           <ScrollViewer x:Name="LogScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="0,0,-12,0">
-            <ItemsControl ItemsSource="{Binding Logs}" ItemTemplate="{StaticResource LogEntry}"/>
-           </ScrollViewer>
+           <ItemsControl x:Name="LiveLog" Style="{StaticResource LogList}" DataContext="{Binding LiveView}" Margin="0,0,-12,0"/>
           </Grid>
           <DockPanel local:Motion.Reveal="True" Visibility="{Binding ElementName=OptionsTab,Path=IsChecked,Converter={StaticResource VisibleWhenTrue}}"
                      IsEnabled="{Binding Idle}" Margin="0,2,2,0" TextElement.FontSize="14">
@@ -435,6 +465,9 @@
           <TextBlock Style="{StaticResource Symbol}" Text="&#xE916;" FontSize="14" Foreground="{StaticResource Subtle}"/>
           <TextBlock Text="本次用时" Style="{StaticResource Sub}" Margin="7,0"/>
           <TextBlock Text="{Binding Elapsed}" Style="{StaticResource Sub}" Foreground="{StaticResource Ink}" Typography.NumeralAlignment="Tabular"/>
+          <Button x:Name="LiveLogMode" Style="{StaticResource InlineLink}" Margin="10,0,0,0"
+                  Content="{Binding LiveView.ToggleText}" Click="ToggleLogView" ToolTip="切换重点进展和最近 200 条实时日志"
+                  Visibility="{Binding ElementName=LiveLog,Path=HasItems,Converter={StaticResource VisibleWhenTrue}}"/>
          </StackPanel>
          <TextBlock Text="{Binding RecentRun.Device}" Style="{StaticResource Sub}" TextTrimming="CharacterEllipsis"
                     Visibility="{Binding ElementName=ResultTab, Path=IsChecked, Converter={StaticResource VisibleWhenTrue}}"/>
@@ -521,8 +554,11 @@
          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
           <TextBlock x:Name="SelectedRunOutcome" Text="{Binding ElementName=RunHistory, Path=SelectedItem.DisplayOutcome}"
                      Foreground="{Binding ElementName=RunHistory, Path=SelectedItem.Color}" FontSize="12.5" VerticalAlignment="Center" Margin="0,0,8,0"/>
+          <Button x:Name="HistoryLogMode" Style="{StaticResource InlineLink}" Margin="0,0,6,0"
+                  Content="{Binding HistoryView.ToggleText}" Click="ToggleLogView" ToolTip="切换重点进展和本次完整日志"
+                  Visibility="{Binding ElementName=HistoryLog,Path=HasItems,Converter={StaticResource VisibleWhenTrue}}"/>
           <Button x:Name="CopyRunLogButton" Style="{StaticResource SecondaryButton}" Content="复制本次日志" Height="32" Padding="10,0"
-                  Margin="0,0,6,0" Click="CopySelectedLog" IsEnabled="False" ToolTip="复制选中记录的日志，复制前自动脱敏"/>
+                  Margin="0,0,6,0" Click="CopySelectedLog" IsEnabled="False" ToolTip="复制本次完整日志，复制前自动脱敏"/>
           <Button x:Name="ExportDiagnosticsButton" Style="{StaticResource Action}" Content="导出诊断包" Height="32" Padding="12,0"
                   Click="ExportDiagnostics" ToolTip="导出脱敏后的本地诊断包，由你决定是否发送"/>
          </StackPanel>
@@ -530,10 +566,8 @@
                     Style="{StaticResource Sub}" TextTrimming="CharacterEllipsis" Margin="2,0,10,0" VerticalAlignment="Center"/>
         </DockPanel>
         <Grid Grid.Row="1">
-         <ScrollViewer x:Name="HistoryScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-          <ItemsControl x:Name="HistoryLog" ItemsSource="{Binding ElementName=RunHistory, Path=SelectedItem.Logs}"
-                        AutomationProperties.Name="本次运行日志" ItemTemplate="{StaticResource LogEntry}"/>
-         </ScrollViewer>
+         <ItemsControl x:Name="HistoryLog" Style="{StaticResource LogList}" AutomationProperties.Name="本次运行日志"
+                       DataContext="{Binding HistoryView}"/>
          <TextBlock HorizontalAlignment="Center" VerticalAlignment="Center">
           <TextBlock.Style>
            <Style TargetType="TextBlock" BasedOn="{StaticResource Sub}">

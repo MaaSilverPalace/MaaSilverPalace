@@ -69,7 +69,6 @@ public partial class MainWindow
             {
                 vm.Phase=e.Text("message");
                 SetLiveText(vm.Phase);
-                vm.Changed();
             }
             else Handle(e);
         },ct,launching:true);
@@ -193,7 +192,7 @@ public partial class MainWindow
             }
             vm.Phase=e.Text("message");
             vm.DeviceConnected();
-            vm.RefreshActivities();
+            vm.RequestActivityRefresh();
             vm.Log(vm.Phase);
         },ct);
 

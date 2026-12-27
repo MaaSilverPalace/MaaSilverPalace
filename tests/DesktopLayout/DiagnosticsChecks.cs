@@ -304,6 +304,12 @@ internal static class DiagnosticsChecks
             !clean.Contains("abc123", StringComparison.Ordinal) && !clean.Contains("abcdefghijk", StringComparison.Ordinal), "redaction variants");
         Require(clean.Contains("<USER>", StringComparison.Ordinal) && clean.Contains("<REDACTED>", StringComparison.Ordinal), "redaction markers");
         Require(DiagnosticPrivacy.Redact(clean, root) == clean, "redaction must be idempotent");
+        foreach (var folder in new[] {root, Path.Combine(root, "second"), root})
+        {
+            var file = Path.Combine(folder, "sample.txt");
+            Require(DiagnosticPrivacy.Redact(file, folder) == @"<DATA>\sample.txt",
+                "cached redaction rules must follow the requested data folder");
+        }
         Require(DiagnosticPrivacy.ClampUtf8("a记b", 3) == "a", "UTF-8 prefix boundary");
         Require(DiagnosticPrivacy.ClampUtf8("a记b", 4, true) == "记b", "UTF-8 tail boundary");
         Require(DiagnosticPrivacy.ClampUtf8("a记b", 2, true) == "b", "UTF-8 tail drops a partial character");

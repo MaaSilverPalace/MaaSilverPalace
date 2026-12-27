@@ -38,11 +38,12 @@ internal static class WindowChecks
             WindowState? during = null;
             var vm=(Workspace)window.DataContext;
             string? recorded=null;
-            void OnFinished(string result)
+            Task OnFinished(string result)
             {
                 if(!vm.Busy || window.WindowState!=during || recorded!=null)
                     throw new InvalidOperationException("The task must finish recording while busy without changing the window state.");
                 recorded=result;
+                return Task.CompletedTask;
             }
             Task<string> Work(CancellationToken cancellation)
             {
@@ -52,7 +53,7 @@ internal static class WindowChecks
             }
             var method = typeof(MainWindow).GetMethod("Perform", BindingFlags.Instance | BindingFlags.NonPublic)!;
             var run = (Task<string>)method.Invoke(window,
-                ["测试", (Func<CancellationToken,Task<string>>)Work, 10, foreground, (Action<string>)OnFinished])!;
+                ["测试", (Func<CancellationToken,Task<string>>)Work, 10, foreground, (Func<string,Task>)OnFinished])!;
             if (run.GetAwaiter().GetResult() != (fail ? "failed" : "done") ||
                 recorded != (fail ? "failed" : "done") || vm.Busy ||
                 during != initial || window.WindowState != initial)

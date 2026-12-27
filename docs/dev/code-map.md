@@ -39,6 +39,7 @@
 | **战斗课程 / 普攻练习 / 漫游宝箱 / 养成** | `practice.py`、`roam.py`、`growth.py`、`pipeline/handlers_tools.py` | `practice_lesson.json`、`roam.json`、`growth.json` | `Growth.cs`、`Growth.xaml*`、`MissionGuide.cs` | `test_pipeline_tools_activity.py` |
 | **账本防重领 / 诊断日志脱敏 / 性能计时** | `ledger.py` (`Ledger`)、`diagnostics.py`、`profiling.py` | — | `Diagnostics.cs`、`DiagnosticBundle.cs` | `test_diagnostics.py`、`test_performance_profiling.py` |
 | **桌面主窗口 / 定时调度 / 在线更新** | — | — | `MainWindow.xaml*`、`Overview.xaml*`、`TimerPlan.cs`、`Schedule.xaml*`、`UpdateChecker.cs`、`UpdatePackage.cs` | `tests/DesktopLayout/*.cs`（用 `dotnet run --project tests/DesktopLayout` 验证） |
+| **启动器界面性能 / 日志摘要与滚动 / 账本刷新** | — | — | `MainWindow.xaml*`、`Workspace.cs`、`LogView.cs`、`Activity.cs`、`Today.cs`、`Diagnostics.cs`、`Motion.cs` | `tests/DesktopLayout/UiLoadChecks.cs`（用 `dotnet run -c Release --project tests/DesktopLayout -- --ui-load` 离线验证长日志、连续更新和动效） |
 | **AUTO-MAS 桥接** | `automas.py`、`automas_profile.py` | — | — | `test_automas_bridge.py`、`test_automas_profile.py`、`integrations/auto_mas_adapter/tests/` |
 
 ---

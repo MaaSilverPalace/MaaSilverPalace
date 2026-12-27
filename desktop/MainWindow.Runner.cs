@@ -229,20 +229,20 @@ public partial class MainWindow : Window
                     if(result=="done") vm.Phase=note;
                 }
                 vm.CurrentRun = "";
-                FinishRecord(result, steps, options, source);
+                return FinishRecord(result, steps, options, source);
             });
     }
 
     private static string RunOutcome(string result) =>
         result switch { "done" => "已完成", "partial" => "部分完成", "skip" => "已跳过", "stopped" => "已停止", _ => "失败" };
 
-    private void FinishRecord(string result, string[] steps, TaskOptions options, string source)
+    private async Task FinishRecord(string result, string[] steps, TaskOptions options, string source)
     {
         var outcome = RunOutcome(result);
         vm.Log($"运行结束 · {outcome} · {vm.Elapsed}", result == "done" ? "ok" : "warning");
-        vm.SaveRecord(outcome, steps, options, source);
+        var write = vm.SaveRecordAsync(outcome, steps, options, source);
         if (HistoryNav.IsChecked == true && RunHistory.SelectedIndex <= 1)
             SelectRecord(vm.Records[0]);
-        vm.Changed();
+        if (!await write) vm.Log("本次结果仅保留在内存，无法写入运行记录。", "warning");
     }
 }

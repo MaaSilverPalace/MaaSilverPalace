@@ -31,7 +31,7 @@ public sealed record ActivityEntry(string Kind, string Id, string Serial, DateTi
         "level"=>"行录", "free" when RoamReceipt=>"漫游",
         "free"=>Task.Tab switch {"mail"=>"邮件","previous"=>"物品","opening" or "fortnight"=>"签到",_=>"免费奖励"}, _ => "咖啡工坊" };
 
-    private BitmapSource? RewardIcon(int index)
+    private Lazy<BitmapSource>? RewardIcon(int index)
     {
         // The engine only stores the centre of a stable reward card as raw
         // RGB. Never treat ledger data as a URI, path or encoded image file.
@@ -42,9 +42,14 @@ public sealed record ActivityEntry(string Kind, string Id, string Serial, DateTi
         if(data?.Length!=size*size*4) return null;
         var pixels=new byte[size*size*3];
         if (!Convert.TryFromBase64String(data,pixels,out int n) || n!=pixels.Length) return null;
-        var image=BitmapSource.Create(size,size,96,96,PixelFormats.Rgb24,null,pixels,size*3);
-        image.Freeze();
-        return image;
+        // Keep only validated RGB bytes for history. Most summaries need
+        // counts alone, so avoid creating WPF bitmaps until an icon is read.
+        return new(() =>
+        {
+            var image=BitmapSource.Create(size,size,96,96,PixelFormats.Rgb24,null,pixels,size*3);
+            image.Freeze();
+            return image;
+        });
     }
 
     internal IEnumerable<ResourceChange> Changes(string history)
@@ -58,6 +63,7 @@ public sealed record ActivityEntry(string Kind, string Id, string Serial, DateTi
             source+="\n行录经验 · "+Read(Before,"level")+" 级 "+previous+" → "+Read(After,"level")+" 级 "+current;
         if (Kind=="coffee")
         {
+            if (Receipts?.Any(order => order == null) == true) throw new JsonException();
             source += RewardClaimed==false ? " · 已跳过领奖"
                 : Read(After,"rewardCost") is {Length:>0} total
                 ? (RewardClaimed==true ? " · 领奖消耗 " : " · 领奖标价 ") + total + " 行程"
@@ -100,7 +106,7 @@ public sealed record ActivityEntry(string Kind, string Id, string Serial, DateTi
                         ? Labels[i] : item+(Drops.Length>1 ? $" · 第 {i+1} 格" : "");
                     var end=Kind=="level" && Owned?.Length==Drops.Length && Owned[i]>=Drops[i] ? Owned[i].ToString() : "—";
                     yield return new(At.ToString("MM/dd HH:mm"),Label,name,
-                        "—",end,"×"+Drops[i],"#16715B","弹窗",note,RewardIcon(i));
+                        "—",end,"×"+Drops[i],"#16715B","弹窗",note) { Reward = RewardIcon(i) };
                 }
             }
             else yield return new(At.ToString("MM/dd HH:mm"),Label,item,"—","—","已获得","#16715B","弹窗",note);
@@ -172,7 +178,8 @@ public sealed record ActivityEntry(string Kind, string Id, string Serial, DateTi
         if (Kind=="coffee" && Drops is { Length:>0 and <=3 } && Drops.All(x=>x is >0 and <=999)
             && int.TryParse(Read(After,"crystals"),out var owned) && owned>=Drops.Sum())
             yield return Line("反应釜晶体 · 首通",(owned-Drops.Sum()).ToString(),owned.ToString(),true);
-        if(!Replay && !string.IsNullOrEmpty(Progress)) yield return Line(Label+"纪事",Task.Progress,Progress);
+        if(!Replay && !string.IsNullOrEmpty(Progress))
+            yield return Line(Label+"纪事",Task.Progress ?? throw new JsonException(),Progress);
     }
 }
 
@@ -182,8 +189,10 @@ public sealed record ResourceTotal(string Name,string Value,string Hint)
     public string Color => Value.StartsWith('-') ? "#995624" : Value.StartsWith('+') ? "#147659" : "#28557D";
 }
 public sealed record ResourceChange(string Time, string Source, string Name, string Before, string After,
-    string Delta, string Color, string Evidence, string History, BitmapSource? Thumbnail=null)
+    string Delta, string Color, string Evidence, string History)
 {
+    internal Lazy<BitmapSource>? Reward { get; init; }
+    public BitmapSource? Thumbnail => Reward?.Value;
     public string ActionId { get; init; } = "";
     public DateTime RecordedAt { get; init; }
 }
@@ -266,7 +275,7 @@ public sealed partial class Workspace
             recipients[ActivityKey]=value;
             try { LocalStore.Save(GiftFile,recipients); }
             catch(Exception ex) when(LocalStore.StorageError(ex)) { Log("收礼人仅在本次运行有效","warning"); }
-            Changed();
+            Changed(nameof(GiftRecipient));
         }
     }
     public int GiftCount
@@ -278,7 +287,7 @@ public sealed partial class Workspace
             reserves[ActivityKey+"|gift_count"]=value;
             try { LocalStore.Save(ActivityFile,reserves); }
             catch(Exception ex) when(LocalStore.StorageError(ex)) { Log("赠送数量仅在本次运行有效","warning"); }
-            Changed();
+            Changed(nameof(GiftCount));
         }
     }
     public string GiftRarity
@@ -291,7 +300,7 @@ public sealed partial class Workspace
             giftRarities[ActivityKey]=value;
             try { LocalStore.Save(GiftRarityFile,giftRarities); }
             catch(Exception ex) when(LocalStore.StorageError(ex)) { Log("礼物优先设置仅在本次运行有效","warning"); }
-            Changed();
+            Changed(nameof(GiftRarity));
         }
     }
     public static int[] CoffeeReserves { get; } = [0,2,4,10,20,40,60,80,100,150,200,250,300];
@@ -304,14 +313,23 @@ public sealed partial class Workspace
             reserves[ActivityKey+"|coffee"]=value;
             try { LocalStore.Save(ActivityFile,reserves); }
             catch(Exception ex) when(LocalStore.StorageError(ex)) { Log("行程预留未能保存","warning"); }
-            Changed();
+            Changed(nameof(CoffeeReserve));
         }
     }
     private Dictionary<string,int> reserves = [];
-    private readonly Dictionary<string,ActivityEntry> latest = [];
-    private readonly Dictionary<string,ResourceChange[]> history = [];
-    private string ledgerError="";
-    public ResourceChange[] ResourceRows => HistorySerial is {Length:>0} serial ? history.GetValueOrDefault(serial) ?? [] : [];
+    private sealed class ActivitySnapshot
+    {
+        public readonly Dictionary<string,ActivityEntry> Latest = [];
+        public readonly Dictionary<string,ResourceChange[]> History = [];
+        public string Error = "";
+        public Dictionary<string,ActivityEntry[]> Settled = [];
+        public Dictionary<(string Serial,string Name),DateTime[]> Cleared = [];
+        public Dictionary<string,FarmPlan>? Plans;
+    }
+
+    private ActivitySnapshot activities = new();
+    private string ledgerError => activities.Error;
+    public ResourceChange[] ResourceRows => HistorySerial is {Length:>0} serial ? activities.History.GetValueOrDefault(serial) ?? [] : [];
     public string[] ResourcePeriods { get; } = ["全部时间","今日","近 7 天"];
     public string[] ResourceSources { get; } = ["全部操作","邮件","签到","地产","行令","行录","实战","补充","赠礼","咖啡工坊","物品","漫游"];
     private Record? scopedRun;
@@ -370,7 +388,7 @@ public sealed partial class Workspace
         HistorySerial!="" ? "完成一次操作后，这里会记录物品、额度和进度变化" :
         IsPc ? "连接 PC 国服后查看设备记录" : "连接安卓设备后查看设备记录";
     private ActivityEntry[] ResourceBattles => ledgerError=="" && HistorySerial is {Length:>0} serial &&
-        settledBattles.TryGetValue(serial,out var rows) ? rows : [];
+        activities.Settled.TryGetValue(serial,out var rows) ? rows : [];
     private ActivityEntry[] TodayBattles => ResourceBattles.Where(e=>GameDayStart(e.At)==day).ToArray();
     private ActivityEntry[] RunBattles => ResourceBattles.Where(e=>scopedActions.Contains(e.Id)).ToArray();
     public string ResourceHint
@@ -427,7 +445,7 @@ public sealed partial class Workspace
             (missing>0 ? $"\n另有 {missing} 局未识别到掉落明细。" : "")+
             (rows.Length>0 ? "\n精力消耗按领奖档位统计。" : "");
     }
-    private void LoadActivities()
+    private void LoadActivitySettings()
     {
         try
         {
@@ -445,13 +463,10 @@ public sealed partial class Workspace
         catch(Exception ex) when(LocalStore.StorageError(ex)) { Log("未能读取礼物优先设置","warning"); }
         try { reserves=LocalStore.Load<Dictionary<string,int>>(ActivityFile) ?? []; }
         catch (Exception ex) when (LocalStore.StorageError(ex)) { Log("未能读取任务预留数量","warning"); }
-        RefreshActivities();
     }
-    public void RefreshActivities()
+    private static ActivitySnapshot ReadActivities()
     {
-        latest.Clear();
-        history.Clear();
-        ledgerError="";
+        var snapshot = new ActivitySnapshot();
         var path=Path.Combine(Worker.UserFolder,"actions.jsonl");
         var events=new List<ActivityEntry>();
         try
@@ -466,10 +481,10 @@ public sealed partial class Workspace
                         throw new JsonException();
                     if(e.Kind is not ("gift" or "coffee" or "estate" or "battle" or "refill" or "warrant" or "free" or "level")) continue;
                     events.Add(e);
-                    latest[e.Serial+"|"+e.Kind]=e;
+                    snapshot.Latest[e.Serial+"|"+e.Kind]=e;
                 }
                 foreach(var device in events.GroupBy(e=>e.Serial))
-                    history[device.Key]=device.GroupBy(e=>e.Id).Where(g=>g.Last().Completed)
+                    snapshot.History[device.Key]=device.GroupBy(e=>e.Id).Where(g=>g.Last().Completed)
                         .OrderByDescending(g=>g.Last().At).SelectMany(g=>
                         {
                             var last=g.Last();
@@ -478,10 +493,63 @@ public sealed partial class Workspace
                         }).ToArray();
             }
         }
-        catch(Exception ex) when(LocalStore.StorageError(ex)) { ledgerError="操作记录读取不完整，已暂停提交"; }
-        ReadFarmProgress(events);
+        catch(Exception ex) when(LocalStore.StorageError(ex)) { snapshot.Error="操作记录读取不完整，已暂停提交"; }
+        ReadFarmProgress(events, snapshot);
+        return snapshot;
+    }
+
+    private void PublishActivities(ActivitySnapshot snapshot)
+    {
+        activities = snapshot;
+        farmCache = default;
+        if (snapshot.Plans != null) farmPlans = snapshot.Plans;
+        farmError = snapshot.Plans == null ? "刷本计划读取失败，已暂停战斗" : "";
         Changed();
     }
+
+    // The dispatcher owns both the revision and the published state. A manual
+    // refresh (including the pre-run check) always reads the files afresh.
+    private int activityRevision;
+    private bool activityRequested;
+    public Task PendingActivities { get; private set; } = Task.CompletedTask;
+
+    public void RefreshActivities()
+    {
+        ++activityRevision;
+        activityRequested = false;
+        PublishActivities(ReadActivities());
+    }
+
+    internal void RequestActivityRefresh(bool includeHistory = false)
+    {
+        ++activityRevision;
+        activityRequested = true;
+        if (PendingActivities.IsCompleted) PendingActivities = DrainActivityRequests(includeHistory);
+    }
+
+    private async Task DrainActivityRequests(bool includeHistory)
+    {
+        // Coalesce a burst of worker messages, without dropping any receipt IDs
+        // or publishing an older snapshot over a newer read.
+        await Task.Yield();
+        if (includeHistory) LoadHistory(await Task.Run(ReadHistory));
+        while (activityRequested)
+        {
+            activityRequested = false;
+            var revision = activityRevision;
+            ActivitySnapshot snapshot;
+            try { snapshot = await Task.Run(ReadActivities); }
+            catch (Exception ex)
+            {
+                // A failed background read must not poison the next command
+                // or leave the previous ledger eligible for a new submission.
+                DiagnosticLog.Error("读取操作记录失败\n" + ex);
+                snapshot = new() { Error = "操作记录读取不完整，已暂停提交" };
+            }
+            if (revision == activityRevision) PublishActivities(snapshot);
+        }
+    }
+
     public void ApplyActivity(ActivityEntry entry)
     {
         if(!Online || entry.Serial!=DeviceAddress) return;
@@ -497,7 +565,8 @@ public sealed partial class Workspace
                entry is {RoamReceipt:true, State:"complete"})
                 runActions.Add(entry.Id);
         }
-        RefreshActivities();
+        if (Busy) RequestActivityRefresh();
+        else RefreshActivities();
         if(entry.State!="verified" || entry.Kind is not ("gift" or "coffee"))
             Log(entry.Message, entry.State=="complete" ? "ok" : entry.State=="failed" ? "warning" : "info");
     }

@@ -34,15 +34,33 @@ public static class Motion
 
     private static void OnVisible(object sender, DependencyPropertyChangedEventArgs e)
     {
-        if ((bool)e.NewValue && sender is FrameworkElement view && Allowed(view))
-            Enter(view, 7, 190);
+        if (sender is not FrameworkElement view) return;
+        if (!(bool)e.NewValue)
+        {
+            // A tab may be hidden and shown again before its previous fade ends.
+            if (view.RenderTransform is TranslateTransform translate)
+            {
+                translate.BeginAnimation(TranslateTransform.YProperty, null);
+                view.BeginAnimation(UIElement.OpacityProperty, null);
+            }
+            return;
+        }
+        if (!Allowed(view)) return;
+        // Switching pages also makes the selected tab visible. Fade and
+        // translate that subtree only once, but still animate later tab clicks.
+        for (var parent = VisualTreeHelper.GetParent(view); parent is Visual; parent = VisualTreeHelper.GetParent(parent))
+            if (parent is FrameworkElement { RenderTransform: TranslateTransform { HasAnimatedProperties:true } } && GetReveal(parent))
+                return;
+        Enter(view, 7, 190);
     }
 
     internal static void Enter(FrameworkElement view, double offset, int ms)
     {
         var translate = new TranslateTransform();
         view.RenderTransform = translate;
-        translate.BeginAnimation(TranslateTransform.YProperty, Ease(offset, 0, ms));
+        var slide = Ease(offset, 0, ms);
+        slide.Completed += (_, _) => translate.BeginAnimation(TranslateTransform.YProperty, null);
+        translate.BeginAnimation(TranslateTransform.YProperty, slide);
         view.BeginAnimation(UIElement.OpacityProperty, Ease(.46, 1, ms - 40));
     }
 
@@ -60,11 +78,20 @@ public static class Motion
         "Percent", typeof(double), typeof(Motion), new PropertyMetadata(0d, (d,e) =>
         {
             var meter = (ProgressBar)d;
-            double start = meter.Value;
+            var fill = meter.Template?.FindName("PART_Indicator", meter) as Decorator;
+            var scale = fill?.RenderTransform as ScaleTransform;
+            double start = meter.Value * (scale?.ScaleX ?? 1);
             double end = Math.Clamp((double)e.NewValue, 0, 100);
+            // Let ProgressBar lay out its real width once. Only the rendered
+            // fill interpolates, including when a newer reading interrupts it.
             meter.Value = end;
-            meter.BeginAnimation(RangeBase.ValueProperty,
-                Allowed(meter) && end > 0 ? Ease(start, end, 230) : null);
+            if (fill == null || end == 0 || start == end || !Allowed(meter))
+            {
+                scale?.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+                return;
+            }
+            if (scale == null) fill.RenderTransform = scale = new ScaleTransform();
+            scale.BeginAnimation(ScaleTransform.ScaleXProperty, Ease(start / end, 1, 230));
         }));
     public static double GetPercent(DependencyObject d) => (double)d.GetValue(PercentProperty);
     public static void SetPercent(DependencyObject d, double value) => d.SetValue(PercentProperty, value);

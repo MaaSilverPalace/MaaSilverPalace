@@ -221,11 +221,19 @@ public sealed partial class Workspace
         {
             if (value == null || value.Id is not ("gift" or "warrant" or "coffee") || value == Editing || !AllTasks.Contains(value)) return;
             editing = value;
-            Changed();
+            Changed(nameof(Editing));
+            Changed(nameof(EditingWarrant));
+            Changed(nameof(CoffeePanel));
+            Changed(nameof(GiftPanel));
         }
     }
     public bool EditingWarrant => Editing == WarrantTask;
-    public string OptionFeedback { get; private set; } = "修改后自动保存";
+    private long feedbackRevision;
+    public string OptionFeedback
+    {
+        get;
+        private set { field = value; ++feedbackRevision; }
+    } = "修改后自动保存";
     public bool AutoLaunch
     {
         get => EnterTask.Selected;
@@ -257,12 +265,22 @@ public sealed partial class Workspace
         optionsReady = true;
     }
 
-    private void OptionChanged()
+    private async void OptionChanged()
     {
         if (!optionsReady) return;
         UpdateOptions();
-        OptionFeedback = SaveSettings() ? "已保存" : "保存失败，请检查目录权限";
+        var write = QueueSettingsWrite();
+        OptionFeedback = "正在保存…";
+        var revision = feedbackRevision;
         Changed();
+        // Only the latest edit may update feedback, including messages from
+        // the separate farm-plan editor. Offline callers have no dispatcher.
+        bool saved = SynchronizationContext.Current == null ? write.GetAwaiter().GetResult() : await write;
+        if (!saved) Log("无法保存设置。", "warning");
+        if (revision != feedbackRevision) return;
+        OptionFeedback = saved ? "已保存" : "保存失败，请检查目录权限";
+        Changed(nameof(OptionFeedback));
+        Changed(nameof(BattleNotice));
     }
 
     private void UpdateOptions()
