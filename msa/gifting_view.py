@@ -36,8 +36,8 @@ def config(options):
     if count is not None and (type(count) is not int or not 1 <= count <= PERSON_MAX):
         raise ValueError("单次赠送数量需为 1 至 3 件")
     rarity = options.get("rarity", "")
-    if rarity not in ("", "purple", "gold"):
-        raise ValueError("不支持该礼物品质偏好")
+    if rarity not in ("", "favorite", "purple", "gold"):
+        raise ValueError("不支持该赠礼策略")
     return who, reserve
 
 
@@ -430,13 +430,18 @@ def _slot_point(view, slot):
 
 
 def _rarity_points(view, rarity):
-    order = ("gift_purple", "gift_gold") if rarity == "purple" else ("gift_gold", "gift_purple")
-    points = []
-    for icon_name in order:
-        hits = [h for h in view.hits if h.icon == icon_name]
-        hits.sort(key=lambda h: (0 if h.text == "偏好" else 1, h.point[0]))
-        points.extend(h.point for h in hits)
-    return points
+    """Rank visible cards for both Android batches and individual PC gifts."""
+    preferred = "gift_gold" if rarity == "gold" else "gift_purple"
+
+    def priority(hit):
+        other_quality = hit.icon != preferred
+        no_heart = hit.text != "偏好"
+        if rarity == "favorite":
+            return no_heart, other_quality, hit.point[0]
+        return other_quality, no_heart, hit.point[0]
+
+    cards = (h for h in view.hits if h.icon in ("gift_purple", "gift_gold"))
+    return [h.point for h in sorted(cards, key=priority)]
 
 
 def _bag_choices(view, slot, rarity, *, allow_empty=False):

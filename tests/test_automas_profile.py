@@ -211,6 +211,24 @@ def test_gift_current_role_is_distinct_from_no_saved_choice(tmp_path, saved, exp
     assert request["activities"]["gift"]["recipient"] == expected
 
 
+@pytest.mark.parametrize(
+    "saved,expected",
+    [
+        ("favorite", "favorite"),
+        ("purple", "purple"),
+        ("gold", "gold"),
+        ("unknown", "purple"),
+        (None, "purple"),
+    ],
+)
+def test_gift_priority_reaches_the_bridge(tmp_path, saved, expected):
+    write_json(tmp_path / "settings.json", {"Selected": ["gift"]})
+    write_json(tmp_path / "startup.json", {"Platform": 0, "LastSerial": "emulator-5554"})
+    write_json(tmp_path / "gift-rarity.json", {"emulator-5554": saved})
+    request = normalize_request(build_profile_request(tmp_path))
+    assert request["activities"]["gift"]["rarity"] == expected
+
+
 def test_pc_activities_ignore_last_android_serial(tmp_path):
     write_json(tmp_path / "settings.json", {"Selected": ["gift", "coffee"]})
     write_json(tmp_path / "startup.json", {"Platform": 1, "LastSerial": "emulator-5554"})
@@ -219,11 +237,16 @@ def test_pc_activities_ignore_last_android_serial(tmp_path):
         {"emulator-5554": "角色甲", "pc-cn-test": "角色乙"},
     )
     write_json(
+        tmp_path / "gift-rarity.json",
+        {"emulator-5554": "gold", "pc-cn-test": "favorite"},
+    )
+    write_json(
         tmp_path / "activity-settings.json",
         {"emulator-5554|coffee": 0, "pc-cn-test|coffee": 40},
     )
     request = build_profile_request(tmp_path, pc_serial=lambda: "pc-cn-test")
     assert request["activities"]["gift"]["recipient"] == "角色乙"
+    assert request["activities"]["gift"]["rarity"] == "favorite"
     assert request["activities"]["coffee"]["reserve"] == 40
 
 

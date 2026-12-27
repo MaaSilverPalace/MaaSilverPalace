@@ -111,7 +111,7 @@ def _activities(
             count = 3
         rarities = _load(data_dir, "gift-rarity.json")
         rarity = rarities.get(serial, "purple")
-        if rarity not in ("purple", "gold"):
+        if rarity not in ("purple", "gold", "favorite"):
             rarity = "purple"
         activities["gift"] = {
             "reserve": 0,

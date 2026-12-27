@@ -408,6 +408,11 @@ def test_rarity_preference_and_count_control_selection():
     draw.point([(262, 565), (270, 568), (269, 575)], (255, 112, 112))
     gifting.add_fields(view, image, lambda _: "")
 
+    # Both hearts come before ordinary cards. Purple wins a tie.
+    assert gifting.candidate(view, 0, "favorite")[1] == (281, 583)
+    favorites, _ = gifting._batch_plan(view, 0, "favorite", count=3)
+    assert favorites["order"] == [3, 1, 2] and favorites["want"] == 2
+
     # Prefer purple: loved purple (slot 3) -> normal purple (slot 2) -> loved gold (slot 1).
     assert gifting.candidate(view, 0, "purple")[1] == (281, 583)
     plan_purple, _ = gifting._batch_plan(view, 0, "purple", count=2)
@@ -417,3 +422,23 @@ def test_rarity_preference_and_count_control_selection():
     assert gifting.candidate(view, 0, "gold")[1] == (123, 583)
     plan_gold, _ = gifting._batch_plan(view, 0, "gold", count=1)
     assert plan_gold["order"] == [1, 3, 2] and plan_gold["want"] == 1
+
+
+@pytest.mark.parametrize("strategy, order", [
+    ("favorite", [4, 5, 3, 2, 1]),
+    ("purple", [4, 5, 2, 3, 1]),
+    ("gold", [3, 1, 4, 5, 2]),
+])
+def test_gift_strategies_prefer_the_leftmost_tie_and_skip_unknown_quality(strategy, order):
+    view = bag(GUEST)
+    view.hits.extend([
+        Hit("偏好", (485, 550, 67, 67), 1, "gift_slot"),
+        Hit("偏好", (406, 550, 67, 67), 1, "gift_purple"),
+        Hit("普通", (90, 550, 67, 67), 1, "gift_gold"),
+        Hit("偏好", (327, 550, 67, 67), 1, "gift_purple"),
+        Hit("偏好", (248, 550, 67, 67), 1, "gift_gold"),
+        Hit("普通", (169, 550, 67, 67), 1, "gift_purple"),
+    ])
+    plan, _ = gifting._batch_plan(view, 0, strategy)
+    assert plan["order"] == order
+    assert gifting.candidate(view, slot=2, rarity=strategy)[1] == (202, 583)

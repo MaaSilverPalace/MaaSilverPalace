@@ -410,7 +410,7 @@ public sealed partial class Workspace : Bindable
         new("battle", "自动战斗", "实战锻炼"),
         new("roam", "城中漫游", "领取任务奖励和活跃度宝箱"),
         new("warrant", "侦探行令", "领取纪事和等级奖励"),
-        new("gift", "赠礼", "按设定数量与品质优先赠送，同一角色每天最多 3 件"),
+        new("gift", "赠礼", "按角色喜好或礼物品质选礼，同一角色每天最多 3 件"),
         new("coffee", "咖啡工坊", "连续峰值营业，保留指定行程")
     ];
     public TaskRow EnterTask => Tasks[0];
