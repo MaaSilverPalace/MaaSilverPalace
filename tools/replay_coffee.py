@@ -1,6 +1,6 @@
 """Replay Android peak orders from a video. All inputs are simulated locally.
 
-Requires requirements-fast.txt. A recording does not react to clicks. A missed
+Requires the `fast` extra in pyproject.toml. A recording does not react to clicks. A missed
 checkmark can therefore indicate a timing mismatch or an actual recognition bug.
 """
 

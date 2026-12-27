@@ -88,6 +88,6 @@ $data = Join-Path $env:LOCALAPPDATA 'Programs\MaaSilverPalace-PC\user'
 - **面板**：`screens.py` 为门面，实现在 `screens_base.py` 与 `screens_battle.py`。
 - **咖啡与赠礼**　`coffee.py` 管营业流程，`coffee_nav.py` 管到店、选关和退出，`coffee_settlement.py` 管奖励与回执。`gift_profile_view.py` 只读取页面，`gift_profile_entry.py` 负责核实并打开入口，`gift_profile.py` 组织角色选择。
 - **赠礼头像**　`gift_profile.py` 读取 `assets/templates/gift/` 下的角色及外观模板。[模板更新与截图复核](gift-avatar-prototype.md)对应 `tests/test_gift_avatars.py`。
-- **安卓峰值营业录像回放**　安装 `requirements-fast.txt` 后用 `python tools/replay_coffee.py --help` 查看参数。回放使用录像帧和临时账本，模拟输入不会传给设备。用 `--expect` 核对片段单数，录到领奖后余额时可加 `--receipt`。跳过停顿的结果应单列。
+- **安卓峰值营业录像回放**　安装快速识别依赖（`uv pip install -r pyproject.toml --extra fast`）后用 `python tools/replay_coffee.py --help` 查看参数。回放使用录像帧和临时账本，模拟输入不会传给设备。用 `--expect` 核对片段单数，录到领奖后余额时可加 `--receipt`。跳过停顿的结果应单列。
 - **Pipeline 处理器**：`handlers_enter.py` 聚合 `nav_common.py` / `nav_pc.py` / `nav_android.py`；`handlers_daily.py` 聚合 `daily_common.py`、`handlers_daily_mail.py`、`handlers_daily_sign.py`、`handlers_daily_estate.py`。
 - **桌面端**：`MainWindow.xaml.cs` 拆为多个 `partial class` 文件（`MainWindow.Updates.cs`、`MainWindow.Settings.cs`、`MainWindow.Runner.cs`、`MainWindow.Diagnostics.cs`、`MainWindow.Capture.cs`）。

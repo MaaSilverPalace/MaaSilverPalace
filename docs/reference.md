@@ -152,7 +152,7 @@ dotnet run --project tests\DesktopLayout\DesktopLayout.csproj
 在源码环境中安装和测试快速识别可使用以下命令。
 
 ```powershell
-uv pip install --python .venv\Scripts\python.exe -r requirements-fast.txt
+uv pip install --python .venv\Scripts\python.exe -r pyproject.toml --extra fast
 $env:MSA_VISION_EP = "fast"
 
 # 使用本地截图目录测试识别耗时（加 --hud 测战斗局部，--provider auto 测常规模式）

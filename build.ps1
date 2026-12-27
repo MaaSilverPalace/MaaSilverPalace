@@ -20,14 +20,14 @@ try {
     if (!$SkipEngine) {
         if (!(Test-Path '.venv\Scripts\pyinstaller.exe')) {
             uv venv --allow-existing --python 3.12
-            uv pip install --python .venv\Scripts\python.exe -r requirements-dev.txt
+            uv pip install --python .venv\Scripts\python.exe -r pyproject.toml --extra dev
             if ($LASTEXITCODE -ne 0) { throw 'Dependency setup failed.' }
         }
         # An explicit -Fast:$false omits DirectML even if installed in the venv.
         $visionArgs = @('--exclude-module', 'msa.batch_ocr')
         $work = "$PSScriptRoot\.local\pack"
         if ($Fast) {
-            uv pip install --python .venv\Scripts\python.exe -r requirements-fast.txt
+            uv pip install --python .venv\Scripts\python.exe -r pyproject.toml --extra fast
             if ($LASTEXITCODE -ne 0) { throw 'Fast OCR dependency setup failed.' }
             $visionArgs = @('--runtime-hook', "$PSScriptRoot\tools\fast_vision_hook.py")
             $work = "$PSScriptRoot\.local\pack-fast"
