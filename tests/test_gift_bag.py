@@ -220,10 +220,67 @@ def test_android_selected_card_reconciles_quota_and_quantity(source):
         assert gifting._selection_state(view)["total"] == 1
         assert gifting.selected(view, 1)[0]["have"] == 3
     else:
-        with pytest.raises(Manual, match="冲突"):
+        reason = "个人限额读数冲突" if source.startswith("limit") else "第 1 格已选数量/库存读数冲突"
+        with pytest.raises(Manual, match=reason):
             gifting._selection_state(view)
         with pytest.raises(Manual, match="冲突"):
             gifting.selected(view, 1)
+
+
+def _mumu_gift_frame(dx=0, *, last="1/5", third=None):
+    """Replay the two marked cards after three selections on Android."""
+    view = bag("厄什栗", selected=True)
+    view.hits = [
+        replace(h, text="今日可赠送：12") if h.text.startswith("今日可赠送") else h
+        for h in view.hits if h.icon not in {"gift_mark", "gift_amount", "gift_limit", "trust", "gain"}
+    ]
+    image = Image.new("RGB", BASE)
+    draw = ImageDraw.Draw(image)
+    for x in (248 + dx, 880 + dx):
+        draw.rectangle((x + 3, 613, x + 63, 614), fill=(140, 110, 240))
+        draw.point([(x + 59, 554), (x + 59, 569), (x + 48, 562), (x + 70, 562)], "white")
+    crops = {
+        (1094, 454, 26, 40): "3", (1093, 453, 28, 42): "3",
+        (1099, 217, 80, 30): "990/2500", (1060, 219, 44, 28): "+500",
+        (276 + dx, 590, 41, 25): "2/2", (281 + dx, 594, 33, 22): "2/2",
+        (277 + dx, 592, 38, 21): "2/2", (268 + dx, 594, 42, 20): "22",
+        (908 + dx, 590, 41, 25): last, (913 + dx, 594, 33, 22): last,
+        (909 + dx, 592, 38, 21): last if third is None else third,
+        (900 + dx, 594, 42, 20): "51/5",  # The old crop included part of the cover.
+    }
+    gifting.add_fields(view, image, lambda rect: crops.get(rect, ""))
+    return view
+
+
+def _wait_for_three_gifts(device):
+    plan = {"person": "厄什栗", "today": 12, "limit": 3, "trust": "990/2500", "origin": 123}
+    return gifting._wait_batch_selection(client(device), plan, {3: 2, 11: 1}, 3, 400)
+
+
+def test_android_two_stacks_recover_after_a_gap_without_reselecting():
+    first = _mumu_gift_frame()
+    gap = _mumu_gift_frame(last="")
+    device = Replay(first, gap, first, _mumu_gift_frame(3))
+    origin, info = _wait_for_three_gifts(device)
+    assert (origin, info["total"], info["gain"]) == (126, 3, 500)
+    assert info["picks"] == [
+        {"card": 3, "slot": 284, "count": 2, "have": 2},
+        {"card": 11, "slot": 916, "count": 1, "have": 5},
+    ]
+    assert not device.inputs
+
+
+@pytest.mark.parametrize("last, third, reason", [
+    ("1/5", "1/15", "读数冲突.*1/15.*1/5"),
+    ("1/5", "51/5", "读数冲突.*1/5.*51/5"),
+    ("2/1", "2/1", "已选 2 件超过库存 1 件"),
+])
+def test_android_genuine_quantity_conflicts_stop_before_a_later_clean_pair(last, third, reason):
+    clean = _mumu_gift_frame()
+    device = Replay(clean, _mumu_gift_frame(last=last, third=third), clean, clean)
+    with pytest.raises(Manual, match="第 11 格.*" + reason):
+        _wait_for_three_gifts(device)
+    assert not device.inputs
 
 
 @pytest.mark.parametrize("gain_crop", [(1068, 219, 43, 28), (1060, 219, 44, 28)])

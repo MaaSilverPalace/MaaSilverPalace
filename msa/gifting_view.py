@@ -222,7 +222,7 @@ def add_fields(view, screen, read):
         if x + 67 > 1206:
             break
         if badge(x):
-            selected.append(x)
+            selected.append((slot + 1, x))
             view.hits.append(Hit("已选", (x, 550, 67, 67), 1, "gift_mark"))
         loved = heart(x)
         if basic(x):
@@ -244,7 +244,7 @@ def add_fields(view, screen, read):
         text = re.sub(r"\s+", "", unicodedata.normalize("NFKC", text))
         return text if re.fullmatch(r"[1-9]\d{0,2}/[1-9]\d{0,2}", text) else ""
 
-    def read_count(boxes, center, tolerance, parse):
+    def read_count(boxes, center, tolerance, parse, label):
         # Keep neighboring cards and the trust counter out of the vote. A
         # missing line is recoverable, contradictory digits are not.
         values = {
@@ -256,12 +256,13 @@ def add_fields(view, screen, read):
             if value := parse(read(rect)):
                 values.add(value)
             if len(values) > 1:
-                view.hits.append(Hit("赠礼数量读数冲突", boxes[0], 1, "gift_conflict"))
+                readings = "、".join(sorted(values))
+                view.hits.append(Hit(f"{label}读数冲突（{readings}）", boxes[0], 1, "gift_conflict"))
                 return ""
         return next(iter(values), "")
 
     limit = read_count(
-        ((1094, 454, 26, 40), (1093, 453, 28, 42)), (1107, 474), (20, 20), limit_digit
+        ((1094, 454, 26, 40), (1093, 453, 28, 42)), (1107, 474), (20, 20), limit_digit, "个人限额"
     )
     if not limit and not any(h.icon == "gift_conflict" for h in view.hits):
         limit = unique(
@@ -331,16 +332,19 @@ def add_fields(view, screen, read):
                 if who in gift_profile.PORTRAITS:
                     view.hits.append(Hit(who, (970, 172, 8, 16)))
 
-    for x in selected:
+    for slot, x in selected:
         box = (x + 28, 590, 41, 25)
+        # The quantity is right-aligned. Including more of the artwork on
+        # the left can turn "1/5" into "51/5" even at high OCR confidence.
         text = read_count(
-            (box, (x + 33, 594, 33, 22), (x + 20, 594, 42, 20)),
-            (x + 48, 602), (23, 12), quantity,
+            (box, (x + 33, 594, 33, 22), (x + 29, 592, 38, 21)),
+            (x + 48, 602), (23, 12), quantity, f"第 {slot} 格已选数量/库存",
         )
         if text:
             count, have = map(int, text.split("/"))
             if count > have:
-                view.hits.append(Hit("已选数量超过库存", box, 1, "gift_conflict"))
+                detail = f"第 {slot} 格已选 {count} 件超过库存 {have} 件"
+                view.hits.append(Hit(detail, box, 1, "gift_conflict"))
                 continue
             view.hits.append(Hit(text, box, 1, "gift_pick"))
             if len(selected) == 1 and count == 1:
@@ -360,8 +364,9 @@ def _check_gift_readings(view):
         names, labels = _recipient_names(view)
         if len(names | labels) > 1:
             raise Manual("收礼人读数冲突，未赠送")
-    if any(h.icon == "gift_conflict" for h in view.hits):
-        raise Manual("赠礼数量或限额读数冲突，未赠送")
+    for h in view.hits:
+        if h.icon == "gift_conflict":
+            raise Manual(f"{h.text}，未赠送")
 
 
 def person(view):
