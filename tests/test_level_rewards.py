@@ -164,6 +164,59 @@ def test_level_only_click_without_header_or_popup_does_not_recheck(tmp_path, pc)
     assert len(device.inputs) == 1
 
 
+@pytest.mark.parametrize("pc", [True, False])
+def test_level_claim_waits_for_adjacent_fresh_points_and_uses_the_last(tmp_path, pc):
+    def page(dx):
+        if pc:
+            frame = View(BASE, [
+                hit("侦探行令", 97, 32), hit("行录", 100, 52),
+                icon("warrant_log", 592, 42), hit("等级购买", 919, 181),
+            ], pc=True)
+        else:
+            frame = book_view(None)
+        if dx is not None:
+            x, y = (937, 658) if pc else rail.CLAIM
+            frame.hits.append(icon("rail_collect", x + dx, y, "一键收取"))
+        return frame
+
+    first = rail.inspect(page(0), require_stats=False)
+    d = Replay(page(None), page(3), page(6))
+    d.is_pc = pc
+    run = runner(d)
+    rail.submit(run, Ledger("test", run.emit, tmp_path), first, quick=True)
+    assert d.inputs == [(943, 658) if pc else (825, 664)]
+
+
+@pytest.mark.parametrize("risk", ["moving", "changed", "paid", "missing"])
+def test_level_claim_does_not_retry_past_a_conflict(tmp_path, risk):
+    first = book_view()
+    second = book_view()
+    if risk == "changed":
+        second.hits[2] = hit("8", 192, 125)
+    elif risk == "paid":
+        second.hits.append(hit("消耗100", 640, 350))
+    elif risk == "missing":
+        second = book_view(None)
+    else:
+        first.hits[-1] = icon("rail_collect", 810, 664, "一键收取")
+        second.hits[-1] = icon("rail_collect", 828, 664, "一键收取")
+    d = Replay(*([second, first] * 4 if risk == "moving" else [second]))
+    run = runner(d)
+    with pytest.raises(Manual):
+        rail.submit(run, Ledger("test", run.emit, tmp_path), rail.inspect(first), quick=True)
+    assert not d.inputs and not run.claim_started
+
+
+def test_level_dismiss_uses_latest_confirmation_after_a_gap():
+    first, gap, left, right = [reward() for _ in range(4)]
+    gap.hits.pop(3)
+    left.hits[3] = hit("确认", 782, 654)
+    right.hits[3] = hit("确认", 786, 655)
+    d = Replay(first, gap, left, right)
+    rail.click_once(runner(d), "等级奖励", rail.CLAIM)
+    assert d.inputs == [rail.CLAIM, (786, 655)]
+
+
 def test_popup_that_changes_to_paid_prompt_is_never_clicked():
     popup = reward()
     changed = replace(popup, hits=[*popup.hits, hit("是否支付", 640, 336)])
@@ -394,9 +447,8 @@ def test_chronicle_level_up_is_claimed_in_the_same_pass(tmp_path):
                 ]
 
     d = Combined()
-    # Even when warrant_tabs only names ["day"], warrant uses one-click collect_all.
     r = configured(
-        d, {"warrant_tabs": ["day"], "claim_warrant": True, "claim_levels": True}
+        d, {"warrant_tabs": list(warrant.TABS), "claim_warrant": True, "claim_levels": True}
     )
     r.serial, r.task = "test", "warrant"
     assert warrant.run_warrant(r, tmp_path)[0] == "clicked"

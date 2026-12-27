@@ -39,7 +39,7 @@ from .combat_settlement import (
     return_to_balance,
     review,
 )
-from .combat_stage import _check_stage_labels, stage
+from .combat_stage import check_stage_labels, stage
 from .dungeons import energy_cost
 from .flow import Manual
 from .ledger import Ledger, exclusive, needs_review
@@ -55,12 +55,12 @@ __all__ = [
     "WAIT",
     "Defeated",
     "Hud",
-    "_check_stage_labels",
     "_recent",
     "_same_day",
     "alternate_controls",
     "archive",
     "cancel_assist",
+    "check_stage_labels",
     "countdown",
     "exit_defeat",
     "fading_finish",
@@ -155,7 +155,7 @@ def _capture_battle_frame(runner, progress, inputs):
         seen = runner.clock()
         if seen - tick <= 0.8 and pc_hud.visible_timer(image):
             sampled = pc_controls(image, adaptive=True)
-            if feedback.preview(sampled, seen - inputs.active_since):
+            if progress.finish_total is None and feedback.preview(sampled, seen - inputs.active_since):
                 inputs.next_frame = seen + 0.04
                 return None
     view_out = {} if progress.pc else None
@@ -173,6 +173,20 @@ def _capture_battle_frame(runner, progress, inputs):
     if isinstance(image, PCFrame) and (not hud or view is not None or now - tick > 0.8):
         image = image.full()
     if hud and runner.battle_total and runner.battle_total != hud.total:
+        hud = None
+    # Full-screen objectives and the OCR crop are two ways to read a single
+    # frame. Both go through the same consecutive-frame confirmation.
+    if not hud and not progress.weekly and runner.battle_total and (
+        progress.finish_total is not None
+        or progress.needs_full_read(now, has_view=view is not None, missing=True)
+    ):
+        if view is None:
+            view = runner.vision.read(image)
+        if (identify(view).key == "battle_goal"
+                and s.goal_meter(view) == (runner.battle_total, runner.battle_total)):
+            hud = Hud(runner.battle_total, total=runner.battle_total)
+            now = runner.clock()
+    if hud and hud.kills == hud.total and now - tick > 0.8:
         hud = None
     return _CombatFrame(tick, now, image, hud, view, sampled)
 
@@ -319,7 +333,7 @@ def _recheck_missing_hud(runner, progress, frame, deadline):
         return False
     profiling.bump("combat.recheck_branch")
     if frame.view is not None:
-        # Reuse the PC observation. Approach always acquires a fresh pair.
+        # Reuse the full observation. Approach always acquires a fresh pair.
         view = frame.view
         profiling.bump("combat.full_read_reused")
     else:
@@ -360,12 +374,6 @@ def _recheck_missing_hud(runner, progress, frame, deadline):
         if state.key in ("weekly_claim", "battle_success"):
             runner.report(state)
             return True
-    if (
-        state.key == "battle_goal" and runner.battle_total
-        and s.goal_meter(view) == (runner.battle_total, runner.battle_total)
-    ):
-        runner.report(state)
-        return True
     if state.key == "battle_defeat":
         # The title fades in before the labels and the no-cost exit.
         runner.report(state)
@@ -442,18 +450,22 @@ def fight(runner, settings):
         if frame.now - start >= settings.seconds:
             break
         hud = frame.hud
+        previous_finish, progress.finish_total = progress.finish_total, None
+        if hud and hud.kills == hud.total and previous_finish != hud.total:
+            progress.finish_total = hud.total
+            if progress.kills >= 0 and not progress.weekly:
+                # A living HUD after this candidate needs a new pair.
+                progress.rollback = True
+            progress.interrupt()
+            inputs.interrupt()
+            runner.reward_search.reset_pair()
+            inputs.next_frame = frame.now + 0.09
+            continue
         if hud:
             if progress.searching:
                 runner.reward_search.reset_pair()
                 progress.searching = False
             runner.battle_total = hud.total
-        fading = bool(progress.pc and hud and hud.kills == hud.total and not hud.seconds)
-        if fading and not progress.finishing:
-            progress.finishing = True
-            inputs.interrupt()
-            inputs.next_frame = frame.now + 0.09
-            continue
-        progress.finishing = fading
         if hud and hud.kills == hud.total:
             runner.report(State(
                 "battle_finished", runner.battle_name + " · 已击败全部敌人", "wait",
@@ -490,11 +502,13 @@ def once(runner, settings, root):
         book = Ledger(runner.serial, runner.emit, root)
         previous = book.latest("battle")
         if previous and needs_review(previous):
-            if previous.get("claim") or previous.get("receipt"):
-                raise Manual("本次已提交领奖，未重复执行")
             book.end_interrupted({"battle"})
+            if needs_review(book.latest("battle")):
+                runner.battle_pending = True
+                raise Manual("上次已提交领奖，待核对，未重复执行")
         old = book.latest("refill")
         if old and old["state"] in ("pending", "verified"):
+            runner.battle_pending = True
             raise Manual("本次已提交稳定剂使用请求，不重复使用")
         # A second window may have settled a fight since the start of this queue.
         daily_stage = getattr(runner, "daily_stage", None)
@@ -534,6 +548,7 @@ def once(runner, settings, root):
         if energy.may_restore(runner, settings, energy.balance(have), remaining):
             runner.refill_stage_frame = None
             have = energy.restore(runner, book, have, settings)
+            runner.battle_pending = False
             first, runner.refill_stage_frame = runner.refill_stage_frame, None
             fresh, have = stage(runner, expected=have, first=first)
         selected = energy.choose(settings, energy.balance(have), remaining, weekly)
@@ -599,6 +614,7 @@ def finish_round(runner, book, row, settings):
     except Defeated:
         book.save(row, "failed", "战斗失败，未领奖", defeated=True)
         exit_defeat(runner)
+        runner.battle_pending = False
         raise Defeated(f"{task['name']} · 战斗失败，未领奖") from None
     progress = f"{runner.battle_total}/{runner.battle_total}"
     note = (
@@ -609,7 +625,8 @@ def finish_round(runner, book, row, settings):
         + " · ".join(f"{k} {n}" for k, n in counts.items() if n)
     )
     row = book.save(
-        row, "verified", note + " · 正在定位奖励", progress=progress, inputs=counts
+        row, "verified", note + " · 正在定位奖励", progress=progress, inputs=counts,
+        entered_at=row["at"],
     )
     if selected != "weekly" or (
         getattr(runner, "weekly_arena", False) and not getattr(runner.device, "is_pc", False)
@@ -624,12 +641,14 @@ def finish_round(runner, book, row, settings):
     if getattr(runner.device, "is_pc", False) is True:
         # On PC, verify the debit before the next round can pick another target.
         after = return_to_balance(runner, book, receipt, same_stage=runner.same_next)
+        runner.battle_pending = False
         return message + f" · 余额 {after}", after
     # The result screen, not another trip to the stage menu, ends this run.
     # The remaining amount only estimates whether another run is possible.
     # once() always checks the live balance and reserve before entering.
     estimate = max(0, energy.balance(pending["before"]["have"]) - cost)
     book.save(receipt, "complete", message, settlement="result")
+    runner.battle_pending = False
     return message, f"{estimate}/240"
 
 

@@ -1,10 +1,11 @@
 """Offline checks for gifts, café runs and task-local failures."""
 
 from dataclasses import replace
+from datetime import datetime, timedelta
 
 import pytest
 
-from msa import coffee, gifting
+from msa import coffee, gifting, jobs
 from msa.flow import Manual
 from msa.ledger import Ledger, exclusive
 from msa.pipeline import handlers_activity as activities
@@ -16,6 +17,7 @@ from tests.coffee_replay import h, menu, peak_result
 from tests.gift_replay import GUEST, OTHER, bag, detective_identity, locked, week
 from tests.gift_replay import TASK as GIFT_TASK
 from tests.pipeline_tools_replay import _make_runner
+from tests.test_pc_cafe import pc_result
 
 PEAK = {"stage": "peak", "claimReward": True, "autoPeak": True, "reserve": 20}
 GIFT = {"recipient": GUEST, "reserve": 0, "slot": 1, "fillDaily": True}
@@ -108,6 +110,57 @@ def test_gift_wrong_position_and_implausible_daily_count():
         gifting.config(dict(GIFT, slot=15))
 
 
+def _shifted_cards(view, dx, send=0):
+    hits = []
+    for hit in view.hits:
+        offset = dx if hit.icon in {"gift_pick", "gift_mark"} else send if hit.text == "赠送" else 0
+        hits.append(replace(hit, box=(hit.box[0] + offset, *hit.box[1:])))
+    return replace(view, hits=hits, gift_origin=view.gift_origin + dx)
+
+
+def test_batch_waits_across_gaps_and_taps_latest_card_and_send_once(tmp_path):
+    start = gift_bag(12, 2)
+    missing = replace(start, hits=[h for h in start.hits if h.icon != "gift_limit"])
+    runner, device, _ = _make_runner([
+        start, start, missing, _shifted_cards(start, 1), _shifted_cards(start, 3)
+    ])
+    first = gift_selected(12, 2, {1: (1, 1)}, "聘书", 1000)
+    partial = replace(first, hits=[h for h in first.hits if h.icon != "gift_pick"])
+    last = gift_selected(12, 2, {1: (1, 1), 2: (1, 9)}, "永生花束", 1200)
+    route = [
+        ((126, 583), [first, partial, _shifted_cards(first, 2), _shifted_cards(first, 4)]),
+        ((206, 583), [_shifted_cards(last, 3, 1), _shifted_cards(last, 2, 3)]),
+        ((1110, 663), [gift_bag(10, 0)]),
+    ]
+
+    def tap(x, y):
+        expected, frames = route.pop(0)
+        assert (x, y) == expected
+        device.taps.append((x, y))
+        device.frames = frames
+
+    device.tap = tap
+    book = Ledger(runner.serial, runner.emit, tmp_path)
+    with exclusive(tmp_path):
+        gifting.run(runner, book, GIFT_TASK, "run", GIFT, None)
+    assert device.taps == [(126, 583), (206, 583), (1110, 663)]
+    assert book.latest("gift")["state"] == "verified"
+
+
+@pytest.mark.parametrize("mode", ["unstable", "missing", "quota"])
+def test_batch_never_taps_through_motion_gaps_or_changed_limits(mode):
+    start = gift_bag(12, 2)
+    other = {
+        "unstable": _shifted_cards(start, 10),
+        "missing": replace(start, hits=[h for h in start.hits if h.icon != "gift_limit"]),
+        "quota": gift_bag(12, 3),
+    }[mode]
+    runner, device, _ = _make_runner([start] + [start, other] * 6)
+    with pytest.raises(Manual):
+        gifting._select_batch(runner, GUEST, 1)
+    assert not device.taps
+
+
 def test_android_gift_receipt_waits_for_final_zero_quota_frame(tmp_path):
     incomplete = gift_bag(9, 0)
     incomplete.hits = [
@@ -138,6 +191,29 @@ def test_android_gift_receipt_waits_for_final_zero_quota_frame(tmp_path):
     saved = book.latest("gift")
     assert saved["state"] == "verified"
     assert saved["after"] == {"today": 9, "limit": 0, "trust": "0/500"}
+
+
+@pytest.mark.parametrize("pipeline", [False, True])
+def test_standalone_gift_check_only_finishes_the_original_receipt(tmp_path, pipeline):
+    runner, device, _ = _make_runner([gift_bag(9, 0)])
+    book = Ledger(runner.serial, runner.emit, tmp_path)
+    before = {"person": GUEST, "today": 10, "limit": 1, "cost": 1}
+    plan = book.preview("gift", jobs.GIFT_TASK, before, "preview", GIFT, replay=True)
+    pending = book.save(plan, "pending", "submitted")
+    request = {"op": "activity", "serial": runner.serial, "mode": "check",
+               "mission": jobs.GIFT_TASK, "token": "obsolete"}
+    if pipeline:
+        assert run_pipeline(runner, request, root=tmp_path) == "manual"
+    else:
+        with pytest.raises(Manual):
+            jobs.run(runner, request, tmp_path)
+    assert book.latest("gift") == pending
+    request["token"] = pending["id"]
+    if pipeline:
+        assert run_pipeline(runner, request, root=tmp_path) == "done"
+    else:
+        assert jobs.run(runner, request, tmp_path) == "done"
+    assert not device.taps and book.latest("gift")["state"] == "complete"
 
 
 def test_android_gift_level_up_popup_is_closed_then_receipt_verified(tmp_path):
@@ -429,6 +505,45 @@ def peak_menu(locked=False):
     ])
 
 
+@pytest.mark.parametrize("pipeline", [True, False])
+@pytest.mark.parametrize("stage", ["unpaid", "paid", "receipt", "mismatch"])
+def test_interrupted_peak_check_uses_recorded_debit_without_reclaiming(tmp_path, pipeline, stage):
+    view = peak_menu()
+    balance = 26 if stage in {"unpaid", "mismatch"} else 20
+    coffee.add_fields(view, lambda rect: {
+        1002: f"{balance}/300", 1135: "2", 1072: "1599PT", 965: "开始营业"
+    }[rect[0]])
+    receipt = View(BASE, [
+        h("营业完成", 639, 156), h("获得道具", 640, 267),
+        h("6000", 639, 414), h("退出", 427, 664), h("重新挑战", 851, 663),
+    ])
+    runner, device, _ = _make_runner([receipt] * 4 + [view] if stage == "receipt" else [view])
+    book = Ledger(runner.serial, runner.emit, tmp_path)
+    before = {"item": "峰值营业", "cost": 2, "have": 26, "score": 1000}
+    plan = book.preview("coffee", coffee.REPLAY, before, "preview", PEAK, replay=True)
+    paid = {} if stage == "unpaid" else {"claimSent": True, "claimBalance": 26, "claimCost": 6}
+    pending = book.save(plan, "pending", "interrupted", score=1599, **paid)
+    request = {"op": "activity", "mode": "check", "mission": coffee.REPLAY,
+               "serial": runner.serial, "token": pending["id"]}
+    if pipeline:
+        result = run_pipeline(runner, request, root=tmp_path)
+        assert result == ("manual" if stage == "mismatch" else "done")
+    elif stage == "mismatch":
+        with pytest.raises(Manual, match="行程变化"):
+            jobs.run(runner, request, tmp_path)
+    else:
+        assert jobs.run(runner, request, tmp_path) == "done"
+    assert device.taps == ([(427, 664)] if stage == "receipt" else [])
+    row = book.latest("coffee")
+    if stage == "mismatch":
+        assert row == pending
+    elif stage == "unpaid":
+        assert row["state"] == "complete" and row["settlementSeen"] is False
+    else:
+        assert row["state"] == "complete" and row["rewardClaimed"]
+        assert row["after"] == {"have": 20, "rewardCost": 6}
+
+
 @pytest.mark.parametrize("blocked,first", [("gift", locked()), ("coffee", peak_menu(True))])
 def test_lock_fails_one_task_then_starts_the_next(tmp_path, monkeypatch, blocked, first):
     runner, device, events = _make_runner([first])
@@ -492,12 +607,37 @@ def test_android_peak_uses_displayed_selection(tmp_path, balance, selected, rese
     book = Ledger(runner.serial, runner.emit, tmp_path)
     plan = book.preview("coffee", coffee.REPLAY, {"item": "峰值营业", "have": 44, "cost": 2},
                         "preview", dict(PEAK, reserve=reserve), replay=True)
-    row = book.save(plan, "pending", "score", score=25152)
+    elapsed = 24 if balance == 46 else 4
+    began = (datetime.now() - timedelta(minutes=elapsed)).isoformat()
+    row = book.save(plan, "pending", "score", score=25152, entered_at=began)
     coffee.claim_reward(runner, book, row)
     assert book.latest("coffee")["after"] == {"have": left, "rewardCost": claimed * 2}
     with pytest.raises(Manual):
         coffee.claim_reward(runner, book, row)
     assert device.taps == [(503, 352)] * (selected - claimed) + [(922, 663)]
+
+
+@pytest.mark.parametrize("pc", [False, True])
+@pytest.mark.parametrize("minutes,ok", [(5, False), (24, True)])
+def test_only_elapsed_regeneration_can_fund_an_extra_portion(tmp_path, pc, minutes, ok):
+    from tests.pipeline_enter_replay import _make_runner as make_runner
+
+    view = pc_result(8, "4/4", have=28) if pc else peak_result("4/4", 8, 28)
+    runner, device, _ = make_runner([view, view], is_pc=pc)
+    book = Ledger(runner.serial, runner.emit, tmp_path)
+    plan = book.preview("coffee", coffee.REPLAY, {"item": "峰值营业", "have": 26, "cost": 2},
+                        "preview", PEAK, replay=True)
+    entered = (datetime.now() - timedelta(minutes=minutes)).isoformat()
+    start = book.save(plan, "pending", "start", entered_at=entered)
+    row = book.save(start, "pending", "score", score=2000)
+    assert row["entered_at"] == entered
+    if ok:
+        end, _ = coffee._peak_selection(runner, row)
+        assert end["rewardCost"] == 8
+    else:
+        with pytest.raises(Manual, match="行程余额与本局开始时不符"):
+            coffee.claim_reward(runner, book, row)
+    assert not device.taps and book.latest("coffee") == row
 
 
 @pytest.mark.parametrize("counter,cost", [("22/49", 44), ("22/50", 42), ("23/50", 46)])
@@ -507,6 +647,40 @@ def test_android_peak_still_checks_score_price_and_balance(counter, cost):
     with pytest.raises(Manual):
         coffee._peak_selection(runner, row)
     assert not device.taps
+
+
+@pytest.mark.parametrize("label", ["26/300+", "２６／３００＋", ""])
+def test_android_peak_never_funds_extra_portions_from_a_hundreds_digit(label):
+    frame = peak_result("50/50", 100, 126)
+    if label:
+        frame.hits.append(h(label, 1137, 41))
+    runner, device, _ = _make_runner([frame])
+    row = {"before": {"have": 26}, "options": PEAK, "score": 25152}
+    with pytest.raises(Manual, match="行程"):
+        coffee._peak_selection(runner, row)
+    assert not device.taps
+
+
+def test_android_peak_recomputes_reserve_after_a_tick_and_waits_for_balance(tmp_path):
+    first = peak_result("3/3", 6, 25)
+    first.hits.append(h("减少份数", 503, 352, "peak_minus"))
+    latest = peak_result("3/3", 6, 26)
+    latest.hits.append(h("２６／３００＋", 1137, 41))
+    shifted = replace(latest, hits=[
+        h("领取奖励", 924, 663) if hit.text == "领取奖励" else hit for hit in latest.hits
+    ])
+    after = menu(coffee.STAGES["intro"], have=20)
+    missing = replace(after, hits=[h for h in after.hits if h.icon != "schedule"])
+    recovered = menu(coffee.STAGES["intro"], have=21)
+    runner, device, _ = _make_runner([first, latest, shifted, after, after, missing, recovered, recovered])
+    book = Ledger(runner.serial, runner.emit, tmp_path)
+    plan = book.preview("coffee", coffee.REPLAY, {"item": "峰值营业", "have": 25, "cost": 2},
+                        "preview", PEAK, replay=True)
+    row = book.save(plan, "pending", "score", score=1599)
+    coffee.claim_reward(runner, book, row)
+    assert device.taps == [(924, 663)]
+    assert book.latest("coffee")["after"] == {"have": 21, "rewardCost": 6}
+    assert "自然恢复" in book.latest("coffee")["message"]
 
 
 def test_peak_queue_stops_with_one_point_above_reserve(tmp_path, monkeypatch):

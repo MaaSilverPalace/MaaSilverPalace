@@ -251,6 +251,8 @@ def test_mailbox_waits_for_the_calibrated_close_button_and_attachment_state():
     runner = configured(replay)
     runner.task = "mail"
     assert runner.open_page("mail", "邮箱", {"mailbox"}) is ready
+    # Footer text proves arrival but is outside the Android claim control.
+    assert not ready.single("mail_all", bottom=.42)
     assert replay.inputs == [menu.single("mail").point]
     assert replay.now == pytest.approx(0.22 + 0.7 + 2 * 0.65)
 

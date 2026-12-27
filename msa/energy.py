@@ -168,7 +168,13 @@ def _verify_pc_stock(runner, page, before):
     from .combat_nav import wait_for
 
     point = s.refill_icon(page)
-    if (not point or not s.entrance(page, runner.battle_tier, runner.battle_name)):
+    stage, tier = s.stage_name(page), s.tier(page)
+    # A separate review has no active battle target. The two observed
+    # pages identify the preview location without starting that battle.
+    if (not point or page.scene not in ("training", "battle_stage")
+            or (page.scene == "battle_stage" and not s.entrance(page, tier, stage))
+            or (runner.task == "battle"
+                and (stage, tier) != (runner.battle_name, runner.battle_tier))):
         raise Manual("未能重新核对稳定剂库存，不会重复补充")
     runner.wait(0)
     runner.device.tap(*point)
@@ -179,34 +185,51 @@ def _verify_pc_stock(runner, page, before):
     first, second, cancel = _selector_pair(runner, selector, closing=True)
     runner.wait(0)
     runner.device.tap(*cancel)
-    wait_for(runner, {"battle_stage"}, 10)
+    wait_for(runner, {page.scene}, 10)
     expected = before["held"] - 1, before["crystals"]
-    if any(inventory(v) != expected or s.energy(v) != s.energy(page) for v in (first, second)):
+    shown = s.energy(second)
+    # Passive regeneration can occur while opening the inventory preview.
+    if (any(inventory(v) != expected for v in (first, second))
+            or (shown != s.energy(page) and not gained_one(s.energy(page), shown))
+            or balance(shown) - balance(before["have"]) not in (60, 61)):
         raise Manual("未确认稳定剂减少 1 支且晶体不变，停止后续操作")
-    return {"held": expected[0], "crystals": expected[1]}
+    return {"held": expected[0], "crystals": expected[1], "have": shown}
 
 
 def reconcile(runner, book, row, *, receipt=None):
     from .combat import read
 
-    def inspect():
+    page_id = None
+
+    def inspect(_):
+        nonlocal page_id
         view = read(runner)
+        if view.dark or view.transition or (view.scene == "unknown" and not s.overlay(view)):
+            return None
         if view.scene not in ("training", "battle_stage") or s.overlay(view):
             raise Manual("未识别到历练页面，不会重复使用稳定剂")
-        return view
+        stage, tier = s.stage_name(view), s.tier(view)
+        if view.scene == "battle_stage" and (not stage or not tier):
+            return None
+        identity = (view.pc, view.size, view.scene, stage, tier)
+        if page_id and page_id != identity:
+            raise Manual("精力核对页面已变化，不会重复使用稳定剂")
+        page_id = identity
+        have = s.energy(view)
+        return (view, have, s.refill_icon(view)) if have else None
 
-    first = inspect()
-    runner.wait(0.3)
-    second = inspect()
-    if (first.pc == second.pc and first.scene == second.scene
-            and gained_one(s.energy(first), s.energy(second))):
-        first = second
-        runner.wait(.3)
-        second = inspect()
-    have = s.energy(second)
-    if (not have or have != s.energy(first) or first.pc != second.pc or first.scene != second.scene
-            or (second.pc and s.refill_icon(first) != s.refill_icon(second))):
+    def matches(a, b):
+        if a[1] != b[1]:
+            if gained_one(a[1], b[1]):
+                return False
+            raise Manual("精力读数不稳定，已停止")
+        return (not b[0].pc or receipt is not None
+                or (a[2] and b[2] and near(a[2], b[2], 4)))
+
+    pair = stable_pair(runner.wait, inspect, matches, interval=.3)
+    if not pair:
         raise Manual("精力读数不稳定，已停止")
+    second, have, _ = pair[1]
     before = row["before"]
     change = balance(have) - balance(before["have"])
     if change not in (60, 61):
@@ -227,7 +250,7 @@ def reconcile(runner, book, row, *, receipt=None):
     book.save(
         row,
         "complete",
-        f"稳定剂 1 支 · 精力 {before['have']} → {have}",
+        f"稳定剂 1 支 · 精力 {before['have']} → {after['have']}",
         after=after,
         matched=True,
     )

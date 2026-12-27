@@ -1,14 +1,55 @@
+using System.IO;
+using System.Text.Json;
 using MSA;
 
 internal static class PlanningChecks
 {
+    private static void Check(bool valid, string reason)
+    {
+        if (!valid) throw new InvalidOperationException(reason);
+    }
+
     public static void Run(Workspace vm)
     {
-        static void Check(bool valid, string reason)
-        {
-            if (!valid) throw new InvalidOperationException(reason);
-        }
+        CheckOptions(vm);
+        CheckBinding();
+        CheckOutcomes();
+        CheckSchedule(vm);
+    }
 
+    public static void CheckOutcomes()
+    {
+        var enter=new TaskRow("enter","进入游戏","");
+        var mail=new TaskRow("mail","邮件奖励","");
+        var battle=new TaskRow("battle","自动战斗","");
+        var exit=new TaskRow("exit","关闭游戏","");
+        enter.Set("done");
+        exit.Set("done");
+        mail.Set("empty");
+        battle.Set("quota","已达到计划目标");
+        TaskRow[] rows=[enter,mail,battle,exit];
+        Check(Record.RunOutcome("done",rows)=="队列结束" &&
+              Record.RunOutcome("done",[enter,exit])=="已完成",
+              "A mixed queue or a launch-only run reported the wrong outcome.");
+        mail.Set("skip","暂未开放");
+        Check(Record.RunOutcome("done",rows)=="已跳过" &&
+              Record.RunOutcome("partial",rows)=="部分完成" &&
+              Record.RunOutcome("manual",rows)=="需确认" &&
+              Record.RunOutcome("failed",rows)=="失败" &&
+              Record.RunOutcome("stopped",rows)=="已停止",
+              "Enter/exit hid skipped tasks or skips overrode a more important result.");
+        mail.Set("manual","等待奖励结果");
+        battle.Set("running");
+        exit.Set("");
+        foreach(var row in rows) row.FinishIfPending("manual","请核对精力");
+        Check(mail.Detail=="等待奖励结果" && mail.State=="需确认" &&
+              battle.Status=="manual" && battle.State=="需确认" && battle.Detail=="请核对精力" &&
+              exit.State=="未执行" && Record.RunOutcome("manual",rows)=="需确认",
+              "The end event overwrote a terminal row or changed manual review into failure.");
+    }
+
+    public static void CheckOptions(Workspace vm)
+    {
         var reset = new DateTimeOffset(2026,12,17,4,0,0,TimeSpan.FromHours(8));
         Check(Workspace.GameDayStart(reset.AddTicks(-1).LocalDateTime)==reset.AddDays(-1).LocalDateTime &&
             Workspace.GameDayStart(reset.AddHours(-4).LocalDateTime)==reset.AddDays(-1).LocalDateTime &&
@@ -28,6 +69,14 @@ internal static class PlanningChecks
         var weekOnly = all with { WarrantTabs=["week"] };
         Check(all.WithoutClaims() is {ClaimMail:false,ClaimSign:false,ClaimWarrant:false,ClaimLevels:false,ClaimEstate:false},
             "Check-only options must exclude all claims");
+        var disabled=all.WithoutClaims().ForRun();
+        Check(disabled.SkipWarrantOnly(["enter","warrant"]) &&
+              !disabled.SkipWarrantOnly(["enter"]) &&
+              !disabled.SkipWarrantOnly(["enter","warrant","resources"]) &&
+              !disabled.SkipWarrantOnly(["enter","mail","warrant"]) &&
+              !(disabled with {ClaimLevels=true}).SkipWarrantOnly(["enter","warrant"]) &&
+              !all.SkipWarrantOnly(["enter","warrant"]),
+              "A disabled warrant suppressed an explicit launch, resource check or authorized claim.");
         var oldTimer=new TimerPlan(Guid.NewGuid(),"device",true,9,0,[DayOfWeek.Wednesday],["enter","warrant"],true);
         var oldSign=oldTimer with { Tasks=["enter","sign","mail"] };
         Check(oldSign.LegacyTasks(["mail"]) is ["enter","mail"] && oldSign.LegacyTasks(["sign","mail"]) is ["enter","sign","mail"] &&
@@ -45,6 +94,73 @@ internal static class PlanningChecks
             !limitedTimer.RunOptions(weekOnly).ClaimWarrant && !limitedTimer.Matches(oldTimer) &&
             !(limitedTimer with {Tasks=["enter"]}).Valid &&
             !(limitedTimer with {WarrantClaims=["other"]}).Valid, "Chronicle timer permission changed");
+        var daily=bothTimer.RunOptions(all);
+        var frozen=daily.ForRun();
+        daily.WarrantTabs![0]="season";
+        Check(JsonSerializer.SerializeToElement(frozen).GetProperty("warrant_tabs")[0].GetString()=="day" &&
+            frozen is { ClaimWarrant:true, WarrantTabs:["day"], ClaimLevels:true } &&
+            bothTimer.RunOptions(weekOnly).ForRun() is { ClaimWarrant:false, WarrantTabs:[], ClaimLevels:true } &&
+            oldTimer.RunOptions(all).ForRun() is {ClaimWarrant:false,WarrantTabs:[]},
+            "The request lost its independent legacy warrant scope.");
+    }
+
+    public static void CheckLegacyPreview()
+    {
+        var baseline=new Workspace();
+        var serial=baseline.IsPc ? "pc-cn-0123456789abcdef" : "legacy-device";
+        var due=DateTime.Today.AddDays(1).AddHours(10);
+        var legacy=new TimerPlan(Guid.NewGuid(),serial,true,10,0,[due.DayOfWeek],
+            ["enter","warrant"],true,Version:2,WarrantClaims:["day"]);
+        var settings=new Settings(true,2,["enter","warrant","gift","battle"],
+            Options:baseline.AllWarrantRewards,Practice:baseline.SingleBattle,CloseAfterRun:true);
+        var store=Worker.UserFolder;
+        File.WriteAllText(Path.Combine(store,"schedule.json"),JsonSerializer.Serialize(legacy));
+        File.WriteAllText(Path.Combine(store,"settings.json"),JsonSerializer.Serialize(settings));
+        var vm=new Workspace {Online=true,DeviceAddress=serial};
+        Check(vm.Days.Count(day=>day.Selected)==1 && vm.TimerQueuePreview.Contains("每日纪事") &&
+            vm.TimerScope.Contains("每日纪事") && !vm.TimerQueuePreview.Contains("等级奖励") &&
+            !vm.TimerQueuePreview.Contains("每周") && !vm.TimerQueuePreview.Contains("本期") &&
+            !vm.TimerQueuePreview.Contains("赠礼") && !vm.TimerQueuePreview.Contains("关闭游戏") &&
+            !vm.ShowTimerBattle && vm.TimerBattleHint=="","An old day-only schedule advertised the current queue.");
+        var active=vm.TimerDetails;
+        vm.Minute++;
+        Check(vm.ShowTimerBattle && vm.TimerQueuePreview.Contains("赠礼") &&
+            vm.TimerQueuePreview.Contains("关闭游戏") && vm.TimerDetails==active && vm.TimerQueueHint.Contains("保存后"),
+            "Editing a timer did not distinguish the new draft from the active legacy scope.");
+        vm.Minute--;
+        Check(!vm.ShowTimerBattle && vm.TimerQueuePreview.Contains("每日纪事"),"Restoring the old time kept the draft preview.");
+        vm.Days.First(day=>!day.Selected).Selected=true;
+        var run=vm.TakeDue(due);
+        Check(vm.ShowTimerBattle && run is {Tasks:["enter","warrant"],Battle:null,CloseAfterRun:false,
+            Options:{WarrantTabs:["day"],ClaimLevels:false}} && run.Plan.After(due)==due.AddDays(7),
+            "An unsaved weekday edit changed the active legacy timer or its claim permissions.");
+        var skipped=new Record("test","device","已完成","00:00",[
+            new("enter","进入游戏","未执行","","skip"),new("warrant","侦探行令","已跳过","未开启行令领取","quota")
+        ],[],serial,run!.Options,run.Source);
+        vm.FinishTimer(run,skipped,"");
+        Check(vm.TimerResult.Contains("已跳过") && vm.TimerResult.Contains("完成 0 项，跳过 1 项") &&
+            vm.TimerResult.Contains("未开启行令领取"),"The timer reported successful entry as completed work.");
+
+        var oldBattle=legacy with {Revision=Guid.NewGuid(),Tasks=["enter","warrant","battle"],Battle=baseline.SingleBattle};
+        File.WriteAllText(Path.Combine(store,"schedule.json"),JsonSerializer.Serialize(oldBattle));
+        File.WriteAllText(Path.Combine(store,"settings.json"),JsonSerializer.Serialize(settings with {Selected=["enter","warrant"]}));
+        var combat=new Workspace {Online=true,DeviceAddress=serial};
+        Check(!combat.BattleTask.Selected && combat.ShowTimerBattle &&
+            combat.TimerBattleHint.Contains(oldBattle.Battle!.Budget) && combat.TimerQueuePreview.Contains("自动战斗"),
+            "An authorized legacy battle disappeared when the new queue disabled combat.");
+        var battleRun=combat.TakeDue(due)!;
+        var partial=skipped with {Outcome="部分完成",Steps=[
+            new("enter","进入游戏","已完成","","done"),new("warrant","侦探行令","已检查","","done"),
+            new("battle","自动战斗","已跳过","战斗设置无效","skip")]};
+        combat.FinishTimer(battleRun,partial,"");
+        Check(combat.TimerResult.Contains("部分完成") && combat.TimerResult.Contains("完成 1 项，跳过 1 项") &&
+            combat.TimerResult.Contains("战斗设置无效"),"A partial result was lost in the saved timer summary.");
+    }
+
+    private static void CheckSchedule(Workspace vm)
+    {
+        var all=vm.Options with {ClaimWarrant=true, ClaimLevels=true, WarrantTabs=["day","week","season"]};
+        var oldTimer=new TimerPlan(Guid.NewGuid(),"device",true,9,0,[DayOfWeek.Wednesday],["enter","warrant"],true);
         var tomorrow = DateTime.Today.AddDays(1).AddHours(9).AddMinutes(15);
         vm.Hour = 9;
         vm.Minute = 15;
@@ -178,5 +294,82 @@ internal static class PlanningChecks
         vm.SaveStartup(original);
         vm.DeviceAddress=previousAddress;
         Check(vm.TakeDue(pcDue.AddDays(28))==null,"Android executed a PC schedule");
+    }
+
+    public static void CheckBinding()
+    {
+        var player=new Player("ld/fixture/cold","测试","1","冷启动",false,"","");
+        var cold=new Workspace();
+        var initial=cold.Startup;
+        try
+        {
+            cold.SaveStartup(new(Instance:player.Key));
+            cold.SetPlayers([player]);
+            cold.CoffeeReserve=40;
+            cold.GiftCount=2;
+            cold.GiftRarity="gold";
+            cold.GiftRecipient="红蔷薇";
+            string[] tasks=["enter","gift","coffee","battle"];
+            var draft=cold.CaptureRun(tasks);
+            const string address="cold-address";
+            Check(draft.Serial==null && draft.Instance==player.Key,"First launch inherited a stale address.");
+            int reads=0;
+            Task<string> ReadDevice()
+            {
+                reads++;
+                cold.DeviceAddress=address;
+                cold.DeviceConnected();
+                return Task.FromResult("done");
+            }
+            cold.Records.Insert(0,new("","","","",[],[],address,Instance:"ld/fixture/other"));
+            string[][] selections=[tasks, ["enter","mail"], [], tasks];
+            foreach(var selection in selections)
+            {
+                var retry=cold.CaptureRun(selection);
+                try
+                {
+                    cold.CompletePlayerConnection(player,address,retry,ReadDevice).GetAwaiter().GetResult();
+                    throw new InvalidOperationException("Another instance's prior binding was ignored.");
+                }
+                catch(InvalidDataException ex) when(ex.Message.Contains("其他实例")) { }
+                Check(reads==0 && !cold.Online && cold.Startup.LastSerial=="" && retry.Serial==null &&
+                    cold.CoffeeReserve==40 && cold.GiftCount==2 && cold.GiftRecipient=="红蔷薇",
+                    "A conflicting boot consumed drafts or authorized the next attempt.");
+            }
+            cold.Records.RemoveAt(0);
+            Check(cold.CompletePlayerConnection(player,address,draft,ReadDevice).GetAwaiter().GetResult()=="done" &&
+                reads==1 && cold.Startup.LastSerial==address,"First authorized boot did not bind exactly once.");
+            Check(cold.CheckRunBinding(draft,address)==null && cold.CoffeeReserve==40 &&
+                cold.GiftCount==2 && cold.GiftRarity=="gold" && cold.GiftRecipient=="红蔷薇",
+                "The selected instance's first offline draft was not applied.");
+            cold.Records.Insert(0,new("","","","",[],[],address,Instance:"ld/fixture/other"));
+            cold.SaveStartup(cold.Startup with {LastSerial=""});
+            cold.Online=false;
+            Check(cold.CheckRunBinding(cold.CaptureRun(["enter","mail"]),address)!=null,
+                "An unconfirmed port hint bypassed the earlier owner's history.");
+            Check(cold.CompletePlayerConnection(player,address,null,ReadDevice).GetAwaiter().GetResult()=="done" &&
+                cold.CheckRunBinding(cold.CaptureRun(["enter","mail"]),address)==null &&
+                cold.CheckRunBinding(cold.CaptureRun([]),address)==null,
+                "An explicit connection could not supersede stale history for free tasks.");
+            cold.Online=false;
+            cold.SetPlayers([player]);
+            var bound=cold.CaptureRun(tasks);
+            Check(bound.Serial==address && cold.CheckRunBinding(bound,"changed")!=null &&
+                cold.CaptureRun(["enter"]).Serial==null,"A spending queue did not pin its original serial.");
+            cold.SetPlayers([player with {Serial="changed"}]);
+            Check(cold.CaptureRun(tasks).Serial==address && cold.CoffeeReserve==40,
+                "A port hint replaced the saved identity.");
+            cold.SetPlayers([player, player with {Key="ld/fixture/other",Running=true,Serial=address}]);
+            Check(cold.CheckRunBinding(bound,address)!=null &&
+                cold.CheckRunBinding(cold.CaptureRun(["enter","mail"]),address)!=null,
+                "An explicit rebind ignored another running instance on the same port.");
+            cold.SetPlayers([player]);
+            cold.Online=true;
+            cold.CoffeeReserve=10;
+            Check(cold.CheckRunBinding(bound,address)?.Contains("咖啡")==true &&
+                JsonSerializer.SerializeToElement(bound.Activities["coffee"]).GetProperty("reserve").GetInt32()==40,
+                "A changed reserve silently replaced the authorized amount.");
+        }
+        finally { cold.SaveStartup(initial); }
     }
 }

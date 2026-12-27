@@ -89,7 +89,7 @@ def test_office_timeout_reports_the_missing_f_prompt_not_an_inventory_error():
     assert taps == ["down"]
 
 
-def test_office_legends_need_the_correct_line_and_agreeing_crops():
+def test_office_may_lose_movement_legends_but_not_the_label_or_key():
     def room():
         return page(("Enter", 84, 687), ("Alt", 1225, 68),
                     ("抓取", 1223, 578), ("观察", 1223, 606),
@@ -106,10 +106,138 @@ def test_office_legends_need_the_correct_line_and_agreeing_crops():
         pc_ui.enrich(view, Image.new("RGB", view.size),
                      lambda roi, omitted=missing: "" if roi[:2] == omitted else crops.get(roi[:2], ""))
         pc_hud.enrich(view)
-        if missing is None:
-            assert pc_gift.office_action(view) == ("F", (721, 401))
+        if missing is None or missing[0] > 1100:
+            assert pc_gift.office_action(view) == ("F", (630, 401))
         else:
             assert not pc_gift.office_action(view)
+
+
+def expanded_office(*key_rows, dx=0, extra=(), chat=True, toolbar=True, borders=(), missing="", read=None):
+    # Sanitized two-scale observations. No movement captions survived reliably.
+    view = page(("互动", 720, 350), ("对话", 717 + dx, 399))
+    if missing:
+        skipped = ("互动", "对话") if missing == "both" else (missing,)
+        view.hits = [h for h in view.hits if h.text not in skipped]
+    view.hits.extend(hit(*label) for label in extra)
+    if toolbar:
+        view.hits.extend([hit("Alt", 722, 68), hit("F1", 888, 67), hit("F2", 945, 67),
+                          hit("F3", 1002, 68), hit("动能轮盘", 1195, 689), hit("F", 1120, 150)])
+    if chat:
+        view.hits.append(hit("Enter", 69, 686))
+    image = Image.new("RGB", view.size)
+    draw = ImageDraw.Draw(image)
+    for row in borders:
+        draw.rectangle((665, row - 18, 831, row + 19), outline=(240, 216, 158))
+    for row in key_rows:
+        draw.rectangle((621, row - 8, 639, row + 9), outline="white")
+        draw.line((628, row - 4, 628, row + 5), fill="white")
+        draw.line((628, row - 4, 633, row - 4), fill="white")
+        draw.line((628, row, 632, row), fill="white")
+    pc_ui.enrich(view, image, read)
+    pc_hud.enrich(view)
+    return view
+
+
+@pytest.mark.parametrize("missing,y", [("互动", 350), ("对话", 400)])
+@pytest.mark.parametrize("conflict", [False, True])
+def test_office_recovers_one_missing_caption_from_only_the_panel(missing, y, conflict):
+    reads = []
+
+    def read(box, *_):
+        reads.append(box)
+        if box == (704, y - 10, 36, 22):
+            return missing
+        if box == (705, y - 8, 33, 18):
+            return "其他" if conflict else missing
+        return ""
+
+    view = expanded_office(400, chat=False, toolbar=False, borders=(400,), missing=missing, read=read)
+    if conflict:
+        assert pc_gift.office_action(view) is None
+    else:
+        assert pc_gift.office_action(view) == ("F", (630, 401))
+        assert reads == [(704, y - 10, 36, 22), (705, y - 8, 33, 18)]
+
+
+@pytest.mark.parametrize("row,action", [(350, "wheel"), (400, "F")])
+def test_office_recovers_both_labels_only_from_a_focused_keycap(row, action):
+    fields = {(704, 340): "互动", (705, 342): "互动", (704, 390): "对话", (705, 392): "对话"}
+    reads = []
+
+    def read(box, *_):
+        reads.append(box[:2])
+        return fields.get(box[:2], "")
+
+    def panel(*keys, borders, extra=()):
+        return expanded_office(*keys, missing="both", chat=False, toolbar=False,
+                               borders=borders, extra=extra, read=read)
+
+    for incomplete in (panel(row, borders=()), panel(borders=(row,)), panel(row, borders=(750 - row,)),
+                       panel(row, borders=(row,), extra=(("购买", 640, 390),))):
+        assert not pc_gift.office_action(incomplete)
+    assert not reads
+    assert pc_gift.office_action(panel(row, borders=(row,)))[0] == action
+    assert reads == list(fields)
+    fields[705, 392] = "交易"
+    assert not pc_gift.office_action(panel(row, borders=(row,)))
+
+
+@pytest.mark.parametrize("missing", ["", "both"])
+@pytest.mark.parametrize("label", ["解锁训练", "交易", "互动", "离开"])
+def test_office_crops_cannot_replace_a_conflicting_action(missing, label):
+    def read(box, *_):
+        return "互动" if box[1] in (340, 342) else "对话"
+
+    view = expanded_office(400, borders=(400,), extra=((label, 721, 400),), missing=missing, read=read)
+    assert not pc_gift.office_action(view)
+    runner, taps = replay(*([view] * 6))
+    with pytest.raises(Manual):
+        pc_gift.open_dialogue(runner)
+    assert not taps
+
+
+def test_expanded_office_with_missing_key_recovers_and_uses_the_selected_row_once():
+    top = expanded_office(350)
+    bottom = expanded_office(400, chat=False)
+    gap = expanded_office()
+    assert gap.scene == "home" and not pc_gift.office_action(gap)
+    assert pc_gift.office_action(bottom) == ("F", (630, 401))
+    runner, taps = replay(top, top, bottom, gap, bottom, expanded_office(400, dx=-12))
+    runner.device.next_interaction = lambda: taps.append("down")
+    pc_gift.open_dialogue(runner)
+    assert taps == ["down", "F"]
+
+
+def test_expanded_office_requires_a_single_aligned_key_and_unobstructed_hud():
+    for view in (expanded_office(350, 400), expanded_office(400, dx=-40),
+                 expanded_office(400, extra=(("确认", 754, 426),)),
+                 expanded_office(400, extra=(("击败所有敌人：1/10", 155, 228),))):
+        assert not pc_gift.office_action(view)
+    partial = page(("互动", 720, 350), ("对话", 717, 399), ("F", 630, 400),
+                   ("F1", 888, 67), ("F2", 781, 67), ("Alt", 722, 68))
+    pc_hud.enrich(partial)
+    assert not pc_gift.office_action(partial)
+
+
+def test_office_can_use_the_panel_alone_but_waits_for_highlight_and_key_to_agree():
+    def panel(*rows, borders=()):
+        return expanded_office(*rows, borders=borders, chat=False, toolbar=False)
+
+    top = panel(350, borders=(351,))
+    bottom = panel(400, borders=(398,))
+    assert pc_gift.office_action(top)[0] == "wheel"
+    assert pc_gift.office_action(bottom)[0] == "F"
+    conflict = expanded_office(400, borders=(350,))
+    for uncertain in (panel(400), panel(borders=(400,)), conflict,
+                      expanded_office(350, borders=(350, 400))):
+        assert not pc_gift.office_action(uncertain)
+    runner, taps = replay(bottom, conflict, bottom, bottom)
+    pc_gift.open_dialogue(runner)
+    assert taps == ["F"]
+    runner, taps = replay(*([conflict] * 6))
+    with pytest.raises(Manual):
+        pc_gift.open_dialogue(runner)
+    assert not taps
 
 
 @pytest.mark.parametrize("key_y,action", [(343, "wheel"), (393, "F")])
@@ -201,7 +329,8 @@ def test_inventory_is_measured_before_selecting_and_never_uses_a_touch_slot():
     assert not pc_gift._cards(Image.new("RGB", (1280, 720)))
 
 
-def test_pc_gifting_from_visitor_to_verified_change(tmp_path):
+@pytest.mark.parametrize("panel", [False, True])
+def test_pc_gifting_from_visitor_to_verified_change(tmp_path, panel):
     visit = page(
         ("提示", 640, 276),
         ("取消", 525, 426),
@@ -211,6 +340,8 @@ def test_pc_gifting_from_visitor_to_verified_change(tmp_path):
     home = city()
     pc_hud.enrich(home)
     home.hits.extend([hit("F", 630, 375), hit("对话", 732, 375)])
+    if panel:
+        home = expanded_office(400, chat=False, toolbar=False, borders=(400,))
     talk = page(
         ("赠送礼物", 978, 356),
         ("更换访客", 978, 406),
@@ -232,13 +363,33 @@ def test_pc_gifting_from_visitor_to_verified_change(tmp_path):
         )
     )
     book = Ledger(runner.serial, runner.emit, tmp_path)
+    def tap(*point):
+        if point == (1147, 655):
+            assert runner.claim_started
+        taps.append(point)
+
+    runner.device.tap = tap
     gifting.run(
         runner, book, {"tab": "gift"}, "run", {"recipient": WHO, "reserve": 5}, None
     )
     assert taps == [(754, 426), "F", (978, 356), (86, 583), (1147, 655)]
-    assert runner.claim_started
+    assert not runner.claim_started
     assert book.latest("gift")["state"] == "verified"
     assert book.latest("gift")["after"]["today"] == 7
+
+
+def test_gift_waits_for_delayed_counter_animation_without_resubmitting(tmp_path):
+    old, after = inventory(today=10, quota=1), inventory(today=9, quota=0)
+    runner, taps = replay(*([old] * 10), after, old, after, after)
+    book = Ledger(runner.serial, runner.emit, tmp_path)
+    row = {
+        "kind": "gift", "id": "late", "task": {"tab": "gift"}, "replay": True,
+        "before": {"person": WHO, "today": 10, "limit": 1}, "state": "pending",
+    }
+    with exclusive(tmp_path):
+        gifting.verify(runner, book, row)
+        assert book.latest("gift")["after"]["today"] == 9
+    assert not taps
 
 
 @pytest.mark.parametrize("change", ["", "unsafe", "quota", "account"])

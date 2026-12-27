@@ -34,8 +34,6 @@ def wait(seconds=0):
 
 
 def emit(kind, **data):
-    if kind in ("task", "end") and data.get("status") == "manual":
-        data["status"] = "failed"
     try:
         print(json.dumps(dict(event=kind, **data), ensure_ascii=False), flush=True)
     except OSError:
@@ -66,28 +64,7 @@ def preview(image: Image.Image, *, pc=False):
 
 
 def _run_request(runner, request):
-    kinds = set()
-    if request["op"] == "run":
-        tasks = set(request.get("tasks", ()))
-        if "battle" in tasks:
-            kinds.update(("battle", "refill"))
-        if "estate" in tasks:
-            kinds.add("estate")
-        if "warrant" in tasks:
-            kinds.update(("warrant", "level"))
-    if not kinds:
-        return run_pipeline(runner, request)
-
-    # The worker has exclusive control of this device. Retire a previous crash
-    # only for the actions requested now. No game input or retries occur here.
-    book = Ledger(runner.serial, runner.emit, USER)
-    with exclusive(USER):
-        book.end_interrupted(kinds)
-    try:
-        return run_pipeline(runner, request)
-    finally:
-        with exclusive(USER):
-            book.end_interrupted(kinds)
+    return run_pipeline(runner, request, root=USER)
 
 
 def track(device, data):
@@ -154,13 +131,18 @@ def track(device, data):
                 start=display.start if data.get("autoLaunch") is True else "keep",
                 exit=display.exit if data.get("closeAfterRun") is True else "keep",
             )
+        auto_launch = data.get("autoLaunch", data["op"] != "activity") is True
+        if data["op"] == "activity":
+            from msa.pipeline.handlers_activity import clearing_coffee
+
+            auto_launch = auto_launch and clearing_coffee(data)
         if pc and not monitoring:
             # Use the user's launch gesture before loading the OCR models.
             # A cold launcher may need vision before the game appears.
+            device.startup_timeout = max(10, min(120, int(data.get("timeout", 90))))
             device.prepare(
                 load_vision,
-                data["op"] in ("run", "pc_probe")
-                and data.get("autoLaunch", True) is True,
+                auto_launch and data["op"] in ("run", "pc_probe", "activity"),
             )
         vision = load_vision()
         if (pc and data["op"] == "run" and "battle" in data.get("tasks", ())
@@ -219,7 +201,7 @@ def track(device, data):
             wait=lambda seconds=0: wait(paced_delay(seconds, runner.task, runner.last_state)),
             on_state=report,
             serial=data["serial"],
-            auto_launch=data.get("autoLaunch", True),
+            auto_launch=auto_launch,
             restart_after_update=data.get("restartAfterUpdate", True),
             farm_revision=data.get("farmRevision"),
             timeout=data.get("timeout", 90),
@@ -240,9 +222,10 @@ def track(device, data):
         if partial and outcome == "done":
             reason = "其余任务已完成，自动战斗已跳过"
             return "partial"
-        reason = {"done": "任务完成", "manual": "任务失败", "failed": "任务失败"}[
-            outcome
-        ]
+        reason = {
+            "done": "任务完成", "manual": "需确认", "failed": "任务失败",
+            "skip": "任务已跳过", "partial": "部分完成", "stopped": "停止任务",
+        }[outcome]
         if data["op"] == "locate" and outcome == "done":
             reason = "已定位入口，未执行纪事"
         return outcome
@@ -259,8 +242,12 @@ def track(device, data):
 
 def handle(data):
     command = data["op"]
-    if command == "activity" and data.get("mode") != "run":
-        raise ValueError("请从任务中心运行此任务")
+    if command == "activity" and data.get("mode") != "run" and (
+        data.get("mode") not in ("check", "archive")
+        or not isinstance(data.get("mission"), dict) or not data["mission"].get("tab")
+        or any(not isinstance(data.get(k), str) or not data[k].strip() for k in ("serial", "token"))
+    ):
+        raise ValueError("请从任务中心运行此任务或选择需要核对的原记录")
     # Never reinterpret the retired 30-point request as a full farming plan.
     if command == "run" and (
         data.get("intent") == "daily_single" or data.get("dailyStage") is not None
@@ -440,8 +427,6 @@ def main():
         if os.environ.get("MSA_PIPE") == "1":
             threading.Thread(target=watch_parent, daemon=True).start()
         status = handle(message)
-        if status == "manual":
-            status = "failed"
     except Stopped:
         status = "stopped"
     except (TypeError, ValueError, OSError, RuntimeError, KeyError) as exc:
@@ -462,7 +447,7 @@ def main():
         emit("end", status=status)
     except OSError:
         pass
-    return 1 if status == "failed" else 0
+    return 1 if status in ("manual", "failed") else 0
 
 
 if __name__ == "__main__":

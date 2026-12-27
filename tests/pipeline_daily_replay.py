@@ -89,7 +89,9 @@ def mail_view(*, empty: bool = False, pc: bool = False) -> View:
         if empty:
             hits.append(Hit("领取全部不可用", hits[1].box, 1, "mail_empty"))
         return View(screens.BASE, hits, pc=True)
-    return page("邮件", "暂无可领取附件" if empty else "领取全部", "删除已读")
+    from tests.msa_replay import android_mailbox
+
+    return android_mailbox("暂无可领取附件" if empty else "领取全部")
 
 
 def popup_view(number: str = "10", *extra: Hit) -> View:

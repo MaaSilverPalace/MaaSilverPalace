@@ -156,6 +156,7 @@ def test_fight_uses_current_hud_health_to_confirm_the_interruption(monkeypatch, 
         (.603, replace(live, seconds=139, hp=after)),
         (.525, replace(live, seconds=138, hp=after)),
         (.250, replace(live, seconds=136, kills=1, hp=after)),
+        (.250, replace(live, seconds=136, kills=1, hp=after)),
     ])
     clock, index = 0., 43
     holds = []

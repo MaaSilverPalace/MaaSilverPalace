@@ -12,8 +12,9 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from msa import adb
+from msa import adb, screens
 from msa.adb import Android, DeviceError, _adb_socket_shell
+from msa.viewport import ScreenDevice, StaleFrame
 from msa.vision import (
     ICONS,
     SCENE_TEMPLATES,
@@ -307,6 +308,10 @@ def test_full_page_uses_static_batches_and_decodes_only_real_boxes(monkeypatch, 
     hits = reader.read(np.zeros((720, 1280, 3), np.uint8), line=False, threshold=0.5)
     assert sorted(calls) == [(1, 800, 1), (1, 800, 1), (3, 320, 1), (3, 320, 3)]
     assert [tuple(hit.box) for hit in hits] == boxes
+    boxes.append((0, 80, 401, 24))
+    calls.clear()
+    assert reader.read(np.zeros((720, 1280, 3), np.uint8), line=False, threshold=0.5) is None
+    assert not calls
 
 
 def test_batch_decode_keeps_repeated_digits_separated_by_ctc_blank():
@@ -317,6 +322,41 @@ def test_batch_decode_keeps_repeated_digits_separated_by_ctc_blank():
     text, score = batch._decode(ids, scores, keys)
     assert text == "110" and score == pytest.approx(0.97)
     assert batch._decode(ids * 0, scores, keys) == ("", 0)
+
+
+@pytest.mark.parametrize("pc", [False, True])
+def test_dark_and_transition_frames_retain_platform(monkeypatch, pc):
+    v = Vision.__new__(Vision)
+    v.pc = pc
+    black = v.read(Image.new("RGB", (1280, 720)))
+    assert black.pc is pc and black.dark
+    monkeypatch.setattr("msa.vision.transition_card", lambda image: True)
+    card = v.read(Image.new("RGB", (1280, 720), "grey"))
+    assert card.pc is pc and card.transition
+
+
+@pytest.mark.parametrize("label,valid", [("消耗:·30", True), ("消耗：130", False)])
+def test_stage_price_crop_must_match_whole_number(monkeypatch, label, valid):
+    v = Vision.__new__(Vision)
+    v.templates = v.edges = v.menu_icons = {}
+    v.mail_parts = []
+    v.daylight_menu = lambda *args: None
+    monkeypatch.setattr(screens, "stage_name", lambda view: "测试历练")
+
+    def recognize(kind, params, data):
+        if getattr(params, "only_rec", False):
+            return [Hit("30", (1067, 606, 27, 24))]
+        return [
+            Hit(label, (1009, 607, 60, 20), .91),
+            Hit("敌方情报", (866, 281, 60, 20)),
+            Hit("进入历练", (1008, 653, 60, 20)),
+        ]
+
+    v.recognize = recognize
+    view = v.read(Image.new("RGB", (1280, 720), "grey"))
+    assert bool(screens.stage_price(view, "30")) is valid
+    if not valid:
+        assert any(h.text == label and h.score == .91 for h in view.hits)
 
 
 def test_vision_read_prunes_irrelevant_templates(monkeypatch):
@@ -377,6 +417,38 @@ def test_vision_read_prunes_irrelevant_templates(monkeypatch):
     assert view3.scene == "warrant_book"
     assert set(seen_templates) == {"close.png", "warrant_log.png"}
     assert daylight_calls == []
+
+
+def test_adb_rejects_first_mismatched_capture_even_on_mumu_fallback(monkeypatch):
+    monkeypatch.setattr(adb, "adb_path", lambda: "fake")
+    device = Android("test")
+    device.foreground = lambda: True
+    device.shell = lambda *a, **kw: "Physical size: 720x1280\nOverride size: 1080x1920"
+    device.info()
+    screen = ScreenDevice(device)
+    device._capture = device._adb_screenshot = lambda: Image.new("RGB", (1280, 720))
+    with pytest.raises(DeviceError, match="分辨率"):
+        screen.screenshot()
+    assert screen.current is screen.bound is None
+    device._adb_screenshot = lambda: Image.new("RGB", (1920, 1080))
+    assert screen.screenshot().size == (1280, 720)
+
+
+@pytest.mark.parametrize("action", ["tap", "short_press", "gesture"])
+def test_android_drops_stale_combat_input_after_focus_check(monkeypatch, action):
+    monkeypatch.setattr(adb, "adb_path", lambda: "fake")
+    device = Android("test")
+    calls = []
+    device.require_focus = lambda: calls.append("focus")
+    device.shell = lambda *args: calls.append(args[0])
+    args = {"tap": (5, 5), "short_press": (5, 5, 65), "gesture": (5, 5, 5, 5, 150)}
+    with pytest.raises(StaleFrame), ScreenDevice(device).combat_deadline(
+        .8, lambda: .9 if calls else .7
+    ):
+        getattr(device, action)(*args[action])
+    assert calls == ["focus"]
+    device.tap(5, 5)
+    assert calls == ["focus", "focus", "input"]
 
 
 class _MockAdbServer:

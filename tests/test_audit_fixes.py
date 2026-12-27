@@ -126,7 +126,8 @@ def test_channel_hold_releases_remaining_keys_when_first_key_up_fails():
     channel.guard = lambda point=None: None
     channel.pause = lambda ms: None
 
-    channel.hold([0x12, 0x0D], 50)
+    with pytest.raises(DeviceError, match="释放失败"):
+        channel.hold([0x12, 0x0D], 50)
     assert released == [0x0D, 0x12]
 
 

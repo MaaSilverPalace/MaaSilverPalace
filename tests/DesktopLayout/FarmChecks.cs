@@ -87,8 +87,14 @@ internal static class FarmChecks
         weekly.AddFarm(drill);
         Check(!weekly.AllowWeekly && weekly.EffectiveBattle(timer)==null &&
             weekly.EffectiveBattle(weekly.NextBattle)==null && weekly.FarmSummary.Contains("周奖励"),"Adding a goal granted weekly rewards.");
+        string[] queue=["enter","mail","battle"];
+        var beforeGrant=weekly.CaptureRun(queue);
+        Check(weekly.SelectBattle(timer,beforeGrant) is {Status:"skip",BlocksClose:true},
+            "Missing weekly permission looked like a completed quota.");
         weekly.AllowWeekly=true;
         weekly=new Workspace { DeviceAddress="test-weekly",Online=true };
+        Check(weekly.SelectBattle(timer,beforeGrant) is {Status:"failed",Settings:null},
+            "A weekly grant during startup expanded the captured plan.");
         Check(weekly.AllowWeekly && !state.AllowWeekly && weekly.EffectiveBattle(timer) is { WeeklyRounds:1 },
             "Weekly setting was lost or leaked to another device.");
         var mixed=weekly.EffectiveBattle(timer with { Reward="single",Mode="party",Refill=true })!;
@@ -119,12 +125,17 @@ internal static class FarmChecks
                     Loot:new(){{"盎司",2300}},Matched:clear,Receipt:clear,Claim:clear ? mode : null);
                 File.AppendAllText(log, JsonSerializer.Serialize(entry)+Environment.NewLine);
             }
+            var beforeRun=Fresh().CaptureRun(queue);
             Append("double",serial,true,"double");
             Append("double",serial,true,"double");
             Append("single",serial,true);
             Append("lost",serial,false);
             Append("different","another",true);
             state=Fresh();
+            Check(state.SelectBattle(timer,beforeRun).Settings?.Rounds==2,
+                "Remaining quota did not refresh after startup.");
+            Check(state.SelectBattle(timer with {Reserve=240},beforeRun) is {Status:"skip",BlocksClose:true},
+                "An invalid budget was reported as full quota.");
             Check(state.FarmLines[0] is { Done:2, Left:2, CanUndo:false },"Wrong accounting of wins, retries or defeats.");
             Check(state.ResourceHint.Contains("2 局 · 消耗 90 精力") &&
                 state.DailyLoot?.Contains(4600.ToString("N0"))==true,"Daily spending must count each verified payout once.");
@@ -140,6 +151,9 @@ internal static class FarmChecks
             state.CheckCalendar(DateTime.Now);
             state.ChangeFarm(state.FarmLines[0].Goal,"mark");
             Check(state.EffectiveBattle(timer)==null && !state.CanStartBattle,"Exceeded quota.");
+            var satisfied=state.SelectBattle(timer,state.CaptureRun(queue));
+            Check(satisfied is {Settings:null,Status:"quota",BlocksClose:false} && satisfied.Outcome("done")=="done",
+                "Finished quota prevented a normal queue completion.");
             state.RestartFarm();
             Check(Fresh().FarmLines[0].Done==0 && state.ResourceRows.Length>0,"Reset removed resource history or retained old wins.");
             var resultSettled=new ActivityEntry("battle","result-only",serial,DateTime.Now.AddSeconds(1),"complete",
@@ -164,6 +178,14 @@ internal static class FarmChecks
             Check(!state.FarmEnabled && !state.HasFarmGoals,"Plan leaked across devices.");
             File.WriteAllText(path,"{");
             Check(Fresh().EffectiveBattle(timer)==null,"Broken file granted permission to spend.");
+            var broken=Fresh().SelectBattle(timer,beforeRun);
+            Check(broken is {Settings:null,Status:"failed",BlocksClose:true} && broken.Outcome("done")=="partial" &&
+                broken.Outcome("stopped")=="stopped" && broken.Message.Contains("读取失败"),
+                "A broken plan enabled shutdown after only mail completed.");
+            File.WriteAllBytes(path,saved);
+            File.AppendAllText(log,"{");
+            Check(Fresh().SelectBattle(timer,beforeRun) is {Settings:null,Status:"failed",BlocksClose:true},
+                "An unreadable action log fell back to an ordinary drill.");
         }
         finally
         {

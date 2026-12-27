@@ -255,7 +255,9 @@ def test_daily_recovery_requires_unchanged_safe_page(monkeypatch, risk):
         "dialog": offer(),
         "foreign": stage(),
     }[risk]
-    replay = Replay(home, home, other)
+    # A single displaced frame now clears the candidate. Keep moving for
+    # the entire observation window to test the persistent instability case.
+    replay = Replay(home, home, other, *([home, other] * 2 if risk == "moved" else []))
     runner = replay.runner()
     ran = []
 
@@ -267,3 +269,22 @@ def test_daily_recovery_requires_unchanged_safe_page(monkeypatch, risk):
     _stub_daily_result(monkeypatch, run_daily)
     assert runner.run(["mail", "sign"]) == "manual"
     assert ran == ["mail"] and not replay.actions
+
+
+def test_daily_handoff_waits_out_a_moving_menu_before_continuing(monkeypatch):
+    home = panel(("菜单", 1188, 47, "menu"))
+    moved = panel(("菜单", 1070, 40, "menu"))
+    recovered = panel(("菜单", 1191, 47, "menu"))
+    replay = Replay(home, home, moved, home, recovered)
+    runner = replay.runner()
+    ran = []
+
+    def run_daily(task):
+        ran.append(task)
+        if task == "mail":
+            raise Manual("需要核对")
+        return "done", "已完成"
+
+    _stub_daily_result(monkeypatch, run_daily)
+    assert runner.run(["mail", "sign"]) == "manual"
+    assert ran == ["mail", "sign"] and not replay.actions

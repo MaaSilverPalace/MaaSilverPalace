@@ -11,6 +11,7 @@ from .combat_read import read
 from .dungeons import GROUPS, energy_cost
 from .flow import GUIDE_PAGES, Manual
 from .ledger import Ledger
+from .ui_stability import stable_pair
 
 
 def _recent(row):
@@ -41,54 +42,55 @@ def reconcile(runner, book, row, first=None):
     if claimed and not _same_day(row):
         raise Manual("领奖时间异常或已跨游戏日，无法用当前余额核实旧扣费")
 
-    def check(view=None):
-        if view is None:
-            view = read(runner)
-        if (
-            view.guard
-            or s.overlay(view)
-            or view.scene not in ("training", "battle_stage")
-            or runner.last_state.mode == "wait"
-        ):
-            raise Manual("请打开历练目录或难度页核对精力")
-        if weekly is not None and (
-            s.GROUP_BY_NAME.get(s.stage_name(view)) != "cases"
-            or s.stage_name(view) != row["task"]["name"].rpartition("·")[0] or s.weekly_left(view) is None
-        ):
-            raise Manual("请打开对应重案回顾难度页，同时核对周奖励次数和精力")
-        return s.energy(view), s.weekly_left(view) if weekly is not None else None
-
-    after, left = check(first)
     before = row["before"]["have"]
-    runner.wait(0.28)
-    later = check()
-    if (
-        (weekly is None or getattr(runner.device, "is_pc", False) is True)
-        and row.get("receipt")
-        and claimed
-        and after
-        and later[0]
-    ):
+    pc = getattr(runner.device, "is_pc", False) is True
+    wait_for_debit = claimed and row.get("receipt") and (weekly is None or pc)
+    page = None
+    attempts = 6
+
+    def check(index):
+        nonlocal page
+        view = first if index == 0 and first is not None else read(runner)
+        if view.pc != pc or view.size != s.BASE or view.guard or s.overlay(view):
+            raise Manual("请打开历练目录或难度页核对精力")
+        if view.dark or view.transition or view.scene == "unknown":
+            return None
+        if view.scene not in ("training", "battle_stage"):
+            raise Manual("请打开历练目录或难度页核对精力")
+        name = s.stage_name(view)
+        identity = view.scene, name, s.tier(view)
+        if page is not None and page != identity:
+            raise Manual("历练页面或难度发生变化，未更新记录")
+        page = identity
+        left = None
+        if weekly is not None:
+            if s.GROUP_BY_NAME.get(name) != "cases" or name != row["task"]["name"].rpartition("·")[0]:
+                raise Manual("请打开对应重案回顾难度页，同时核对周奖励次数和精力")
+            left = s.weekly_left(view)
+            if left is None:
+                return None
+        have = s.energy(view)
+        return (have, left, index) if have and runner.last_state.mode != "wait" else None
+
+    def settled(previous, current):
+        have, left, index = current
+        same = previous[:2] == current[:2]
+        if not wait_for_debit or index == attempts - 1:
+            return same
         # The directory can still show the pre-claim balance on its first
         # render. Observe only. Never return to the prompt or resubmit here.
         stale = energy.balance(before)
-        for _ in range(4):
-            if ((after, left) == later and energy.balance(after) < stale
-                    and (weekly is None or weekly == left + 1)):
-                break
-            if energy.balance(later[0]) > stale + 1:
-                break
-            after, left = later
-            runner.wait(0.4)
-            later = check()
-            if not later[0]:
-                break
-    if (
-        not after
-        or (after, left) != later
-        or after.split("/")[1] != before.split("/")[1]
-    ):
+        now = energy.balance(have)
+        if now > stale + 1:
+            if not same:
+                raise Manual("精力读数不稳定，未更新记录")
+            return True
+        return same and now < stale and (weekly is None or weekly == left + 1)
+
+    pair = stable_pair(runner.wait, check, settled, attempts=attempts, interval=.28)
+    if not pair or pair[1][0].split("/")[1] != before.split("/")[1]:
         raise Manual("精力读数不稳定，未更新记录")
+    after, left, _ = pair[1]
     delta = int(before.split("/")[0]) - int(after.split("/")[0])
     cost = row["before"]["cost"]
     if (
@@ -136,10 +138,18 @@ def reconcile(runner, book, row, first=None):
 
 
 def return_to_balance(runner, book, receipt, *, same_stage=False):
-    from .combat_nav import open_gate, pc_reopen_in_place, select_stage, stable_tap, training, wait_for
+    from .combat_nav import (
+        open_gate,
+        pc_reopen_in_place,
+        select_stage,
+        stable_tap,
+        training,
+        wait_for,
+    )
 
     view = wait_for(
-        runner, {"home", "menu", "growth", *GUIDE_PAGES, *GROUPS, "battle_stage"}, 55
+        runner, {"home", "menu", "growth", *GUIDE_PAGES, *GROUPS, "battle_stage"}, 55,
+        transient=("battle_success",) if receipt.get("receipt") is True else (),
     )
     if receipt.get("claim") == "weekly":
         name = receipt["task"]["name"].rpartition("·")[0]

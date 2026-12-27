@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from itertools import count
 
 from . import screens as s
@@ -11,9 +12,17 @@ from .states import identify
 from .ui_stability import near
 
 
+def _gate_settling(view):
+    """Once a gate prompt appears, wait in place through brief HUD gaps."""
+    return (not view.in_menu and identify(view).key in ("home", "unknown")
+            and not any(h.text in ("对话", "领取奖励", "咖啡工坊", "解锁训练")
+                        for h in view.hits))
+
+
 def open_gate(view):
     if (identify(view).key != "home" or not view.single("menu") or s.overlay(view)
-            or any(h.text in ("对话", "领取奖励", "咖啡工坊") for h in view.hits)):
+            or s.unexpected_charge(view)
+            or any(h.text in ("对话", "领取奖励", "咖啡工坊", "解锁训练") for h in view.hits)):
         return None
     if view.pc:
         from .pc_hud import interaction
@@ -36,10 +45,30 @@ def _menu_close(page):
     return None
 
 
+def _tap_charge(view, which):
+    if which in (s.defeat, s.weekly_exit):
+        # The defeat selectors verify the native hint and weekly retry price
+        # at their own locations. A second occurrence still blocks the exit.
+        expected = {"提示"}
+        if which is s.weekly_exit:
+            expected.add("消耗:60")
+        other = []
+        for h in view.hits:
+            text = h.text.replace("：", ":")
+            if not h.icon and text in expected:
+                expected.remove(text)
+            else:
+                other.append(h)
+        return s.unexpected_charge(replace(view, hits=other))
+    return s.unexpected_charge(view, allow_cost=view.scene == "battle_stage")
+
+
 def stable_tap(runner, first, which, label, *, settling=None, settle_until=None):
     def checked(view):
-        if view.pc != first.pc or view.size != s.BASE or view.dark or view.guard or s.overlay(view):
+        if view.pc != first.pc or view.size != s.BASE or s.overlay(view) or _tap_charge(view, which):
             raise Manual("未确认" + label + "，没有点击")
+        if view.dark or view.transition:
+            return None
         return which(view)
 
     a = checked(first)
@@ -47,17 +76,8 @@ def stable_tap(runner, first, which, label, *, settling=None, settle_until=None)
         # The title can vanish between the initial panel and the final lineup.
         # A missing title invalidates the pair, even when both buttons stay put.
         settling = s.pc_squad_loading
-    if which is open_gate and first.pc and a and settling is None:
-        # When the player stops, the F key can fade for one frame before
-        # settling. Keep observing only this prompt on the same world HUD.
-        def settling(v):
-            return (
-                v.pc and not v.transition and identify(v).key == "home"
-                and s.at(v, "开启历练", *a0, 15, 9, .90)
-                and not any(h.text in ("领取奖励", "对话", "咖啡工坊") for h in v.hits)
-            )
-
-        a0 = a.point
+    if which is open_gate and settling is None:
+        settling = _gate_settling
     # Only an explicitly recognised settling state may extend the read window.
     # The tap itself is never retried.
     for attempt in count():
@@ -73,7 +93,7 @@ def stable_tap(runner, first, which, label, *, settling=None, settle_until=None)
             runner.log(("已按 F " if which is open_gate and view.pc else "已点击") + label)
             runner.wait(1.45)
             return True
-        if not settling or not settling(view):
+        if not settling or not (view.dark or view.transition or settling(view)):
             break
         if settle_until is None:
             if attempt >= 8:

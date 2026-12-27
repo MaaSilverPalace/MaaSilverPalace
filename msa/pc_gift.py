@@ -7,20 +7,18 @@ from . import screens
 
 def office_action(view):
     """F acts on the highlighted row, which can initially be 互动."""
-    from .pc_hud import interaction
+    from .pc_hud import interaction, office_key, office_rows
 
     if not view.pc or view.scene != "home" or view.in_menu or screens.overlay(view):
         return None
-    keys = [h for h in view.hits if h.text.upper() == "F" and h.score >= .88
-            and 595 <= h.point[0] <= 655 and 320 <= h.point[1] <= 425]
-    if len(keys) != 1:
+    key = office_key(view)
+    if not key:
         return None
-    if talk := interaction(view, "对话"):
-        return "F", talk.point
-    if (interaction(view, "互动")
-            and screens.at(view, "互动", 721, 350, 20, 7, .95)
-            and screens.at(view, "对话", 721, 400, 20, 7, .95)):
-        return "wheel", keys[0].point
+    if interaction(view, "对话") and (
+            office_rows(view) or screens.at(view, "对话", 732, 375, 30, 12, .95)):
+        return "F", key.point
+    if interaction(view, "互动") and office_rows(view):
+        return "wheel", key.point
 
 
 def open_dialogue(runner):
@@ -29,11 +27,12 @@ def open_dialogue(runner):
 
     def read(view):
         if (not view.pc or view.scene != "home" or view.in_menu or screens.overlay(view)
-                or any(h.text in {"开启历练", "领取奖励", "咖啡工坊"} for h in view.hits)):
+                or any(h.text in {"开启历练", "领取奖励", "咖啡工坊", "解锁训练"} for h in view.hits)):
             raise Manual("未核实事务所的对话按键，未操作")
         return office_action(view)
 
-    action, _ = stable(runner, read, timeout_message="未连续确认事务所互动按键，未操作")
+    action, _ = stable(runner, read, same=lambda a, b: a == b,
+                       timeout_message="未连续确认事务所互动按键，未操作")
     if action == "wheel":
         runner.log("赠礼 · 用滚轮切换到对话")
         runner.device.next_interaction()

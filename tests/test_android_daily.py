@@ -11,6 +11,7 @@ from tests.msa_replay import (
     DailyCrash,
     Replay,
     activity,
+    android_mailbox,
     configured,
     hit,
     mail_menu,
@@ -397,7 +398,7 @@ def test_mail_all_disabled_compared_to_same_row():
 
 
 def test_check_only_and_filtered_activities():
-    replay = Replay(page("邮件", "一键领取", "删除已读"))
+    replay = Replay(android_mailbox("一键领取"))
     assert configured(replay, {"claim_mail": False}).run(["mail"]) == "done"
     assert replay.events[-1][1]["status"] == "available"
     assert not replay.inputs and "未领取" in replay.events[-1][1]["message"]
@@ -435,7 +436,7 @@ def test_disabled_sign_never_starts_game_or_reads_a_frame(tasks, options):
 def test_scheduled_check_returns_home_and_hands_off_to_battle(monkeypatch):
     home = page("邮件", "城中大事", "背包", "设置")
     home.hits.append(hit("待办事项", 310, 290))
-    mail = page("邮件", "一键领取", "删除已读")
+    mail = android_mailbox("一键领取")
     first = activity("十四日推演", "今日可领")
     second = activity("开幕签到", "今日可领")
     second.hits.append(Hit("", (1170, 44, 40, 40), 0.99, "close"))

@@ -37,9 +37,8 @@ def test_end_interrupted_scans_all_kinds_once(ledger):
     book.end_interrupted({"estate", "battle", "refill", "warrant", "level"})
 
     assert len(reads) == 1
-    assert [(item["id"], item["state"]) for item in emitted] == [
-        ("b", "complete"), ("r", "failed")
-    ]
+    assert [(item["id"], item["state"]) for item in emitted] == [("b", "complete")]
+    assert book.latest("refill")["state"] == "pending"
     assert book.latest("battle")["settlement"] == "result"
     assert book.latest("warrant") is None
 

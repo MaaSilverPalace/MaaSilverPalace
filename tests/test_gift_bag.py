@@ -1,5 +1,7 @@
 """Android gift title, quantity, acceptance labels and inventory selection."""
 
+from dataclasses import replace
+
 import pytest
 from PIL import Image, ImageDraw
 
@@ -12,9 +14,10 @@ from tests.gift_replay import (
     OTHER,
     TASK,
     bag,
+    client,
     week,
 )
-from tests.msa_replay import hit
+from tests.msa_replay import Replay, hit
 from tests.test_level_rewards import icon
 
 
@@ -40,6 +43,39 @@ def test_cropped_gift_title_requires_matching_count_and_both_crops(
     }
     warrant.enrich(screen, image, lambda box: crops.get(box, ""))
     assert screen.hits[11].text == (TASK["name"] if accepted else "赠送任意5次礼物")
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize("missing", ["gain", "trust", "gift_limit", "gift_amount", "gift_mark"])
+def test_single_gift_retains_preview_through_a_gap_and_card_drift(legacy, missing):
+    first = bag(GUEST, selected=True)
+    preview = gifting.selected(first, 1)[0]
+    if legacy:
+        preview.pop("gain")
+    gap = replace(first, hits=[h for h in first.hits if h.icon != missing])
+    moved = replace(first, gift_origin=126, hits=[
+        replace(h, box=(h.box[0] + 3, *h.box[1:])) if h.icon == "gift_mark" or h.text == "赠送" else h
+        for h in first.hits
+    ])
+    dev = Replay(first, gap, first, moved)
+    before, point = gifting._single_selection(client(dev), 1, "", GUEST, preview)
+    assert before == preview and point == (1110, 663)
+    assert not dev.inputs
+
+
+@pytest.mark.parametrize("change", ["gain", "gift_amount", "gift_limit", "trust", "gift_mark"])
+def test_single_gift_partial_read_with_changed_terms_stops_before_a_clean_pair(change):
+    first = bag(GUEST, selected=True)
+    values = {"gain": "+100", "gift_amount": "1/2", "gift_limit": "1", "trust": "50/500"}
+    conflict = replace(first, hits=[
+        replace(h, text=values[change]) if h.icon == change and change in values else
+        replace(h, box=(h.box[0] + 79, *h.box[1:])) if h.icon == change else h
+        for h in first.hits if h.text != "示例礼物"
+    ])
+    dev = Replay(first, conflict, first, first)
+    with pytest.raises(Manual):
+        gifting._single_selection(client(dev), 1, "", GUEST, None)
+    assert not dev.inputs
 
 
 def test_sliding_gift_title_and_overlapping_numbers_use_their_own_regions():
@@ -158,6 +194,36 @@ def test_android_bag_normalizes_zero_quota_and_widens_trust():
         dropped, Image.new("RGB", BASE), lambda rect: alt.get(rect, "")
     )
     assert gifting.icon(dropped, "gift_limit") == "0"
+
+
+@pytest.mark.parametrize("source", ["limit_page", "limit_crop", "pick_page", "pick_crop", "same"])
+def test_android_selected_card_reconciles_quota_and_quantity(source):
+    view = bag(GUEST, selected=True)
+    view.hits = [h for h in view.hits if h.icon not in {
+        "gift_mark", "gift_amount", "gift_pick", "gift_limit"
+    }]
+    view.hits += [
+        hit("３" if source == "limit_page" else "２", 1109, 472),
+        hit("２／３" if source == "pick_page" else "１／３", 140, 601),
+        hit("2/10", 217, 602),  # The neighboring card is not selected.
+    ]
+    image = Image.new("RGB", BASE)
+    ImageDraw.Draw(image).point([(149, 554), (149, 569), (138, 562), (160, 562)], "white")
+    crops = {
+        (1094, 454, 26, 40): "2",
+        (1093, 453, 28, 42): "3" if source == "limit_crop" else "２",
+        (118, 590, 41, 25): "1/3",
+        (123, 594, 33, 22): "1/13" if source == "pick_crop" else "１／３",
+    }
+    gifting.add_fields(view, image, lambda rect: crops.get(rect, ""))
+    if source == "same":
+        assert gifting._selection_state(view)["total"] == 1
+        assert gifting.selected(view, 1)[0]["have"] == 3
+    else:
+        with pytest.raises(Manual, match="冲突"):
+            gifting._selection_state(view)
+        with pytest.raises(Manual, match="冲突"):
+            gifting.selected(view, 1)
 
 
 @pytest.mark.parametrize("gain_crop", [(1068, 219, 43, 28), (1060, 219, 44, 28)])

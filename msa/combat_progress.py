@@ -29,7 +29,7 @@ class FightProgress:
         self.pending_jump: tuple[int, float] | None = None
         self.restored: tuple[Hud, float] | None = None
         self.rollback = False
-        self.finishing = False
+        self.finish_total: int | None = None
         self.can_search = False
         self.searching = False
         self.loading = 0.0

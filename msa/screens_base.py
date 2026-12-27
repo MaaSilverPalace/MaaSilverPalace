@@ -98,6 +98,31 @@ def update_restart(view):
     return at(view, "确认", 643, 504, 16, 10, 0.95)
 
 
+def dialog_label(hit, size):
+    w, h = size
+    return (hit.text in {"提示", "确定", "确认"} and .25 * w <= hit.point[0] <= .75 * w
+            and .15 * h <= hit.point[1] <= .85 * h)
+
+
+def unexpected_charge(view, *, allow_cost=False):
+    """Ignore prose such as 累计消耗60点精力. A priced screen must check its own cost."""
+    for hit in view.hits:
+        if hit.icon or hit.score < .55:
+            continue
+        if dialog_label(hit, view.size):
+            return True
+        text = hit.text
+        if allow_cost and re.fullmatch(r"消耗[:：x×X]?\d*", text):
+            continue
+        if re.fullmatch(r"(?:花费|付费|支付|充值|购买|消耗|兑换)(?:[:：x×X]?\d.*|.*晶体.*)?", text):
+            return True
+    return False
+
+
+def free_claim_blocked(view):
+    return unexpected_charge(view)
+
+
 _MONTHLY_CARD_BLOCK = (
     r"购买|支付|充值|续费|解锁|确认|取消|补充|消耗|删除|退出|登录|协议|隐私|补签|商店"
 )
@@ -111,7 +136,7 @@ def monthly_card_days(view):
     if view.size != BASE or view.dark or view.transition or view.guard:
         return None
     lines = [h for h in view.hits if not h.icon and h.score >= 0.52]
-    if any(re.search(_MONTHLY_CARD_BLOCK, h.text) for h in lines):
+    if any(re.search(_MONTHLY_CARD_BLOCK, h.text) for h in lines) or free_claim_blocked(view):
         return None
     if view.pc:
         combined = at(view, r"剩余天数[:：]\d{1,3}", 657, 202, 48, 14, .90)
@@ -214,19 +239,28 @@ def assistance_button(view):
 
 
 def assistance_blocked(view):
-    return overlay(view) or any(
+    return overlay(view) or free_claim_blocked(view) or any(
         re.search("购买|消耗|花费|兑换|充值|不足|支付|付费", h.text)
         for h in view.hits if not h.icon and h.score >= .6
     )
 
 
-def overlay(view, *, estate=False):
+def overlay(view, *, estate=False, reward=False):
     # The assistance reminder on the right is distinct from both the income
     # control and a reward pop-up. Ignore only that exact inline reminder.
+    if estate and (
+        free_claim_blocked(view)
+        or at(view, "协助报告", 640, 178, 60, 56, .6)
+        or at(view, "一键协助", 840, 660, 88, 32, .6)
+        or any(not h.icon and h.score >= .6 and re.search("消耗|花费|付费|支付|充值", h.text)
+               for h in view.hits)
+    ):
+        return True
     reminder = assistance(view) if estate else None
     return view.guard or any(
         not h.icon
         and h is not reminder
+        and not (reward and h.text in {"获得道具", "获得奖励"})
         and not (h.text == "领取奖励" and getattr(view, "pc", False)
                  and h is world_reward_label(view))
         and h.score >= 0.6
@@ -480,42 +514,48 @@ def claim_button(view):
     return at(view, "领取奖励", x, y, 18, 9, 0.95)
 
 
+def _blocked_offer(view):
+    return view.guard or view.dark or view.transition or any(
+        re.search("补充|购买|支付|充值|不足|晶体|稳定剂|额外|取消|花费|付费|兑换", hit.text)
+        or (hit.score >= .52 and dialog_label(hit, view.size))
+        for hit in view.hits if not hit.icon
+    )
+
+
 def reward_prompt(view):
+    # Both clients offer exactly two energy charges. The explanatory line
+    # also says “消耗” but carries no price.
+    if (_blocked_offer(view)
+            or sum("消耗" in h.text and bool(re.search(r"\d", h.text))
+                   for h in view.hits if not h.icon) != 2):
+        return False
     if view.pc:
         return bool(
-            not view.guard
-            and at(view, "领取奖励", 364, 192)
+            at(view, "领取奖励", 364, 192)
             and at(view, "可消耗精力领取对应奖励[，,]请确认是否领取", 513, 249, 30, 11)
             and at(view, "消耗[x×X]30获取奖励", 534, 318, 20, 10, .94)
             and at(view, "消耗[x×X]60获取2倍奖励", 547, 408, 20, 10, .94)
             and at(view, "放弃奖励", 525, 507)
             and claim_button(view)
-            and sum("消耗" in h.text and bool(re.search(r"\d", h.text))
-                    for h in view.hits if not h.icon) == 2
-            and not any(re.search("补充|购买|支付|充值|不足|晶体|稳定剂|额外|取消", h.text)
-                        for h in view.hits)
         )
     return bool(
-        not view.guard
-        and at(view, "领取奖励", 295, 151)
+        at(view, "领取奖励", 295, 151)
         and at(view, "可消耗精力领取对应奖励[，,]请确认是否领取", 479, 220, 30, 11)
         and at(view, "消耗[x×X]30获取奖励", 506, 308, 24, 12, 0.94)
         and at(view, "消耗[x×X]60获取2倍奖励", 520, 419, 24, 12, 0.94)
         and at(view, "放弃奖励", 496, 544)
         and claim_button(view)
-        and not any(re.search("补充|购买|支付|充值|不足", h.text) for h in view.hits)
     )
 
 
 def pc_weekly_layout(view):
     """Recognize the single 60-energy row before reading the separate balance."""
-    if not view.pc or view.guard or view.dark or view.transition:
+    if not view.pc or _blocked_offer(view):
         return None
     lines = [h.text for h in view.hits if not h.icon and h.score >= .52]
     if (lines.count("领取奖励") != 2 or lines.count("放弃奖励") != 1
             or sum("消耗" in t and bool(re.search(r"\d", t)) for t in lines) != 1
-            or any(re.search("补充|购买|支付|充值|不足|双倍|2倍|晶体|稳定剂|重试|再来|道具|额外|次数|取消", t)
-                   for t in lines)
+            or any(re.search("双倍|2倍|重试|再来|道具|次数", t) for t in lines)
             or not at(view, "领取奖励", 364, 192, 16, 9, .95)
             or not at(view, "可消耗精力领取对应奖励[，,]请确认是否领取", 513, 249, 28, 10, .94)
             or not at(view, "消耗[x×X]60获取奖励", 534, 318, 16, 9, .95)
@@ -536,10 +576,12 @@ def weekly_offer(view):
     title = (364, 192) if view.pc else (295, 151)
     cancel = (525, 507) if view.pc else (496, 544)
     if (
-        view.guard or view.transition
+        _blocked_offer(view)
         or not energy(view)
         or not at(view, "领取奖励", *title)
         or not at(view, r"本周可收取奖励次数[：:][1-3]/3", 640, 332, 275, 140, 0.94)
+        or len({h.text[-3:] for h in view.hits if not h.icon and h.score >= .52
+                and re.fullmatch(r"本周可收取奖励次数[：:]\d/3", h.text)}) != 1
         or not at(
             view, r"消耗(?:精力)?[：:x×X]60(?:获取奖励)?", 640, 332, 265, 140, 0.95
         )
@@ -547,13 +589,7 @@ def weekly_offer(view):
         or sum(h.text == "领取奖励" for h in view.hits if not h.icon) != 2
         or sum("消耗" in h.text and re.search(r"\d", h.text) is not None
                for h in view.hits if not h.icon) != 1
-        or any(
-            re.search(
-                "补充|购买|支付|充值|不足|双倍|2倍|晶体|稳定剂|重试|再来|道具|额外",
-                h.text,
-            )
-            for h in view.hits
-        )
+        or any(re.search("双倍|2倍|重试|再来|道具", h.text) for h in view.hits)
     ):
         return None
     return claim_button(view)

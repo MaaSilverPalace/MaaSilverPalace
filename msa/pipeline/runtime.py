@@ -270,7 +270,11 @@ def run_pipeline(
         succeeded, session = execute_graph(
             session, entry, override, active_registry, pipeline_dir=target_dir
         )
-        return _finalize_outcome(session, succeeded)
+        result = _finalize_outcome(session, succeeded)
+        if result in ("done", "skip") and runner.monthly_unconfirmed:
+            runner.emit("task", task="enter", status="manual", message="月卡已点击，未看到奖励回执")
+            return "manual"
+        return result
 
     # For `run`, execute the full compiled queue in a single top-level task,
     # resuming on eligible single-shot crash recovery or after a failed task.
@@ -287,6 +291,10 @@ def run_pipeline(
             check_resources = data.get("reportSchedule") is True
             if result == "done" and check_resources:
                 result = _check_resources(runner)
+            if result == "done" and runner.monthly_unconfirmed:
+                runner.emit("task", task="enter", status="manual",
+                            message="月卡已点击，未看到奖励回执，未自动关闭游戏")
+                return "manual"
             if result == "done" and (len(session.queue) > 1 or check_resources) and data.get("closeAfterRun") is True:
                 return _close_after_run(runner)
             return result
@@ -414,12 +422,14 @@ def _close_after_run(runner: Runner) -> str:
 
 def _can_recover_task(session: PipelineSession, task: str) -> bool:
     runner = session.runner
-    if not session.can_recover or runner.recovered:
+    if (not session.can_recover or runner.recovered or runner.claim_started
+            or runner.battle_pending or runner.monthly_unconfirmed):
+        return False
+    if task == "enter" and runner.sent.get("monthly_card_claim"):
         return False
     if session.is_pc:
         return (task in {"enter", "mail", "sign", "estate", "warrant"}
-                and runner.last_state is not None and not runner.claim_started
-                and not runner.sent.get("monthly_card_claim")
+                and runner.last_state is not None
                 and runner.device.exit_reason() == 4)
     if task == "enter":
         return runner.last_state is not None
@@ -428,7 +438,6 @@ def _can_recover_task(session: PipelineSession, task: str) -> bool:
             runner.daily_stage
             and runner.daily_window is None
             and not runner.round_number
-            and not runner.claim_started
         )
     return task in ("mail", "sign", "estate", "warrant")
 
@@ -498,11 +507,14 @@ def _finalize_outcome(session: PipelineSession, succeeded: bool = False) -> str:
         if isinstance(exc, FocusLost):
             state = inactive(session.runner.device)
             session.runner.report(state)
+            message = str(exc) if session.is_pc and state.key == "away" else state.label + "，已停止操作"
+            if session.runner.claim_started or session.runner.battle_pending:
+                message = state.label + "，领取结果不明，不会重复点击"
             session.runner.emit(
                 "task",
                 task=task,
                 status="manual",
-                message=str(exc) if session.is_pc and state.key == "away" else state.label + "，已停止操作",
+                message=message,
             )
             return "manual"
         if isinstance(exc, (Manual, DeviceError)):

@@ -157,7 +157,58 @@ def test_android_roam_then_warrant_keeps_separate_results(tmp_path, second_row):
     assert "城中漫游" not in message
     assert session.task_results["roam"] == ("done", "城中漫游 · 活跃度 80")
     assert any(kind == "free_receipt" for kind, _ in events)
-    assert not any(kind == "warrant" for kind, _ in events)
+    assert [e["tabs"] for kind, e in events if kind == "warrant"] == [["day"]]
+
+
+@pytest.mark.parametrize("title", ["历练", "作战范式"])
+def test_android_roam_takes_over_guide_tab_after_missing_label(tmp_path, title):
+    from tests.msa_replay import training
+
+    first = training(title=title)
+    gap = training(title=title)
+    gap.hits.pop(2)
+    shifted = training(title=title)
+    shifted.hits[2] = hit("城中漫游", 178, 117)
+
+    class OpenGuide(Replay):
+        def tap(self, x, y):
+            super().tap(x, y)
+            if (x, y) == (178, 117):
+                self.frames = [_android_roam_view(has_row=False)]
+            elif (x, y) == (1185, 42):
+                self.frames = [_android_home(in_menu=True)]
+
+    device = OpenGuide(first, gap, first, shifted)
+    runner, _ = _make_runner(device)
+    session = PipelineSession(runner=runner, request={"op": "run", "tasks": ["roam"]}, root=tmp_path)
+    ok, session = execute_graph(session, "Roam_Start", {}, _build_registry(), pipeline_dir=_pipeline_dir(tmp_path))
+    assert ok and not session.error
+    assert device.inputs == [(178, 117), (1185, 42)]
+
+
+@pytest.mark.parametrize("settled", [False, True])
+def test_roam_fourth_claim_must_read_final_page(tmp_path, settled):
+    pages = [_android_roam_view(), _android_roam_view(False, second_row=True),
+             _android_roam_view(False), _android_roam_view(False, True)]
+    pages[2].hits.extend([hit("进度3/3", 350, 534), hit("领取", 1125, 499)])
+    final = _android_roam_view(False, score="100") if settled else pages[3]
+
+    class FourClaims(Replay):
+        def tap(self, x, y):
+            super().tap(x, y)
+            self.frames = [[*pages, final, _android_home(in_menu=True)][len(self.inputs)]]
+
+    device = FourClaims(pages[0])
+    runner, _ = _make_runner(device)
+    session = PipelineSession(runner=runner, request={"op": "run", "tasks": ["roam"]}, root=tmp_path)
+    _, session = execute_graph(session, "Roam_Start", {}, _build_registry(), pipeline_dir=_pipeline_dir(tmp_path))
+    assert device.inputs[:4] == [(1125, 219), (1125, 359), (1125, 499), (114, 272)]
+    if settled:
+        assert not session.error and session.task_results["roam"] == ("done", "城中漫游 · 活跃度 100")
+        assert device.inputs[4:] == [(1185, 42)]
+    else:
+        assert isinstance(session.error, Manual) and "roam" not in session.task_results
+        assert len(device.inputs) == 4
 
 
 def test_pc_roam_switches_from_training_tab_to_city_roam_and_returns_home(tmp_path):

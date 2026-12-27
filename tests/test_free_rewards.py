@@ -5,7 +5,7 @@ from PIL import Image, ImageDraw
 
 from msa import free_rewards
 from msa.ledger import Ledger
-from tests.msa_replay import Replay, hit, page
+from tests.msa_replay import Replay, android_mailbox, hit, page
 
 
 def popup(number="10", *extra):
@@ -20,7 +20,7 @@ def popup(number="10", *extra):
 
 
 def mail():
-    return page("邮件", "领取全部", "删除已读")
+    return android_mailbox()
 
 
 def empty():
@@ -29,7 +29,7 @@ def empty():
 
 def test_wait_for_popup_after_receive_all_button_dimmed(tmp_path):
     r = Replay(mail(), mail(), mail(), empty(), empty(), popup(), popup(), empty())
-    assert r.run("mail") == "done" and r.inputs == [(610, 531), (640, 664)]
+    assert r.run("mail") == "done" and r.inputs == [(338, 661), (640, 664)]
     report = [event for label, event in r.events if label == "free_receipt"]
     assert report == [{"scope": "mail", "name": "邮件附件", "counts": [10]}]
     book = Ledger("test", lambda *args, **kw: None, tmp_path)
@@ -79,14 +79,14 @@ def test_unstable_or_ambiguous_amount_is_not_counted():
 def test_receipt_never_resumes_across_an_unrelated_dialog_or_page(interrupt):
     replay = Replay(mail(), mail(), mail(), popup(), interrupt, popup(), popup(), empty())
     assert replay.run("mail") == "manual"
-    assert replay.inputs == [(610, 531)]
+    assert replay.inputs == [(338, 661)]
     assert not any(kind == "free_receipt" for kind, _ in replay.events)
 
 
 def test_no_duplicate_for_stalled_receipt():
     r = Replay(mail(), mail(), mail(), popup())
     assert r.run("mail") == "manual"
-    assert r.inputs == [(610, 531), (640, 664)]
+    assert r.inputs == [(338, 661), (640, 664)]
 
 
 def test_item_evidence_keeps_only_stable_card_with_independent_count(tmp_path):
@@ -128,7 +128,7 @@ def test_item_evidence_keeps_only_stable_card_with_independent_count(tmp_path):
 def test_mail_requires_return_after_pop_up():
     r = Replay(mail(), mail(), mail(), popup(), popup(), mail())
     assert r.run("mail") == "manual"
-    assert r.inputs == [(610, 531), (640, 664)]
+    assert r.inputs == [(338, 661), (640, 664)]
 
 
 def test_persistently_empty_after_tap_waits_for_optional_reward():

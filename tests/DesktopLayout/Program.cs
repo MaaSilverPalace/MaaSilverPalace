@@ -24,6 +24,18 @@ internal static class Program
         var app = new App();
         Application.LoadComponent(app, new Uri("/MaaSilverPalace;component/App.xaml", UriKind.Relative));
         if (app.StartupUri != null) throw new InvalidOperationException("Unexpected startup window.");
+        if (Environment.GetCommandLineArgs().Contains("--queue-checks"))
+        {
+            PlanningChecks.CheckOptions(new Workspace());
+            PlanningChecks.CheckBinding();
+            PlanningChecks.CheckOutcomes();
+            Directory.CreateDirectory(Worker.UserFolder);
+            File.WriteAllText(Path.Combine(Worker.UserFolder,"actions.jsonl"),"");
+            FarmChecks.Run(Worker.UserFolder);
+            PlanningChecks.CheckLegacyPreview();
+            Console.WriteLine("Queue checks passed.");
+            return;
+        }
         if (Environment.GetEnvironmentVariable("MSA_WINDOW_TEST")=="1")
         {
             WindowChecks.Run(app);
@@ -516,6 +528,8 @@ internal static class Program
         vm.Tasks[0].Set("done", steps[0].Detail);
         vm.Tasks[1].Set("empty", steps[1].Detail);
         vm.Tasks[2].Set("manual", steps[2].Detail);
+        if(vm.Tasks[2].Status!="manual" || vm.Tasks[2].State!="需确认")
+            throw new InvalidOperationException("A pending result lost its manual review state.");
         vm.Logs.Add(new("09:20:43", steps[2].Detail, "#AD701D"));
         Save("manual");
         if (Named<Border>("LivePanel").Visibility!=Visibility.Collapsed)
@@ -1045,6 +1059,32 @@ internal static class Program
         vm.UpdateTodayRows();
         if(vm.TodayCount!="2 / 2" || vm.WarrantTask.PlanState!="已检查" || vm.BattleTask.PlanState!="未启用")
             throw new InvalidOperationException("Today badge tracked a different device or ignored a single task.");
+        var skippedRun=dailyRecord with { Steps=[
+            dailyRecord.Steps[0], dailyRecord.Steps[1],
+            new("sign","活动签到","未执行","奖励尚未开放","skip"),
+            new("coffee","咖啡工坊","未执行","行程不足，需预留 20 点","skip"),
+            new("exit","关闭游戏","已完成","游戏已关闭","done")
+        ]};
+        vm.Records.Insert(0,skippedRun);
+        vm.UpdateTodayRows();
+        if(vm.TodayCount!="1 / 2" || vm.Tasks.Single(t=>t.Id=="sign").PlanState!="已跳过" ||
+           skippedRun.DisplayOutcome!="队列结束" || skippedRun.Steps[2].Pending ||
+           !vm.ResultHint.Contains("完成 1 项，跳过 2 项") || !vm.ResultHint.Contains("行程不足"))
+            throw new InvalidOperationException("Skipped tasks were counted as completed, lost their reason or hid behind an older run.");
+        var allSkipped=skippedRun with {Steps=[skippedRun.Steps[0],..skippedRun.Steps[2..]]};
+        if(allSkipped.DisplayOutcome!="已跳过" || !allSkipped.StepSummary.Contains("完成 0 项，跳过 2 项"))
+            throw new InvalidOperationException("Legacy history hid a fully skipped queue behind successful enter/exit steps.");
+        vm.Records[0]=skippedRun with {Steps=[new("sign","活动签到","未执行","","skip")]};
+        vm.UpdateTodayRows();
+        if(vm.TodayCount!="2 / 2" || !vm.Records[0].Steps[0].Unstarted)
+            throw new InvalidOperationException("A step never reached by the runner overwrote a valid earlier result.");
+        vm.Records[0]=skippedRun with {Steps=[new("sign","活动签到","需处理","领取结果未确认","manual")]};
+        vm.UpdateTodayRows();
+        if(vm.TodayCount!="1 / 2" || vm.Tasks.Single(t=>t.Id=="sign").PlanState!="需确认" ||
+           vm.SuggestedAction!="查看原因")
+            throw new InvalidOperationException("The daily index hid a pending receipt behind an earlier success.");
+        vm.Records.RemoveAt(0);
+        vm.UpdateTodayRows();
         vm.WarrantTask.Set("empty","暂无等级奖励");
         vm.Records[0]=dailyRecord with {Steps=[.. dailyRecord.Steps[..^1],
             new("warrant","侦探行令",vm.WarrantTask.State,vm.WarrantTask.Detail,vm.WarrantTask.Status)]};
@@ -1226,6 +1266,7 @@ internal static class Program
         AddActivity("gift","complete",new {item="大耳兔奶糖",person="馨西亚二世",today=11,limit=2,trust="0/500",cost=1,have=1},
             new {today=10,limit=1,trust="200/500"},"2/5","赠礼进度已核对");
         AddActivity("coffee","complete",new {item="入门指南",cost=4,have=300},new {have=300},"5/5","营业进度已核对");
+        vm.RefreshActivities();
         if(vm.ResourceRows.Length!=7 ||
            vm.ResourceRows.Single(x=>x.Name=="空闲行程").Delta!="0" || vm.ResourceRows.Single(x=>x.Evidence=="推算").After!="0")
             throw new InvalidOperationException("Unexpected resource amount.");
@@ -1289,15 +1330,89 @@ internal static class Program
         }
         var beforePending=File.ReadAllBytes(ledger);
         var blank=JsonSerializer.SerializeToElement<object?>(null);
+        if((payout with {Matched=null}).NeedsReview)
+            throw new InvalidOperationException("Legacy receipts without a matched flag cannot be reviewed as explicit mismatches.");
         WriteEvent(payout with {Matched=false,ClaimAt=when});
         WriteEvent(income with {State="pending",After=blank});
+        var dueReview=vm.PendingReviews.Single(e=>e.Kind=="estate");
+        var battleReview=vm.PendingReviews.Single(e=>e.Kind=="battle");
+        vm.Busy=true;
+        if(vm.ShowReviews || vm.ReviewRequest(dueReview)!=null || vm.ReviewRequest(battleReview,archive:true)!=null)
+            throw new InvalidOperationException("A running worker permitted an overlapping review.");
+        vm.Busy=false;
+        var checkRequest=JsonSerializer.SerializeToElement(vm.ReviewRequest(dueReview));
+        Save("pending-review",874,523);
+        if(!OnPage(Named<Button>("ReviewPending")))
+            throw new InvalidOperationException("A pending action has no visible recovery control.");
+        if(!vm.ShowReviews || vm.PendingReviews.Length!=2 ||
+           checkRequest.GetProperty("mode").GetString()!="check" ||
+           checkRequest.GetProperty("token").GetString()!="bonds" ||
+           checkRequest.GetProperty("serial").GetString()!=vm.DeviceAddress ||
+           checkRequest.GetProperty("mission").GetProperty("tab").GetString()!="estate" ||
+           vm.ReviewRequest(dueReview with {Serial="other"})!=null ||
+           vm.ReviewRequest(dueReview with {Id="old"})!=null)
+            throw new InvalidOperationException("A review lost its original device, operation or mission.");
+        var archiveRequest=JsonSerializer.SerializeToElement(vm.ReviewRequest(battleReview,archive:true));
+        if(!battleReview.CanArchiveUnverified || dueReview.CanArchiveUnverified ||
+           JsonSerializer.SerializeToElement(vm.ReviewRequest(battleReview)).GetProperty("mode").GetString()!="check" ||
+           archiveRequest.GetProperty("mode").GetString()!="archive" ||
+           archiveRequest.GetProperty("serial").GetString()!=vm.DeviceAddress ||
+           archiveRequest.GetProperty("token").GetString()!=battleReview.Id ||
+           archiveRequest.GetProperty("mission").GetProperty("name").GetString()!=battleReview.Task.Name ||
+           vm.ReviewRequest(dueReview,archive:true)!=null ||
+           vm.ReviewRequest(battleReview with {Serial="other"},archive:true)!=null ||
+           vm.ReviewRequest(battleReview with {Id="outdated"},archive:true)!=null ||
+           vm.ReviewRequest(battleReview with {Claim="double"},archive:true)!=null ||
+           vm.ReviewRequest(battleReview with {Matched=null},archive:true)!=null ||
+           (battleReview with {State="verified",Matched=null}).CanArchiveUnverified)
+            throw new InvalidOperationException("Archive must be explicit and bound to a matching unresolved operation.");
         if(warrantPage.FindName("ReviewResource")!=null || warrantPage.FindName("ArchiveResource")!=null ||
            vm.ResourceRows.Any(row=>row.ActionId is "bonds" or "burn"))
             throw new InvalidOperationException("An unfinished action exposed a receipt or a review prompt.");
         WriteEvent(payout with {Matched=false,Settlement="result",After=blank});
+        if(vm.PendingReviews.Any(e=>e.Kind=="battle") || vm.ResourceRows.Any(r=>r.ActionId=="burn"))
+            throw new InvalidOperationException("Live events should update IDs without reloading disk history.");
+        if(vm.ReviewRequest(battleReview,archive:true)!=null)
+            throw new InvalidOperationException("A settled battle still allowed archiving from a stale menu.");
+        vm.RefreshActivities();
         if(vm.ResourceRows.Single(r=>r.ActionId=="burn" && r.Name.StartsWith("精力")) is not {After:"—",Delta:"-30"} ||
            vm.BriefBattles!="1 局" || vm.BriefSpent!="30 点")
             throw new InvalidOperationException("Result screen should count once without inventing a balance.");
+        WriteEvent(dueReview with {State="expired",Message="原记录已过期"});
+        vm.RefreshActivities();
+        if(vm.ShowReviews || !vm.ReviewResult(dueReview,"manual","过期").Contains("未核实") ||
+           vm.ResourceRows.Any(r=>r.ActionId==dueReview.Id))
+            throw new InvalidOperationException("Expired actions must be shown as unverified and excluded from income.");
+        var levelReview=income with {Kind="level",Id="old-level",State="pending",Task=new("level","行录等级奖励",""),After=blank};
+        WriteEvent(levelReview);
+        if(!levelReview.CanArchiveUnverified ||
+           JsonSerializer.SerializeToElement(vm.ReviewRequest(levelReview)).GetProperty("mode").GetString()!="check" ||
+           JsonSerializer.SerializeToElement(vm.ReviewRequest(levelReview,archive:true)).GetProperty("mode").GetString()!="archive" ||
+           vm.ReviewRequest(levelReview with {Task=new("level","其他奖励","")},archive:true)!=null)
+            throw new InvalidOperationException("A level review was archived by default or lost its mission.");
+        WriteEvent(levelReview with {State="expired",Message="手动归档"});
+        if(vm.ReviewRequest(levelReview,archive:true)!=null || vm.ShowReviews ||
+           !vm.ReviewResult(levelReview,"done","",archive:true).Contains("已归档为未核实") ||
+           vm.ResourceRows.Any(r=>r.ActionId==levelReview.Id))
+            throw new InvalidOperationException("A manually archived record reported income or remained actionable.");
+        var resetAt=Workspace.GameDayStart(DateTime.Now);
+        var oldSeason=levelReview with {Kind="warrant",Id="old-season",At=resetAt.AddSeconds(-1),
+            Task=new("warrant","本期纪事","1/1"),Before=JsonSerializer.SerializeToElement(new {tab="season",window="season"})};
+        WriteEvent(oldSeason);
+        if(!oldSeason.CanArchiveUnverified || (oldSeason with {At=resetAt}).CanArchiveUnverified ||
+           (oldSeason with {SubmittedAt=resetAt}).CanArchiveUnverified ||
+           !(oldSeason with {At=resetAt,SubmittedAt=oldSeason.At}).CanArchiveUnverified ||
+           (oldSeason with {State="verified"}).CanArchiveUnverified ||
+           (oldSeason with {Before=JsonSerializer.SerializeToElement(new {tab="season"})}).CanArchiveUnverified ||
+           (oldSeason with {Before=JsonSerializer.SerializeToElement(new {tab="week"})}).CanArchiveUnverified ||
+           (oldSeason with {Before=JsonSerializer.SerializeToElement(new {tab="day"})}).CanArchiveUnverified ||
+           (oldSeason with {Before=blank}).CanArchiveUnverified ||
+           JsonSerializer.SerializeToElement(vm.ReviewRequest(oldSeason)).GetProperty("mode").GetString()!="check" ||
+           JsonSerializer.SerializeToElement(vm.ReviewRequest(oldSeason,archive:true)).GetProperty("mode").GetString()!="archive")
+            throw new InvalidOperationException("Only an explicitly selected pending season warrant from an earlier game day can be archived.");
+        WriteEvent(oldSeason with {Before=JsonSerializer.SerializeToElement(new {tab="week"})});
+        if(vm.ReviewRequest(oldSeason,archive:true)!=null)
+            throw new InvalidOperationException("A stale season menu archived a different warrant.");
         File.WriteAllBytes(ledger,beforePending);
         vm.RefreshActivities();
         WriteEvent(payout with {Id="another",Loot=new(){["盎司"]=1600}});
@@ -1309,6 +1424,9 @@ internal static class Program
         WriteEvent(payout with {State="preview"});
         WriteEvent(payout with {State="pending"});
         WriteEvent(payout);
+        vm.RefreshActivities();
+        if(vm.ShowReviews || vm.ReviewRequest(dueReview)!=null)
+            throw new InvalidOperationException("A settled action was offered for review.");
         vm.AllTasks.Single(t=>t.Id=="estate").Set("done","地产收益已核对 · 证券 +3,220 · 古董币 +73");
         vm.BattleTask.Set("done","单倍 1 局 · 消耗 30 精力 · 燃烧实验·二阶 · 击败 7/7");
         void SaveRecord(string[] tasks, string source)
@@ -1344,7 +1462,7 @@ internal static class Program
         vm.Records.Insert(0,stoppedBattle);
         vm.SetWarrant(report);
         vm.UpdateTodayRows();
-        if(vm.BattleTask.PlanState!="失败" || !vm.ResultHint.Contains("等待战斗标志") ||
+        if(vm.BattleTask.PlanState!="需确认" || !vm.ResultHint.Contains("等待战斗标志") ||
            vm.RecentRun!.Steps[0].State!="需处理" || vm.BriefClaimed!="4 项" ||
            vm.BriefBattles!="2 局" || vm.BriefSpent!="60 点" || !vm.BriefTotals.Any(t=>t is {Name:"盎司",Value:"+3,900"}))
             throw new InvalidOperationException($"Incorrect daily report · {vm.BattleTask.PlanState} {vm.ResultHint} {vm.BriefClaimed} {vm.BriefBattles} {vm.BriefSpent} {vm.DailyLoot}");
@@ -1354,7 +1472,7 @@ internal static class Program
         {
             vm.Records[0]=unmatched;
             vm.UpdateTodayRows();
-            if(vm.BattleTask.PlanState!="失败") throw new InvalidOperationException("Unrelated or partial battle cleared a failure.");
+            if(vm.BattleTask.PlanState!="需确认") throw new InvalidOperationException("Unrelated or partial battle cleared an unresolved result.");
         }
         vm.CheckCalendar(when.AddDays(1));
         if(vm.BriefBattles!="0 局" || vm.BriefSpent!="0 点" || vm.BriefClaimed!="—")
@@ -1438,6 +1556,7 @@ internal static class Program
         vm.ClaimWarrant=true;
         PlanningChecks.Run(vm);
         FarmChecks.Run(store);
+        PlanningChecks.CheckLegacyPreview();
         var oldDaily = new TimerPlan(Guid.NewGuid(), "device", true, 9, 0, Enum.GetValues<DayOfWeek>(),
             ["enter","mail","sign","estate","battle","warrant"], true,
             Battle:vm.SingleBattle, Version:4, DailyStage:"燃烧实验");
@@ -1491,6 +1610,20 @@ internal static class Program
         }
         DiagnosticsChecks.Run();
         DiagnosticsChecks.RunUi(window, frame, vm, (name, w, h) => Save(name, w, h));
+        // The window has no live device. A disabled warrant must finish
+        // locally before the normal connection check or any launch attempt.
+        vm.SetPlayers([]);
+        vm.Online=true;
+        vm.DeviceAddress=vm.IsPc ? "pc-cn-0123456789abcdef" : "offline-warrant";
+        vm.ClaimWarrant=vm.ClaimLevels=false;
+        foreach(var row in vm.QueueRows) row.Selected=row.Id is "enter" or "warrant" or "exit";
+        var runInactive=typeof(MainWindow).GetMethod("RunQueue",flags)!.CreateDelegate<Func<Task>>(window);
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(window.Dispatcher));
+        UiLoadChecks.Drain(runInactive());
+        if(vm.Records[0] is not {Outcome:"已跳过",Steps:[{Key:"enter",Unstarted:true},
+            {Key:"warrant",Skipped:true},{Key:"exit",Unstarted:true}]} ||
+            vm.Records[0].Serial!=vm.DeviceAddress || !vm.Phase.Contains("未开启行令领取"))
+            throw new InvalidOperationException("An inactive warrant-only queue reached startup or lost its skip receipt.");
         Console.WriteLine("Offline layout, plan, retry and schedule checks passed.");
     }
 }

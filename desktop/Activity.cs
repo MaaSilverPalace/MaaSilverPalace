@@ -17,16 +17,30 @@ public sealed record CoffeeStage(string Id, string Name, int Goal, int RewardCos
 public sealed record ActivityEntry(string Kind, string Id, string Serial, DateTime At, string State, ActionTask Task,
     string Message, JsonElement Before, JsonElement After, string? Progress, string? Status,
     bool Replay=false, int? Orders=null, int[]? Drops=null, CoffeeOrder[]? Receipts=null,
-    Dictionary<string,int>? Loot=null, bool Matched=false, bool Receipt=false, string? Claim=null, int? WeeklyAfter=null,
+    Dictionary<string,int>? Loot=null, bool? Matched=null, bool Receipt=false, string? Claim=null, int? WeeklyAfter=null,
     string? Icon=null, string[]? Icons=null, string[]? Labels=null, int[]? Owned=null,
     [property: System.Text.Json.Serialization.JsonPropertyName("claim_at")] DateTime? ClaimAt=null,
-    string? Settlement=null, bool? RewardClaimed=null)
+    string? Settlement=null, bool? RewardClaimed=null,
+    [property: System.Text.Json.Serialization.JsonPropertyName("submitted_at")] DateTime? SubmittedAt=null)
 {
-    public bool Settled => Matched || Settlement=="result";
+    public bool Settled => Matched==true || Settlement=="result";
     internal bool RoamReceipt => Kind=="free" && Task.Tab is
         "roam_row_0" or "roam_row_1" or "roam_row_2" or
         "roam_gift_20" or "roam_gift_40" or "roam_gift_60" or "roam_gift_80" or "roam_gift_100";
     public bool Completed => State=="complete" && (Kind!="battle" || Settled && Receipt && Claim is "single" or "double" or "weekly");
+    // Mirrors ledger.needs_review. A completed result-only battle is settled.
+    public bool NeedsReview => Kind is "gift" or "coffee" or "battle" or "estate" or "refill" or "level" or "warrant"
+        && (State is "pending" or "verified" ||
+            Kind=="battle" && State=="complete" && !string.IsNullOrEmpty(Claim)
+            && Matched==false && Settlement!="result");
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool CanArchiveUnverified => NeedsReview && !string.IsNullOrWhiteSpace(Id) &&
+        (Kind=="level" && Task is {Tab:"level",Name:"行录等级奖励",Progress:""} ||
+         Kind=="warrant" && Task.Tab=="warrant" && State=="pending" &&
+         Read(Before,"tab")=="season" && Read(Before,"window")=="season" &&
+         (SubmittedAt ?? At)!=default && (SubmittedAt ?? At)<Workspace.GameDayStart(DateTime.Now) ||
+         Kind=="battle" && Task is {Tab:"battle",Progress:""} && Matched==false &&
+         Settlement!="result" && Claim is "single" or "double" or "weekly");
     public string Label => Kind switch { "gift" => "赠礼", "battle"=>"实战", "estate"=>"地产", "refill"=>"补充", "warrant"=>"行令",
         "level"=>"行录", "free" when RoamReceipt=>"漫游",
         "free"=>Task.Tab switch {"mail"=>"邮件","previous"=>"物品","opening" or "fortnight"=>"签到",_=>"免费奖励"}, _ => "咖啡工坊" };
@@ -52,10 +66,11 @@ public sealed record ActivityEntry(string Kind, string Id, string Serial, DateTi
         });
     }
 
+    private static string Read(JsonElement obj,string key) =>
+        obj.ValueKind==JsonValueKind.Object && obj.TryGetProperty(key,out var v) ? v.ToString() : "";
+
     internal IEnumerable<ResourceChange> Changes(string history)
     {
-        static string Read(JsonElement obj, string key) =>
-            obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(key, out var v) ? v.ToString() : "";
         var item = Read(Before,"item");
         var source = Label + " · " + (Kind=="gift" ? Read(Before,"person") : item);
         if (Kind=="battle") source+=" · 标价 "+Read(Before,"cost")+" 精力";
@@ -197,6 +212,9 @@ public sealed record ResourceChange(string Time, string Source, string Name, str
     public DateTime RecordedAt { get; init; }
 }
 
+public sealed record RunBinding(string? Instance, string? Serial, string? FarmRevision, bool AllowWeekly,
+    IReadOnlyDictionary<string,object> Activities);
+
 public sealed partial class Workspace
 {
     private const string ActivityFile="activity-settings.json";
@@ -231,6 +249,9 @@ public sealed partial class Workspace
     // An offline edit belongs to the selected instance, even before it has an ADB address.
     private string NextActivityKey => $"pending:{Startup.Platform}";
     private string ActivityInstance => IsPlayer ? PlayerChoice?.Key ?? Startup.Instance : "";
+    private string SavedInstanceSerial => ActivityInstance.Length==0 ? "" :
+        ActivityInstance==Startup.Instance && Startup.LastSerial.Length>0 ? Startup.LastSerial :
+        Records.FirstOrDefault(r=>r.Instance==ActivityInstance && !string.IsNullOrWhiteSpace(r.Serial))?.Serial ?? "";
     private string ActivityDraftKey => ActivityInstance.Length>0 ? NextActivityKey+":"+ActivityInstance : NextActivityKey;
     private string ActivityKey => Online ? DeviceAddress : ActivityDraftKey;
     private T DeviceSetting<T>(Dictionary<string,T> settings,string suffix,T fallback)
@@ -239,9 +260,49 @@ public sealed partial class Workspace
         if(settings.TryGetValue(ActivityDraftKey+suffix,out var draft) ||
            settings.TryGetValue(NextActivityKey+suffix,out draft)) return draft;
         if(!IsPlayer) return fallback;
-        var serial=PlayerChoice?.Serial is {Length:>0} address ? address :
-            ActivityInstance==Startup.Instance ? Startup.LastSerial : "";
+        var serial=SavedInstanceSerial;
         return serial.Length>0 ? settings.GetValueOrDefault(serial+suffix,fallback) : fallback;
+    }
+
+    public RunBinding CaptureRun(string[] tasks, string? requiredSerial=null)
+    {
+        var activities=OrderedTasks.Where(t=>t.IsActivity && tasks.Contains(t.Id))
+            .ToDictionary(t=>t.Id,t=>ActivityOptions(t.Id));
+        bool spending=activities.Count>0 || tasks.Contains("battle");
+        // An enumerated ADB port is a hint. A saved binding is stronger
+        // and must be checked before applying drafts to a new connection.
+        string? serial=requiredSerial;
+        if(spending && serial==null)
+            serial=Online ? DeviceAddress : SavedInstanceSerial is {Length:>0} saved ? saved : null;
+        var plan=serial!=null ? farmPlans.GetValueOrDefault(serial) : null;
+        // Connecting also applies offline activity drafts. Even a mail-only
+        // run must reject a port known to belong to another instance.
+        return new(IsPlayer ? PlayerChoice?.Key : null, serial,
+            plan?.Revision.ToString("D"), plan?.AllowWeekly==true, activities);
+    }
+
+    private string? CheckRunIdentity(RunBinding binding, string serial)
+    {
+        if(binding.Serial!=null && binding.Serial!=serial)
+            return "设备地址已变化，请重新核对实例和任务设置。";
+        if(binding.Instance is {} key && (PlayerChoice?.Key!=key ||
+            Players.Any(p=>p.Key!=key && p.Running && p.Serial==serial) ||
+            // A verified rebind supersedes old history even for free jobs,
+            // which intentionally do not pin the emulator's previous port.
+            binding.Serial==null && !(Startup.Instance==key && Startup.LastSerial==serial) &&
+                Records.FirstOrDefault(r=>r.Serial==serial && !string.IsNullOrEmpty(r.Instance))
+                is { } previous && previous.Instance!=key))
+            return "模拟器实例已变化或设备地址被其他实例占用，请重新连接。";
+        return null;
+    }
+
+    public string? CheckRunBinding(RunBinding binding, string serial)
+    {
+        if(CheckRunIdentity(binding,serial) is {} mismatch) return mismatch;
+        foreach(var (id, options) in binding.Activities)
+            if(!Equals(options,ActivityOptions(id)))
+                return id=="coffee" ? "连接后的咖啡预留已变化，请重新核对。" : "连接后的赠礼设置已变化，请重新核对。";
+        return null;
     }
     public void DeviceConnected()
     {
@@ -329,6 +390,41 @@ public sealed partial class Workspace
 
     private ActivitySnapshot activities = new();
     private string ledgerError => activities.Error;
+    internal bool ActivityChangesPending { get; private set; }
+    public ActivityEntry[] PendingReviews => ledgerError=="" && MatchesDevice(DeviceAddress)
+        ? activities.Latest.Values.Where(e=>e.Serial==DeviceAddress && e.NeedsReview).OrderByDescending(e=>e.At).ToArray()
+        : [];
+    public bool ShowReviews => Idle && PendingReviews.Length>0;
+    public string ReviewLabel => $"待核对 {PendingReviews.Length} 项";
+    public string ReviewHint => "请将原游戏置于前台，选择一项核对。不会重新提交消耗。\n"+
+        string.Join("\n",PendingReviews.Select(e=>$"{e.Label} · {e.Message}"));
+
+    public object? ReviewRequest(ActivityEntry selected,bool archive=false)
+    {
+        if(!Idle || !MatchesDevice(selected.Serial) || archive && !selected.CanArchiveUnverified) return null;
+        RefreshActivities();
+        // A second window may have settled or replaced the selected record.
+        var entry=PendingReviews.FirstOrDefault(e=>e.Kind==selected.Kind && e.Id==selected.Id &&
+            e.Task==selected.Task && e.State==selected.State && e.At==selected.At);
+        if(entry==null || archive && (!entry.CanArchiveUnverified || entry.Claim!=selected.Claim ||
+            entry.SubmittedAt!=selected.SubmittedAt)) return null;
+        return Worker.ReviewRequest(entry,IsPc,FastCapture,Timing,archive);
+    }
+
+    public string ReviewResult(ActivityEntry selected, string result, string error,bool archive=false)
+    {
+        if(ledgerError!="") return ledgerError;
+        var current=activities.Latest.GetValueOrDefault(selected.Serial+"|"+selected.Kind);
+        if(current?.Id!=selected.Id) return "原设备或操作记录已变化，请重新查看。";
+        if(current.State=="expired") return archive && result=="done"
+            ? $"{current.Label}记录已归档为未核实，不计入收益。"
+            : $"{current.Label}记录已过期，原操作未核实，不计入收益。";
+        if(error.Length>0) return result=="manual" ? "需确认 · "+error : error;
+        if(archive) return result=="stopped" ? "归档已停止，请查看原记录。" : "未归档，请查看运行日志。";
+        if(result=="done" && !current.NeedsReview) return $"{current.Label}记录已核对";
+        if(result=="stopped") return "本次核对已停止，保留原记录。";
+        return $"{current.Label}仍需核对，请查看运行日志。";
+    }
     public ResourceChange[] ResourceRows => HistorySerial is {Length:>0} serial ? activities.History.GetValueOrDefault(serial) ?? [] : [];
     public string[] ResourcePeriods { get; } = ["全部时间","今日","近 7 天"];
     public string[] ResourceSources { get; } = ["全部操作","邮件","签到","地产","行令","行录","实战","补充","赠礼","咖啡工坊","物品","漫游"];
@@ -501,6 +597,7 @@ public sealed partial class Workspace
     private void PublishActivities(ActivitySnapshot snapshot)
     {
         activities = snapshot;
+        ActivityChangesPending = false;
         farmCache = default;
         if (snapshot.Plans != null) farmPlans = snapshot.Plans;
         farmError = snapshot.Plans == null ? "刷本计划读取失败，已暂停战斗" : "";
@@ -565,9 +662,12 @@ public sealed partial class Workspace
                entry is {RoamReceipt:true, State:"complete"})
                 runActions.Add(entry.Id);
         }
-        if (Busy) RequestActivityRefresh();
-        else RefreshActivities();
+        // Preserve the newest operation token immediately. Rebuild the derived
+        // history and remaining quotas in batches, off the dispatcher.
+        activities.Latest[entry.Serial+"|"+entry.Kind]=entry;
+        ActivityChangesPending=true;
+        if (Busy || !PendingActivities.IsCompleted) RequestActivityRefresh();
         if(entry.State!="verified" || entry.Kind is not ("gift" or "coffee"))
-            Log(entry.Message, entry.State=="complete" ? "ok" : entry.State=="failed" ? "warning" : "info");
+            Log(entry.Message, entry.State=="complete" ? "ok" : entry.State is "failed" or "expired" ? "warning" : "info");
     }
 }

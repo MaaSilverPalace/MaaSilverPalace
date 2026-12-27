@@ -20,6 +20,8 @@ from tests.pipeline_daily_replay import (
     estate_board,
     estate_earning,
     hit,
+    mail_view,
+    pc_city_view,
     pc_estate_board,
 )
 
@@ -136,6 +138,40 @@ def test_estate_android_assists_during_income_cooldown(tmp_path, reminder, expec
     assert events_a[-1][1]["status"] == "empty"
 
 
+def test_android_estate_checks_late_and_wrapped_reminder_once():
+    first = estate_board(ready=False)
+    hint = estate_board(ready=False)
+    hint.hits.append(hit("协助完成，可领取奖励", 1040, 130))
+    wrapped = estate_board(ready=False)
+    wrapped.hits.extend([Hit("协助完成，可领取奖", (973, 109, 152, 19)), Hit("励", (972, 132, 18, 18))])
+    report = View(screens.BASE, [
+        hit("协助报告", 640, 190), hit("关闭", 428, 664), hit("一键协助", 854, 664)
+    ])
+    done = estate_board(ready=False)
+    done.hits.append(hit("3/3", 1180, 162))
+    runner, dev, _, _ = _make_runner([hint, first, hint, wrapped, report, report, done])
+    runner.task = "estate"
+    assert estate_mod.assist(runner, first) is done
+    assert dev.inputs == [(1179, 130), (854, 664)]
+
+
+@pytest.mark.parametrize("pc", [False, True])
+def test_estate_paid_assistance_above_income_is_not_a_board(pc):
+    frame = pc_estate_board() if pc else estate_board()
+    frame.hits.extend([
+        hit("协助报告", 640, 166 if pc else 190),
+        hit("关闭", 450 if pc else 428, 655 if pc else 664),
+        hit("一键协助", 830 if pc else 854, 655 if pc else 664),
+        hit("消耗100", 640, 411),
+    ])
+    assert frame.scene != "estate" and not screens.income(frame)
+    runner, dev, _, _ = _make_runner([frame], is_pc=pc)
+    runner.task = "estate"
+    with pytest.raises(Manual):
+        estate_mod.assist(runner, frame)
+    assert not dev.inputs
+
+
 def test_estate_android_missed_retry_and_stale_archive(tmp_path, monkeypatch):
     pdir = _prepare_daily_pipeline_dir(tmp_path)
     root2 = tmp_path / "retry_root"
@@ -204,6 +240,73 @@ def test_estate_exit_waits_for_balance_without_leaving_a_changed_page(blocked):
     else:
         estate_mod.leave(runner, board)
         assert dev.inputs == [(1185, 42)]
+
+
+@pytest.mark.parametrize("pc", [False, True])
+@pytest.mark.parametrize("gap", ["black", "unknown", "world_loading"])
+@pytest.mark.parametrize("entry", ["leave", "pipeline"])
+def test_estate_exit_requires_a_new_pair_after_a_gap(tmp_path, pc, gap, entry):
+    make_board = pc_estate_board if pc else estate_board
+    board, first, latest = [make_board(ready=False) for _ in range(3)]
+    if not pc:
+        for frame, x in zip((board, first, latest), (1185, 1186, 1190)):
+            frame.hits.append(hit("关闭", x, 42, icon="close"))
+    missing = View(screens.BASE, [], pc=pc, dark=gap == "black", transition=gap == "world_loading")
+    assert missing.scene == gap
+    city = pc_city_view() if pc else View(screens.BASE, [hit("菜单", 1188, 47, icon="menu")])
+    submitted = []
+    runner, dev, _, _ = _make_runner(
+        [missing, first, latest, latest, city], is_pc=pc,
+        serial="pc-cn-estate" if pc else "emu-estate",
+        on_input=lambda action, device: submitted.append(device.captures),
+    )
+    runner.task = "estate"
+    if entry == "pipeline":
+        session = PipelineSession(
+            runner=runner, request={"op": "run", "tasks": ["estate", "mail"]}, root=tmp_path,
+        )
+        session.queue = ["enter", "estate", "mail"]
+        session.current_index = 1
+        session.current_task = "estate"
+        session.scratch["estate.result"] = ("empty", "收益冷却中")
+        ok, session = execute_graph(
+            session, "Estate_Leave", {}, _daily_registry(),
+            pipeline_dir=_prepare_daily_pipeline_dir(tmp_path),
+        )
+        assert ok and session.error is None
+        assert session.task_results["estate"][0] == "empty"
+    else:
+        estate_mod.leave(runner, board)
+    assert submitted == [3]  # two fresh boards after missing the header
+    assert dev.inputs == (["back"] if pc else [(1190, 42)])
+    assert dev.captures == 5  # the old board lingered after the one exit action
+
+
+@pytest.mark.parametrize("pc", [False, True])
+@pytest.mark.parametrize("change", ["page", "overlay", "never_stable"])
+def test_estate_exit_rejects_a_changed_or_unstable_board(pc, change):
+    board = (pc_estate_board if pc else estate_board)(ready=False)
+    missing = View(screens.BASE, [], pc=pc)
+    if change == "page":
+        frames = [missing, mail_view(pc=pc), board, board]
+    elif change == "overlay":
+        overlay = View(screens.BASE, [*board.hits, hit("是否购买", 640, 350)], pc=pc)
+        frames = [missing, overlay, board, board]
+    else:
+        frames = [missing, board] * 4
+    runner, dev, _, _ = _make_runner(frames, is_pc=pc)
+    with pytest.raises(Manual):
+        estate_mod.leave(runner, board)
+    assert not dev.inputs and dev.captures <= 5
+
+
+def test_estate_exit_does_not_substitute_a_fixed_point_for_a_missing_icon():
+    board = estate_board(ready=False)
+    board.hits.append(hit("关闭", 1187, 45, icon="close"))
+    runner, dev, _, _ = _make_runner([estate_board(ready=False)])
+    with pytest.raises(Manual):
+        estate_mod.leave(runner, board)
+    assert not dev.inputs
 
 
 @pytest.mark.parametrize("claim", [False, True])

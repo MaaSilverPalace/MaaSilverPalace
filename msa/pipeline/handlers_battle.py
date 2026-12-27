@@ -365,13 +365,16 @@ def _battle_done(
         session.in_warrant = bool(
             runner.last_state and runner.last_state.key == "warrant_log"
         )
-    if (
-        session.current_index + 1 < len(session.queue)
-        and getattr(runner, "last_state", None)
-        and runner.last_state.key == "battle_stage"
-    ):
-        combat_nav.close_difficulty(runner)
-        session.cache.invalidate()
+    if session.current_index + 1 < len(session.queue) and runner.last_state:
+        # Android finishes on the receipt, so the last reported frame can
+        # still be victory even though its sole exit tap has already gone out.
+        if (not session.is_pc and runner.last_state.key == "battle_success"
+                and session.scratch.get("battle.round_outcome", {}).get("status") == "ok"):
+            combat_nav._after_exit(runner, combat.read(runner))
+            session.cache.invalidate()
+        if runner.last_state.key == "battle_stage":
+            combat_nav.close_difficulty(runner)
+            session.cache.invalidate()
     finish_task(session, "battle")
     return True
 

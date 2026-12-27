@@ -12,7 +12,6 @@ from ..flow import Manual
 from .context import PipelineSession
 from .daily_common import _open_page_for_platform
 
-
 # ---------------------------------------------------------------------------
 # Mail callbacks
 # ---------------------------------------------------------------------------
@@ -262,7 +261,9 @@ def _mail_claim_poll(
         if not dismissed and session.scratch.get("mail.settled_since") is None:
             session.scratch["mail.settled_since"] = runner.clock()
             runner.log("邮件领取已提交，等待物品结果")
-    elif view.scene not in ("reward", "item_received"):
+    else:
+        # The reward title can appear before its dismiss control. Time on
+        # that animation is not evidence that the mailbox stayed empty.
         session.scratch["mail.settled_since"] = None
     session.cache.invalidate()
     runner.wait(runner.timing.poll_ms / 1000)

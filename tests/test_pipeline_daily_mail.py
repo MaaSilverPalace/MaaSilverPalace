@@ -7,7 +7,7 @@ import pytest
 from msa import screens
 from msa.flow import Manual, TaskOptions
 from msa.pipeline import PipelineSession, execute_graph, run_pipeline
-from msa.vision import View
+from msa.vision import Hit, View
 from tests.pipeline_daily_replay import (
     _daily_registry,
     _make_runner,
@@ -65,9 +65,10 @@ def test_mail_available_check_only_never_clicks(tmp_path):
     )
 
 
-@pytest.mark.parametrize("bad", ["body", "delete", "duplicate", "missing", "shifted"])
-def test_pc_mail_rejects_text_outside_the_verified_control_row(bad):
-    inbox = mail_view(pc=True)
+@pytest.mark.parametrize("pc", [True, False])
+@pytest.mark.parametrize("bad", ["body", "delete", "duplicate", "missing", "shifted", "disabled"])
+def test_mail_rejects_text_outside_the_verified_control_row(bad, pc):
+    inbox = mail_view(pc=pc)
     if bad == "body":
         inbox.hits[1] = hit("领取全部", 785, 650)
     elif bad == "delete":
@@ -76,6 +77,8 @@ def test_pc_mail_rejects_text_outside_the_verified_control_row(bad):
         inbox.hits.append(hit("一键收取", 810, 654))
     elif bad == "missing":
         inbox.hits.pop(0)
+    elif bad == "disabled":
+        inbox.hits.append(Hit("领取全部不可用", inbox.hits[1].box, 1, "mail_empty"))
     else:
         inbox.hits[2] = hit("删除已读", 101, 578)
     assert not inbox.single("mail_all", bottom=.42)
@@ -116,7 +119,7 @@ def test_mail_claim_with_item_received_emits_free_receipt(tmp_path, gap):
     award = popup_view("10")
 
     def transition(action, dev):
-        if action == ("tap", 610, 531):
+        if action == ("tap", 338, 661):
             # A half-rendered receipt is not evidence for the final count.
             transient = [popup_view("1"), page(), page()] if gap else []
             dev.frames = [inbox_empty, *transient, award, award, inbox_empty]
@@ -136,7 +139,7 @@ def test_mail_claim_with_item_received_emits_free_receipt(tmp_path, gap):
         pipeline_dir=pdir,
     )
     assert status == "done"
-    assert dev.inputs == [(610, 531), (640, 664)]
+    assert dev.inputs == [(338, 661), (640, 664)]
     receipts = [data for kind, data in events if kind == "free_receipt"]
     assert receipts == [{"scope": "mail", "name": "邮件附件", "counts": [10]}]
     assert events[-1] == (
@@ -181,7 +184,7 @@ def test_mail_claim_with_reward_dismiss_and_3s_settled_fallback(tmp_path):
 
     # Case B: persistently empty without award popup -> waits >= 3s
     def on_empty(action, dev):
-        if action == ("tap", 610, 531):
+        if action == ("tap", 338, 661):
             dev.frames = [inbox_empty]
 
     runner2, dev2, events2, now2 = _make_runner(
@@ -199,7 +202,7 @@ def test_mail_claim_with_reward_dismiss_and_3s_settled_fallback(tmp_path):
         )
         == "done"
     )
-    assert dev2.inputs == [(610, 531)]
+    assert dev2.inputs == [(338, 661)]
     assert now2[0] >= 3.0
     assert events2[-1] == (
         "task",
@@ -269,7 +272,7 @@ def test_mail_stalled_popup_and_blocked_never_duplicate_or_click(tmp_path):
     runner, dev, events, _ = _make_runner(
         [inbox_ready],
         options=TaskOptions(claim_mail=True),
-        on_input=lambda act, d: setattr(d, "frames", [award]) if act == ("tap", 610, 531) else None,
+        on_input=lambda act, d: setattr(d, "frames", [award]) if act == ("tap", 338, 661) else None,
     )
     assert (
         run_pipeline(
@@ -281,7 +284,7 @@ def test_mail_stalled_popup_and_blocked_never_duplicate_or_click(tmp_path):
         )
         == "manual"
     )
-    assert dev.inputs == [(610, 531), (640, 664)]
+    assert dev.inputs == [(338, 661), (640, 664)]
     assert "奖励提示尚未消失" in events[-1][1]["message"]
 
     # Ambiguous multiple mail_all buttons -> zero taps, manual

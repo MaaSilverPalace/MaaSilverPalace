@@ -127,15 +127,16 @@ def _pc_warrant_log(claimed=()):
     return View(BASE, hits, active_warrant="day", pc=True)
 
 
-def _award_popup():
+def _award_popup(*, pc=False, x=640):
     return View(
         BASE,
         [
-            hit("已获得", 640, 194),
-            hit("点击空白区域关闭", 640, 664),
-            hit("100", 640, 463),
+            hit("已获得", 640, 156 if pc else 194),
+            hit("点击空白区域关闭", x, 664),
+            hit("100", 640, 445 if pc else 463),
         ],
         reward_rgb=RGB,
+        pc=pc,
     )
 
 

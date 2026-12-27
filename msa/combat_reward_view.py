@@ -126,7 +126,7 @@ def _pc_pin_on_bright_background(vision, image, params):
 
 def reward_field(view):
     """Reject interruptions before a post-battle turn, step or interaction."""
-    if (view.size != s.BASE or view.dark or view.transition or view.guard
+    if (view.size != s.BASE or view.dark or view.transition or view.guard or s.unexpected_charge(view)
             or view.in_menu or s.energy(view)
             or any(h.icon in ("battle_exit", "battle_attack", "close", "inner_home")
                    or h.text in ("开启历练", "对话", "咖啡工坊", "战斗失败", "复苏", "重试")

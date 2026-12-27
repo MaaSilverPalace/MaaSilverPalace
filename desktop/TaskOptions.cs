@@ -92,14 +92,25 @@ public sealed record TaskOptions(
     public TaskOptions WithoutClaims() => this with
     {
         ClaimMail=false, ClaimSign=false,
-        ClaimEstate=false, ClaimWarrant=false, ClaimLevels=false
+        ClaimEstate=false, ClaimWarrant=false, ClaimLevels=false, WarrantTabs=[]
+    };
+    // "enter" is implicit for a job, but can also be the whole requested queue.
+    public bool SkipWarrantOnly(string[] tasks) =>
+        !ClaimWarrant && !ClaimLevels && tasks is ["enter","warrant"] or ["warrant"];
+    // A timer can authorize a strict subset. Keep both the scope and its
+    // independent level permission across asynchronous emulator startup.
+    public TaskOptions ForRun() => this with
+    {
+        Events=[..Events],
+        ClaimWarrant=ClaimWarrant && WarrantTabs is {Length:>0},
+        WarrantTabs=ClaimWarrant && WarrantTabs!=null ? [..WarrantTabs] : []
     };
     public TaskOptions RestrictWarrant(string[]? allowed, bool levels=false)
     {
         var overlap=(WarrantTabs ?? []).Intersect(allowed ?? []).ToArray();
         return this with
         {
-            WarrantTabs=ClaimWarrant && overlap.Length>0 ? overlap : WarrantTabs,
+            WarrantTabs=ClaimWarrant ? overlap : [],
             ClaimWarrant=ClaimWarrant && overlap.Length>0, ClaimLevels=ClaimLevels && levels
         };
     }

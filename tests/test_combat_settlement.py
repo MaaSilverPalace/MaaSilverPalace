@@ -145,7 +145,7 @@ def test_claim_only_once_even_on_interruption(tmp_path, monkeypatch):
     book = Ledger("test", lambda *a, **k: None, tmp_path)
     settings = Practice(mode="skills", reward="double")
     row = book.preview(
-        "battle", screens.BATTLE, {"have": "119/240"}, "", asdict(settings), replay=True
+        "battle", screens.BATTLE, {"have": "120/240"}, "", asdict(settings), replay=True
     )
     row = book.save(row, "verified", "10/10", progress="10/10")
     replay = Replay()
@@ -280,7 +280,7 @@ def test_single_choice_never_switches_or_reissues(monkeypatch, tmp_path):
         rewards, "inspect", lambda _: rewards.Offer("single", "121/240", (782, 544))
     )
     row = book.preview(
-        "battle", screens.BATTLE, {"have": "119/240"}, "", asdict(settings), replay=True
+        "battle", screens.BATTLE, {"have": "120/240"}, "", asdict(settings), replay=True
     )
     row = book.save(row, "verified", "10/10", progress="10/10")
     pending = rewards.submit(runner, book, row, settings)

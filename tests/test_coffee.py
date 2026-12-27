@@ -121,11 +121,13 @@ def test_first_clear_claim_closes_both_receipts_without_resubmitting(tmp_path):
 
     def tap(*point):
         assert book.latest("coffee")["claimSent"]
+        assert runner.claim_started
         taps.append(point)
 
     runner.device.tap = tap
     coffee.claim_reward(runner, book, row)
     assert book.latest("coffee")["rewardClaimed"]
+    assert not runner.claim_started
     with pytest.raises(Manual, match="不会重复领取"):
         coffee.claim_reward(runner, book, row)
     assert taps == [(851, 663), (640, 664), (427, 664)]

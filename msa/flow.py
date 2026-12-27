@@ -9,7 +9,7 @@ from time import monotonic, sleep
 
 from . import entry, pc_ui, profiling, screens, warrant
 from .dungeons import GROUPS
-from .flow_enter import EnterTasks
+from .flow_enter import EnterTasks, LaunchBudget
 from .flow_rewards import RewardTasks
 from .flow_types import (
     GUIDE_PAGES,
@@ -37,6 +37,42 @@ def paced_delay(seconds, task, state):
     return seconds
 
 
+def classify_state(runner, view, *, accepted_entrances=(), accept_update=False):
+    """Interpret one observation identically in direct and cached execution."""
+    state = identify(view)
+    # The shop keeps rendering its order controls until the round timer ends.
+    if (
+        runner.task == "activity"
+        and runner.last_state
+        and runner.last_state.key == "coffee_wait"
+        and state.key in ("coffee_beans", "coffee_mix")
+    ):
+        state = runner.last_state
+        if view.pc:
+            from .coffee import round_seconds
+
+            remaining = round_seconds(view, minimum=1)
+            progress = f"倒计时 {remaining // 60}:{remaining % 60:02d}" if remaining else ""
+            state = replace(state, progress=progress)
+    if (
+        state.key in accepted_entrances
+        and runner.task == "enter"
+        and state.key in ("battle_stage", "battle_map")
+        and state.key == view.scene
+    ):
+        state = replace(state, mode="ready")
+    if accept_update and runner.task == "enter" and (
+        state.key == "confirm_download" or
+        (state.key in {"download", "verify", "unknown"} and screens.update_download(view))
+    ):
+        state = State("confirm_download", "核对游戏资源下载", "wait")
+    if accept_update and state.key == "restart" and runner.task == "enter":
+        state = replace(
+            state, label="更新完成 · 核对重启提示", mode="wait", hint=""
+        )
+    return state
+
+
 class Runner(EnterTasks, RewardTasks):
     def __init__(
         self,
@@ -52,8 +88,8 @@ class Runner(EnterTasks, RewardTasks):
         restart_after_update=True,
         farm_revision=None,
         timeout=90,
-        timing: Timing = Timing(),
-        options: TaskOptions = TaskOptions(),
+        timing: Timing | None = None,
+        options: TaskOptions | None = None,
     ):
         self.device, self.vision, self.emit = device, vision, emit
         # Only valid while handling a synchronous MaaFramework action.
@@ -79,6 +115,8 @@ class Runner(EnterTasks, RewardTasks):
         self.recovered = False
         self.level_reviewed = False
         self.claim_started = False
+        self.battle_pending = False
+        self.monthly_unconfirmed = False
         self.on_state = on_state
         self.auto_launch = auto_launch
         self.restart_after_update = auto_launch is True and restart_after_update is True
@@ -86,8 +124,8 @@ class Runner(EnterTasks, RewardTasks):
         self.daily_stage = None
         self.single_stage = None
         self.daily_window = None
-        self.timing = timing
-        self.options = options
+        self.timing = timing if timing is not None else Timing()
+        self.options = options if options is not None else TaskOptions()
         self.timeout = max(10, min(120, int(timeout)))
         self.last_state = None
 
@@ -122,37 +160,8 @@ class Runner(EnterTasks, RewardTasks):
         if image is None:
             image = self.device.screenshot()
         view = self.vision.read(image)
-        state = identify(view)
-        # The shop keeps rendering its order controls until the round timer ends.
-        if (
-            self.task == "activity"
-            and self.last_state
-            and self.last_state.key == "coffee_wait"
-            and state.key in ("coffee_beans", "coffee_mix")
-        ):
-            state = self.last_state
-            if view.pc:
-                from .coffee import round_seconds
-
-                remaining = round_seconds(view, minimum=1)
-                progress = f"倒计时 {remaining // 60}:{remaining % 60:02d}" if remaining else ""
-                state = replace(state, progress=progress)
-        if (
-            state.key in accepted_entrances
-            and self.task == "enter"
-            and state.key in ("battle_stage", "battle_map")
-            and state.key == view.scene
-        ):
-            state = replace(state, mode="ready")
-        if accept_update and self.task == "enter" and (
-            state.key == "confirm_download" or
-            (state.key in {"download", "verify", "unknown"} and screens.update_download(view))
-        ):
-            state = State("confirm_download", "核对游戏资源下载", "wait")
-        if accept_update and state.key == "restart" and self.task == "enter":
-            state = replace(
-                state, label="更新完成 · 核对重启提示", mode="wait", hint=""
-            )
+        state = classify_state(self, view, accepted_entrances=accepted_entrances,
+                               accept_update=accept_update)
         self.report(state)
         if state.mode == "manual":
             raise Manual(state.label + "，请在游戏中手动处理")
@@ -197,8 +206,8 @@ class Runner(EnterTasks, RewardTasks):
         leaving_menu=False,
         arrival="",
     ) -> View:
-        deadline = self.clock() + seconds
-        progress = None
+        budget = startup if isinstance(startup, LaunchBudget) else LaunchBudget(self.clock() + seconds)
+        deadline = budget.deadline
         login_since = None
         poll = self.timing.poll_ms / 1000
         settling = 0
@@ -227,19 +236,9 @@ class Runner(EnterTasks, RewardTasks):
             )
             image = None
             if self.last_state.key == "confirm_download":
-                button = screens.update_download(current)
-                if not button:
-                    raise Manual("无法核实游戏资源下载提示")
-                self.wait(.35)
-                fresh = self.observe(accept_update=True)
-                if not stable(current, button, fresh, screens.update_download(fresh)):
-                    raise Manual("更新提示已变化，未提交")
-                if not self.sent["download"]:
-                    self.device.tap(*button.point)
-                    self.sent["download"] += 1
-                    self.log("已确认下载游戏资源")
                 if self.clock() > deadline:
                     raise Manual("游戏资源下载未开始，不重复提交")
+                self.confirm_update(current)
                 self.wait(1)
                 continue
             if self.last_state.key == "restart":
@@ -266,19 +265,9 @@ class Runner(EnterTasks, RewardTasks):
                     raise Manual("等待登录，请在模拟器内完成登录")
             else:
                 login_since = None
-            if (
-                self.task == "enter"
-                and self.last_state.mode == "wait"
-                and self.last_state.progress
-            ):
-                value = (
-                    self.last_state.key,
-                    float(self.last_state.progress.rstrip("%")),
-                )
-                if not progress or value[0] != progress[0] or value[1] > progress[1]:
-                    # As long as the client is progressing, do not time out a multi-GB update.
-                    deadline = self.clock() + self.timeout
-                    progress = value
+            if self.task == "enter" and self.last_state.progress:
+                budget.observe(self.last_state, self.clock(), self.timeout)
+                deadline = max(deadline, budget.deadline)
             if self.clock() > deadline:
                 if not transition:
                     raise Manual(hint + "。当前状态 · " + self.last_state.summary)
@@ -305,10 +294,10 @@ class Runner(EnterTasks, RewardTasks):
                     continue
             self.wait(poll)
 
-    def confirm_control(self, view, button, error, *, interval=.22, sliding=False):
+    def confirm_control(self, view, button, error, *, interval=.22, sliding=False, blocked=screens.overlay):
         """Observe only. A gap discards the previous hit, never the original page."""
         origin = view
-        if screens.overlay(origin):
+        if blocked(origin):
             raise Manual(error)
         initial = button(view)
         tab = view.active_warrant
@@ -318,11 +307,19 @@ class Runner(EnterTasks, RewardTasks):
             if index == 0:
                 return (origin, initial) if initial else None
             fresh = self.observe()
-            if (fresh.pc != origin.pc or fresh.size != origin.size
-                    or fresh.scene not in (origin.scene, "unknown")
-                    or screens.overlay(fresh)
+            if (fresh.pc != origin.pc or fresh.size != origin.size or blocked(fresh)
                     or (fresh.event_name and fresh.event_name != origin.event_name)
                     or (tab and fresh.active_warrant and fresh.active_warrant != tab)):
+                raise Manual(error)
+            if fresh.dark or fresh.transition:
+                return None
+            if origin.scene == "title" and (
+                    fresh.scene == "title_loading" or fresh.scene == "title" and not fresh.on_title):
+                return None
+            if (origin.scene == "signin" and fresh.scene == "event_list"
+                    and not fresh.event_name):
+                return None
+            if fresh.scene not in (origin.scene, "unknown"):
                 raise Manual(error)
             verify = button(fresh)
             # The Chronicle highlight may reappear after the page title.
@@ -331,15 +328,18 @@ class Runner(EnterTasks, RewardTasks):
                     or fresh.event_name != origin.event_name or fresh.active_warrant != tab
                     or (origin.scene == "home" and bool(fresh.in_menu) != bool(origin.in_menu))):
                 return None
-            # Only explicitly animated controls may settle at a different position.
-            if initial and verify and not sliding and not stable(origin, initial, fresh, verify):
+            # A position change starts a fresh pair. A different control must
+            # not inherit the original intent even when its position matches.
+            if (initial and verify and not sliding
+                    and (initial.icon, initial.text) != (verify.icon, verify.text)):
                 raise Manual(error)
             return (fresh, verify) if verify else None
 
         def matches(previous, current):
             return previous[0].active_warrant == tab and stable(*previous, *current)
 
-        pair = stable_pair(self.wait, observe, matches, interval=interval)
+        attempts = 14 if origin.pc and origin.scene == "title" else 6
+        pair = stable_pair(self.wait, observe, matches, attempts=attempts, interval=interval)
         if pair:
             return pair[0][0], pair[1][0], pair[1][1]
         raise Manual(error)
@@ -365,19 +365,31 @@ class Runner(EnterTasks, RewardTasks):
                 raise Manual("行令检查仅允许切换页面")
 
         group_tab = key in GROUPS and view.scene == "training"
-        sign_tab = view.pc and key in EVENT_NAMES and view.scene in ("event_list", "signin")
+        sign_tab = key in EVENT_NAMES and view.scene in ("event_list", "signin")
+        card = view.single(key) if key == "sign_take" and view.pending_sign else None
         if group_tab:
             group = identify(view).key
 
         def button(page):
-            if sign_tab and pc_ui.completed_event(page, key):
+            if sign_tab and page.pc and pc_ui.completed_event(page, key):
                 raise Manual(f"{label}已显示完成标记，未点击")
+            if key == "sign_take":
+                if (page.sign_status == "unknown" or not page.event_name
+                        or page.scene != "signin"):
+                    return None
+                if (page.sign_status != "available"
+                        or (page.pc and pc_ui.completed_event(page, page.event_name))):
+                    raise Manual("签到状态已变化，未点击")
+            if key == "mail_all" and (page.find("mail_empty") or screens.free_claim_blocked(page)):
+                raise Manual("邮件领取状态已变化，未点击")
             if key == "warrant_close":
                 return warrant.exit_button(page)
             if group_tab and page.scene == "training" and identify(page).key != group:
                 raise Manual(f"{label}位置或页面已变化，未点击")
             hit = page.single(key, bottom=bottom)
-            if sign_tab and hit and page.scene == "event_list" and not any(
+            if card and hit and not near(card.point, hit.point, 23):
+                raise Manual("签到卡片已变化，未点击")
+            if sign_tab and page.pc and hit and page.scene == "event_list" and not any(
                 row.text == EVENT_NAMES[key] and near(row.point, hit.point, 6)
                 for row in pc_ui.event_rows(page)
             ):
@@ -387,7 +399,8 @@ class Runner(EnterTasks, RewardTasks):
             return hit
 
         target = button(view)
-        if target is None:
+        if (target is None and not group_tab and not sign_tab
+                and key not in {"mail_all", "sign_take", "close", "warrant_close"}):
             raise Manual(f"未找到唯一的{label}，可在识别调试中检查或校准")
         action = (
             self.task,
@@ -401,49 +414,34 @@ class Runner(EnterTasks, RewardTasks):
         menu_entry = view.scene == "home" and view.in_menu and key in {
             "events", "guide", "estate", "mail", "warrant"
         }
-        if (group_tab or menu_entry or sign_tab or key in {"menu", "close"}
-                or (view.scene in warrant.PAGES and key.startswith("warrant_"))):
+        if key == "start":
+            if view.scene != "title" or not view.on_title:
+                raise Manual("未确认标题页，未点击" + label)
             view, fresh, verify = self.confirm_control(
-                view, button, f"未能连续确认{label}，未点击", sliding=menu_entry or group_tab or sign_tab
+                view, button, "未能连续确认标题页开始提示，未点击"
             )
+            if not view.on_title or not fresh.on_title:
+                raise Manual("标题页已变化，未点击" + label)
             target = button(view)
         else:
-            self.wait(0.22)
-            fresh = self.observe()
-            if (key == "warrant" and not fresh.in_menu
-                    or view.active_warrant != fresh.active_warrant):
-                raise Manual("行令页面正在变化，未点击")
-            verify = button(fresh)
-        if key == "start" and view.pc:
-            # The moving background can obscure the logo or spaced English
-            # caption for a frame. Never reuse a point from before that gap.
-            expected = target.text, target.icon
-            if not view.on_title or screens.overlay(view):
-                raise Manual("未确认 PC 标题页，未点击" + label)
-            for attempt in range(13):
-                if (not fresh.pc or not fresh.on_title or fresh.scene not in ("title", "title_loading")
-                        or screens.overlay(fresh) or (verify and (verify.text, verify.icon) != expected)):
-                    raise Manual("PC 标题页已变化，未点击" + label)
-                if target and stable(view, target, fresh, verify):
-                    break
-                if attempt == 12:
-                    raise Manual("未能连续确认 PC 开始提示，未点击")
-                self.wait(.18)
-                view, target = fresh, verify
-                fresh = self.observe()
-                verify = button(fresh)
+            blocked = screens.overlay
+            if key == "dismiss":
+                from .free_rewards import dismissal_blocked
+
+                if view.scene not in {"reward", "sign_showcase"}:
+                    raise Manual("未确认奖励或展示页面，未关闭")
+                blocked = dismissal_blocked
+            view, fresh, verify = self.confirm_control(
+                view, button, f"未能连续确认{label}，未点击",
+                sliding=menu_entry or group_tab or sign_tab, blocked=blocked,
+            )
+            target = button(view)
         if not target or self.last_state.mode != "ready" or not stable(view, target, fresh, verify):
             raise Manual(f"{label}位置或页面已变化，未点击")
-        if key == "sign_take" and (
-            fresh.sign_status != "available" or view.event_name != fresh.event_name
-            or (fresh.pc and fresh.event_name and pc_ui.completed_event(fresh, fresh.event_name))
-        ):
-            raise Manual("签到状态已变化，未点击")
-        if key == "mail_all" and fresh.find("mail_empty"):
-            raise Manual("邮件领取状态已变化，未点击")
         x, y = verify.point
         if not (0 <= x < fresh.size[0] and 0 <= y < fresh.size[1]):
             raise Manual("识别结果超出画面范围")
+        self.wait(0)
         if key in {"mail_all", "sign_take"}:
             self.claim_started = True
         pc = getattr(self.device, "is_pc", False) is True
@@ -452,20 +450,22 @@ class Runner(EnterTasks, RewardTasks):
 
             if not world_anchor(view) or not world_anchor(fresh):
                 raise Manual("未核实 PC 主城操作提示，未按 Esc")
+            self.sent[action] += 1
             self.device.back()
             self.log("已按 Esc 打开 PC 菜单")
         else:
+            self.sent[action] += 1
             self.device.tap(x, y)
             self.log("已点击" + label)
-        self.sent[action] += 1
         self.wait(self.timing.post_tap_ms / 1000)
         return fresh
 
 
     def _mailbox_ready(self, view):
-        # A sliding panel can already identify as mail before the buttons
-        # reach their final positions. Only check a calibrated close icon.
-        if not (view.find("mail_empty") or view.single("mail_all", bottom=0.42)):
+        # Arrival only. A footer can appear before the neighbouring delete
+        # label. Both claim paths still require the actual verified button.
+        if (view.scene != "mailbox" or view.transition or screens.overlay(view)
+                or not (view.find("mail_empty") or len(view.find("mail_all", bottom=.85)) == 1)):
             return False
         if view.pc:
             return bool(pc_ui.exit_anchor(view))
@@ -646,41 +646,19 @@ class Runner(EnterTasks, RewardTasks):
             self.device.back()
             self.log("已按 Esc 返回上一级")
             self._wait_closed("PC 页面", "未确认已返回 PC 主界面或菜单")
-        elif screen.scene in warrant.PAGES:
-            if not warrant.exit_button(screen):
-                raise Manual("未确认侦探行令关闭图标")
-            self.press(screen, "warrant_close", "关闭侦探行令")
-            self._wait_closed("行令", "请关闭行令返回主界面")
-        elif screen.scene in {"mailbox", "event_list", "signin"} | GUIDE_PAGES:
-            if screen.scene == "training":
-                close = screen.single("close")
-                if not close or not warrant.inside(close, (1185, 42)):
-                    raise Manual("未确认历练页关闭按钮，停止切换任务")
-            label = (
-                "待办事项"
-                if screen.scene in GUIDE_PAGES
-                else "邮箱"
-                if screen.scene == "mailbox"
-                else "城中大事"
-            )
-            if screen.single("close"):
-                self.press(screen, "close", "关闭" + label)
-                self._wait_closed(label, f"无法从{label}返回主界面")
-            else:
-                if (
-                    screen.scene != "mailbox"
-                    or self.observe().scene != "mailbox"
-                    or self.last_state.mode != "ready"
-                ):
-                    raise Manual("页面已变化，未发送返回键")
-                self.device.back()
-                self.wait(0.8)
+        elif screen.scene in {"mailbox", "event_list", "signin"} | GUIDE_PAGES | set(warrant.PAGES):
+            from .android_navigation import close_page
+
+            label, used_back = close_page(self, screen)
+            if used_back:
                 self.until(
                     {"home"},
                     self.timing.page_seconds,
                     f"无法从{label}返回主界面",
                     transition="关闭" + label,
                 )
+            else:
+                self._wait_closed(label, f"无法从{label}返回主界面")
 
 
     def run(self, selected, *, battle=None, intent=None):
@@ -711,14 +689,14 @@ class Runner(EnterTasks, RewardTasks):
 
 
 __all__ = [
-    "ActivityLocked",
     "EVENT_NAMES",
     "GUIDE_PAGES",
+    "NAMES",
+    "TASK_PAGES",
+    "ActivityLocked",
     "Hit",
     "Manual",
-    "NAMES",
     "Runner",
-    "TASK_PAGES",
     "TaskOptions",
     "Timing",
     "paced_delay",

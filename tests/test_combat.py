@@ -87,7 +87,7 @@ def test_multi_kill_jump_pauses_input_until_confirmed(monkeypatch, confirmed):
         combat.Hud(0, 120, (1020, 540), total=7),
         combat.Hud(6, 119, (1040, 570), total=7),
         combat.Hud(6 if confirmed else 0, 119, (1020, 540), total=7),
-        combat.Hud(7, total=7),
+        combat.Hud(7, total=7), combat.Hud(7, total=7),
     )
     runner = replay.runner()
     messages = []
@@ -103,7 +103,7 @@ def test_interrupted_jump_needs_two_fresh_frames(monkeypatch):
     start = combat.Hud(0, 120, (1020, 540), total=7)
     jump = replace(start, kills=6, seconds=119, attack=(1040, 570))
     confirmed = replace(jump, attack=start.attack)
-    replay = Replay(start, jump, None, jump, confirmed, combat.Hud(7, total=7))
+    replay = Replay(start, jump, None, jump, confirmed, combat.Hud(7, total=7), combat.Hud(7, total=7))
     combat.fight(replay.runner(), Practice(mode="basic", interval_ms=300))
     assert replay.actions == [("press", 1020, 540, 65)] * 2
 
@@ -166,7 +166,7 @@ def test_recovery_waits_without_taps_and_cannot_extend_forever(
     )
     # The simulated clock advances 0.10 s per failed HUD read.
     replay = Replay(
-        stable, *([broken] * (gap * 10)), after, after, combat.Hud(7, total=7)
+        stable, *([broken] * (gap * 10)), after, after, combat.Hud(7, total=7), combat.Hud(7, total=7)
     )
     r = replay.runner()
     messages = []
@@ -202,7 +202,7 @@ def test_flickering_new_progress_allows_waiting_only(monkeypatch, evidence):
         *([missing] * (54 if evidence == "expired" else 28)),
         after,
         after,
-        combat.Hud(7, total=7),
+        combat.Hud(7, total=7), combat.Hud(7, total=7),
     )
     if evidence == "live":
         combat.fight(replay.runner(), Practice(mode="basic"))
@@ -226,7 +226,7 @@ def test_one_bad_read_pauses_until_two_fresh_living_huds(monkeypatch, glitch):
             combat.fight(replay.runner(), Practice(mode="basic"))
         assert replay.actions == [("press", 1020, 540, 65)]
         return
-    replay = Replay(start, bad, after, end if glitch == "unconfirmed" else after, end)
+    replay = Replay(start, bad, after, end if glitch == "unconfirmed" else after, end, end)
     combat.fight(replay.runner(), Practice(mode="basic"))
     expected = 1 if glitch == "unconfirmed" else 2
     assert replay.actions == [("press", 1020, 540, 65)] * expected
@@ -237,7 +237,7 @@ def test_fleeting_home_during_combat_needs_two_living_huds(monkeypatch, recovery
     live = combat.Hud(0, 179, (1020, 540), "9085/9085", 1)
     home = panel(("菜单", 1188, 47, "menu"))
     after = replace(live, seconds=178)
-    replay = Replay(live, *([home] * 6), *([after] * recovery_frames), combat.Hud(1, total=1))
+    replay = Replay(live, *([home] * 6), *([after] * recovery_frames), combat.Hud(1, total=1), combat.Hud(1, total=1))
     monkeypatch.setattr(combat, "scan", lambda _, f, **kw: None if f is home else f)
     combat.fight(replay.runner(), Practice(mode="basic"))
     # The first restored HUD is evidence only, never an attack.
@@ -268,7 +268,7 @@ def test_ending_or_time_jump_blocks_input(monkeypatch):
         combat.Hud(1, 89, (1020, 540)),
         combat.Hud(5, 135, (1020, 540)),
     ):
-        frames = (combat.Hud(2, 90, (1020, 540)), end)
+        frames = (combat.Hud(2, 90, (1020, 540)), end, end)
         monkeypatch.setattr(combat, "scan", lambda _, f, **kw: f)
         replay = Replay(*frames)
         if end.kills == 10:
@@ -292,7 +292,7 @@ def test_burst_requires_another_fresh_frame(monkeypatch, controls, button):
     monkeypatch.setattr(combat, "scan", lambda _, f, **kw: f)
     h = combat.Hud(1, 95, (1020, 540))
     for first in [(h,), (h, h)]:
-        replay = Replay(*first, combat.Hud(10))
+        replay = Replay(*first, combat.Hud(10), combat.Hud(10))
         combat.fight(replay.runner(), Practice(mode="burst", burst_ms=900))
         assert replay.actions[0] == ("press", 1020, 540, 65)
         assert replay.actions[1:] == (
@@ -312,7 +312,7 @@ def test_auto_switch_after_zero_needs_two_living_frames(monkeypatch):
         human(""),
         human("4070/4070"),
         human("3999/4070"),
-        combat.Hud(7, total=7),
+        combat.Hud(7, total=7), combat.Hud(7, total=7),
     )
     counts = combat.fight(replay.runner(), Practice(mode="basic"))
     assert counts["普攻"] == 2

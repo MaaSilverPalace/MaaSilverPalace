@@ -11,8 +11,11 @@ from .coffee_view import (
     clear_cards,
     crystal_info,
     settlement,
+    settlement_pending,
+    settlement_terms,
 )
 from .flow import Manual
+from .recovery import SCHEDULE
 from .warrant import inside
 
 
@@ -49,6 +52,46 @@ def config(options):
     return STAGES[key], reserve
 
 
+def _regenerated(before, after):
+    if isinstance(before, int):
+        return after == before + 1
+    return after == {**before, "have": before["have"] + 1}
+
+
+def _stable_schedule(runner, read, *, result=False):
+    """A tick starts a new pair. Keep the previous spending terms across gaps."""
+    from .jobs import stable
+
+    last = None
+    seen = {}
+
+    def blocked(view):
+        terms = settlement_terms(view)
+        if terms is None:
+            return True
+        for key, value in terms.items():
+            if key in seen and seen[key] != value and not (key == "have" and _regenerated(seen[key], value)):
+                raise Manual("结算标价、份数或行程读数冲突，已停止操作")
+        seen.update(terms)
+        return False
+
+    def observe(view):
+        nonlocal last
+        if result and settlement_pending(view):
+            return None
+        reading = read(view)
+        if reading is None:
+            return None
+        current, point = reading
+        if last is not None and last != current and not _regenerated(last, current):
+            raise Manual("关卡、标价或行程读数冲突，已停止操作")
+        last = current
+        return current, point
+
+    return stable(runner, observe, same=lambda previous, current: previous == current,
+                  blocked=blocked if result else None)
+
+
 def _peak_total(row, balance=None):
     """Maximum spend allowed by score and reserve, not a required quantity."""
     if type(row.get("score")) is not int or row["score"] < 500:
@@ -58,29 +101,36 @@ def _peak_total(row, balance=None):
 
 
 def _peak_selection(runner, row):
-    from .jobs import stable
-
     if _peak_total(row) < 2:
         raise Manual("可用行程不足一份")
     expected = None
+    minimum = row["before"]["have"]
     while True:
-        def read(view, expected=expected):
+        def read(view, expected=expected, minimum=minimum):
             # Android keeps the selected count even if the balance regenerates
             # while the result is open. Cross-check it against the price.
             end, point = settlement(view, 2, claim=True, score=row["score"], portions=expected, auto_peak=True)
             selected = end["rewardCost"] // 2
-            target = _peak_total(row, None if view.pc else end["have"]) // 2
-            if end["have"] < row["before"]["have"] or (view.pc and selected < target):
-                raise Manual("行程或份数低于本局预期，未提交")
+            # A long round can straddle a recovery tick. Never fund a new
+            # spending budget from an unexplained extra digit in the header.
+            gain = SCHEDULE.maximum_gain(row.get("entered_at", row.get("at")))
+            if not minimum <= end["have"] <= row["before"]["have"] + gain:
+                raise Manual("行程余额与本局开始时不符，未提交")
+            target = _peak_total(row, end["have"]) // 2
+            if view.pc and selected < _peak_total(row) // 2:
+                raise Manual("份数低于本局预期，未提交")
             if selected <= target:
-                return (end, True), point
+                return end, point
             minus = view.single("peak_minus")
-            if not minus or not inside(minus, (530, 350) if view.pc else (503, 352), 4, 4):
+            if not minus:
+                return None
+            if not inside(minus, (530, 350) if view.pc else (503, 352), 4, 4):
                 raise Manual("未识别到峰值营业减少份数按钮")
-            return (end, False), minus.point
+            return end, minus.point
 
-        (end, ready), point = stable(runner, read)
-        if ready:
+        end, point = _stable_schedule(runner, read, result=True)
+        minimum = end["have"]
+        if end["rewardCost"] <= _peak_total(row, minimum):
             return end, point
         runner.wait(0)
         runner.device.tap(*point)
@@ -90,8 +140,6 @@ def _peak_selection(runner, row):
 
 def claim_reward(runner, book, row):
     """Only the running round may issue the paid input. Review never replays it."""
-    from .jobs import stable
-
     stage, reserve = config(row["options"])
     if (row["options"].get("claimReward") is not True or row["state"] != "pending"
             or row.get("claimSent") or row["before"]["item"] != stage.name
@@ -101,7 +149,9 @@ def claim_reward(runner, book, row):
     if auto:
         end, point = _peak_selection(runner, row)
     else:
-        end, point = stable(runner, lambda f: settlement(f, stage.reward, claim=True, score=row.get("score")))
+        end, point = _stable_schedule(
+            runner, lambda f: settlement(f, stage.reward, claim=True, score=row.get("score")), result=True
+        )
     total = end["rewardCost"]
     if auto:
         if total not in range(2, _peak_total(row, end["have"]) + 1, 2):
@@ -113,6 +163,7 @@ def claim_reward(runner, book, row):
     runner.wait(0)
     row = book.save(row, "pending", f"领取营业奖励 · {total} 行程",
                     claimSent=True, claimBalance=end["have"], claimCost=total)
+    runner.claim_started = True
     runner.device.tap(*point)
     runner.wait(1)
     finish_claim(runner, book, row)
@@ -167,12 +218,16 @@ def finish_claim(runner, book, row):
         runner.device.tap(*pt)
         runner.wait(0.6)
 
-    have, _ = stable(runner, _menu_balance)
-    if have != end["have"] - total:
+    have, _ = _stable_schedule(runner, _menu_balance)
+    expected = end["have"] - total
+    if have not in (expected, expected + 1):
         raise Manual("行程变化与营业标价不一致，已提交一次，未重复领取")
     reward = f"古董币 +{total * 1000:,}" if stage.id == "peak" else "已领取营业奖励"
+    if have == expected + 1:
+        reward += " · 行程自然恢复 1 点"
     book.save(row, "verified", f"{stage.name}{_completed(row)} · {reward} · 行程 {end['have']} → {have}",
               after={**end, "have": have}, rewardClaimed=True)
+    runner.claim_started = False
 
 
 def leave(runner, book, row, *, inspect_items=True):
@@ -182,8 +237,10 @@ def leave(runner, book, row, *, inspect_items=True):
              and row["score"] < row["options"]["peakLimit"] * 250)
     if row.get("claimSent") or (row.get("options", {}).get("claimReward") and not below):
         raise Manual("领奖模式只核对结果，不会重复领取或跳过奖励")
-    end, pt = stable(runner, lambda f: settlement(f, row["before"]["cost"], score=row.get("score")))
-    if row.get("after") and row["after"] != end:
+    end, pt = _stable_schedule(
+        runner, lambda f: settlement(f, row["before"]["cost"], score=row.get("score")), result=True
+    )
+    if row.get("after") and row["after"] != end and not _regenerated(row["after"], end):
         raise Manual("已核对过的行程余额有变化，请手动退出")
     message = f"营业完成 · 空闲行程 {row['before']['have']} → {end['have']} · 仅跳过奖励"
     if below:
@@ -209,7 +266,7 @@ def leave(runner, book, row, *, inspect_items=True):
             runner.device.tap(*exit_point)
             runner.until({"coffee_menu", "home"}, 30, "未能返回工坊")
     if pc:
-        have, _ = stable(runner, _menu_balance)
+        have, _ = _stable_schedule(runner, _menu_balance)
         if have < end["have"] or end["have"] < row["before"]["have"]:
             raise Manual("跳过营业奖励后行程减少，请核对")
         if not below:

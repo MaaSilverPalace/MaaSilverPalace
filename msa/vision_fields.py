@@ -8,7 +8,7 @@ returns an empty string for missing or ambiguous text.
 import re
 import unicodedata
 
-from . import screens
+from . import pc_ui, screens
 from .vision_view import Hit
 
 
@@ -51,9 +51,9 @@ def recover_navigation_labels(view, screen, raw, read_lines, rules):
     if view.pc and view.on_title and view.size == screens.BASE and not view.guard:
         # The PC prompt uses spaced letters and a higher baseline. A
         # full-screen detector often returns only "LI", "C" and "K".
-        roi = (489, 493, 302, 32)
+        roi = pc_ui.START_ROI
         prompt = read_lines(roi, 0.89)
-        if (len(prompt) == 1 and not view.find("start") and not screens.overlay(view)
+        if (len(prompt) == 1 and not pc_ui.title_prompts(view.find("start")) and not screens.overlay(view)
                 and re.sub(r"\s+", "", prompt[0].text).upper() == "CLICKTOSTART"):
             hits.append(Hit("CLICKTOSTART", roi, prompt[0].score, "start"))
     elif view.on_title and not view.single("start") and screen.width >= 820:
@@ -106,7 +106,9 @@ def recover_stage_labels(view, read_field):
             view, r"消耗[：:][.。·]?\d+", 1039, 617, 20, 10, 0.79
         )
         price = read_field((1067, 606, 27, 24), 0.84)
-        if title and price in ("30", "60") and title.text.endswith(price):
+        if title and price in ("30", "60") and re.fullmatch(
+            r"消耗[：:][.。·]?" + price, title.text
+        ):
             hits.remove(title)
             hits.append(Hit("消耗：" + price, title.box))
     if screens.tier(view):

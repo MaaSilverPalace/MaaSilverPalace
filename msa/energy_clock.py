@@ -8,9 +8,9 @@ from .combat import read
 from .combat_nav import training
 from .flow import GUIDE_PAGES, Manual
 from .pipeline.context import Stopped, is_stopped
-from .recovery import RecoveryClock
+from .recovery import ENERGY as CLOCK
+from .ui_stability import near, stable_pair
 
-CLOCK = RecoveryClock("精力", 240, 6 * 60)
 PAGES = {"training", "battle_stage"}
 
 
@@ -78,22 +78,25 @@ def read_clock(runner):
         if page.scene not in GUIDE_PAGES | {"home"}:
             runner.return_home(page)
         page = training(runner)
-    previous = anchor(page)
-    for _ in range(4):
-        runner.wait(.25)
-        fresh = read(runner)
-        if fresh.scene != page.scene or fresh.pc != page.pc:
+    def sample(index):
+        fresh = read(runner) if index else page
+        if fresh.pc != page.pc or fresh.size != page.size or screens.overlay(fresh):
             raise Manual("历练页面已变化，未查看精力")
-        current = anchor(fresh)
-        if current and previous and current[0] == previous[0]:
-            (scene, have), point = current
-            verified = point if point == previous[1] else None
-            reading = CLOCK.read(runner, have, verified, cancel_point, popup_balance)
-            if verified and have < CLOCK.cap:
-                wait_page(runner, {scene}, 7)
-            return summary(*reading)
-        previous = current
-    raise Manual("精力余额不稳定")
+        if fresh.dark or fresh.transition or fresh.scene == "unknown":
+            return None
+        if fresh.scene != page.scene:
+            raise Manual("历练页面已变化，未查看精力")
+        return anchor(fresh)
+
+    pair = stable_pair(runner.wait, sample, lambda a, b: a[0] == b[0], attempts=5)
+    if not pair:
+        raise Manual("精力余额不稳定")
+    (_, first), ((scene, have), point) = pair
+    verified = point if point and first and near(point, first, 4) else None
+    reading = CLOCK.read(runner, have, verified, cancel_point, popup_balance)
+    if verified and have < CLOCK.cap:
+        wait_page(runner, {scene}, 7)
+    return summary(*reading)
 
 
 def report(runner) -> bool:

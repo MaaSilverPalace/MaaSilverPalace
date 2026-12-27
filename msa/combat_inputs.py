@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
+
 from . import profiling, roles
 from .combat_progress import FightProgress
 from .flow import Manual
 from .party import Party
 from .rotation import WAIT, Rotation
 from .states import State
+from .viewport import ScreenDevice, StaleFrame
 
 
 class FightInputs:
@@ -85,12 +88,20 @@ class FightInputs:
 
         duration = settings.burst_ms if move.hold else settings.hold_ms
         input_started = runner.clock()
-        if pc:
-            runner.device.combat_action(move, duration)
-        elif move.hold:
-            runner.device.gesture(*point, *point, duration)
-        else:
-            runner.device.short_press(*point, settings.hold_ms)
+        device = runner.device
+        try:
+            deadline = min(frame.tick + 0.8, self.progress.start + settings.seconds)
+            with (device.combat_deadline(deadline, runner.clock)
+                  if isinstance(device, ScreenDevice) else nullcontext()):
+                if pc:
+                    device.combat_action(move, duration)
+                elif move.hold:
+                    device.gesture(*point, *point, duration)
+                else:
+                    device.short_press(*point, settings.hold_ms)
+        except StaleFrame:
+            self.interrupt()
+            return
         self.rotation.sent(move, controls, elapsed, hud.seconds)
         if name == "切换角色":
             self.party.sent(switch, elapsed)

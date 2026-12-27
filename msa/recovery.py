@@ -4,6 +4,7 @@ import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
+from .ui_stability import near
 from .warrant import inside
 
 
@@ -12,6 +13,16 @@ class RecoveryClock:
     name: str
     cap: int
     tick: int
+
+    def maximum_gain(self, since):
+        """The first tick can be imminent. Each subsequent one needs a full interval."""
+        if not since:
+            return 1
+        try:
+            elapsed = (datetime.now() - datetime.fromisoformat(since)).total_seconds()
+        except (TypeError, ValueError):
+            return 0
+        return 1 + int(elapsed // self.tick) if elapsed >= 0 else 0
 
     def countdown(self, view, have):
         row = 463 if view.pc else 489
@@ -52,8 +63,9 @@ class RecoveryClock:
             captured = datetime.now()
             view = runner.vision.read(image)
             point = cancel_point(view)
-            if not point or not previous or any(abs(a-b) > 4 for a, b in zip(point, previous)):
-                previous = point
+            ready = point and previous and near(point, previous, 4)
+            previous = point
+            if not ready:
                 continue
             current = balance(view)
             seconds = None
@@ -68,3 +80,7 @@ class RecoveryClock:
             return have, now, seconds
         runner.log(f"未确认{self.name}补充窗口的取消按钮，未继续点击")
         return have, now, None
+
+
+ENERGY = RecoveryClock("精力", 240, 6 * 60)
+SCHEDULE = RecoveryClock("空闲行程", 300, 24 * 60)

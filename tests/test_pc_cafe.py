@@ -575,9 +575,9 @@ def test_pc_peak_partial_claim_changes_one_portion_and_checks_balance(tmp_path):
         coffee.claim_reward(r, book, row)
 
 
-@pytest.mark.parametrize("regen,wrong_balance", [(0, False), (1, False), (0, True)])
+@pytest.mark.parametrize("regen,after_tick", [(0, 0), (1, 0), (0, 1), (0, 2)])
 def test_pc_peak_queue_rechecks_receipts_before_starting_another_round(
-    tmp_path, monkeypatch, regen, wrong_balance
+    tmp_path, monkeypatch, regen, after_tick
 ):
     from msa.pipeline import handlers_activity
     from msa.pipeline.context import PipelineSession
@@ -604,19 +604,19 @@ def test_pc_peak_queue_rechecks_receipts_before_starting_another_round(
 
     monkeypatch.setattr(coffee, "prepare", Mock())
     monkeypatch.setattr(coffee, "play", play)
-    balance = 11 + regen
+    balance = 11 + regen + after_tick
     frames = [peak(35)] * 2 + [pc_result(24, "12/12", have=35 + regen)] * 2
-    frames += [receipt(24)] * 3 + [peak(balance + int(wrong_balance))] * 3
+    frames += [receipt(24)] * 3 + [peak(balance)] * 3
     frames += [peak(balance)] * 2
     for portions in range(balance // 2, balance // 2 - 3, -1):
         frames += [pc_result(portions * 2, f"{portions}/9", have=balance)] * 2
-    cost = 6 + 2 * regen
+    cost = 6 + 2 * (regen + after_tick)
     frames += [receipt(cost)] * 3 + [peak(balance - cost)] * 3
     runner, taps = replay(*frames)
     session = PipelineSession(runner, {"op": "run"}, root=tmp_path)
     options = {"stage": "peak", "autoPeak": True, "reserve": 4, "claimReward": True}
     first = [(1107, 636), (865, 657), (469, 658)]
-    if wrong_balance:
+    if after_tick > 1:
         with pytest.raises(Manual, match="行程变化"):
             handlers_activity._run_selection(session, "coffee", coffee.REPLAY, options)
         assert taps == first

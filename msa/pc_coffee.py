@@ -258,9 +258,9 @@ def _result_cost(view, read, claim):
     if labels and labels[0][1] == "100":
         box, check = (x + 17, 613, 38, 21), (x + 18, 614, 35, 21)
     value = read(box)
-    if (value and re.fullmatch(r"[1-9]\d?|100", value)
-            and read(check) == value
-            and all(text == value for _, text in labels)):
+    # Keep the independent crop. Settlement compares it with the full caption
+    # even when another required field is temporarily absent.
+    if value and re.fullmatch(r"[1-9]\d?|100", value) and read(check) == value:
         return Hit(value, box, .87)
 
 

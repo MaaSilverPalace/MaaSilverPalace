@@ -22,6 +22,8 @@ from msa.vision import Hit, View, Vision, save_icon
 from tests.msa_replay import (
     Replay,
     activity,
+    android_mailbox,
+    android_title,
     configured,
     hit,
     mail_menu,
@@ -159,7 +161,7 @@ def test_bad_timing(values):
 def test_timing_for_navigation_and_taps():
     assert Timing.parse(None) == Timing()
     timing = Timing.parse({"page_seconds": 8, "poll_ms": 350, "post_tap_ms": 1000})
-    title = page("进入游戏")
+    title = android_title()
     replay = Replay(page("正在加载"), title)
     runner = Runner(
         replay,
@@ -208,9 +210,9 @@ def test_slow_menu_transition_can_only_wait_once(end):
 
 
 def test_enter_mail_sign():
-    title = page("进入游戏")
+    title = android_title()
     home = page("邮件", "城中大事")
-    mail = page("邮件", "一键领取", "删除已读")
+    mail = android_mailbox("一键领取")
     reward = page("获得奖励", "点击空白处关闭")
     inbox = page("邮件", "暂无可领取附件", "删除已读")
     sign = activity("开幕签到", "今日可领")
@@ -241,7 +243,7 @@ def test_enter_mail_sign():
     assert replay.inputs == [
         (500, 531),
         (500, 531),
-        (610, 531),
+        (338, 661),
         (610, 531),
         "back",
         (610, 531),
@@ -269,7 +271,7 @@ def test_idempotent(task):
 
 
 def test_no_repeat_after_unconfirmed_tap():
-    replay = Replay(page("邮件", "全部领取"))
+    replay = Replay(android_mailbox("全部领取"))
     assert replay.run("mail") == "manual"
     assert len(replay.inputs) == 1
 
@@ -294,7 +296,7 @@ def test_no_blind_input(frame):
 
 
 def test_scene_shift():
-    replay = Replay(page("进入游戏"), page("进入游戏", "用户协议与隐私政策"))
+    replay = Replay(android_title(), page("进入游戏", "用户协议与隐私政策"))
     assert replay.run("enter") == "manual"
     assert not replay.inputs
 

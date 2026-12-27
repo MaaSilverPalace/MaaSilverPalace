@@ -1,8 +1,11 @@
 """Collect only completed Chronicle rows. Never touches the level reward rail."""
 
+from datetime import datetime
+
 from . import game_day, mission, screens, warrant
 from .flow import Manual
 from .ledger import Ledger, exclusive
+from .ui_stability import near, stable_pair
 from .vision import USER
 
 
@@ -29,6 +32,7 @@ def anchor(view, row):
         view.scene != "warrant_log"
         or view.active_warrant != row.tab
         or screens.overlay(view)
+        or screens.free_claim_blocked(view)
         or not known(row)
         or [r for r in warrant.missions(view) if r.name == row.name] != [row]
     ):
@@ -120,6 +124,20 @@ def pending_tab(runner, root=None):
     return None
 
 
+def archive(book, entry):
+    """Retire an old season row only on an explicit, device-matched request."""
+    before = entry["before"]
+    if entry["state"] != "pending" or before.get("tab") != "season" or before.get("window") != "season":
+        raise Manual("请先核对上次结果，未归档")
+    try:
+        at = datetime.fromisoformat(entry.get("submitted_at") or entry["at"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise Manual("原纪事提交时间无效，未归档") from exc
+    if game_day.start(at) >= game_day.start():
+        raise Manual("仅可手动归档跨日未核实的本期纪事")
+    book.save(entry, "expired", "手动归档 · 原本期纪事领取结果未核实，不计入收益")
+
+
 def review(runner, book, entry):
     """Receipt check for the resource log. No claim input, even if still available."""
     tab = entry["before"]["tab"]
@@ -144,24 +162,32 @@ def _find(runner, row):
 
 def _confirm(runner, row, info):
     view = _find(runner, row)
-    point = anchor(view, row)
-    if (
-        not point
-        or runner.last_state.mode != "ready"
-        or stats(info) != stats(warrant.metadata(view))
-    ):
+    expected = stats(info)
+
+    def read(index):
+        page = runner.observe() if index else view
+        if (page.pc != view.pc or page.size != view.size or screens.overlay(page)
+                or screens.free_claim_blocked(page)
+                or page.scene not in {"warrant_log", "unknown", "black", "world_loading"}
+                or (page.active_warrant and page.active_warrant != row.tab)):
+            raise Manual("纪事页签已变化，未点击领取")
+        if page.scene != "warrant_log" or runner.last_state.mode != "ready":
+            return None
+        meta = warrant.metadata(page)
+        if any(meta[key] and meta[key] != value for key, value in expected.items()):
+            raise Manual("纪事进度已变化，未点击领取")
+        if not all(meta[key] for key in expected):
+            return None
+        matches = [item for item in warrant.missions(page) if item.name == row.name]
+        if any((item.progress and item.progress != row.progress)
+               or item.status not in ("可领取", "待核对") for item in matches):
+            raise Manual("纪事状态已变化，未点击领取")
+        return anchor(page, row)
+
+    pair = stable_pair(runner.wait, read, lambda a, b: near(a, b, 8), interval=.3)
+    if not pair:
         raise Manual(f"「{row.name}」名称、进度或领取按钮不明确")
-    runner.wait(0.35)
-    fresh = runner.observe()
-    other = anchor(fresh, row)
-    if (
-        runner.last_state.mode != "ready"
-        or not other
-        or max(abs(a - b) for a, b in zip(point, other)) > 4
-        or stats(info) != stats(warrant.metadata(fresh))
-    ):
-        raise Manual("纪事位置或进度已变化，未点击领取")
-    return other
+    return pair[1]
 
 
 def _receipt(runner, row, expected):

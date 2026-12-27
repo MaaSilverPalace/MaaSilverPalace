@@ -269,12 +269,8 @@ def compile_request(
         session.battle = session.request.get("battle")
         session.intent = session.request.get("intent")
         _validate_run_battle(session, queue)
-        session.can_recover = session.runner.auto_launch is True and (
-            session.is_pc or (
-                not set(queue).intersection({"gift", "coffee", "roam"})
-                and ("battle" not in queue or bool(session.runner.daily_stage))
-            )
-        )
+        # Recovery depends on the interrupted operation, never a future task.
+        session.can_recover = session.runner.auto_launch is True
         # Wire queue sequentially: Enter_Done -> Mail_Start -> ... -> Run_End
         for idx, task in enumerate(queue):
             done_node = TASK_DONE_NODES[task]

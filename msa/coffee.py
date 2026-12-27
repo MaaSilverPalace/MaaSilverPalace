@@ -10,6 +10,8 @@ from .coffee_nav import ScheduleTooLow, exit_menu, prepare, route_to_shop
 from .coffee_settlement import (
     _peak_selection,
     _peak_total,
+    _regenerated,
+    _stable_schedule,
     claim_reward,
     config,
     finish_claim,
@@ -22,6 +24,7 @@ from .coffee_view import (
     _completed,
     _menu_balance,
     _pc_clear,
+    _schedule,
     add_fields,
     clear_cards,
     counter,
@@ -36,7 +39,6 @@ from .coffee_view import (
     shop_anchor,
 )
 from .flow import Manual
-from .warrant import unique
 
 REPLAY = {"tab": "coffee", "name": "咖啡工坊", "progress": ""}
 
@@ -46,15 +48,13 @@ class AlreadyCleared(Manual):
 
 
 def run(runner, book, task, mode, options, row):
-    from .jobs import stable
-
     stage, reserve = config(options)
     if mode in ("run", "preview"):
         if options.get("autoPeak") and getattr(runner.device, "is_pc", False) is True:
             prepare(runner, stage, peak_reserve=reserve)
         else:
             prepare(runner, stage)
-    before, point = stable(
+    before, point = _stable_schedule(
         runner, lambda view: info(view, stage.id, options.get("allowFirst", False))
     )
     if options.get("clearOnly") and (before["score"] or 0) >= stage.goal:
@@ -79,7 +79,9 @@ def run(runner, book, task, mode, options, row):
         )
         if mode == "preview":
             return
-    if row["before"] != before or row["options"] != options:
+    if row["options"] != options or (
+        row["before"] != before and not _regenerated(row["before"], before)
+    ):
         raise Manual("关卡、余额或历史营收有变化，请重新预览")
     pending = book.boundary(
         row, runner, point, f"已记录行程与标价 · {stage.name}"
@@ -200,9 +202,14 @@ def finish_replay(runner, book, row):
         raise Manual(
             f"请在结算页或「{row['before']['item']}」的日常营业页核对，不会重开"
         )
+    if row.get("claimSent") and row.get("rewardClaimed"):
+        # The debit was already verified on two menu frames. Do not overwrite
+        # that receipt with a third, potentially incomplete, OCR reading.
+        book.save(row, "complete", row["message"])
+        return
     current = runner.observe()
     if current.scene in ("coffee_menu", "coffee_peak"):
-        balance = unique(h.text for h in current.hits if h.icon == "schedule")
+        balance = _schedule(current)
         if not balance:
             raise Manual("请等待关卡列表显示空闲行程后再次核对")
         value = int(balance.split("/")[0])
@@ -227,15 +234,14 @@ def finish_replay(runner, book, row):
 
 def reconcile_menu(runner, book, row):
     """Read-only recovery for an interrupted independent round whose result was missed."""
-    from .jobs import stable
-
-    if not row.get("replay") or row["state"] != "pending" or row["task"] != REPLAY:
+    if (row.get("claimSent") or not row.get("replay")
+            or row["state"] != "pending" or row["task"] != REPLAY):
         raise Manual("请在原任务核对结果")
     stage, _ = config(row["options"])
     before = row["before"]
     if before["item"] != stage.name or before["cost"] != stage.reward:
         raise Manual("记录的关卡或标价不匹配")
-    now, _ = stable(runner, lambda f: info(f, stage.id, True))
+    now, _ = _stable_schedule(runner, lambda f: info(f, stage.id, True))
     if before["score"] is not None and (
         now["score"] is None or now["score"] < before["score"]
     ):

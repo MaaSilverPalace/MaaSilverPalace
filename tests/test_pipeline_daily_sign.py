@@ -22,6 +22,55 @@ from tests.pipeline_daily_replay import (
 )
 
 
+@pytest.mark.parametrize("pc", [False, True])
+def test_sign_weak_paid_makeup_must_not_authorize_free_claim(tmp_path, pc):
+    page = activity_view("开幕签到", "今日可领", pc=pc)
+    page.hits.append(hit("付费补签", 759, 500, .70))
+    assert page.sign_status == "unknown" and not page.single("sign_take")
+    runner, dev, _, _ = _make_runner([page], is_pc=pc)
+    result = run_pipeline(
+        runner, {"op": "run", "tasks": ["sign"]}, root=tmp_path,
+        registry=_daily_registry(), pipeline_dir=_prepare_daily_pipeline_dir(tmp_path),
+    )
+    assert result != "done" and not dev.inputs
+
+
+def _android_events(dy=0):
+    labels = ("成长叙事", "拾星入夜", "都市游览", "活动预告", "故事回顾", "相片纪念")
+    return View(screens.BASE, [hit("城中大事", 167, 46), *(
+        hit(label, 142, 167 + 89 * index + dy) for index, label in enumerate(labels)
+    )])
+
+
+def test_android_both_sign_events_absent_requires_full_stable_sidebar(tmp_path):
+    first = _android_events()
+    gap = _android_events()
+    gap.hits.pop(3)
+    assert first.scene == "event_list" and not gap.event_rows
+    runner, dev, events, _ = _make_runner(
+        [first, first, gap, _android_events(2), first, _android_events(-1)]
+    )
+    assert run_pipeline(
+        runner, {"op": "run", "tasks": ["sign"]}, root=tmp_path,
+        registry=_daily_registry(), pipeline_dir=_prepare_daily_pipeline_dir(tmp_path),
+    ) == "done"
+    assert not dev.inputs and dev.captures >= 6
+    assert events[-1][1]["status"] == "empty"
+    assert "十四日推演、开幕签到入口未显示" in events[-1][1]["message"]
+
+
+@pytest.mark.parametrize("problem", ["clipped", "ambiguous", "moving"])
+def test_android_incomplete_sidebar_cannot_prove_expired_sign_events(problem):
+    page = _android_events()
+    if problem == "clipped":
+        page.hits.pop()
+    elif problem == "ambiguous":
+        page.hits[1] = hit("十四日推寅", 144, 167, .9)
+    else:
+        page = _android_events(28)
+    assert not page.event_rows and page.scene != "event_list"
+
+
 @pytest.mark.parametrize("claim", [True, False])
 def test_sign_completed_event_disappears_from_loaded_sidebar(tmp_path, claim):
     page = activity_view("十四日推演", "已领取", "明日可领")
@@ -135,7 +184,8 @@ def test_sign_multi_event_claim_with_showcase_award_and_23px_check(tmp_path):
             dev.frames = [showcase]
         elif action == ("tap", 646, 654):
             stage["step"] = 2
-            dev.frames = [award]
+            # Closing the showcase takes several frames before the receipt arrives.
+            dev.frames = [showcase, showcase, award]
         elif action == ("tap", 640, 664) and stage["step"] == 2:
             stage["step"] = 3
             dev.frames = [first_done]

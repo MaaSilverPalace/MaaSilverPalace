@@ -17,6 +17,8 @@ from tests.msa_replay import (
     Replay,
     RestartReplay,
     activity,
+    android_mailbox,
+    android_title,
     configured,
     hit,
     page,
@@ -36,7 +38,7 @@ def update_notice():
 
 @pytest.mark.parametrize("self_start,launches", [(2, 0), (None, 1)])
 def test_update_restart_continues_queue(self_start, launches):
-    title = page("进入游戏")
+    title = android_title()
     notice = update_notice()
     replay = RestartReplay(
         page("资源下载并解压中", "86%"),
@@ -63,7 +65,7 @@ def test_update_restart_continues_queue(self_start, launches):
 
 
 def test_update_after_title_and_slow_dialog_exit():
-    title = page("进入游戏")
+    title = android_title()
     notice = update_notice()
     replay = Replay(
         title,
@@ -101,7 +103,7 @@ def test_update_ignores_uncertain_or_unapproved_prompt(case):
     if case == "missing":
         first.hits.pop(1)
     elif case == "moved":
-        second.hits[-1] = hit("确认", 657, 503)
+        second.hits[-1] = hit("确认", 661, 503)
     elif case == "second":
         second = page("是否购买", "确认")
     elif case == "extra":
@@ -120,6 +122,17 @@ def test_update_ignores_uncertain_or_unapproved_prompt(case):
     )  # Passive monitoring never acknowledges it.
     assert replay.run("enter", auto=case != "disabled") == "manual"
     assert not replay.inputs
+
+
+def test_update_waits_for_moving_button_and_uses_the_last_verified_position():
+    original, shifted, settled = update_notice(), update_notice(), update_notice()
+    shifted.hits[-1] = hit("确认", 657, 503)
+    settled.hits[-1] = hit("确认", 655, 505)
+    replay = Replay(*([original, shifted] * 3))
+    assert replay.run("enter") == "manual" and not replay.inputs
+    replay = Replay(original, shifted, settled, page("健康游戏忠告"), page("邮件", "城中大事"))
+    assert replay.run("enter") == "done"
+    assert replay.inputs == [(655, 505)]
 
 
 @pytest.mark.parametrize("enabled", [False, None, "yes", 1])
@@ -203,7 +216,7 @@ def test_exit_info_uses_main_process_and_current_entry():
 def test_crash_after_opening_events_continues_only_current_daily():
     empty = page("邮件", "暂无邮件")
     menu = page("邮件", "城中大事")
-    title = page("进入游戏")
+    title = android_title()
     replay = DailyCrash(
         empty,
         empty,
@@ -268,19 +281,19 @@ def test_no_recovery_loop_or_repeated_claim():
     replay = DailyCrash(menu, menu, menu, None, menu, menu, menu, None)
     assert replay.run("mail") == "manual"
     assert replay.launches == 1 and replay.inputs == [(500, 531)] * 2
-    box = page("邮件", "全部领取")
+    box = android_mailbox("全部领取")
     replay = DailyCrash(box, box, box, None)
     assert replay.run("mail") == "manual"
-    assert not replay.launches and replay.inputs == [(610, 531)]
+    assert not replay.launches and replay.inputs == [(338, 661)]
     assert "领取结果不明，不会重复点击" in replay.events[-1][1]["message"]
 
 
-def test_crash_never_resumes_a_queue_with_combat(monkeypatch):
+def test_crash_before_mail_submission_may_recover_once_even_with_combat_later(monkeypatch):
     monkeypatch.setattr(combat, "validate", lambda *args: None)
     menu = page("邮件", "城中大事")
-    replay = DailyCrash(menu, menu, menu, None)
+    replay = DailyCrash(menu, menu, menu, None, menu, menu, menu, None)
     assert replay.run("mail", "battle") == "manual"
-    assert not replay.launches and replay.inputs == [(500, 531)]
+    assert replay.launches == 1 and replay.inputs == [(500, 531)] * 2
     assert replay.events[-1][1]["task"] == "mail"
 
 

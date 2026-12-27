@@ -17,6 +17,18 @@ def hit(text, x, y, score=1):
     return Hit(text, (x - 20, y - 10, 40, 20), score)
 
 
+def android_title():
+    title = page("进入游戏")
+    title.hits += [Hit("公告", (1173, 50, 45, 30)), Hit("登出", (1173, 250, 45, 30))]
+    return title
+
+
+def android_mailbox(label="领取全部"):
+    return View((1280, 720), [
+        hit("邮件", 118, 45), hit(label, 338, 661), hit("删除已读", 111, 661),
+    ])
+
+
 class Replay:
     def __init__(self, *frames):
         self.frames = list(frames)

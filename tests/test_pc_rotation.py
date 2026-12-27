@@ -183,7 +183,7 @@ def test_adaptive_fight_uses_current_character_and_configured_durations(monkeypa
     unknown = Controls(pc=True)
     frames = [hot, hot, full, full, unknown, unknown]
     monkeypatch.setattr(hud, "pc_controls", Mock(side_effect=frames))
-    monkeypatch.setattr(combat, "scan", Mock(side_effect=[active] * len(frames) + [finished]))
+    monkeypatch.setattr(combat, "scan", Mock(side_effect=[active] * len(frames) + [finished, finished]))
     settings = Practice(mode="adaptive", burst_ms=900, hold_ms=80)
     combat.fight(runner, settings)
     assert [(move.name, ms) for (move, ms), _ in runner.device.combat_action.call_args_list] == [

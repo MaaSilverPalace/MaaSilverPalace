@@ -27,7 +27,7 @@ def test_estate_cooldown_and_manual_mode(tmp_path):
         (board(False), False, "empty"),
         (board(False), True, "empty"),
     ]:
-        rp = Replay(frame)
+        rp = Replay(frame, frame)
         assert estate.run(rp.runner(enabled), tmp_path)[0] == result
         assert not rp.actions
     frame = board()
@@ -48,7 +48,7 @@ def test_estate_assist_is_an_independent_indicator():
 
 
 def test_income_only_from_wallet_difference(tmp_path):
-    rp = Replay(board(), board(), board(False), board(False))
+    rp = Replay(board(), board(), board(), board(False), board(False))
     assert "32,453" in estate.run(rp.runner(), tmp_path)[1]
     assert rp.actions == [("tap", 324, 85)]
     latest = Ledger("test", None, tmp_path).latest("estate")
@@ -57,7 +57,7 @@ def test_income_only_from_wallet_difference(tmp_path):
 
 
 def test_income_prefers_the_hit_area_below_the_gold_label(tmp_path):
-    rp = Replay(earning(), earning(3), board(False), board(False))
+    rp = Replay(earning(), earning(1), earning(3), board(False), board(False))
     assert "32,453" in estate.run(rp.runner(), tmp_path)[1]
     assert rp.actions == [("tap", 301, 119)]
 
@@ -67,7 +67,7 @@ def test_estate_waits_for_menu_text_after_closing_sign_in(tmp_path):
 
     waiting = mail_menu()
     ready = mail_menu(hit("地产", 970, 414))
-    rp = Replay(waiting, waiting, ready, ready, board(False))
+    rp = Replay(waiting, waiting, ready, ready, board(False), board(False))
     assert estate.run(rp.runner(), tmp_path)[0] == "empty"
     assert rp.actions == [("tap", 970, 414)]
 
@@ -80,6 +80,7 @@ def test_dropped_estate_tap_is_recovered_at_most_once(tmp_path, monkeypatch):
         type("Clock", (datetime,), {"now": lambda: now + timedelta(seconds=20)}),
     )
     rp = Replay(
+        earning(),  # wait for the assistance reminder to settle
         earning(),
         earning(),
         *(earning(i) for i in range(6)),
@@ -156,7 +157,7 @@ def test_yesterdays_interruption_does_not_lock_today(tmp_path):
     import json
 
     book, old = old_harvest(tmp_path, timedelta(days=1))
-    rp = Replay(earning(), earning(2), earning(4), board(False), board(False))
+    rp = Replay(earning(), earning(1), earning(2), earning(4), board(False), board(False))
     assert "32,453" in estate.run(rp.runner(), tmp_path)[1]
     assert rp.actions == [("tap", 301, 119)]
     assert any(
@@ -169,7 +170,7 @@ def test_yesterdays_interruption_does_not_lock_today(tmp_path):
 
 def test_aged_estate_interruption_still_needs_new_harvest_proof(tmp_path):
     book, row = old_harvest(tmp_path, timedelta(days=1))
-    rp = Replay(*([board()] * 8))
+    rp = Replay(*([board()] * 9))
     with pytest.raises(Manual, match="收益冷却"):
         estate.run(rp.runner(), tmp_path)
     assert not rp.actions and book.latest("estate") == row
@@ -192,7 +193,7 @@ def test_estate_handoff_to_combat_goes_straight_to_guide(monkeypatch, tmp_path):
         ("行装整顿", 135, 429),
     )
     # Estate exit, return-home, guide navigation and the final pre-tap check.
-    replay = Replay(*([board(False)] * 4 + [city] * 4 + [menu] * 2 + [guide]))
+    replay = Replay(*([board(False)] * 5 + [city] * 4 + [menu] * 2 + [guide]))
     runner = replay.runner()
     monkeypatch.setattr("msa.pipeline.runtime.USER", tmp_path)
 

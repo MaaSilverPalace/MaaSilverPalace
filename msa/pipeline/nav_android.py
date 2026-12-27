@@ -9,6 +9,7 @@ from maa.custom_action import CustomAction
 from maa.custom_recognition import CustomRecognition
 
 from .. import warrant
+from ..android_navigation import close_page
 from ..entry import unwind
 from ..flow import GUIDE_PAGES, Manual
 from . import nav_common
@@ -125,64 +126,17 @@ def _android_return_home_act(
         session.cache.invalidate()
         set_next(context, argv.node_name, ["Android_ReturnHome_Done"])
         return True
-    if screen.scene in warrant.PAGES:
-        if not warrant.exit_button(screen):
-            raise Manual("未确认侦探行令关闭图标")
-        runner.press(screen, "warrant_close", "关闭侦探行令")
-        if nav_common._early_home_after_close(session) is not None:
+    if screen.scene in {"mailbox", "event_list", "signin"} | GUIDE_PAGES | set(warrant.PAGES):
+        label, used_back = close_page(runner, screen)
+        session.cache.invalidate()
+        if not used_back and nav_common._early_home_after_close(session) is not None:
             set_next(context, argv.node_name, ["Android_ReturnHome_Done"])
             return True
         nav_common._init_nav_wait(
             session,
             PREFIX,
             scenes={"home"},
-            hint="请关闭行令返回主界面",
-            transition="关闭行令",
-        )
-        set_next(context, argv.node_name, ["Android_ReturnHome_WaitHome"])
-        return True
-    if screen.scene in {"mailbox", "event_list", "signin"} | GUIDE_PAGES:
-        if screen.scene == "training":
-            close = screen.single("close")
-            if not close or not warrant.inside(close, (1185, 42)):
-                raise Manual("未确认历练页关闭按钮，停止切换任务")
-        label = (
-            "待办事项"
-            if screen.scene in GUIDE_PAGES
-            else "邮箱"
-            if screen.scene == "mailbox"
-            else "城中大事"
-        )
-        if screen.single("close"):
-            runner.press(screen, "close", "关闭" + label)
-            if nav_common._early_home_after_close(session) is not None:
-                set_next(context, argv.node_name, ["Android_ReturnHome_Done"])
-                return True
-            nav_common._init_nav_wait(
-                session,
-                PREFIX,
-                scenes={"home"},
-                hint=f"无法从{label}返回主界面",
-                transition="关闭" + label,
-            )
-            set_next(context, argv.node_name, ["Android_ReturnHome_WaitHome"])
-            return True
-        session.cache.invalidate()
-        fresh = runner.observe()
-        if (
-            screen.scene != "mailbox"
-            or fresh.scene != "mailbox"
-            or runner.last_state.mode != "ready"
-        ):
-            raise Manual("页面已变化，未发送返回键")
-        runner.device.back()
-        session.cache.invalidate()
-        runner.wait(0.8)
-        nav_common._init_nav_wait(
-            session,
-            PREFIX,
-            scenes={"home"},
-            hint=f"无法从{label}返回主界面",
+            hint="请关闭行令返回主界面" if screen.scene in warrant.PAGES else f"无法从{label}返回主界面",
             transition="关闭" + label,
         )
         set_next(context, argv.node_name, ["Android_ReturnHome_WaitHome"])

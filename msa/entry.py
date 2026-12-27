@@ -1,6 +1,7 @@
 """Route from a verified game page. Never use blind back presses to discover a route."""
 
 from . import screens, warrant
+from .ui_stability import near, stable_pair
 
 LAYERS = {
     "gift_roles", "gift_identity", "gift_grid", "profile_gift", "gift_locked",
@@ -30,6 +31,11 @@ def entrances(task, levels, before_warrant, *, pc=False):
     return pages
 
 
+def _headings(view):
+    return [h.text for h in view.hits if not h.icon and h.score >= .9
+            and 75 <= h.point[0] <= 265 and 20 <= h.point[1] <= 60]
+
+
 def mark_home_button(view, image):
     """Gold house silhouette on Android subpages, distinct from the close star."""
     from .vision import Hit
@@ -39,8 +45,7 @@ def mark_home_button(view, image):
     if screens.overlay(view) or view.dark or view.transition:
         return
     close = view.single("close")
-    headings = [h.text for h in view.hits if not h.icon and h.score >= .9
-                and 75 <= h.point[0] <= 265 and 20 <= h.point[1] <= 60]
+    headings = _headings(view)
     if not headings or not close or not warrant.inside(close, (1185, 42), 10, 8):
         return
     import numpy as np
@@ -95,6 +100,47 @@ def exit_point(view):
         return close.point
 
 
+def _confirmed_exit(runner, view):
+    from .flow import Manual
+
+    scene = view.scene
+    headings = set(_headings(view)) if view.single("inner_home") else set()
+
+    def current_exit(index):
+        fresh = runner.observe() if index else view
+        if (fresh.pc != view.pc or fresh.size != view.size or fresh.guard
+                or (scene != "gift_visit" and screens.overlay(fresh))):
+            raise Manual("页面或返回按钮已变化，未点击")
+        if fresh.dark or fresh.transition:
+            return None
+        current = fresh.scene
+        if current == "unknown":
+            return None
+        if current == "inner_page" and headings:
+            # The home icon and page heading outlast the detail labels.
+            # Wait for the original page to recover before trusting its exit.
+            labels = _headings(fresh)
+            if labels and headings.isdisjoint(labels):
+                raise Manual("页面或返回按钮已变化，未点击")
+            if scene != current:
+                return None
+        if current != scene:
+            raise Manual("页面或返回按钮已变化，未点击")
+        point = exit_point(fresh)
+        if point:
+            return bool(fresh.single("inner_home")), point
+
+    def same_exit(a, b):
+        if a[0] != b[0] or (a[1] == "esc") != (b[1] == "esc"):
+            return False
+        return a[1] == "esc" or near(a[1], b[1], 6)
+
+    pair = stable_pair(runner.wait, current_exit, same_exit, interval=.3)
+    if not pair:
+        raise Manual("页面或返回按钮已变化，未点击")
+    return pair[1][1]
+
+
 def unwind(runner, view, destination=()):
     from .flow import Manual
 
@@ -110,27 +156,7 @@ def unwind(runner, view, destination=()):
         if scene in seen or len(seen) >= 6:
             raise Manual("页面返回路径重复，已停止，不会重复点击")
         seen.add(scene)
-        point = exit_point(view)
-        if not point:
-            raise Manual("未找到可核实的返回入口，请关闭当前页面")
-        # Animated subpages can drop one OCR label for a frame and flip the
-        # detected scene between two layered pages. Retry briefly while
-        # requiring the same exit control point.
-        for _ in range(4):
-            runner.wait(.3)
-            fresh = runner.observe()
-            if fresh.guard or screens.overlay(fresh) or fresh.dark:
-                raise Manual("页面或返回按钮已变化，未点击")
-            if (
-                fresh.scene in LAYERS
-                and fresh.scene not in destination
-                and fresh.pc == view.pc
-                and exit_point(fresh) == point
-                and bool(fresh.single("inner_home")) == bool(view.single("inner_home"))
-            ):
-                break
-        else:
-            raise Manual("页面或返回按钮已变化，未点击")
+        point = _confirmed_exit(runner, view)
         runner.wait(0)
         if point == "esc":
             runner.device.back()
@@ -138,9 +164,8 @@ def unwind(runner, view, destination=()):
             runner.device.tap(*point)
         runner.log("已退出 · " + runner.last_state.label)
         runner.wait(.6)
-        leaving = {scene, fresh.scene}
         view = runner.until(
-            (RETURN_PAGES | set(destination)) - leaving, runner.timing.page_seconds,
+            (RETURN_PAGES | set(destination)) - {scene}, runner.timing.page_seconds,
             "未确认返回后的页面，不重复点击",
         )
     return view

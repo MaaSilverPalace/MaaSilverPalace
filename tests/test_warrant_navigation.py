@@ -86,7 +86,9 @@ def test_warrant_guards_and_local_recognition():
     assert not warrant.ratio("2/1") and not warrant.ratio("0/0")
 
 
-def test_warrant_stops_if_bulk_button_moves_before_click():
+def test_warrant_stops_if_bulk_button_moves_before_click(tmp_path):
+    from msa.pipeline import run_pipeline
+
     first = warrant_frame()
     first.hits.extend([
         Hit("侦探行令 · 关闭", (1179, 36, 12, 12), 0.99, "warrant_close"),
@@ -98,9 +100,9 @@ def test_warrant_stops_if_bulk_button_moves_before_click():
         hit("一键收取", 845, 664),
     ])
     replay = Replay(first, first, moved)
-    r = configured(replay, {"warrant_tabs": ["day"], "claim_warrant": True})
+    r = configured(replay, {"warrant_tabs": list(warrant.TABS), "claim_warrant": True})
     r.serial = "test"
-    assert r.run(["warrant"]) == "manual"
+    assert run_pipeline(r, {"op": "run", "tasks": ["warrant"]}, root=tmp_path) == "manual"
     assert not replay.inputs and not any(k == "warrant" for k, _ in replay.events)
 
 

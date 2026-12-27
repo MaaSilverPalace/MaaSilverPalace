@@ -13,7 +13,7 @@ from msa.adb import DeviceError, FocusLost
 from msa.combat_nav import world_motion
 from msa.pc_window import Channel, Desktop, Window
 from msa.rotation import BASIC, Move
-from msa.viewport import ScreenDevice
+from msa.viewport import ScreenDevice, StaleFrame
 from msa.vision import Hit, View
 
 READY = Window(12, 50, (200, 100), (1920, 1080), True)
@@ -294,6 +294,58 @@ def test_key_and_mouse_released_on_cancellation():
     with pytest.raises(FocusLost):
         io.attack(60)
     io.io.post_touch_up.assert_called_once()
+
+
+@pytest.mark.parametrize("failure", ["exception", "rejected"])
+def test_pc_release_checks_receipt_and_attempts_every_key(failure):
+    channel = Channel.__new__(Channel)
+    channel.window = READY
+    channel.io = Mock()
+    channel.pause = channel.wait = channel.guard = Mock()
+    for release in (channel.io.post_key_up, channel.io.post_touch_up):
+        if failure == "exception":
+            release.side_effect = OSError("lost")
+        else:
+            release.return_value.wait.return_value.succeeded = False
+    with pytest.raises(DeviceError, match="释放失败"):
+        channel.hold([87, 68], 100)
+    assert [call.args[0] for call in channel.io.post_key_up.call_args_list] == [68, 87]
+    with pytest.raises(DeviceError, match="释放失败"):
+        channel.attack(65)
+    with pytest.raises(DeviceError, match="释放失败"):
+        channel.drag(100, 200, 130, 230, 60)
+    assert channel.io.post_touch_up.call_count == 2
+    channel.pause.side_effect = FocusLost("stop")
+    with pytest.raises(FocusLost, match="stop"):
+        channel.attack(65)
+
+
+def test_unconfirmed_key_release_stops_following_inputs_on_the_same_channel():
+    channel = Channel.__new__(Channel)
+    channel.window, channel.desktop, channel.io = READY, Mock(), Mock()
+    channel.pause = channel.wait = Mock()
+    channel.io.post_key_up.return_value.wait.return_value.succeeded = False
+    with pytest.raises(DeviceError, match="释放失败"):
+        channel.hold([69], 70)
+    with pytest.raises(DeviceError, match="释放失败"):
+        channel.click(100, 100)
+    channel.io.post_click.assert_not_called()
+
+
+def test_pc_combat_frame_can_expire_during_focus_check():
+    channel = Channel.__new__(Channel)
+    channel.window = READY
+    channel.io = Mock()
+    channel.pause = Mock()
+    for action in (lambda: channel.hold([69], 70), lambda: channel.attack(65)):
+        channel.guard = Mock()
+        with pytest.raises(StaleFrame), ScreenDevice(channel).combat_deadline(
+            .8, lambda: .9 if channel.guard.called else .7
+        ):
+            action()
+    assert not channel.io.mock_calls
+    channel.attack(65)
+    channel.io.post_touch_up.assert_called_once()
 
 
 def test_office_wheel_checks_the_real_cursor_before_scrolling():

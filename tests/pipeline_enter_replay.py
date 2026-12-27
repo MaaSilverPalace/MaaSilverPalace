@@ -50,8 +50,10 @@ def _android_home(*, in_menu=False, icons=()):
     return View((1280, 720), hits)
 
 
-def _android_title():
-    return View((1280, 720), [_hit("进入游戏", 500, 531)])
+def _android_title(x=500, y=531):
+    return View((1280, 720), [
+        _hit("公告", 1195, 65), _hit("登出", 1195, 265), _hit("进入游戏", x, y),
+    ])
 
 
 def _android_mailbox(*, with_close=True, empty=True):
@@ -173,6 +175,25 @@ def _pc_training():
         ],
         pc=True,
     )
+
+
+def _monthly_card_claim(days="28", *, pc=False, dx=0):
+    return View(
+        (1280, 720),
+        [_hit(f"剩余天数:{days}", 663, 202 if pc else 168, 0.95),
+         _hit("点击领取", 638 + dx, 566 if pc else 620, 1.0)],
+        pc=pc,
+    )
+
+
+def _monthly_card_reward(days="28", qty="90", *, pc=False, dx=0):
+    hits = [
+        _hit(f"剩余天数:{days}", 663, 202 if pc else 168, 0.98),
+        _hit("点击空白区域关闭", 639 + dx, 566 if pc else 619, 0.998),
+    ]
+    if qty:
+        hits.append(_hit(qty, 640, 402, 0.96))
+    return View((1280, 720), hits, pc=pc)
 
 
 def _update_notice():

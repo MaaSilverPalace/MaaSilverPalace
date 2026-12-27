@@ -67,8 +67,6 @@ class DailyGame(Replay):
             reward.hits[-1] = hit("120/240+", 1151, 39)
             after = page(False)
             after.hits.extend([hit(*CLOSE), hit("一键收取", 818, 664)])
-            settled_after = page(False)
-            settled_after.hits.append(hit(*CLOSE))
             self.steps.extend(
                 [
                     ((527, 296), travel_panel()),
@@ -96,8 +94,7 @@ class DailyGame(Replay):
                 ((1060, 314), after),
             ]
         )
-        if energy >= 30:
-            self.steps.append(((818, 664), settled_after))
+        # Day-only authorization does not include the all-tab bulk button.
 
     def tap(self, x, y):
         target, dest = self.steps.pop(0)

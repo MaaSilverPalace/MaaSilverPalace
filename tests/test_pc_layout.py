@@ -213,13 +213,9 @@ def test_pc_menu_uses_caption_position_while_tab_splits_after_loading(shift):
     runner = Runner(device, Mock(), Mock(), wait=lambda _: None)
     runner.task = "mail"
     runner.vision.read.return_value = split
-    if shift:
-        with pytest.raises(combat.Manual):
-            runner.press(joined, "menu", "菜单")
-        device.back.assert_not_called()
-    else:
-        runner.press(joined, "menu", "菜单")
-        device.back.assert_called_once()
+    runner.press(joined, "menu", "菜单")
+    assert runner.vision.read.call_count == (2 if shift else 1)
+    device.back.assert_called_once()
     device.tap.assert_not_called()
 
 

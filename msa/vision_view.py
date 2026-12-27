@@ -67,12 +67,47 @@ class View:
 
     def single(self, key: str, **kwargs) -> Hit | None:
         hits = self.find(key, **kwargs)
-        if self.pc and key == "start" and not hits:
-            return pc_ui.title_start(self)
+        # A dialog may leave the start text visible below its own button.
+        if key == "start" and (
+            (self.pc and self.size != screens.BASE) or (not self.pc and not self.on_title)
+            or self.dark or self.transition or screens.overlay(self) or screens.free_claim_blocked(self)
+        ):
+            return None
+        if self.pc and key == "start":
+            # Keep an isolated central prompt visible to the entry guard.
+            # Runner.press verifies the sidebar on both frames before input.
+            hits = pc_ui.title_prompts(hits)
+            if not hits:
+                return pc_ui.title_start(self)
+        if key == "start" and not self.pc:
+            # Generic prompts also occur in event descriptions. Use the same
+            # centered band as the local TAP TO START read and the title rail.
+            _, y, width, height = RULES["title"]["start_roi"]
+            scale = self.size[1] / 720
+            hits = [
+                hit for hit in hits
+                if abs(hit.point[0] - self.size[0] / 2) <= width * scale / 2
+                and abs(hit.point[1] - (y + height / 2) * scale) <= height * scale
+            ]
         if self.pc and key in pc_ui.ENTRIES:
             return pc_ui.target(self, key, hits)
-        if self.pc and key == "mail_all":
-            return pc_ui.mail_claim(self, hits)
+        if key == "mail_all":
+            if self.find("mail_empty"):
+                return None
+            if self.pc:
+                return pc_ui.mail_claim(self, hits)
+            # A letter may quote the button label verbatim. Verify the same
+            # bottom row that check_empty_mail uses to assess disabled text.
+            if len(hits) != 1 or self.transition or screens.overlay(self):
+                return None
+            target = hits[0]
+            delete = screens.at(self, "删除已读", 111, 661, 36, 22, .85)
+            if (delete and screens.at(self, "邮件|邮箱|信箱|我的邮件", 118, 45, 50, 19, .85)
+                    and target.score >= .9 and abs(target.point[0] - 338) <= 48
+                    and abs(target.point[1] - 661) <= 22
+                    and abs(target.point[1] - delete.point[1]) <= 16):
+                return target
+            return None
         if key in warrant.BUTTONS:
             if self.size != (1280, 720):
                 return None
@@ -212,7 +247,17 @@ class View:
         ]
 
     @property
+    def sign_cost_score(self):
+        return max((
+            hit.score for hit in self.hits if not hit.icon and hit.score >= .5
+            and (re.search(RULES["match"]["sign_cost"], hit.text)
+                 or screens.dialog_label(hit, self.size))
+        ), default=0)
+
+    @property
     def sign_targets(self):
+        if self.sign_cost_score:
+            return []
         w, h = self.size
         name = self.event_name
         if not name:
@@ -262,8 +307,9 @@ class View:
 
     @property
     def sign_status(self):
-        if self.find("sign_cost", partial=True):
-            return "blocked"
+        if risk := self.sign_cost_score:
+            # Weak OCR is a reason to wait for clean frames, never a free offer.
+            return "blocked" if risk >= RULES["confidence"] else "unknown"
         pending = [
             h for h in self.hits if not h.icon and h.score >= 0.5 and "待领取" in h.text
         ]
@@ -439,7 +485,7 @@ class View:
         )
         if self.event_name and self.find("events"):
             return "signin"
-        if self.find("events") and (self.find("sign") or self.pc and pc_ui.event_rows(self)):
+        if self.find("events") and (self.find("sign") or self.event_rows):
             return "event_list"
         if sign_page and (
             self.find("sign_context", partial=True)
@@ -461,6 +507,39 @@ class View:
         ):
             return "home"
         return "inner_page" if self.single("inner_home") else "unknown"
+
+    @property
+    def event_rows(self):
+        """Only a complete, aligned sidebar can establish absent sign-in events."""
+        if self.pc:
+            return pc_ui.event_rows(self)
+        if (self.transition or screens.overlay(self)
+                or not screens.at(self, "城中大事", 167, 46, 36, 16)):
+            return ()
+        rows = sorted(
+            (h for h in self.hits if not h.icon and h.score >= .5
+             and 45 < h.point[0] < 290 and 115 < h.point[1] < 690),
+            key=lambda h: h.point[1],
+        )
+        # Android tabs start at y=167, with an 89 px pitch. Require coverage
+        # to the bottom of the sidebar or a visible end-of-list caption.
+        footer = rows and re.fullmatch("没有更多了?|已到底部|已全部显示", rows[-1].text)
+        if footer:
+            end = rows.pop()
+            if end.score < .85 or not rows or end.point[1] - rows[-1].point[1] > 110:
+                return ()
+        if not (3 if footer else 6) <= len(rows) <= 6:
+            return ()
+        for index, row in enumerate(rows):
+            if (row.score < .85 or not 2 <= len(row.text) <= 16
+                    or abs(row.point[1] - (167 + index * 89)) > 18
+                    or not re.search(r"[\u4e00-\u9fff]", row.text)):
+                return ()
+            if re.search("签到|开幕|十四|四日|推演", row.text) and not (
+                row in self.find("opening") or row in self.find("fortnight")
+            ):
+                return ()
+        return tuple(rows)
 
     @property
     def guide_header(self):
@@ -485,4 +564,8 @@ class View:
             for h in self.hits
             if h.score >= 0.78 and h.text in menu and h.point[0] > self.size[0] * 0.86
         }
-        return "登出" in found and len(found) >= 4
+        if self.pc:
+            return "登出" in found and len(found) >= 4
+        # The smaller Android rail can lose multiple short labels during a
+        # fade. Its logout action or three separate labels establish context.
+        return len(found) >= 3 or ("登出" in found and len(found) >= 2)

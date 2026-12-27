@@ -34,7 +34,7 @@ public sealed partial class Workspace
             {
                 if(record.Serial!=serial || !DateTime.TryParse(record.Date,out var end)) continue;
                 foreach(var step in record.Steps)
-                    if(step.Key is {Length:>0} && step.Status!="skip" && step.State!="未执行" &&
+                    if(step.Key is {Length:>0} && !step.Unstarted &&
                        GameDayStart(step.At ?? end)==day)
                         index.Steps.TryAdd(step.Key, step);
             }
@@ -45,9 +45,10 @@ public sealed partial class Workspace
     private static string Badge(string key, StepResult? step)
     {
         if(step==null) return "";
-        if(step.Status=="quota") return "已跳过";
-        if(step.Pending) return step.Status=="stopped" || step.State=="已停止" ? "已停止" : "失败";
+        if(step.Status=="manual") return "需确认";
         if(step.Status=="limited") return "精力不足";
+        if(step.Skipped) return "已跳过";
+        if(step.Pending) return step.Status=="stopped" || step.State=="已停止" ? "已停止" : "失败";
         if(step.Available) return "待领取";
         if(step.Status=="clicked") return "已点击";
         if(step.Status=="claimed") return "已领取";
@@ -68,7 +69,7 @@ public sealed partial class Workspace
         }
     }
     private TaskRow[] Tracked => OrderedTasks.Where(t=>t.Selected).ToArray();
-    private int Completed => Tracked.Count(t=>RecentStep(t.Id) is { Pending:false, Status:not ("limited" or "quota") });
+    private int Completed => Tracked.Count(t=>RecentStep(t.Id) is { Pending:false, Skipped:false });
     public string TodayCount => HistorySerial=="" || Tracked.Length==0 ? "—" : $"{Completed} / {Tracked.Length}";
     public string TodayAvailable => Tracked.Count(t=>RecentStep(t.Id)?.Available==true) is >0 and var count
         ? $"{count} 项待领" : "";
@@ -121,8 +122,7 @@ public sealed partial class Workspace
         get
         {
             if(RecentRun is not { } last) return RecentHint;
-            var failure=last.Steps.FirstOrDefault(s=>s.Pending && s.Status!="skip");
-            if(failure!=null) return failure.Label+" · "+failure.DisplayDetail;
+            if(last.Steps.Any(s=>s.Skipped || s.Pending && !s.Unstarted)) return last.StepSummary;
             var ready=last.Steps.Where(s=>s.Available).Select(s=>s.Label).ToArray();
             if(ready.Length>0) return "有奖励尚未领取 · "+string.Join("、",ready);
             if(last.Daily!=null) return last.Daily.Summary;
@@ -132,7 +132,7 @@ public sealed partial class Workspace
             return detail?.DisplayDetail ?? LastSummary;
         }
     }
-    public string SuggestedAction => RecentRun?.Steps.Any(s=>s.Pending && s.Status!="skip")==true ? "查看原因" : "查看记录";
+    public string SuggestedAction => RecentRun?.Steps.Any(s=>s.Pending && !s.Unstarted)==true ? "查看原因" : "查看记录";
     public string CurrentRun { get; set; } = "";
     public string RunPreview => Busy && CurrentRun.Length>0 ?
         CurrentRun + (AllTasks.FirstOrDefault(t=>t.Status=="running") is {} running ? " · "+running.Label : "") :

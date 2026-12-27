@@ -12,19 +12,20 @@ using MSA;
 // but check behavior and work counts rather than machine-specific time budgets.
 internal static class UiLoadChecks
 {
+    internal static void Drain(Task pending)
+    {
+        var task = pending.WaitAsync(TimeSpan.FromSeconds(15));
+        var pump = new DispatcherFrame();
+        task.GetAwaiter().OnCompleted(() => pump.Continue = false);
+        Dispatcher.PushFrame(pump);
+        task.GetAwaiter().GetResult();
+    }
+
     public static void Run(MainWindow window, Workspace vm)
     {
         var frame = (Grid)window.Content;
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(window.Dispatcher));
         T Named<T>(string name) => (T)window.FindName(name);
-        static void Drain(Task pending)
-        {
-            var task = pending.WaitAsync(TimeSpan.FromSeconds(15));
-            var pump = new DispatcherFrame();
-            task.GetAwaiter().OnCompleted(() => pump.Continue = false);
-            Dispatcher.PushFrame(pump);
-            task.GetAwaiter().GetResult();
-        }
         void Layout()
         {
             frame.Measure(new Size(1000, 597));

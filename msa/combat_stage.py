@@ -10,14 +10,18 @@ from .combat_read import read
 from .dungeons import energy_cost
 from .flow import Manual
 from .states import identify
+from .ui_stability import near, stable_pair
 
 
-def _check_stage_labels(view, name, tier, cost):
+def check_stage_labels(view, name, tier, cost, action="未进本"):
     """Missing fields can recover. A contradictory label vetoes even a partial frame."""
+    if s.unexpected_charge(view, allow_cost=True):
+        raise Manual(f"难度页出现额外消耗或确认提示，{action}")
     if s.stage_name(view) not in ("", name) or s.tier(view) not in ("", tier):
-        raise Manual("副本或难度发生变化，未进本")
+        raise Manual(f"副本或难度发生变化，{action}")
     # The selected title can still be visible while the left header fades.
     title_x, title_y = (1026, 81) if view.pc else (931, 91)
+    listed = s.stage_price(view)
     balances = set()
     for h in view.hits:
         if h.icon or h.score < .85:
@@ -26,19 +30,19 @@ def _check_stage_labels(view, name, tier, cost):
         if (abs(x - title_x) <= 32 and abs(y - title_y) <= 13
                 and (title := re.fullmatch(r"(.+?)·?([一二三四五六]阶)", h.text))
                 and title[1] in s.GROUP_BY_NAME and title.groups() != (name, tier)):
-            raise Manual("副本或难度发生变化，未进本")
-        if (re.fullmatch(r"消耗[：:]\d+", h.text) and h.text[3:] != str(cost)):
-            raise Manual("历练标价发生变化，未进本")
+            raise Manual(f"副本或难度发生变化，{action}")
+        # The extra price on a popup can even match the listed cost.
+        price = re.fullmatch(r"消耗(?:精力)?[：:×xX]?[.。·]?(\d+)", h.text)
+        if price and (price[1] != str(cost) or (listed and not near(h.point, listed.point, 36))):
+            raise Manual(f"历练标价发生变化，{action}")
         if 955 <= x <= 1210 and 28 <= y <= 52 and re.fullmatch(r"\d+/\d+[+＋]?", h.text):
             balances.add(h.text.rstrip("+＋"))
     if len(balances) > 1:
-        raise Manual("难度页精力读数冲突，未进本")
+        raise Manual(f"难度页精力读数冲突，{action}")
 
 
 def stage(runner, *, expected=None, first=None):
     """Keep resource checks across gaps, but never reuse a stale tap target."""
-    from .ui_stability import near, stable_pair
-
     name, tier = runner.battle_name, runner.battle_tier
     cost = energy_cost(name)
     pc = getattr(runner.vision, "pc", False) is True
@@ -50,12 +54,12 @@ def stage(runner, *, expected=None, first=None):
         view = first if index == 0 and first is not None else read(runner)
         if view.pc != pc or view.size != s.BASE or s.overlay(view):
             raise Manual("难度页发生变化，未进本")
+        check_stage_labels(view, name, tier, cost)
         if view.dark or view.transition:
             return None
         state = identify(view).key
         if state not in ("battle_stage", "unknown"):
             raise Manual("已离开难度页，未进本")
-        _check_stage_labels(view, name, tier, cost)
         current_left = s.weekly_left(view)
         if current_left is not None:
             if cost != 60 or (left is not None and left != current_left):

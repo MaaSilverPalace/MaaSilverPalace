@@ -11,6 +11,7 @@ from .combat_hud import mascot_attack
 from .flow import Manual
 from .practice import LANDMARKS
 from .states import identify
+from .ui_stability import near
 from .viewport import upscaled_from
 
 BUTTONS = ("battle_exit", "battle_attack")
@@ -462,11 +463,11 @@ def restored_pair(first, current, now):
     earlier, when = first
     return (
         0 < now - when <= 1.5
-        and current.attack == earlier.attack
+        and living_hud(earlier)
+        and living_hud(current)
+        and near(current.attack, earlier.attack, 5)
         and current.kills == earlier.kills
         and current.total == earlier.total
         and 0 <= earlier.seconds - current.seconds <= 2
         and current.hp.partition("/")[2] == earlier.hp.partition("/")[2]
-        and living_hud(earlier)
-        and living_hud(current)
     )

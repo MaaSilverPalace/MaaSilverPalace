@@ -426,10 +426,11 @@ class Vision:
 
         screen = normalized(image)
         data = as_bgr(screen)
+        pc = getattr(self, "pc", False)
         if int(data[:, :, 1].max()) < 21 and screen.convert("L").getextrema()[1] < 12:
-            return View(image.size, [], True)
+            return View(image.size, [], True, pc=pc)
         if transition_card(screen):
-            return View(image.size, [], transition=True)
+            return View(image.size, [], transition=True, pc=pc)
         scale = image.height / screen.height
 
         def raw(box):
@@ -446,12 +447,12 @@ class Vision:
 
         texts = self.recognize(JRecognitionType.OCR, JOCR(threshold=0.5), data)
         hits = [Hit(re.sub(r"\s+", "", t.text), raw(t.box), t.score) for t in texts]
-        view = View(image.size, hits, pc=getattr(self, "pc", False))
+        view = View(image.size, hits, pc=pc)
         vision_fields.recover_scene_cues(view, screen, read_lines)
         vision_fields.recover_navigation_labels(view, screen, raw, read_lines, RULES)
         mail_ambiguous = self._match_templates(view, screen, data, raw)
 
-        result = View(image.size, hits, pc=getattr(self, "pc", False))
+        result = View(image.size, hits, pc=pc)
         if (
             screen.size == (1280, 720)
             and not result.pc

@@ -296,33 +296,35 @@ def find_card(runner, page, name, *, wait_for):
 def select_stage(runner, page, name, *, wait_for):
     group = GROUP_BY_NAME[name]
     if identify(page).key != group:
-        if not page.single(group):
-            runner.wait(0.55)
-            page = read(runner)
         runner.press(page, group, GROUPS[group]["label"])
         page = wait_for(runner, {group})
     spec = GROUPS[group]
-    grid_pc = page.pc and spec["layout"] == "grid"
-    can_settle = grid_pc or (page.pc and spec.get("scroll") == "x")
     if not card(page, name):
-        if not can_settle:
+        if not page.pc and not _scroll_titles(page, (name,)):
             runner.wait(0.52)
             page = read(runner)
         page = find_card(runner, page, name, wait_for=wait_for)
 
-    anchors = _scroll_titles(page, (name,)) if grid_pc else []
+    anchors = _scroll_titles(page, (name,))
     anchor = anchors[0][1] if len(anchors) == 1 else None
 
     def target(view):
         # Check for replaced or competing labels before accepting either
         # frame. catalogue() treats duplicate or merged prices as missing.
-        if anchor and not view.transition and view.scene == "training":
-            cx, cy, bx, _ = card_controls(view, "grid", *anchor)
+        nonlocal anchor
+        titles = _scroll_titles(view, (name,))
+        if len(titles) == 1:
+            anchor = titles[0][1]
+        if anchor and view.scene == "training":
+            cx, cy, bx, by = card_controls(view, spec["layout"], *anchor)
             for h in view.hits:
                 if h.icon or h.score < .78:
                     continue
                 if h.text in GROUP_BY_NAME and h.text != name and near(h.point, anchor, 16):
                     raise Manual("历练卡片标题变化，未点击")
+                if h.text in ("未解锁", "暂未开放", "未开放") and (
+                        abs(h.point[0] - bx) < 45 and abs(h.point[1] - by) < 22):
+                    raise Manual(f"「{name}」入口不可用，未点击")
                 price = re.fullmatch(r"(\d{1,3})(前往)?", h.text)
                 if not price or int(price[1]) == energy_cost(name):
                     continue
@@ -337,12 +339,16 @@ def select_stage(runner, page, name, *, wait_for):
         if view.transition or view.scene == "unknown":
             return True
         listing = catalogue(view)
-        return (view.scene == "training" and listing.group == group
+        return (view.scene == "training" and listing.group in ("", group)
+                and not any(h.text in GROUP_BY_NAME and GROUP_BY_NAME[h.text] != group
+                            and h.score >= .78 and h.point[0] > 294 and 155 < h.point[1] < 575
+                            for h in view.hits if not h.icon)
                 and all(stage.cost in (None, energy_cost(name)) and stage.entry in ("前往", "待确认")
                         for stage in listing.stages if stage.name == name))
 
-    if grid_pc and not settling(page):
+    if not settling(page):
         raise Manual(f"「{name}」目录或标价变化，未点击")
-    stable_tap(runner, page, target, name + " · 前往",
-               settling=settling if can_settle else None)
+    if not anchor and identify(page).key == group and _scroll_direction(page, name):
+        raise Manual(f"未确认{name} · 前往，没有点击")
+    stable_tap(runner, page, target, name + " · 前往", settling=settling)
     return wait_for(runner, {"battle_map", "battle_stage"}, 22)

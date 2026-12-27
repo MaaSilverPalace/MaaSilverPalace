@@ -3,7 +3,9 @@
 from itertools import pairwise
 
 from . import pc_events, screens
-from .pc_events import completed_event as completed_event, event_rows as event_rows
+
+completed_event = pc_events.completed_event
+event_rows = pc_events.event_rows
 
 # Only destinations with an independently verified arrival page are usable.
 SHORTCUTS = {"events": "F1", "guide": "F2", "warrant": "L"}
@@ -139,6 +141,15 @@ def is_title_logo(view):
                 and not target.icon and target.text == "白银之城")
 
 
+START_ROI = (489, 493, 302, 32)
+
+
+def title_prompts(hits):
+    x, y, w, h = START_ROI
+    return [hit for hit in hits if x <= hit.point[0] <= x + w
+            and abs(hit.point[1] - (y + h / 2)) <= h]
+
+
 def title_start(view):
     """The PC title can show the logo and right rail without TAP TO START."""
     if (not view.pc or view.size != screens.BASE or view.dark or view.transition
@@ -158,11 +169,36 @@ def title_start(view):
     return logo
 
 
+def _office_captions(view, image, read):
+    """Locate missing captions from the other row or a focused F keycap."""
+    from . import pc_hud
+    from .vision import Hit
+
+    upper = screens.at(view, "互动", 721, 350, 20, 8, .95)
+    lower = screens.at(view, "对话", 721, 400, 20, 8, .95)
+    if (upper and lower) or view.dark or view.transition:
+        return
+    if not upper and not lower and not any(
+        _f_keycap(view, image, y) and _office_border(image, y) for y in (350, 400)
+    ):
+        return
+    if (view.guard or view.in_menu or screens.overlay(view) or screens.free_claim_blocked(view)
+            or pc_hud.office_conflict(view)):
+        return
+    for text, y, found in (("互动", 350, upper), ("对话", 400, lower)):
+        if found:
+            continue
+        inner = (705, y - 8, 33, 18)
+        if read((704, y - 10, 36, 22)) == read(inner) == text:
+            view.hits.append(Hit(text, inner, .95))
+
+
 def _office_legends(view, read):
     from . import pc_hud
     from .vision import Hit
 
-    if not screens.at(view, "(?i)alt", 1225, 68, 22, 12, .88):
+    if not (screens.at(view, "(?i)alt|esc", 1225, 68, 22, 12, .78)
+            or screens.at(view, "(?i)alt", 722, 68, 18, 10, .88)):
         return False
     if not pc_hud.indoor_sprint(view) and not (
         screens.at(view, "抓取", 1223, 578, 22, 10, .92)
@@ -238,19 +274,16 @@ def _world_fields(view, read):
         if not walk and read((1181, 653, 32, 19)) == read((1183, 655, 27, 15)) == "缓行":
             walk = Hit("缓行", (1181, 653, 32, 19), .94)
             view.hits.append(walk)
-    if not wheel or not walk:
+    if not (wheel and walk or pc_hud.world_anchor(view)):
         return
-    if not screens.at(view, r"(?i)alt|esc", 1225, 68, 22, 12, .78):
+    if wheel and walk and not screens.at(view, r"(?i)alt|esc", 1225, 68, 22, 12, .78):
         box = (1211, 61, 28, 16)
         if read(box) == read((1210, 62, 31, 15)) == "Alt":
             view.hits.append(Hit("Alt", box, .94))
     # The selected line's icon can be merged with its caption by OCR.
     # The centre then moves left by 16 px, while both row heights stay fixed.
-    if screens.at(view, "互动", 721, 350, 20, 7, .95):
-        if (not screens.at(view, "对话", 721, 400, 20, 7, .95)
-                and read((704, 390, 36, 22)) == read((705, 392, 33, 18)) == "对话"):
-            view.hits.append(Hit("对话", (705, 392, 33, 18), .95))
-        if not screens.at(view, "对话", 721, 400, 20, 7, .95):
+    if screens.at(view, "互动", 721, 350, 20, 8, .95):
+        if not pc_hud.office_rows(view):
             return
         if (screens.at(view, "观察", 1223, 606, 22, 10, .92)
                 and not screens.at(view, "抓取", 1223, 578, 22, 10, .92)
@@ -260,11 +293,6 @@ def _world_fields(view, read):
                 and not screens.at(view, "观察", 1223, 606, 22, 10, .92)
                 and read((1201, 598, 31, 17)) == read((1203, 600, 27, 13)) == "观察"):
             view.hits.append(Hit("观察", (1201, 598, 31, 17), .94))
-        if not any(h.text.upper() == "F" and h.score >= .88 for h in view.hits):
-            keys = [(623, y, 15, 16) for y in (343, 393)
-                    if read((623, y, 15, 16)) == read((622, y, 16, 16)) == "F"]
-            if len(keys) == 1:
-                view.hits.append(Hit("F", keys[0], .94))
         return
     labels = ("咖啡工坊", "开启历练", "领取奖励", "解锁训练", "对话")
     present = [h for h in view.hits if not h.icon and h.text in labels
@@ -276,10 +304,6 @@ def _world_fields(view, read):
             view.hits.append(Hit(text, rect, .95))
         else:
             return
-    if not any(h.text.upper() == "F" and h.score >= .88 for h in view.hits):
-        key = (623, 368, 15, 16)
-        if read(key) == read((622, 368, 16, 16)) == "F":
-            view.hits.append(Hit("F", key, .94))
 
 
 def refill_fields(view, read):
@@ -316,54 +340,109 @@ def _practice_fields(view, read):
             view.hits.append(Hit(label, box, .90))
 
 
+def _office_border(image, y):
+    """Look for the thin gold top, bottom and left edges, not the text color."""
+    import numpy as np
+
+    patch = image.crop((663, y - 22, 823, y + 23)).convert("RGB")
+    r, g, b = np.asarray(patch, dtype=np.int16).transpose(2, 0, 1)
+    gold = (r >= 170) & (g >= 145) & (r - b >= 40) & (g - b >= 25)
+    return (gold[:8, 14:].mean(axis=1).max() >= .65
+            and gold[-8:, 14:].mean(axis=1).max() >= .65
+            and gold[9:-9, :7].mean(axis=0).max() >= .65
+            and gold[9:-9, 14:].mean() < .25)
+
+
+def _f_keycap(view, image, y):
+    """Check the box, stem, both strokes and the negative space of a small F."""
+    key = image.crop((619, y - 10, 641, y + 11)).convert("L")
+    light = (
+        (2, 6),
+        (2, 13),
+        (8, 2),
+        (15, 2),
+        (9, 7),
+        (9, 11),
+        (9, 14),
+        (14, 6),
+        (13, 10),
+    )
+    dark = ((5, 6), (5, 14), (12, 8), (13, 14), (17, 15))
+    # At 900p the office key's thin right edge spans 116–117 after area
+    # scaling. Sample the line, so a single faded pixel or glint cannot decide it.
+    edge = (key.getpixel((20, 9)) > 116 if y == 375
+            else sum(key.getpixel((20, row)) >= 116 for row in (6, 9, 13)) >= 2)
+    intact = edge and key.getpixel((16, 10)) < 85
+    # A quest diamond can cover the right edge at the hourglass. Require
+    # its distance immediately below, plus both ends of the visible stem.
+    covered = (
+        y == 375 and not intact and not view.transition
+        and screens.at(view, "开启历练", 732, 375, 15, 8, .95)
+        and screens.at(view, r"[1-9]\d{0,2}m", 642, 393, 6, 4, .95)
+        and key.getpixel((16, 10)) > 150
+        and all(key.getpixel(p) > 130 for p in ((9, 5), (9, 16)))
+    )
+    return ((intact or covered) and all(key.getpixel(p) > 116 for p in light)
+            and all(key.getpixel(p) < 85 for p in dark))
+
+
+def _prompt_key(view, image, read):
+    from . import pc_hud
+    from .vision import Hit
+
+    # A reward caption looks like an overlay until its own F has been
+    # recognized. Identify the key locally first. Prompt and HUD consumers
+    # still check for conflicting actions and dialogs before allowing input.
+    if view.dark or view.transition or view.guard:
+        return
+    if pc_hud.office_rows(view):
+        rows = (350, 400)
+        if not view.find("office_focus"):
+            for y in rows:
+                if _office_border(image, y):
+                    view.hits.append(Hit("选中", (665, y - 18, 158, 37), 1, "office_focus"))
+    elif screens.at(view, "开启历练|领取奖励|解锁训练|咖啡工坊|对话", 732, 375, 30, 12, .95):
+        rows = (375,)
+    else:
+        return
+    found = pc_hud.prompt_keys(view)
+    if found and len(rows) == 1:
+        return
+    # Preserve conflicts between a keycap and the OCR row. A matching
+    # caption and keycap are two observations of the same control.
+    keys = [y for y in rows if _f_keycap(view, image, y)]
+    for y in keys:
+        if not any(abs(h.point[1] - y) <= 10 for h in found):
+            view.hits.append(Hit("F", (621, y - 8, 18, 18), 1))
+    if not found and not keys and read:
+        keys = [y for y in rows if read((623, y - 7, 15, 16)) == read((622, y - 7, 16, 16)) == "F"]
+        if len(keys) == 1:
+            view.hits.append(Hit("F", (623, keys[0] - 7, 15, 16), .94))
+
+
 def enrich(view, image, read=None):
+    from . import pc_hud
     from .vision import Hit
 
     if menu(view) and not view.find("mail") and envelope(image):
         view.hits.append(Hit("邮箱", (930, 208, 28, 19), 1, "mail"))
     pc_events.enrich(view, image, read)
-    if view.pc and view.size == screens.BASE and read:
+    if not view.pc or view.size != screens.BASE:
+        return
+    if read:
+        _office_captions(view, image, read)
+    office = pc_hud.office_rows(view)
+    if office:
+        _prompt_key(view, image, read)
+        if pc_hud.office_key(view) and pc_hud.world_anchor(view):
+            return
+    if read:
         _practice_fields(view, read)
         _world_fields(view, read)
         if any(h.text == "稳定剂" for h in view.hits):
             refill_fields(view, read)
-    # The 18 px F key is frequently missed by full-frame OCR. Verify the
-    # box, stem, both horizontal strokes and their dark negative space.
-    if (
-        view.pc
-        and view.size == screens.BASE
-        and not view.guard
-        # Weak guesses (including scenery to the left of the prompt) are
-        # ignored by pc_hud.prompt and must not suppress pixel verification.
-        and not any(h.text.upper() == "F" and h.score >= .88 for h in view.hits)
-        and screens.at(view, "开启历练|领取奖励|解锁训练|咖啡工坊|对话", 732, 375, 15, 8, 0.95)
-    ):
-        key = image.crop((619, 365, 641, 386)).convert("L")
-        light = (
-            (2, 6),
-            (2, 13),
-            (8, 2),
-            (15, 2),
-            (9, 7),
-            (9, 11),
-            (9, 14),
-            (14, 6),
-            (13, 10),
-        )
-        dark = ((5, 6), (5, 14), (12, 8), (13, 14), (17, 15))
-        intact = key.getpixel((20, 9)) > 116 and key.getpixel((16, 10)) < 85
-        # A quest diamond can cover the right edge at the hourglass. Require
-        # its distance immediately below, plus both ends of the visible stem.
-        covered = (
-            not intact and not view.transition
-            and screens.at(view, "开启历练", 732, 375, 15, 8, .95)
-            and screens.at(view, r"[1-9]\d{0,2}m", 642, 393, 6, 4, .95)
-            and key.getpixel((16, 10)) > 150
-            and all(key.getpixel(p) > 130 for p in ((9, 5), (9, 16)))
-        )
-        if ((intact or covered) and all(key.getpixel(p) > 116 for p in light)
-                and all(key.getpixel(p) < 85 for p in dark)):
-            view.hits.append(Hit("F", (621, 367, 18, 18), 1))
+    if not office:
+        _prompt_key(view, image, read)
 
 
 def mail_claim(view, hits):
@@ -402,6 +481,7 @@ def exit_anchor(view):
 def _estate_icons(view, image):
     """Match the building crest and the blue assistance medallion together."""
     import numpy as np
+
     from .vision import Hit
 
     def gold(rgb):

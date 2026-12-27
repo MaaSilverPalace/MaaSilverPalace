@@ -1,5 +1,6 @@
 """Peak service duration, order count, score, cost and payout checks."""
 
+from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -73,6 +74,68 @@ def test_peak_score_and_claim_have_distinct_layouts():
     assert paid.scene == "coffee_clear"
     with pytest.raises(Manual):
         coffee.settlement(paid, 2, claim=True)
+
+
+@pytest.mark.parametrize("pc", [False, True], ids=["android", "pc"])
+@pytest.mark.parametrize("missing,change", [
+    ("coffee_cost", ""), ("schedule", ""), ("需要耗费", ""), ("领取奖励", ""), ("4/4", ""),
+    ("需要耗费", "tick"), ("coffee_cost", "persistent"), ("领取奖励", "modal"),
+    ("schedule", "cost"), ("coffee_cost", "portions"), ("需要耗费", "balance"),
+    ("需要耗费", "crop"),
+])
+def test_peak_claim_distinguishes_missing_fields_from_changed_terms(tmp_path, pc, missing, change):
+    from tests import test_pc_cafe as desktop
+    from tests.pipeline_daily_replay import _make_runner
+
+    def result(have):
+        if pc:
+            return desktop.pc_result(8, "4/4", have=have)
+        view = peak_result("4/4", 8, have)
+        view.hits.append(h("消耗：8", 922, 621))
+        return view
+
+    first = result(28)
+    fresh = result(29 if change == "tick" else 28)
+    gap = result({"balance": 27, "tick": 29}.get(change, 28))
+    gap.hits = [hit for hit in gap.hits if hit.icon != missing and missing not in hit.text]
+    if change == "modal":
+        gap.hits.append(h("消耗：8", 640, 390))
+    elif change == "cost":
+        gap.hits = [replace(hit, text=hit.text.replace("8", "10"))
+                    if hit.icon == "coffee_cost" or hit.text == "消耗：8" else hit for hit in gap.hits]
+    elif change == "portions":
+        gap.hits = [replace(hit, text="3/4") if hit.text == "4/4" else hit for hit in gap.hits]
+    elif change == "crop":
+        gap.hits = [hit for hit in gap.hits if not hit.icon]
+        coffee.add_fields(gap, lambda rect: "28/300" if rect[0] == 1097 else "10")
+    button = next(hit for hit in fresh.hits if hit.text == "领取奖励")
+    moved = replace(button, box=(button.box[0] + 3, *button.box[1:]))
+    latest = replace(fresh, hits=[moved if hit is button else hit for hit in fresh.hits])
+    frames = [first, gap, fresh, latest] if change != "persistent" else [first, gap]
+    after = 21 if change == "tick" else 20
+    back = desktop.menu(True) if pc else menu(coffee.STAGES["intro"], have=after)
+    if pc:
+        back.hits = [replace(hit, text=f"{after}/300") if hit.icon == "schedule" else hit
+                     for hit in back.hits]
+
+    def on_input(_action, device):
+        device.frames = [back]
+
+    runner, device, _, _ = _make_runner(frames, is_pc=pc, on_input=on_input)
+    runner.task = "activity"
+    book = Ledger(runner.serial, runner.emit, tmp_path)
+    plan = book.preview("coffee", coffee.REPLAY, {"item": "峰值营业", "cost": 2, "have": 28},
+                        "preview", {"stage": "peak", "claimReward": True, "autoPeak": True, "reserve": 20},
+                        replay=True)
+    row = book.save(plan, "pending", "score", score=2000)
+    if change not in ("", "tick"):
+        with pytest.raises(Manual):
+            coffee.claim_reward(runner, book, row)
+        assert not device.inputs and book.latest("coffee") == row
+        return
+    coffee.claim_reward(runner, book, row)
+    assert device.inputs == [moved.point]
+    assert book.latest("coffee")["after"] == {"have": after, "rewardCost": 8}
 
 
 @pytest.mark.parametrize("score,counter,cost", [

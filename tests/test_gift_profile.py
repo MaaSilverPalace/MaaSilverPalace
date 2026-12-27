@@ -55,6 +55,35 @@ def test_office_waits_for_visitor_actions_after_home_appears(tmp_path):
     assert Ledger("test", runner.emit, tmp_path).latest("gift")["state"] == "preview"
 
 
+@pytest.mark.parametrize("case", ["gap", "motion", "dialog", "changed"])
+def test_android_dialogue_reacquires_the_latest_option_after_a_gap(case):
+    home = [icon("home_anchor", 1137, 49), icon("menu", 1188, 47)]
+
+    def ready(x):
+        return View(BASE, [*home, hit("互动", 721, 347), hit("对话", x, 410)])
+
+    observed = [ready(721), ready(721), View(BASE, home)]
+    if case == "motion":
+        observed += [ready(x) for x in (742, 730, 742, 730)]
+    else:
+        if case == "dialog":
+            blocked = ready(739)
+            blocked.hits.append(hit("确定", 640, 395))
+            observed.append(blocked)
+        if case == "changed":
+            observed.append(profile(GUEST))
+        observed += [ready(739), ready(742)]
+    dev = Replay(*([visit(OTHER)] * 3 + observed + [talk(OTHER)] * 3 + [bag(OTHER)]))
+    if case == "gap":
+        screen, name = gifting._open_bag(client(dev), OTHER)
+        assert screen.scene == "gift_bag" and name == OTHER
+        assert dev.inputs == [(782, 442), (742, 410), (886, 383)]
+    else:
+        with pytest.raises(Manual):
+            gifting._open_bag(client(dev), OTHER)
+        assert dev.inputs == [(782, 442)]
+
+
 def test_story_locked_returns_only_from_a_profile_opened_by_msa(tmp_path):
     for d in (Journey(True), Replay(locked())):
         with pytest.raises(Manual, match="焚尽灰姑娘"):
@@ -476,10 +505,12 @@ def test_unwind_retries_a_transiently_lost_exit_control():
     view.hits.append(icon("close", 1185, 42))
     flicker = View(BASE, [icon("close", 1185, 42)])
     home = View(BASE, [icon("mail", 1019, 188), hit("角色", 396, 315)])
-    d = Replay(flicker, view, home)
+    shifted = profile(GUEST)
+    shifted.hits.append(icon("close", 1188, 44))
+    d = Replay(flicker, view, shifted, home)
     r = client(d)
     assert entry.unwind(r, view).scene == "home"
-    assert d.inputs == [(1185, 42)]
+    assert d.inputs == [(1188, 44)]
 
 
 def test_daily_handoff_failure_does_not_mask_the_original_error():

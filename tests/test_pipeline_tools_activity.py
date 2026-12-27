@@ -425,7 +425,7 @@ def test_direct_coffee_skips_paid_reward(pipeline_dir, tmp_path, monkeypatch):
     assert book.latest("coffee")["state"] == "complete"
 
 
-@pytest.mark.parametrize("after", [20, 21])
+@pytest.mark.parametrize("after", [20, 21, 22])
 def test_direct_coffee_claim_once_at_reserve(pipeline_dir, tmp_path, monkeypatch, after):
     monkeypatch.setattr(orders, "serve", lambda *args, **kwargs: 1)
     frames = ([_coffee_menu_view(24)] * 3 + [_coffee_beans_view()]
@@ -437,7 +437,7 @@ def test_direct_coffee_claim_once_at_reserve(pipeline_dir, tmp_path, monkeypatch
     assert taps == [(1036, 616), (922, 663)]
     row = book.latest("coffee")
     assert row["claimSent"]
-    if after == 20:
+    if after in (20, 21):  # One point may regenerate while the receipt is open.
         assert outcome == "done" and row["state"] == "complete" and row["rewardClaimed"]
     else:
         assert outcome != "done" and not row.get("rewardClaimed")

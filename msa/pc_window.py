@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ctypes as ct
 import os
-from contextlib import suppress
+from contextlib import contextmanager
 from ctypes import wintypes as wt
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,6 +13,7 @@ from time import perf_counter
 from PIL import Image
 
 from .adb import DeviceError, FocusLost
+from .viewport import check_combat_frame
 
 TARGET = (1920, 1080)
 CAPTION = 0x00C00000
@@ -311,8 +312,30 @@ def checked(job):
     return job
 
 
+@contextmanager
+def _release_inputs(channel):
+    """Release every pressed key in reverse order, even after cancellation."""
+    releases = []
+    completed = False
+    try:
+        yield releases
+        completed = True
+    finally:
+        failure = None
+        for release, args in reversed(releases):
+            try:
+                checked(release(*args))
+            except Exception as exc:  # noqa: BLE001 - always release the remaining inputs
+                failure = exc
+                channel.release_failed = True
+        if completed and failure is not None:
+            raise DeviceError("PC 按键或鼠标释放失败，已停止输入。请检查游戏窗口。") from failure
+
+
 class Channel:
     """One controller is bound to one window for the entire run."""
+
+    release_failed = False
 
     def __init__(self, desktop, window, wait):
         from maa.controller import Win32Controller
@@ -331,6 +354,8 @@ class Channel:
 
     def guard(self, point=None):
         self.wait(0)
+        if self.release_failed:
+            raise DeviceError("上一次按键或鼠标释放失败，请检查游戏窗口后重新运行")
         self.desktop.guard(self.window, point)
 
     def image(self):
@@ -374,17 +399,14 @@ class Channel:
             self.desktop.mouse_input(0x0800, data=-120 * direction)  # WHEEL
 
     def hold(self, keys, ms):
-        down = []
-        try:
+        with _release_inputs(self) as releases:
             for key in keys:
                 self.guard()
+                if not releases:
+                    check_combat_frame()
                 checked(self.io.post_key_down(key))
-                down.append(key)
+                releases.append((self.io.post_key_up, (key,)))
             self.pause(ms)
-        finally:
-            for key in reversed(down):
-                with suppress(Exception):
-                    self.io.post_key_up(key).wait()
 
     def pause(self, ms):
         while ms > 0:
@@ -451,8 +473,10 @@ class Channel:
             cx, cy = self.desktop.cursor(self.window)
             if max(abs(x - cx), abs(y - cy)) > 5:
                 raise FocusLost("鼠标已离开纪事列表，未拖动")
+        check_combat_frame()
         checked(self.io.post_touch_down(x, y))
-        try:
+        with _release_inputs(self) as releases:
+            releases.append((self.io.post_touch_up, ()))
             if stepped:
                 self.pause(100)
             steps = 2 if stepped else max(1, ms // 32)
@@ -463,16 +487,12 @@ class Channel:
                 checked(self.io.post_touch_move(*point))
             if stepped:
                 self.pause(220)  # Release after list inertia has stopped.
-        finally:
-            with suppress(Exception):
-                self.io.post_touch_up().wait()
 
     def attack(self, ms):
         x, y = (n // 2 for n in self.window.size)
         self.guard((x, y))
+        check_combat_frame()
         checked(self.io.post_touch_down(x, y))
-        try:
+        with _release_inputs(self) as releases:
+            releases.append((self.io.post_touch_up, ()))
             self.pause(ms)
-        finally:
-            with suppress(Exception):
-                self.io.post_touch_up().wait()

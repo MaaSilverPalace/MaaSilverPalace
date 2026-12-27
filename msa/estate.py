@@ -17,25 +17,41 @@ def checked(runner):
 
 
 def leave(runner, screen):
-    if not screens.estate_header(screen):
-        raise Manual("请关闭地产详情后回到菜单")
-    previous = income(screen)
-    for _ in range(5):
-        runner.wait(0.25)
-        fresh = runner.observe()
-        if (fresh.pc != screen.pc or fresh.size != screen.size
-                or not screens.estate_header(fresh)):
+    pc = getattr(runner.device, "is_pc", False) is True
+    close_center = (1185, 42)
+    require_icon = "close" in (getattr(runner.vision, "templates", None) or {})
+
+    def exit_action(index):
+        nonlocal require_icon
+        view = runner.observe() if index else screen
+        if view.pc != pc or view.size != screens.BASE or screens.overlay(view, estate=True):
             raise Manual("地产页面已变化，未关闭")
-        current = income(fresh)
-        if previous and current:
-            break
-        previous = current
-    else:
-        raise Manual("地产页面已变化，未关闭")
-    if screen.pc:
+        if view.scene in {"unknown", "black", "world_loading"}:
+            return None
+        if view.scene != "estate":
+            raise Manual("已离开地产，未点击关闭")
+        if not income(view):
+            return None
+        if pc:
+            return "esc", ()
+        # Without a close template the three board anchors and wallet identify
+        # the fixed Android layout. Never replace a missing detection with it.
+        hits = view.find("close")
+        require_icon = require_icon or bool(hits)
+        if not require_icon:
+            return "panel", close_center
+        if len(hits) == 1 and hits[0].score >= .84 and near(hits[0].point, close_center, 12):
+            return "close", hits[0].point
+
+    pair = stable_pair(runner.wait, exit_action, lambda a, b: a[0] == b[0] and near(a[1], b[1], 8))
+    if not pair:
+        raise Manual("未连续确认地产页面和退出入口，未关闭")
+    runner.wait(0)
+    action, point = pair[1]
+    if action == "esc":
         runner.device.back()
     else:
-        runner.device.tap(1185, 42)
+        runner.device.tap(*point)
     runner.report(State("estate_leaving", "正在离开城市地产", "wait"))
     runner.wait(1)
     runner.until(
@@ -142,7 +158,7 @@ def assist(runner, scene):
     counter = (1225, 139) if pc else (1180, 162)
     expected = None
     saw_hint = False
-    before = income(scene) if pc else None
+    before = income(scene)
 
     def ready(index):
         nonlocal expected, saw_hint
@@ -156,13 +172,16 @@ def assist(runner, scene):
                 raise Manual("地产页面已变化，未检查协助")
             return None
         reminder = screens.assistance(view)
-        if not pc:
-            return (view, reminder) if reminder else None
         info = income(view)
         if not info:
             return None
         if before and info.balances() != before.balances():
             raise Manual("地产余额发生变化，未点击协助")
+        if not pc:
+            # A missing hint must settle just like a visible one. Once seen,
+            # a gap invalidates that sample and cannot stand for "no task".
+            saw_hint = saw_hint or bool(reminder)
+            return (view, reminder) if reminder or not saw_hint else None
         badge = screens.at(view, r"\d(?:/\d)?", *counter, 16, 10, .8)
         if badge and "/" in badge.text:
             if reminder or expected:
@@ -194,10 +213,9 @@ def assist(runner, scene):
     def same_entry(a, b):
         if a[1] is None or b[1] is None:
             return a[1] is b[1] is None
-        return near(a[1].point, b[1].point, 8)
+        # The Android hint can wrap its final glyph onto a second line.
+        return near(a[1].point, b[1].point, 8 if pc else 18)
 
-    if not pc and not screens.assistance(scene):
-        return scene
     pair = stable_pair(runner.wait, ready, same_entry, interval=.3)
     if not pair:
         raise Manual("未稳定确认地产协助提示和次数，未点击")
@@ -255,6 +273,10 @@ def run(runner, root=USER):
             transition="进入地产",
             arrival="estate",
         )
+    return process_board(runner, scene, root)
+
+
+def process_board(runner, scene, root):
     if runner.options.claim_estate and runner.serial:
         scene = assist(runner, scene)
     info = income(scene)
@@ -282,15 +304,23 @@ def run(runner, root=USER):
             return "done", reconcile(runner, book, last, collect=True)
         if info.wait:
             return "empty", "收益冷却中 · " + info.wait + " 后可领取"
-        runner.wait(0.25)
-        again = checked(runner)
-        if (
-            not again
-            or not again.ready
-            or again.balances() != info.balances()
-            or max(abs(x - y) for x, y in zip(again.ready, info.ready)) > 6
-        ):
+        def read_income(index):
+            view = runner.observe() if index else scene
+            if view.pc != scene.pc or view.size != scene.size or screens.overlay(view, estate=True):
+                raise Manual("地产页面已变化，未收取收益")
+            if view.dark or view.transition:
+                return None
+            if view.scene not in ("estate", "unknown"):
+                raise Manual("已离开地产，未收取收益")
+            current = income(view)
+            if current and (not current.ready or current.balances() != info.balances()):
+                raise Manual("地产余额或入口发生变化，未收取收益")
+            return current
+
+        pair = stable_pair(runner.wait, read_income, lambda a, b: near(a.ready, b.ready, 8))
+        if not pair:
             raise Manual("地产余额或入口发生变化，未收取收益")
+        previous, again = pair
         row = book.preview(
             "estate", ESTATE, info.balances(), info.summary, {}, replay=True
         )
@@ -298,6 +328,6 @@ def run(runner, root=USER):
         runner.claim_started = True
         # The gold label can sit just above the actual hit area. Prefer the
         # centre of the income panel only if both frames identify its fields.
-        point = (301, 119) if not scene.pc and info.production and again.production else again.ready
+        point = (301, 119) if not scene.pc and previous.production and again.production else again.ready
         row = book.boundary(row, runner, point, "正在收取地产收益")
         return "done", reconcile(runner, book, row, collect=True)

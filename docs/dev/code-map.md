@@ -18,11 +18,13 @@
 
 ## 2. 业务场景 → 文件与测试映射表
 
+一键运行跨模块的状态判断、操作回执及中断恢复，见[一键执行验收表](one-click-stability.md)。编号对应重构前的 27 项静态审查。
+
 | 业务关键词 / 功能场景 | Python 核心实现 (`msa/`) | Pipeline 状态图 (`assets/pipeline/`) | 桌面端对应 (`desktop/`) | 优先运行的测试 (`tests/`) |
 | --- | --- | --- | --- | --- |
 | **进程入口 / JSON IPC / 急停 (F10)** | `__main__.py` (`handle`, `watch_pc_stop`, `main`)、`jobs.py` | `core.json` | `Worker.cs`、`Activity.cs`、`Workspace.cs` | `test_startup.py`、`test_audit_fixes.py` |
 | **Pipeline 引擎 / 帧缓存 / 节点调度** | `pipeline/runtime.py`、`pipeline/context.py` (`FrameCache`)、`pipeline/routes.py`、`pipeline/actions.py`、`pipeline/recognition.py` | 全部 `*.json` | — | `test_pipeline_runtime.py` |
-| **启动游戏 / 标题页 / 主界面导航 / 返回** | `startup.py`、`entry.py` (`unwind`)、`pipeline/handlers_enter.py` (`open_page`, `return_home`)、`probes.py` (`wait_for_arrival`) | `enter.json`、`nav_android.json`、`nav_pc.json` | `Startup.cs`、`Launch.cs` | `test_pipeline_enter.py`、`test_pipeline_navigation.py`、`test_android_recovery.py`、`test_pc_launcher.py`、`test_local_probes.py` |
+| **启动游戏 / 标题页 / 主界面导航 / 返回** | `startup.py`、`entry.py` (`unwind`)、`android_navigation.py` (`close_page`)、`pipeline/handlers_enter.py` (`open_page`, `return_home`)、`probes.py` (`wait_for_arrival`) | `enter.json`、`nav_android.json`、`nav_pc.json` | `Startup.cs`、`Launch.cs` | `test_pipeline_enter.py`、`test_pipeline_navigation.py`、`test_android_recovery.py`、`test_pc_launcher.py`、`test_local_probes.py`、`test_recognition_recovery.py` |
 | **安卓设备 / ADB / MuMu 增强截图** | `adb.py` (`Android`, `discover`)、`capture.py` (`connect_mumu`)、`players.py` | — | `Workspace.cs` | `test_startup.py`、`test_activities.py` |
 | **PC 窗口 / 键鼠输入 / 分辨率 / 权限** | `pc.py` (`PCDevice`, `scan`)、`pc_window.py` (`Window`, `Channel`)、`capabilities.py` | `nav_pc.json` | `Workspace.cs` | `test_pc_device.py`、`test_pc_resolution.py`、`test_pc_layout.py` |
 | **视觉识别 / OCR / DirectML / 场景判定** | `vision.py` (`Vision`, `View`)、`vision_fields.py`、`batch_ocr.py` (`BatchOCR`)、`screens.py`、`states.py`、`pc_ui.py`、`viewport.py` (`ScreenDevice`) | `assets/states.json`、`assets/rules.json` | — | `test_vision_speedup.py`、`test_msa.py`、`test_pc_adaptation.py` |

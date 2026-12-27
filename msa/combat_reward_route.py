@@ -151,13 +151,17 @@ def _open_reward(runner, goal):
             weekly = s.GROUP_BY_NAME.get(runner.battle_name) == "cases"
             if state.key == ("weekly_claim" if weekly else "battle_claim"):
                 return
-            button = field_reward_button(page)
+            charge = s.unexpected_charge(page)
+            button = None if charge else field_reward_button(page)
             if not button or page.pc != pc:
-                if state.mode == "manual" or page.guard:
+                # The field prompt itself has manual mode. It may briefly
+                # remain under a fading offer, but a different offer is final.
+                covered_prompt = charge and state.key == "battle_arrived" and page.pc == pc
+                if (state.mode == "manual" and not covered_prompt) or page.guard:
                     raise Manual(state.summary + "，未提交领奖")
                 # A partial offer can precede the full prompt. Once it starts
                 # appearing, only wait for the complete offer.
-                if s.overlay(page) or s.energy(page):
+                if charge or s.overlay(page) or s.energy(page):
                     retry = False
                 previous = None
                 continue

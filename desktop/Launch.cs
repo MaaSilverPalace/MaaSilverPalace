@@ -54,7 +54,7 @@ public partial class MainWindow
         vm.Changed();
     }
 
-    private async Task<string> ConnectPlayer(Player p,CancellationToken ct,bool launch,string? requiredSerial=null)
+    private async Task<string> ConnectPlayer(Player p,CancellationToken ct,bool launch,RunBinding? binding=null)
     {
         var seconds=launch ? vm.Startup.Timeout : 30;
         ResetDevice();
@@ -74,12 +74,8 @@ public partial class MainWindow
         },ct,launching:true);
         ct.ThrowIfCancellationRequested();
         if(response!="done") return response;
-        if(connected==null || vm.PlayerChoice?.Key!=p.Key) throw new InvalidDataException("启动结果与所选实例不一致。");
-        if(requiredSerial!=null && requiredSerial!=connected.Serial)
-            throw new InvalidDataException("实例地址与原任务绑定的设备不符，本次已停止，请重新绑定。");
-        var result=await ReadDevice(connected,ct);
-        if(result=="done") vm.PlayerConnected(p,connected.Serial);
-        return result;
+        if(connected==null) throw new InvalidDataException("启动结果与所选实例不一致。");
+        return await vm.CompletePlayerConnection(p,connected.Serial,binding,()=>ReadDevice(connected,ct));
     }
 
     private async void PlatformChanged(object sender,SelectionChangedEventArgs e)

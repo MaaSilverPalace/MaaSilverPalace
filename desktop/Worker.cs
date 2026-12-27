@@ -160,6 +160,14 @@ public sealed class Worker
         }
     }
 
+    internal static object ReviewRequest(ActivityEntry entry, bool pc, bool fastCapture, AutomationTiming timing,
+        bool archive=false) =>
+        new
+        {
+            op="activity", mode=archive ? "archive" : "check", serial=entry.Serial, token=entry.Id, pc, fastCapture, timing,
+            mission=new { tab=entry.Task.Tab, name=entry.Task.Name, progress=entry.Task.Progress }
+        };
+
     public async Task<string> Request(object request, Action<JsonElement> onEvent, CancellationToken cancel, bool launching=false)
     {
         var frozen = Path.Combine(Root, "engine", "MaaSilverPalace.Engine.exe");
