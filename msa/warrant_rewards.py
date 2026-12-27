@@ -532,27 +532,48 @@ def _reserve_click(runner, name):
 
 
 def _dismiss_if_present(runner):
-    """Only close a recognised free award. Do not wait for or verify a payout."""
+    """Close a free award once, allowing its first frame to be incomplete."""
     from .flow import stable as same_button
 
     runner.wait(1.1)
     view = runner.observe()
-    button = level_popup(view)
-    if not button:
+    receipts = {"reward", "item_received"}
+    transient = {"unknown", "black", "world_loading"}
+    # The old Chronicle button can survive the tap for several frames. A settled
+    # page without a popup needs no additional screenshot or receipt check.
+    pos = (937, 658) if view.pc else (818, 664)
+
+    def old_log(page):
+        return page.scene == "warrant_log" and screens.at(page, "一键收取", *pos, 18, 12, .92)
+
+    if not old_log(view) and view.scene not in receipts | transient:
         return
+    receipt = None
 
     def read(index):
+        nonlocal receipt
         fresh = runner.observe() if index else view
         if (fresh.pc != view.pc or fresh.size != view.size or fresh.guard
-                or fresh.scene not in (view.scene, "unknown", "black", "world_loading")
-                or any(re.search("购买|支付|消耗|是否|取消|充值", h.text)
+                or screens.free_claim_blocked(fresh)):
+            raise Manual("行令奖励弹窗已变化，未点击确认")
+        if receipt is None and fresh.scene in warrant.PAGES and not screens.overlay(fresh):
+            return None if old_log(fresh) else (fresh, None)
+        if (fresh.scene not in transient | ({receipt} if receipt else receipts)
+                or any(re.search("购买|支付|消耗|是否|取消|充值|兑换|选择", h.text)
                        for h in fresh.hits if not h.icon and h.score >= .55)):
             raise Manual("行令奖励弹窗已变化，未点击确认")
+        if fresh.scene in receipts:
+            receipt = fresh.scene
         close = level_popup(fresh)
         return (fresh, close) if close and runner.last_state.mode == "ready" else None
 
-    pair = stable_pair(runner.wait, read, lambda a, b: same_button(*a, *b), interval=.2)
-    if not pair:
+    def same(a, b):
+        if not a[1] or not b[1]:
+            return a[1] is b[1] is None
+        return same_button(*a, *b)
+
+    pair = stable_pair(runner.wait, read, same, interval=.2)
+    if not pair or not pair[1][1]:
         return
     runner.wait(0)
     runner.device.tap(*pair[1][1].point)

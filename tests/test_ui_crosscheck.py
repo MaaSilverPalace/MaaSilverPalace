@@ -77,6 +77,18 @@ def test_weekly_reward_prompt_does_not_authorize_input_behind_dialog(risk):
     assert pc_weekly._target(view, image, pc_weekly.ORB_STAGE) == expected
 
 
+@pytest.mark.parametrize("edge,expected", [
+    ((117, 116, 117), True), ((117, 83, 117), True),
+    ((50, 220, 50), False), ((65, 60, 65), False),
+])
+def test_office_key_uses_the_edge_across_area_scaling(edge, expected):
+    image = Image.new("RGB", screens.BASE)
+    image.paste(keycap().crop((619, 365, 641, 386)), (619, 390))
+    for row, gray in zip((6, 9, 13), edge, strict=True):
+        image.putpixel((639, 390 + row), (gray,) * 3)
+    assert pc_ui._f_keycap(page(), image, 400) is expected
+
+
 @pytest.mark.parametrize("rows", [(350,), (350, 400), (400,), ()])
 def test_office_wrong_row_keycap_vetoes_ocr_even_when_border_is_missing(rows):
     view = expanded_office(*rows, extra=(("F", 630, 400),))

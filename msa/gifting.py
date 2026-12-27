@@ -25,6 +25,7 @@ from .gifting_view import (
     scene,
     selected,
     talk_controls,
+    visit_blocked,
     visit_cancel,
     visitor,
     visitor_prompt,
@@ -235,7 +236,7 @@ def _open_bag(runner, target):
             control = screens.at(f, "赠礼", 732, 96, 42, 16, .92)
             return (who, control.point) if control else None
 
-        name, pt = stable(runner, profile, attempts=10)
+        name, pt = stable(runner, profile, attempts=10, blocked=_gift_blocked)
         runner.device.tap(*pt)
         first = runner.until(
             {"gift_visit", "gift_talk", "gift_bag"}, 12, "请进入事务所的赠礼页"
@@ -256,7 +257,7 @@ def _open_bag(runner, target):
             point = (754, 426) if f.pc else (782, 442)
             return (target, doorstep), button(f, "确认", *point)
 
-        (name, doorstep), pt = stable(runner, visit)
+        (name, doorstep), pt = stable(runner, visit, blocked=visit_blocked)
         place = "事务所门口" if doorstep else "事务所"
         runner.log(f"赠礼 · 前往{place}，收礼人 {name}")
         runner.device.tap(*pt)

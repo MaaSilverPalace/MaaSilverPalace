@@ -39,6 +39,20 @@ def hotkeys(view):
     }
 
 
+def office_conflict(view):
+    """A different, legible action cannot be overwritten by a small text crop."""
+    for h in view.hits:
+        if (h.icon or h.score < .92 or not 695 <= h.point[0] <= 772
+                or not re.fullmatch(r"[\u4e00-\u9fff]{2,8}", h.text)):
+            continue
+        y = h.point[1]
+        if abs(y - 350) <= 10 and "互动" not in h.text:
+            return True
+        if min(abs(y - 375), abs(y - 400)) <= 10 and "对话" not in h.text:
+            return True
+    return False
+
+
 def office_rows(view):
     """The two lobby options stay aligned even when OCR joins an icon to a label."""
     interact = screens.at(view, "互动", 721, 350, 20, 8, .95)
@@ -55,7 +69,7 @@ def prompt_keys(view):
 def office_key(view):
     """Never act while the F legend and the highlighted row disagree."""
     keys = prompt_keys(view)
-    if len(keys) != 1:
+    if len(keys) != 1 or office_conflict(view):
         return None
     focus = view.find("office_focus")
     if focus and (len(focus) != 1 or abs(focus[0].point[1] - keys[0].point[1]) > 10):

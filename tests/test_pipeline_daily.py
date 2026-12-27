@@ -569,6 +569,58 @@ def test_mail_claim_with_reward_dismiss_and_3s_settled_fallback(tmp_path):
     )
 
 
+@pytest.mark.parametrize("pc", [False, True])
+@pytest.mark.parametrize("pipeline", [False, True])
+@pytest.mark.parametrize("scenario", ["mail", "sign", "showcase"])
+def test_settled_time_excludes_partial_receipts_and_showcases(tmp_path, pc, pipeline, scenario):
+    task = "mail" if scenario == "mail" else "sign"
+    if task == "mail":
+        start, done = mail_view(pc=pc), mail_view(empty=True, pc=pc)
+        claim = start.single("mail_all").point
+    else:
+        start = activity_view("十四日推演", "已领取", "明日可领", pc=pc)
+        done = activity_view("十四日推演", "已领取", "明日可领", pc=pc)
+        claim = (1065, 385)
+        start.hits.append(hit("待领取", *claim))
+        done.hits.append(hit("已领取", *claim))
+
+    award = page("获得奖励", "点击空白处关闭", pc=pc)
+    if scenario == "showcase":
+        showcase = View(screens.BASE, [
+            hit("馨西亚二世", 187, 278), hit("千金", 128, 252),
+            hit("证人", 134, 344), hit("点击空白处继续", 646, 654),
+        ], pc=pc)
+        # Closing the showcase crosses the 2.5 s boundary of the old card.
+        pending = [done] * 4 + [showcase, showcase]
+    else:
+        # Poll every 500 ms. At 3 s (mail) or 2.5 s (sign), the first frame
+        # back on the card must start a fresh observation window.
+        ticks = 6 if task == "mail" else 5
+        pending = [done] + [page("获得奖励", pc=pc)] * (ticks - 1) + [done, award, award]
+
+    def on_input(action, dev):
+        if action == ("tap", *claim):
+            dev.frames = pending
+        elif action == ("tap", 646, 654):
+            dev.frames = [done, award, award]
+        else:
+            dev.frames = [done]
+
+    runner, device, _, _ = _make_runner(
+        [start], is_pc=pc, on_input=on_input,
+        timing=Timing(page_seconds=10, poll_ms=500, post_tap_ms=650),
+        options=TaskOptions(events=("fortnight",), claim_sign=True, claim_mail=True),
+    )
+    if pipeline:
+        status = run_pipeline(runner, {"op": "run", "tasks": [task]}, root=tmp_path)
+    else:
+        runner.task = task
+        status, _ = runner.mail() if task == "mail" else runner.sign()
+    assert status == "done"
+    show = [(646, 654)] if scenario == "showcase" else []
+    assert device.inputs == [claim, *show, award.single("dismiss").point]
+
+
 def test_mail_read_on_error_timeout_and_pc_esc_open(tmp_path):
     pdir = _prepare_daily_pipeline_dir(tmp_path)
 

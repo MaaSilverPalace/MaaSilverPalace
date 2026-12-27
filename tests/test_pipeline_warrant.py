@@ -142,15 +142,16 @@ def _pc_warrant_log(claimed=()):
     return View(BASE, hits, active_warrant="day", pc=True)
 
 
-def _award_popup():
+def _award_popup(*, pc=False, x=640):
     return View(
         BASE,
         [
-            hit("已获得", 640, 194),
-            hit("点击空白区域关闭", 640, 664),
-            hit("100", 640, 463),
+            hit("已获得", 640, 156 if pc else 194),
+            hit("点击空白区域关闭", x, 664),
+            hit("100", 640, 445 if pc else 463),
         ],
         reward_rgb=RGB,
+        pc=pc,
     )
 
 
@@ -491,13 +492,18 @@ def _log_with_book(tab="day", x=100):
     return page
 
 
-def test_collect_then_switch_to_levels_after_highlight_and_button_flicker(tmp_path):
+@pytest.mark.parametrize("delayed_receipt", [False, True])
+def test_collect_then_switch_to_levels_after_highlight_and_button_flicker(tmp_path, delayed_receipt):
     class ClaimDevice(RailDevice):
         def tap(self, x, y):
-            if (x, y) == (818, 664):
+            if delayed_receipt and (x, y) == (818, 664):
                 self.inputs.append((x, y))
+                self.frames = [View(BASE, [], dark=True), _award_popup()]
+            elif (x, y) == ((640, 664) if delayed_receipt else (818, 664)):
+                self.inputs.append((x, y))
+                popup_check = [] if delayed_receipt else [_log_with_book("")]
                 self.frames = [
-                    _log_with_book(""),  # post-click popup check
+                    *popup_check,
                     _log_with_book(""),  # the highlight hasn't reappeared yet
                     _log_with_book("day"),
                     _log_with_book("day", None),
@@ -520,7 +526,8 @@ def test_collect_then_switch_to_levels_after_highlight_and_button_flicker(tmp_pa
     runner.task = "warrant"
     assert warrant.collect_all(runner, page).claimed == 1
     assert rail.run(runner, root=tmp_path)
-    assert device.inputs == [(818, 664), (104, 126), rail.CLAIM, (779, 654)]
+    close = [(640, 664)] if delayed_receipt else []
+    assert device.inputs == [(818, 664), *close, (104, 126), rail.CLAIM, (779, 654)]
 
 
 @pytest.mark.parametrize("change", ["other_tab", "missing", "overlay", "other_page"])
@@ -543,28 +550,43 @@ def test_switch_to_book_rejects_unsafe_or_persistently_unreadable_frames(change)
     assert device.now < 2
 
 
-def test_android_bulk_claim_shortcut_dismisses_award_outside_lock(tmp_path):
+@pytest.mark.parametrize("pc", [False, True])
+@pytest.mark.parametrize("gap", ["none", "black", "loading", "old", "old2", "old3", "title"])
+def test_bulk_claim_shortcut_dismisses_award_outside_lock(tmp_path, pc, gap):
     pdir = _pipeline_dir(tmp_path)
     registry = _build_registry()
     graph = load_pipeline_graph(pdir)
 
+    claim = (937, 658) if pc else (818, 664)
+
     def bulk_log(with_button=True):
-        page = log_page(claimed=(0, 1) if not with_button else ())
-        page.hits.append(icon("warrant_close", 1185, 42))
+        page = (_pc_warrant_log if pc else log_page)(claimed=(0, 1) if not with_button else ())
+        if not pc:
+            page.hits.append(icon("warrant_close", 1185, 42))
         if with_button:
-            page.hits.append(hit("一键收取", 818, 664))
+            page.hits.append(hit("一键收取", *claim))
         return page
 
     class BulkDevice(Replay):
         def __init__(self):
             super().__init__(bulk_log(True))
-            self.is_pc = False
+            self.is_pc = pc
 
         def tap(self, x, y):
             super().tap(x, y)
-            if (x, y) == (818, 664):
-                self.frames = [_award_popup()]
-            elif (x, y) == (640, 664):
+            if (x, y) == claim:
+                award = _award_popup(pc=pc)
+                before = {
+                    "none": [],
+                    "black": [View(BASE, [], dark=True, pc=pc)],
+                    "loading": [View(BASE, [], transition=True, pc=pc)],
+                    "old": [bulk_log(True)],
+                    "old2": [bulk_log(True)] * 2,
+                    "old3": [bulk_log(True)] * 3,
+                    "title": [View(BASE, award.hits[:1], pc=pc)],
+                }[gap]
+                self.frames = [*before, award, _award_popup(pc=pc, x=643)]
+            elif (x, y) == (643, 664):
                 self.frames = [bulk_log(False)]
             else:
                 raise AssertionError(f"unexpected bulk tap: {(x, y)}")
@@ -572,7 +594,7 @@ def test_android_bulk_claim_shortcut_dismisses_award_outside_lock(tmp_path):
     device = BulkDevice()
     runner, events = _make_runner(
         device,
-        serial="127.0.0.1:5555",
+        serial="pc-cn-test" if pc else "127.0.0.1:5555",
         options={
             "warrant_tabs": ["day", "week", "season"],
             "claim_warrant": True,
@@ -596,10 +618,43 @@ def test_android_bulk_claim_shortcut_dismisses_award_outside_lock(tmp_path):
     status, message = session.task_results["warrant"]
     assert status == "clicked"
     assert "已点击纪事一键收取" in message
-    assert device.inputs == [(818, 664), (640, 664)]
+    assert device.inputs == [claim, (643, 664)]
     kinds = [kind for kind, _ in events]
     assert "free_receipt" not in kinds
     assert "warrant" not in kinds
+
+
+@pytest.mark.parametrize("pc", [False, True])
+def test_unchanged_chronicle_after_bulk_claim_never_repeats_input(pc):
+    page = _pc_warrant_log() if pc else _log_with_book()
+    claim = (937, 658) if pc else (818, 664)
+    page.hits.append(hit("一键收取", *claim))
+    device = Replay(page)
+    device.is_pc = pc
+    runner, _ = _make_runner(device)
+    rail.click_once(runner, "纪事", claim)
+    assert device.inputs == [claim]
+    assert device.now < 2.2
+
+
+@pytest.mark.parametrize("pc", [False, True])
+@pytest.mark.parametrize("change", ["page", "charge", "receipt"])
+def test_delayed_popup_never_taps_through_a_changed_page(pc, change):
+    popup = _award_popup(pc=pc)
+    if change == "page":
+        changed = _pc_warrant_log() if pc else _log_with_book()
+    elif change == "charge":
+        changed = View(BASE, [hit("花费60晶体", 640, 360)], pc=pc)
+    else:
+        changed = reward()
+        changed.pc = pc
+    device = Replay(View(BASE, [], dark=True, pc=pc), popup, changed, popup, popup)
+    device.is_pc = pc
+    runner, _ = _make_runner(device)
+    claim = (937, 658) if pc else (818, 664)
+    with pytest.raises(Manual):
+        rail.click_once(runner, "纪事", claim)
+    assert device.inputs == [claim]
 
 
 # ---------------------------------------------------------------------------

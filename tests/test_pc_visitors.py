@@ -114,10 +114,11 @@ def test_office_may_lose_movement_legends_but_not_the_label_or_key():
 
 def expanded_office(*key_rows, dx=0, extra=(), chat=True, toolbar=True, borders=(), missing="", read=None):
     # Sanitized two-scale observations. No movement captions survived reliably.
-    view = page(("互动", 720, 350), ("对话", 717 + dx, 399), *extra)
+    view = page(("互动", 720, 350), ("对话", 717 + dx, 399))
     if missing:
         skipped = ("互动", "对话") if missing == "both" else (missing,)
         view.hits = [h for h in view.hits if h.text not in skipped]
+    view.hits.extend(hit(*label) for label in extra)
     if toolbar:
         view.hits.extend([hit("Alt", 722, 68), hit("F1", 888, 67), hit("F2", 945, 67),
                           hit("F3", 1002, 68), hit("动能轮盘", 1195, 689), hit("F", 1120, 150)])
@@ -179,6 +180,20 @@ def test_office_recovers_both_labels_only_from_a_focused_keycap(row, action):
     assert reads == list(fields)
     fields[705, 392] = "交易"
     assert not pc_gift.office_action(panel(row, borders=(row,)))
+
+
+@pytest.mark.parametrize("missing", ["", "both"])
+@pytest.mark.parametrize("label", ["解锁训练", "交易", "互动", "离开"])
+def test_office_crops_cannot_replace_a_conflicting_action(missing, label):
+    def read(box, *_):
+        return "互动" if box[1] in (340, 342) else "对话"
+
+    view = expanded_office(400, borders=(400,), extra=((label, 721, 400),), missing=missing, read=read)
+    assert not pc_gift.office_action(view)
+    runner, taps = replay(*([view] * 6))
+    with pytest.raises(Manual):
+        pc_gift.open_dialogue(runner)
+    assert not taps
 
 
 def test_expanded_office_with_missing_key_recovers_and_uses_the_selected_row_once():

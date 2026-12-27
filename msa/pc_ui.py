@@ -171,6 +171,7 @@ def title_start(view):
 
 def _office_captions(view, image, read):
     """Locate missing captions from the other row or a focused F keycap."""
+    from . import pc_hud
     from .vision import Hit
 
     upper = screens.at(view, "互动", 721, 350, 20, 8, .95)
@@ -181,7 +182,8 @@ def _office_captions(view, image, read):
         _f_keycap(view, image, y) and _office_border(image, y) for y in (350, 400)
     ):
         return
-    if view.guard or view.in_menu or screens.overlay(view) or screens.free_claim_blocked(view):
+    if (view.guard or view.in_menu or screens.overlay(view) or screens.free_claim_blocked(view)
+            or pc_hud.office_conflict(view)):
         return
     for text, y, found in (("互动", 350, upper), ("对话", 400, lower)):
         if found:
@@ -366,7 +368,11 @@ def _f_keycap(view, image, y):
         (13, 10),
     )
     dark = ((5, 6), (5, 14), (12, 8), (13, 14), (17, 15))
-    intact = key.getpixel((20, 9)) > 116 and key.getpixel((16, 10)) < 85
+    # At 900p the office key's thin right edge spans 116–117 after area
+    # scaling. Sample the line, so a single faded pixel or glint cannot decide it.
+    edge = (key.getpixel((20, 9)) > 116 if y == 375
+            else sum(key.getpixel((20, row)) >= 116 for row in (6, 9, 13)) >= 2)
+    intact = edge and key.getpixel((16, 10)) < 85
     # A quest diamond can cover the right edge at the hourglass. Require
     # its distance immediately below, plus both ends of the visible stem.
     covered = (

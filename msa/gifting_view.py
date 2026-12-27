@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from dataclasses import replace
 
 from . import gift_profile, pc_gift, screens
 from .ui_stability import near
@@ -119,17 +120,31 @@ def visit_cancel(view):
     return screens.at(view, "取消", *point, 22, 12, .93)
 
 
+def visit_blocked(view):
+    """Exclude only the title and confirmation of the free return dialog."""
+    native = {
+        "提示": (640, 276 if view.pc else 256),
+        "确认": (754, 426) if view.pc else (782, 442),
+    }
+    # During a fade the labels can outlive scene recognition. Their positions
+    # still identify the native text, but never authorize the tap.
+    others = []
+    for h in view.hits:
+        pos = native.get(h.text)
+        if (pos and not h.icon and h.score >= .55
+                and abs(h.point[0] - pos[0]) <= 20 and abs(h.point[1] - pos[1]) <= 10):
+            del native[h.text]
+        else:
+            others.append(h)
+    return screens.unexpected_charge(replace(view, hits=others)) or any(
+        not h.icon and h.score >= .6
+        and re.search("购买|消耗|解锁|揭示|支付|花费|付费|充值|兑换|不足|补充", h.text)
+        for h in others
+    )
+
+
 def visitor_prompt(view):
-    if (
-        view.size != screens.BASE
-        or view.dark
-        or any(
-            not h.icon
-            and h.score >= 0.6
-            and re.search("购买|消耗|解锁|揭示|支付|充值|兑换|不足|补充", h.text)
-            for h in view.hits
-        )
-    ):
+    if view.size != screens.BASE or view.dark or visit_blocked(view):
         return ""
     # The doorstep prompt repeats the name. Both occurrences must be identical.
     matches = []

@@ -91,6 +91,7 @@ class RewardTasks:
                 and view.event_name == "fortnight"
                 and result.scene == "sign_showcase"
             ):
+                settled_since = None
                 if showcase_closed:
                     if self.clock() > deadline:
                         raise Manual("展示页尚未消失，不重复点击")

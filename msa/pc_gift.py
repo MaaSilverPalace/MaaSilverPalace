@@ -27,7 +27,7 @@ def open_dialogue(runner):
 
     def read(view):
         if (not view.pc or view.scene != "home" or view.in_menu or screens.overlay(view)
-                or any(h.text in {"开启历练", "领取奖励", "咖啡工坊"} for h in view.hits)):
+                or any(h.text in {"开启历练", "领取奖励", "咖啡工坊", "解锁训练"} for h in view.hits)):
             raise Manual("未核实事务所的对话按键，未操作")
         return office_action(view)
 

@@ -380,6 +380,7 @@ def _sign_dismiss_showcase(
     runner = session.runner
     view, _ = session.cache.observe(runner, raise_manual=True)
     runner.press(view, "dismiss", "关闭馨西亚二世展示", scope="fortnight_showcase")
+    session.scratch["sign.settled_since"] = None
     session.scratch["sign.showcase_closed"] = True
     session.scratch["sign.claim_deadline"] = max(
         session.scratch.get("sign.claim_deadline", 0.0), runner.clock() + 5
@@ -467,7 +468,7 @@ def _sign_claim_poll(
             and session.scratch.get("sign.settled_since") is None
         ):
             session.scratch["sign.settled_since"] = runner.clock()
-    elif view.scene not in ("reward", "item_received"):
+    else:
         session.scratch["sign.settled_since"] = None
     session.cache.invalidate()
     runner.wait(runner.timing.poll_ms / 1000)

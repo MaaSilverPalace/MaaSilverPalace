@@ -12,14 +12,14 @@ from msa.practice import Practice
 from tests.test_coffee import peak_result
 from tests.test_combat import Replay as BattleReplay
 from tests.test_combat import equipment_cards, offer, panel, stage, travel_panel
-from tests.test_gift_profile import GUEST, bag, client
+from tests.test_gift_profile import GUEST, bag, client, profile, visit
 from tests.test_msa import Replay, hit
 from tests.test_pc_adaptation import replay
 from tests.test_pc_adaptation import stage as pc_stage
 from tests.test_pc_cafe import pc_result
 from tests.test_pc_gate_arrival import gate as pc_gate
 from tests.test_pc_layout import page
-from tests.test_pc_visitors import WHO, inventory
+from tests.test_pc_visitors import WHO, _profile_frame, inventory
 
 
 class _TapSent(Exception):
@@ -82,6 +82,50 @@ def test_normal_spending_uses_latest_position_and_allows_own_price(tmp_path, pc,
         submit()
     runner.device.tap.assert_called_once_with(*moved.point)
     assert runner.claim_started
+
+
+def _visit_frame(pc):
+    if pc:
+        return page(
+            ("提示", 640, 276), ("取消", 525, 426), ("确认", 754, 426),
+            (f"是否返回事务所，向{WHO}赠送礼物？", 640, 350),
+        )
+    frame = visit(GUEST)
+    frame.hits.append(hit("提示", 640, 256))
+    return frame
+
+
+@pytest.mark.parametrize("pc", [False, True], ids=["android", "pc"])
+@pytest.mark.parametrize("step", ["profile", "visit"])
+@pytest.mark.parametrize("label", ["花费60晶体", "是否花费60晶体", "付费", "确定", "提示", "确认", "支付", "消耗：60"])
+def test_gift_navigation_stops_for_extra_dialog_even_if_clean_frames_follow(pc, step, label):
+    if step == "visit":
+        first = _visit_frame(pc)
+    else:
+        first = _profile_frame() if pc else profile(GUEST)
+    covered = replace(first, hits=[*first.hits, hit(label, 640, 390)])
+    frames = [first, first, covered, first, first]
+    runner = replay(*frames)[0] if pc else client(Replay(*frames))
+    runner.device.tap = Mock(side_effect=_TapSent)
+    with pytest.raises(Manual):
+        gifting._open_bag(runner, WHO if pc else GUEST)
+    runner.device.tap.assert_not_called()
+
+
+@pytest.mark.parametrize("pc", [False, True], ids=["android", "pc"])
+@pytest.mark.parametrize("fade", [False, True], ids=["missing-button", "fade"])
+def test_visit_native_title_and_confirm_can_recover_after_gap(pc, fade):
+    first = _visit_frame(pc)
+    button = next(h for h in first.hits if h.text == "确认")
+    gap = replace(first, dark=True) if fade else replace(first, hits=[h for h in first.hits if h is not button])
+    moved = replace(button, box=(button.box[0] + 3, *button.box[1:]))
+    latest = replace(first, hits=[moved if h is button else h for h in first.hits])
+    frames = [first, first, gap, first, latest]
+    runner = replay(*frames)[0] if pc else client(Replay(*frames))
+    runner.device.tap = Mock(side_effect=_TapSent)
+    with pytest.raises(_TapSent):
+        gifting._open_bag(runner, WHO if pc else GUEST)
+    runner.device.tap.assert_called_once_with(*moved.point)
 
 
 @pytest.mark.parametrize("pc", [False, True], ids=["android", "pc"])
