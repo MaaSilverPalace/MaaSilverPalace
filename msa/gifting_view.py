@@ -391,7 +391,7 @@ def _rarity_points(view, rarity):
     return points
 
 
-def _bag_choices(view, slot, rarity):
+def _bag_choices(view, slot, rarity, *, allow_empty=False):
     from .flow import Manual
     from .jobs import ensure
 
@@ -416,17 +416,16 @@ def _bag_choices(view, slot, rarity):
         raise Manual("礼物页已有已选礼物，请先清空选择")
     if slot:
         point = _slot_point(view, slot)
-        if not point:
-            raise Manual(f"没有确认第 {slot} 格礼物的位置，未选择")
-        choices = [point]
+        choices = [point] if point else []
+        missing = f"没有确认第 {slot} 格礼物的位置，未选择"
     elif rarity:
         choices = _rarity_points(view, rarity)
-        if not choices:
-            raise Manual("未确认可用的紫色或金色礼物，未选择")
+        missing = "未确认可用的紫色或金色礼物，未选择"
     else:
         choices = [h.point for h in view.hits if h.icon == "gift_choice"]
-        if not choices:
-            raise Manual("未确认带爱心的紫色礼物，未选择")
+        missing = "未确认带爱心的紫色礼物，未选择"
+    if not choices and not allow_empty:
+        raise Manual(missing)
     return who, choices, today, limit
 
 

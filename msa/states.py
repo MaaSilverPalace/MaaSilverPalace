@@ -9,7 +9,7 @@ import time
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 
-from . import mission, screens, warrant
+from . import mission, pc_events, screens, warrant
 from .adb import DeviceError
 from .dungeons import GROUPS, catalogue
 from .growth import growth_view
@@ -151,6 +151,10 @@ def identify(view: View) -> State:
     ):
         return State("login_pending", "等待登录", "wait")
     key = view.scene
+    if key == "unknown" and screens.assistance_button(view):
+        if screens.assistance_blocked(view):
+            return State("estate_report", "协助报告有弹窗或消耗提示", "manual")
+        return State("estate_report", "城市地产 · 协助报告")
     if key == "estate":
         info = screens.income(view)
         if not info:
@@ -294,6 +298,8 @@ def identify(view: View) -> State:
             label += " · 今日可领"
         elif view.sign_status in ("blocked", "ambiguous"):
             return State(view.event_name, label + " · 领取条件待确认", "manual")
+        elif view.pc and view.sign_status == "unknown" and pc_events.completed_event(view, view.event_name):
+            return State(view.event_name, label + " · 已显示完成标记，正在核对")
         else:
             return State(view.event_name, label + " · 等待确认奖励状态", "wait")
         return State(view.event_name, label)

@@ -19,27 +19,6 @@ from .daily_common import _open_page_for_platform, blocked_message
 # ---------------------------------------------------------------------------
 
 
-def _settle_sign_entry(session: PipelineSession, page):
-    """Apply the event_list animation delay and unknown-card wait once."""
-    runner = session.runner
-    if page.scene == "event_list":
-        runner.log("等待活动列表和奖励卡片展开")
-        runner.wait(1.05)
-        session.cache.invalidate()
-        page = runner.until(
-            {"event_list", "signin"}, runner.timing.page_seconds, "未确认活动列表"
-        )
-    if page.event_name and page.sign_status == "unknown":
-        session.cache.invalidate()
-        page = runner.until(
-            {"signin"},
-            runner.timing.page_seconds,
-            "签到卡片尚未加载完成",
-            check=lambda v: bool(v.event_name) and v.sign_status != "unknown",
-        )
-    return page
-
-
 def _open_sign(session: PipelineSession, platform: str) -> bool:
     page = _open_page_for_platform(
         session,
@@ -48,7 +27,7 @@ def _open_sign(session: PipelineSession, platform: str) -> bool:
         label="城中大事",
         scenes={"event_list", "signin"},
     )
-    page = _settle_sign_entry(session, page)
+    page = session.runner.settle_sign_entry(page, invalidate=session.cache.invalidate)
     session.scratch["sign.page"] = page
     session.scratch["sign.opened_ready"] = True
     session.cache.store_observed(
@@ -90,6 +69,7 @@ def _sign_init(
         ]
         session.scratch["sign.claimed"] = len(checked)
         session.scratch["sign.available"] = []
+        session.scratch["sign.completed"] = []
         session.scratch["sign.fortnight_done"] = False
     return True
 
@@ -139,7 +119,7 @@ def _sign_after_ready(
 ) -> bool:
     view, _ = session.cache.observe(session.runner, raise_manual=True)
     if not session.scratch.get("sign.opened_ready"):
-        view = _settle_sign_entry(session, view)
+        view = session.runner.settle_sign_entry(view, invalidate=session.cache.invalidate)
         session.scratch["sign.opened_ready"] = True
         session.cache.invalidate()
     session.scratch["sign.page"] = view
@@ -174,34 +154,15 @@ def _sign_select_event(
     if page is None:
         page, _ = session.cache.observe(runner, raise_manual=True)
 
-    name, page = runner.next_sign(page, pending, checked, invalidate=session.cache.invalidate)
+    name, page = runner.select_sign_event(
+        page, pending, checked, session.scratch["sign.completed"],
+        invalidate=session.cache.invalidate,
+    )
     if not name:
         session.scratch["sign.skipped"] = list(pending)
         pending.clear()
         return True
 
-    label = EVENT_NAMES[name]
-    if page.event_name != name:
-        runner.press(page, name, label)
-        session.cache.invalidate()
-        page = runner.until(
-            {"signin"},
-            runner.timing.page_seconds,
-            f"未确认{label}的今日奖励",
-            check=lambda v, expected=name: (
-                v.event_name == expected and v.sign_status != "unknown"
-            ),
-        )
-    elif page.sign_status == "unknown":
-        session.cache.invalidate()
-        page = runner.until(
-            {"signin"},
-            runner.timing.page_seconds,
-            f"未确认{label}的今日奖励",
-            check=lambda v, expected=name: (
-                v.event_name == expected and v.sign_status != "unknown"
-            ),
-        )
     session.scratch["sign.active_event"] = name
     session.scratch["sign.page"] = page
     session.scratch["sign.fortnight_done"] = False
@@ -483,12 +444,7 @@ def _sign_claim_settled(
     session.scratch["sign.checked"].append(name)
     if session.scratch.get("sign.pending"):
         session.cache.invalidate()
-        page = runner.until(
-            {"signin"},
-            runner.timing.page_seconds,
-            "请先关闭奖励弹窗",
-            check=lambda v, expected=name: v.event_name == expected,
-        )
+        page = runner.sign_after_claim(name)
         session.scratch["sign.page"] = page
     session.cache.invalidate()
     return True
@@ -544,6 +500,7 @@ def _record_sign(
     claimed = session.scratch.get("sign.claimed", 0)
     available = session.scratch.get("sign.available", [])
     session.scratch["sign.result"] = session.runner.sign_result(
-        checked, claimed, available, session.scratch.get("sign.skipped", ())
+        checked, claimed, available, session.scratch.get("sign.skipped", ()),
+        session.scratch.get("sign.completed", ()),
     )
     return True

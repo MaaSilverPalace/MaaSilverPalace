@@ -8,6 +8,7 @@ from .flow import Manual
 from .ledger import Ledger, exclusive
 from .screens import ESTATE, income
 from .states import State
+from .ui_stability import near, stable_pair
 from .vision import USER
 
 
@@ -139,52 +140,85 @@ def reconcile(runner, book, row, *, collect=False):
 def assist(runner, scene):
     pc = scene.pc
     counter = (1225, 139) if pc else (1180, 162)
+    expected = None
+    saw_hint = False
+    before = income(scene) if pc else None
 
-    def ready(view):
-        return (view.pc == pc and not view.transition and screens.estate_header(view)
-                and screens.assistance(view) and (not pc or (
-                    income(view) and screens.at(view, r"[1-3]", *counter, 16, 10, .94))))
+    def ready(index):
+        nonlocal expected, saw_hint
+        view = scene if not index else runner.observe()
+        if view.pc != pc or view.size != scene.size or view.guard:
+            raise Manual("地产页面已变化，未检查协助")
+        if view.transition or view.dark:
+            return None
+        if not screens.estate_header(view):
+            if view.scene != "unknown" or screens.overlay(view, estate=True):
+                raise Manual("地产页面已变化，未检查协助")
+            return None
+        reminder = screens.assistance(view)
+        if not pc:
+            return (view, reminder) if reminder else None
+        info = income(view)
+        if not info:
+            return None
+        if before and info.balances() != before.balances():
+            raise Manual("地产余额发生变化，未点击协助")
+        badge = screens.at(view, r"\d(?:/\d)?", *counter, 16, 10, .8)
+        if badge and "/" in badge.text:
+            if reminder or expected:
+                raise Manual("地产协助状态冲突，未点击")
+            return view, None
+        saw_hint = saw_hint or bool(reminder or badge)
+        if badge:
+            if badge.text not in ("1", "2", "3") or badge.score < .94:
+                return None
+            if expected and expected != badge.text:
+                raise Manual("地产协助次数已变化，未点击")
+            expected = badge.text
+        if not saw_hint:
+            return view, None
+        return (view, badge) if reminder and badge else None
 
     def report(view):
-        if (view.pc != pc or view.transition or screens.overlay(view)
-                or any(any(t in h.text for t in ("购买", "消耗", "花费", "兑换", "充值", "不足"))
-                       for h in view.hits if not h.icon and h.score >= .6)):
+        if view.pc != pc or view.guard:
+            raise Manual("协助报告页面已变化，未点击")
+        if view.transition or view.dark:
             return None
-        if pc:
-            title = screens.at(view, "协助报告", 640, 166, 28, 40, .93)
-            close = screens.at(view, "关闭", 450, 655, 72, 22, .93)
-            start = screens.at(view, "一键协助", 830, 655, 72, 22, .95)
-            if (title and close and start and abs(close.point[1] - start.point[1]) <= 5
-                    and abs(close.point[0] + start.point[0] - 1280) <= 12
-                    and sum(h.text == "一键协助" for h in view.hits) == 1):
-                return start
+        if screens.estate_header(view):
+            # The old board can remain visible during the opening animation.
             return None
-        return (screens.at(view,"协助报告",640,190,30,16)
-                and screens.at(view,"关闭",428,664,30,15)
-                and screens.at(view,"一键协助",854,664,30,15))
+        if screens.assistance_blocked(view):
+            raise Manual("协助报告出现弹窗或消耗提示，未点击")
+        return screens.assistance_button(view)
 
-    if not ready(scene):
+    def same_entry(a, b):
+        if a[1] is None or b[1] is None:
+            return a[1] is b[1] is None
+        return near(a[1].point, b[1].point, 8)
+
+    if not pc and not screens.assistance(scene):
         return scene
-    runner.wait(.3)
-    other = runner.observe()
-    if (not ready(other) or (pc and ready(scene).text != ready(other).text)):
-        raise Manual("地产协助提示已变化")
+    pair = stable_pair(runner.wait, ready, same_entry, interval=.3)
+    if not pair:
+        raise Manual("未稳定确认地产协助提示和次数，未点击")
+    scene, badge = pair[1]
+    if not badge:
+        runner.log("地产 · 已检查协助，未显示可领取提示")
+        return scene
     runner.wait(0)
     runner.claim_started = True
-    runner.device.tap(*((1225, 109) if pc else (1179, 130)))
+    # The numeric badge sits 30 normalized pixels below the PC medallion.
+    runner.device.tap(*((badge.point[0], badge.point[1] - 30) if pc else (1179, 130)))
+    runner.log("地产 · 已点击协助完成，等待核对协助报告")
     runner.wait(2)
-    for _ in range(6):
-        initial = report(runner.observe())
-        if initial:
-            runner.wait(.3)
-            button = report(runner.observe())
-            if button and all(abs(x-y) <= 4 for x, y in zip(initial.point, button.point)):
-                break
-        runner.wait(.45)
-    else:
+    buttons = stable_pair(
+        runner.wait, lambda _: report(runner.observe()),
+        lambda a, b: near(a.point, b.point, 4), interval=.3,
+    )
+    if not buttons:
         raise Manual("未核实协助报告和一键协助按钮")
     runner.wait(0)
-    runner.device.tap(*button.point)
+    runner.device.tap(*buttons[1].point)
     runner.wait(3)
     scene = runner.until({"estate"},15,"未确认协助开始",check=lambda v: v.pc == pc and income(v) and
                          screens.at(v,r"([1-9])/\1",*counter,18,12,.8) and not screens.assistance(v))

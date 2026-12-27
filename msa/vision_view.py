@@ -439,7 +439,7 @@ class View:
         )
         if self.event_name and self.find("events"):
             return "signin"
-        if self.find("events") and self.find("sign"):
+        if self.find("events") and (self.find("sign") or self.pc and pc_ui.event_rows(self)):
             return "event_list"
         if sign_page and (
             self.find("sign_context", partial=True)

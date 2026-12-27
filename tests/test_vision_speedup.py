@@ -259,8 +259,8 @@ def test_fast_read_is_optional_and_does_not_guess_on_ambiguous_icons():
     "size, expected",
     [
         ((160, 24), (1, 320)),
-        ((194, 28), (2, 800)),
-        ((400, 24), (2, 800)),
+        ((194, 28), (1, 800)),
+        ((400, 24), (1, 800)),
         ((401, 24), None),
     ],
 )
@@ -279,6 +279,34 @@ def test_single_line_uses_smallest_fitting_graph_or_falls_back(size, expected):
     results = reader.read(np.zeros((h, w, 3), np.uint8), line=True, threshold=0.87)
     assert calls == ([expected] if expected else [])
     assert results == (["single"] if expected else None)
+
+
+def test_full_page_uses_static_batches_and_decodes_only_real_boxes(monkeypatch, tmp_path):
+    batch = pytest.importorskip("msa.batch_ocr", exc_type=ImportError)
+    calls = []
+
+    def session(model, shape):
+        def run(outputs, inputs):
+            pixels = inputs["x"]
+            assert pixels.shape == shape
+            # Black crops normalize to -1, unused slots stay zero.
+            calls.append((shape[0], shape[3], np.count_nonzero(pixels[:, 0, 0, 0])))
+            return np.ones((shape[0], 1)), np.ones((shape[0], 1), dtype=np.int64)
+
+        return SimpleNamespace(run=run)
+
+    monkeypatch.setattr(batch.ort, "get_available_providers", lambda: ["DmlExecutionProvider"])
+    monkeypatch.setattr(batch.onnx, "load", lambda path: None)
+    monkeypatch.setattr(batch, "_recognizer", lambda path, size: None)
+    monkeypatch.setattr(batch, "_session", session)
+    (tmp_path / "keys.txt").write_text("X", encoding="utf8")
+    reader = batch.BatchOCR(tmp_path)
+    assert set(reader.sessions) == {(1, 320), (3, 320), (1, 800)}
+    boxes = [(i * 200, 0, w, 24) for i, w in enumerate((160, 180, 100, 161, 80, 120))]
+    reader._detect = lambda data: boxes
+    hits = reader.read(np.zeros((720, 1280, 3), np.uint8), line=False, threshold=0.5)
+    assert sorted(calls) == [(1, 800, 1), (1, 800, 1), (3, 320, 1), (3, 320, 3)]
+    assert [tuple(hit.box) for hit in hits] == boxes
 
 
 def test_batch_decode_keeps_repeated_digits_separated_by_ctc_blank():

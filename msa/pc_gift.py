@@ -33,7 +33,7 @@ def open_dialogue(runner):
             raise Manual("未核实事务所的对话按键，未操作")
         return office_action(view)
 
-    action, _ = stable(runner, read)
+    action, _ = stable(runner, read, timeout_message="未连续确认事务所互动按键，未操作")
     if action == "wheel":
         runner.log("赠礼 · 用滚轮切换到对话")
         runner.device.next_interaction()
@@ -43,7 +43,11 @@ def open_dialogue(runner):
             action = read(view)
             return action if action and action[0] == "F" else None
 
-        stable(runner, switched)
+        # The office HUD can alternate with unknown frames for all six
+        # ordinary observations after scrolling. Never send another wheel tick.
+        stable(runner, switched, attempts=9,
+               timeout_message="滚轮切换后未连续确认「对话」旁的 F 键，未按键")
+    runner.wait(0)
     runner.device.interact()
 
 
@@ -263,6 +267,13 @@ def _trust(view, read):
     return Hit(b, right), Hit(a, left)
 
 
+def _quality(bar):
+    if all(b > 200 and b - r > 36 and b - g > 65 for r, g, b in bar):
+        return "gift_purple"
+    if all(r > 200 and g > 165 and b < 130 and r - b > 100 for r, g, b in bar):
+        return "gift_gold"
+
+
 def add_fields(view, screen, read):
     """Take quantities from the right-hand panel and the *detected* inventory card."""
     from .vision import Hit
@@ -317,14 +328,18 @@ def add_fields(view, screen, read):
             ]
 
         heart = [pixel(-19, -18), pixel(-11, -15), pixel(-12, -8)]
-        bar = [pixel(-8, 29), pixel(6, 29)]
+        quality = _quality([pixel(-8, 29), pixel(6, 29)])
+        if not quality and (cy, w) == (594, 54):
+            # Compact cards have two coloured rows at 618–619. Scaling the
+            # normal layout samples the dark edge at 617 until selection.
+            quality = _quality([
+                screen.getpixel((cx + dx, y))[:3] for y in (618, 619) for dx in (-6, 5)
+            ])
         loved = all(r > 220 and 70 < g < 155 and 70 < b < 155 for r, g, b in heart)
-        if all(b > 200 and b - r > 36 and b - g > 65 for r, g, b in bar):
-            view.hits.append(Hit("偏好" if loved else "普通", rect, 1, "gift_purple"))
-            if loved:
+        if quality:
+            view.hits.append(Hit("偏好" if loved else "普通", rect, 1, quality))
+            if quality == "gift_purple" and loved:
                 view.hits.append(Hit("偏好礼物", rect, 1, "gift_choice"))
-        elif all(r > 200 and g > 165 and b < 130 and r - b > 100 for r, g, b in bar):
-            view.hits.append(Hit("偏好" if loved else "普通", rect, 1, "gift_gold"))
         badge = (
             all(
                 min(pixel(dx, dy)) > 225

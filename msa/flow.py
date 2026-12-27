@@ -24,7 +24,7 @@ from .flow_types import (
 )
 from .probes import home_visible, menu_visible, wait_for_arrival
 from .states import State, identify
-from .ui_stability import stable_pair
+from .ui_stability import near, stable_pair
 from .vision import EVENT_NAMES, Hit, View, Vision
 
 
@@ -365,15 +365,23 @@ class Runner(EnterTasks, RewardTasks):
                 raise Manual("行令检查仅允许切换页面")
 
         group_tab = key in GROUPS and view.scene == "training"
+        sign_tab = view.pc and key in EVENT_NAMES and view.scene in ("event_list", "signin")
         if group_tab:
             group = identify(view).key
 
         def button(page):
+            if sign_tab and pc_ui.completed_event(page, key):
+                raise Manual(f"{label}已显示完成标记，未点击")
             if key == "warrant_close":
                 return warrant.exit_button(page)
             if group_tab and page.scene == "training" and identify(page).key != group:
                 raise Manual(f"{label}位置或页面已变化，未点击")
             hit = page.single(key, bottom=bottom)
+            if sign_tab and hit and page.scene == "event_list" and not any(
+                row.text == EVENT_NAMES[key] and near(row.point, hit.point, 6)
+                for row in pc_ui.event_rows(page)
+            ):
+                return None
             if key == "close" and hit and page.scene == "training" and not warrant.inside(hit, (1185, 42)):
                 raise Manual("未确认历练页关闭按钮，停止切换任务")
             return hit
@@ -393,10 +401,10 @@ class Runner(EnterTasks, RewardTasks):
         menu_entry = view.scene == "home" and view.in_menu and key in {
             "events", "guide", "estate", "mail", "warrant"
         }
-        if (group_tab or menu_entry or key in {"menu", "close"}
+        if (group_tab or menu_entry or sign_tab or key in {"menu", "close"}
                 or (view.scene in warrant.PAGES and key.startswith("warrant_"))):
             view, fresh, verify = self.confirm_control(
-                view, button, f"未能连续确认{label}，未点击", sliding=menu_entry or group_tab
+                view, button, f"未能连续确认{label}，未点击", sliding=menu_entry or group_tab or sign_tab
             )
             target = button(view)
         else:
@@ -428,6 +436,7 @@ class Runner(EnterTasks, RewardTasks):
             raise Manual(f"{label}位置或页面已变化，未点击")
         if key == "sign_take" and (
             fresh.sign_status != "available" or view.event_name != fresh.event_name
+            or (fresh.pc and fresh.event_name and pc_ui.completed_event(fresh, fresh.event_name))
         ):
             raise Manual("签到状态已变化，未点击")
         if key == "mail_all" and fresh.find("mail_empty"):

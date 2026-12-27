@@ -1607,7 +1607,7 @@ def test_reward_pin_pc_steers_by_shoulder_and_uses_interact_once(monkeypatch):
     replay.interact = lambda: replay.actions.append(("F",))
     combat_nav.follow(replay.runner())
     assert replay.actions == [
-        ("turn", -4200, 0, 560),
+        ("turn", -4200, 0, 400),
         ("walk", 0, -110, 430),
         ("walk", -6, -110, 230),
         ("F",),
@@ -1630,8 +1630,11 @@ def test_pc_turn_tracks_pin_around_the_top_arc_then_slows_down(monkeypatch):
     replay.walk = lambda *args: replay.actions.append(("walk", *args))
     replay.interact = lambda: replay.actions.append(("F",))
     combat_nav.follow(replay.runner())
-    assert replay.actions[1:10] == [("turn", 4200, 0, 560)] * 9
-    assert all(0 < a[1] <= 3200 for a in replay.actions[10:12])
+    # The upper arc (y <= 160) uses smaller corrections. Only the side
+    # segment calls for full turns before the marker returns towards centre.
+    assert replay.actions[3:10] == [("turn", 4200, 0, 400)] * 7
+    for action in replay.actions[:3] + replay.actions[10:12]:
+        assert action[0] == "turn" and 0 < action[1] <= 3200 and action[2:] == (0, 400)
     assert [a[0] for a in replay.actions[12:]] == ["walk", "walk", "F"]
 
 

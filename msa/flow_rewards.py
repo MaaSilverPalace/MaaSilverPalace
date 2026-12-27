@@ -6,7 +6,56 @@ from . import entry, pc_ui, screens, warrant
 from .adb import DeviceError
 from .flow_types import NAMES, TASK_PAGES, Manual, stable
 from .states import State, inactive
+from .ui_stability import near
 from .vision import EVENT_NAMES, Hit
+
+
+def _pc_event_rows(page):
+    if page.pc and page.scene == "event_list" and not page.event_name:
+        return pc_ui.event_rows(page)
+    return ()
+
+
+def _sign_content_ready(page):
+    return bool(page.event_name) and (
+        page.sign_status != "unknown"
+        or (page.pc and pc_ui.completed_event(page, page.event_name))
+    )
+
+
+def _pc_sign_anchors(page, pending, marks):
+    # A verified tick is evidence for its own row only. Calling a different
+    # row absent or actionable requires the entire sidebar to be legible.
+    rows = pc_ui.event_rows(page)
+    if not rows and len(marks) == len(pending):
+        rows = tuple(page.single(key) for key in marks)
+        return rows if all(rows) else ()
+    for key in pending:
+        if page.find(key):
+            tab = page.single(key)
+            if not tab or not any(
+                row.text == EVENT_NAMES[key] and near(row.point, tab.point, 6) for row in rows
+            ):
+                return ()
+    return rows
+
+
+def _sign_anchors(page, pending):
+    """A visible but ambiguous tab cannot count as absent."""
+    if any(page.find(key) for key in pending):
+        return ()
+    if page.scene != "signin":
+        return ()
+    # A title alone can survive a tab animation. Require the active
+    # sidebar entry and an independent page anchor on fresh reads.
+    tab = page.single(page.event_name) if page.event_name else None
+    if tab and page.sign_status in ("done", "available", "other_week") and (
+        page.single("close") or page.fortnight_grid or page.opening_grid
+        or any(not h.icon and h.score >= 0.85 and 40 < h.point[0] < 300
+               and 100 < h.point[1] < 660 and len(h.text) >= 3 and h != tab for h in page.hits)
+    ):
+        return (tab,)
+    return ()
 
 
 class RewardTasks:
@@ -190,57 +239,149 @@ class RewardTasks:
         return scrolled
 
 
-    def next_sign(self, page, pending, checked, *, invalidate=None):
-        """Recheck absent tabs on a loaded event page without claiming them."""
+    def settle_sign_entry(self, page, *, invalidate=None):
+        # A complete PC sidebar is rechecked in next_sign. A partial one
+        # can still be followed by the active card sliding into view.
+        if (page.scene == "event_list" and not _pc_event_rows(page)
+                and not (page.pc and any(pc_ui.completed_event(page, k) for k in self.options.events))):
+            self.log("等待活动列表和奖励卡片展开")
+            self.wait(1.05)
+            if invalidate:
+                invalidate()
+            page = self.until(
+                {"event_list", "signin"}, self.timing.page_seconds, "未确认活动列表"
+            )
+        if page.event_name and not _sign_content_ready(page):
+            if invalidate:
+                invalidate()
+            page = self.until(
+                {"signin"},
+                self.timing.page_seconds,
+                "签到卡片尚未加载完成",
+                check=_sign_content_ready,
+            )
+        return page
+
+
+    def sign_after_claim(self, name):
+        # Only called after the claimed card itself has been verified.
+        return self.until(
+            {"signin", "event_list"}, self.timing.page_seconds, "请先关闭奖励弹窗",
+            check=lambda v: v.event_name == name or bool(_pc_event_rows(v)),
+        )
+
+
+    def next_sign(self, page, pending, checked, *, completed=None, invalidate=None):
+        """Confirm absent or completed tabs without counting them as claims."""
         stable = 0
-        previous = None
-        for attempt in range(4):
-            name = (
-                page.event_name
-                if page.event_name in pending
-                else next((key for key in pending if page.single(key)), None)
-            )
-            if name:
-                return name, page
-            # A title alone can survive a tab animation. Require the active
-            # sidebar entry and an independent page anchor on fresh reads.
-            active = page.event_name
-            loaded = (
-                active and page.scene == "signin" and page.single(active)
-                and page.sign_status in ("done", "available", "other_week")
-                and not screens.overlay(page)
-                and not any(page.find(key) for key in pending)
-                and (
-                    page.single("close") or page.fortnight_grid or page.opening_grid
-                    or any(not h.icon and h.score >= 0.85 and 40 < h.point[0] < 300
-                           and 100 < h.point[1] < 660 and len(h.text) >= 3
-                           and h != page.single(active) for h in page.hits)
+        previous_rows = ()
+        previous_marks = ()
+        seen_marks = set()
+        pc_list = page.pc and (page.scene == "event_list" or any(
+            pc_ui.completed_event(page, key) for key in pending
+        ))
+        attempts = 6 if pc_list else 4
+        for attempt in range(attempts):
+            if pc_list and (not page.pc or page.scene not in (
+                "signin", "event_list", "unknown", "black", "world_loading"
+            )):
+                raise Manual("活动列表已变化，未执行签到")
+            ready = page.scene in ("signin", "event_list") and not screens.overlay(page)
+            marks = tuple(k for k in pending if ready and page.pc and pc_ui.completed_event(page, k))
+            seen_marks.update(marks)
+            if page.pc and (page.scene == "event_list" or seen_marks):
+                # A tick can fade before the row label does. Never interpret
+                # losing a previously seen tick as permission to open its tab.
+                rows = _pc_sign_anchors(page, pending, marks) if ready and seen_marks == set(marks) else ()
+            else:
+                name = page.event_name if page.event_name in pending else next(
+                    (key for key in pending if page.single(key)), None
                 )
-            )
-            stable = (stable + 1 if active == previous else 1) if loaded else 0
-            previous = active
-            if attempt < 3:
+                if pc_list and not ready:
+                    name = None
+                if name:
+                    return name, page
+                rows = _sign_anchors(page, pending) if ready else ()
+            # Both expired tabs may disappear. In that case only a complete
+            # PC list with the same rows on three consecutive frames suffices.
+            if not rows:
+                stable = 0
+            elif marks == previous_marks and len(previous_rows) == len(rows) and all(
+                # A fixed-width label crop can shift the x centre by 16 px
+                # relative to full-page OCR. Neither changes the row height.
+                a.text == b.text and (not page.pc or (
+                    near(a.point, b.point, 18 if pc_list else 6)
+                    and abs(a.point[1] - b.point[1]) <= 6
+                ))
+                for a, b in zip(previous_rows, rows)
+            ):
+                stable += 1
+            else:
+                stable = 1
+            if stable >= 3 and (pc_list or marks or page.scene == "event_list"):
+                for key in marks:
+                    self.log(EVENT_NAMES[key] + " · 活动列表已确认完成")
+                    if completed is not None:
+                        completed.append(key)
+                    pending.remove(key)
+                for key in pending:
+                    if page.single(key):
+                        return key, page
+                break
+            previous_rows, previous_marks = rows, marks
+            if attempt + 1 < attempts:
                 self.wait(self.timing.poll_ms / 1000)
                 if invalidate:
                     invalidate()
-                page = self.until(
+                # Observe each intermediate frame so even one blank frame
+                # invalidates earlier evidence that a tab is absent.
+                page = self.observe() if pc_list else self.until(
                     {"signin", "event_list"}, self.timing.page_seconds, "未确认活动列表"
                 )
         missing = "、".join(EVENT_NAMES[k] for k in pending)
         if stable >= 3:
-            self.log(f"{missing}入口未显示，可能已领完或活动结束，本次跳过")
+            if missing:
+                self.log(f"{missing}入口未显示，可能已领完或活动结束，本次跳过")
             return None, page
-        completed = "、".join(EVENT_NAMES[k] for k in checked)
-        prefix = f"已核对{completed} · " if completed else ""
+        verified = "、".join(EVENT_NAMES[k] for k in checked)
+        prefix = f"已核对{verified} · " if verified else ""
         raise Manual(f"{prefix}未确认{missing}，请核对活动列表或签到设置")
 
 
+    def select_sign_event(self, page, pending, checked, completed, *, invalidate=None):
+        while pending:
+            name, page = self.next_sign(
+                page, pending, checked, completed=completed, invalidate=invalidate
+            )
+            if not name:
+                break
+            label = EVENT_NAMES[name]
+            switch = page.event_name != name
+            if switch:
+                self.press(page, name, label)
+            if switch or invalidate is None or not _sign_content_ready(page):
+                if invalidate:
+                    invalidate()
+                page = self.until(
+                    {"signin"}, self.timing.page_seconds, f"未确认{label}的今日奖励",
+                    check=lambda v: v.event_name == name and _sign_content_ready(v),
+                )
+            if not page.pc or not pc_ui.completed_event(page, name):
+                return name, page
+            # A tick can first become legible when the tab expands. Pass
+            # this frame back through the same three-read check before acting.
+        return None, page
+
+
     @staticmethod
-    def sign_result(checked, claimed, available, skipped=()):
+    def sign_result(checked, claimed, available, skipped=(), completed=()):
         summary = "、".join(EVENT_NAMES[k] for k in checked)
-        suffix = "、".join(EVENT_NAMES[k] for k in skipped)
-        if suffix:
-            suffix += "入口未显示，已跳过"
+        notes = []
+        if completed:
+            notes.append("、".join(EVENT_NAMES[k] for k in completed) + "已完成")
+        if skipped:
+            notes.append("、".join(EVENT_NAMES[k] for k in skipped) + "入口未显示，已跳过")
+        suffix = " · ".join(notes)
         if not checked:
             return "empty", suffix
         if suffix:
@@ -258,21 +399,7 @@ class RewardTasks:
         if not self.options.sign_enabled:
             return "skip", "签到已关闭"
         page = self.open_page("events", "城中大事", {"event_list", "signin"})
-        # The left menu appears first. The reward grid and tomorrow/today
-        # ribbon animate in later, even when the correct event is selected.
-        if page.scene == "event_list":
-            self.log("等待活动列表和奖励卡片展开")
-            self.wait(1.05)
-            page = self.until(
-                {"event_list", "signin"}, self.timing.page_seconds, "未确认活动列表"
-            )
-        if page.event_name and page.sign_status == "unknown":
-            page = self.until(
-                {"signin"},
-                self.timing.page_seconds,
-                "签到卡片尚未加载完成",
-                check=lambda v: bool(v.event_name) and v.sign_status != "unknown",
-            )
+        page = self.settle_sign_entry(page)
         # The left side lists events even while the previous event is fading out.
         # Track the full selection, not just the labels visible on the first frame.
         # A generic sign-in button cannot identify a missing event.
@@ -280,22 +407,13 @@ class RewardTasks:
         pending = [name for name in self.options.events if name not in checked]
         claimed = len(checked)
         available = []
+        completed = []
         while pending:
-            name, page = self.next_sign(page, pending, checked)
+            name, page = self.select_sign_event(page, pending, checked, completed)
             if not name:
                 break
             pending.remove(name)
             label = EVENT_NAMES[name]
-            if page.event_name != name:
-                self.press(page, name, label)
-            page = self.until(
-                {"signin"},
-                self.timing.page_seconds,
-                f"未确认{label}的今日奖励",
-                check=lambda v, expected=name: (
-                    v.event_name == expected and v.sign_status != "unknown"
-                ),
-            )
             if name == "fortnight":
                 current = self._fortnight(page)
                 if current is None:
@@ -335,16 +453,11 @@ class RewardTasks:
                     self.claim_started = False
                     claimed += 1
                 if pending:
-                    page = self.until(
-                        {"signin"},
-                        self.timing.page_seconds,
-                        "请先关闭奖励弹窗",
-                        check=lambda v, expected=name: v.event_name == expected,
-                    )
+                    page = self.sign_after_claim(name)
             else:
                 raise Manual(label + "领取条件不明确，未点击")
             checked.append(name)
-        return self.sign_result(checked, claimed, available, pending)
+        return self.sign_result(checked, claimed, available, pending, completed)
 
 
     def _daily(self, task):

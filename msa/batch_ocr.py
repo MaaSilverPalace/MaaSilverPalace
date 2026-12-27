@@ -9,6 +9,12 @@ import onnxruntime as ort
 from maa.define import OCRResult, TemplateMatchResult
 from onnx import TensorProto, helper
 
+# Keep each recognition pass at or below 120 time steps (batch * width / 8).
+# Larger logits caused a sharp DirectML slowdown on the bundled PP-OCRv5 model.
+_SHORT_LINE = (1, 320)
+_SHORT_BATCH = (3, 320)
+_LONG_LINE = (1, 800)
+
 
 def _session(model, shape):
     # Fix the symbolic axes before DirectML builds the graph. Reusing a
@@ -102,7 +108,7 @@ class BatchOCR:
         model = _recognizer(folder / "rec.onnx", len(self.keys))
         self.sessions = {
             shape: _session(model, (shape[0], 3, 48, shape[1]))
-            for shape in ((1, 320), (8, 320), (2, 800))
+            for shape in (_SHORT_LINE, _SHORT_BATCH, _LONG_LINE)
         }
         # Apply per-channel ImageNet normalization once per byte value.
         mean = np.array([0.485, 0.456, 0.406])
@@ -144,12 +150,10 @@ class BatchOCR:
     def read(self, data, *, line, threshold):
         h, w = data.shape[:2]
         if line:
-            if w * 48 > 800 * h:
+            if w * 48 > _LONG_LINE[1] * h:
                 return None
-            # Reuse the full-page recognizer's long-line graph. _lines pads
-            # the unused slot and decodes only the supplied crop.
-            batch, width = (1, 320) if w * 48 <= 320 * h else (2, 800)
-            return list(self._lines(data, [(0, 0, w, h)], batch, width, threshold))
+            shape = _SHORT_LINE if w * 48 <= _SHORT_LINE[1] * h else _LONG_LINE
+            return list(self._lines(data, [(0, 0, w, h)], *shape, threshold))
         if (w, h) != (1280, 720):
             return None
         boxes = self._detect(data)
@@ -157,9 +161,9 @@ class BatchOCR:
             return None
         short, long = [], []
         for box in boxes:
-            (short if box[2] * 48 <= box[3] * 320 else long).append(box)
-        hits = list(self._lines(data, short, 8, 320, threshold))
-        hits.extend(self._lines(data, long, 2, 800, threshold))
+            (short if box[2] * 48 <= box[3] * _SHORT_BATCH[1] else long).append(box)
+        hits = list(self._lines(data, short, *_SHORT_BATCH, threshold))
+        hits.extend(self._lines(data, long, *_LONG_LINE, threshold))
         return sorted(hits, key=lambda hit: hit.box[0])
 
     @staticmethod

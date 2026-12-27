@@ -64,7 +64,7 @@ def validate(before, options):
     return reserve
 
 
-def stable(runner, read, *, attempts=6, keep=False):
+def stable(runner, read, *, attempts=6, keep=False, timeout_message=None):
     # A loading overlay can leave both the old balance and button visible.
     def observe(_index):
         view = runner.observe()
@@ -78,7 +78,9 @@ def stable(runner, read, *, attempts=6, keep=False):
     pair = stable_pair(runner.wait, observe, matches, attempts=attempts, interval=.3, keep=keep)
     if pair:
         return pair[1]
-    raise Manual("页面仍在加载，未连续确认目标和库存，已停止")
+    if callable(timeout_message):
+        timeout_message = timeout_message()
+    raise Manual(timeout_message or "页面仍在加载，未连续确认目标和库存，已停止")
 
 
 def review(runner, book, kind, task):

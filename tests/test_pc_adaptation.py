@@ -35,6 +35,7 @@ from msa.pipeline.routes import validate_platform
 from msa.pipeline.runtime import _can_recover_task, _prepare_pc_recovery
 from msa.practice import Practice
 from msa.states import identify
+from msa.vision import Hit
 from tests.test_pc_layout import city, hit, page, training
 from tests.test_pipeline_daily import pc_estate_board
 
@@ -583,6 +584,7 @@ def test_pc_assistance_is_separate_from_estate_claim():
     ready = pc_estate_board(ready=False)
     ready.hits.extend([hit("协助完成，可领取奖励", 1114, 111), hit("2", 1225, 139)])
     report = page(("协助报告", 640, 159), ("关闭", 469, 658), ("一键协助", 809, 658))
+    assert identify(report).key == "estate_report"
     done = pc_estate_board(ready=False)
     done.hits.append(hit("2/2", 1225, 139))
     r, taps = replay(ready, report, report, done)
@@ -590,10 +592,106 @@ def test_pc_assistance_is_separate_from_estate_claim():
     assert estate.assist(r, ready) is done and not r.claim_started
     assert taps == [(1225, 109), (809, 658)]
     bad = replace(report, hits=report.hits + [hit("消耗100", 810, 616)])
+    assert identify(bad).mode == "manual"
     r, taps = replay(ready, *[bad] * 6)
     with pytest.raises(Manual):
         estate.assist(r, ready)
     assert taps == [(1225, 109)]
+
+
+def test_pc_assistance_recovers_missing_badge_and_uses_latest_report_button():
+    missing = pc_estate_board(ready=False)
+    missing.hits.extend([
+        Hit("协助完成，", (1041, 101, 71, 20)),
+        Hit("可领取奖励", (1115, 102, 72, 20)),
+    ])
+    ready = replace(missing, hits=missing.hits + [hit("2", 1225, 139)])
+    first = pc_estate_board(ready=False)
+    first.hits.extend([hit("协助完成可领取奖励", 1114, 111), hit("2", 1225, 139)])
+    assert first.scene == ready.scene == "estate"
+    report = page(("协助报告", 640, 159), ("关闭", 469, 658), ("一键协助", 809, 658))
+    latest = page(("协助报告", 640, 159), ("关闭", 471, 659), ("一键协助", 811, 659))
+    done = pc_estate_board(ready=False)
+    done.hits.append(hit("2/2", 1225, 139))
+    r, taps = replay(missing, ready, ready, report, latest, done)
+    r.task = "estate"
+    assert estate.assist(r, first) is done
+    assert taps == [(1225, 109), (811, 659)]
+
+    changed = replace(missing, hits=missing.hits + [hit("1", 1225, 139)])
+    r, taps = replay(changed)
+    r.task = "estate"
+    with pytest.raises(Manual):
+        estate.assist(r, first)
+    assert not taps
+
+
+def test_pc_assistance_never_exempts_partial_reminders_or_reward_dialogs():
+    board = pc_estate_board()
+    board.hits.append(Hit("可领取奖励", (1115, 102, 72, 20)))
+    assert not screens.assistance(board) and not screens.estate_header(board)
+    board.hits.extend([Hit("协助完成，", (1041, 101, 71, 20)), hit("领取奖励", 640, 655)])
+    assert not screens.estate_header(board)
+
+
+def estate_image(*, crest=True, hand=True, dot=True):
+    image = Image.new("RGB", screens.BASE)
+    draw = ImageDraw.Draw(image)
+    gold = (230, 196, 135)
+    if crest:
+        for x in (37, 47, 57):
+            draw.rectangle((x, 35, x + 2, 57), fill=gold)
+        draw.polygon(((37, 41), (48, 30), (59, 41)), fill=gold)
+    draw.ellipse((1199, 84, 1252, 137), fill=(19, 41, 93))
+    if hand:
+        draw.ellipse((1216, 106, 1235, 122), outline=gold, width=3)
+    if dot:
+        draw.ellipse((1241, 87, 1250, 96), fill=(216, 45, 20))
+    return image
+
+
+@pytest.mark.parametrize("missing", ["crest", "hand", "dot", None])
+def test_pc_estate_icon_pair_without_phase_or_assistance_text(missing):
+    board = pc_estate_board()
+    board.hits = [h for h in board.hits if h.text not in ("计划阶段", "里程碑")]
+    reads = {(1206, 126, 38, 24): "3", (1211, 127, 29, 23): "3"}
+    image = estate_image(**({missing: False} if missing else {}))
+    pc_ui.estate_fields(board, lambda box: reads.get(box, ""), image)
+    assert bool(screens.income(board)) == (missing != "crest")
+    assert bool(screens.assistance(board)) == (missing is None)
+    if not missing:
+        assert identify(board).key == "estate"
+        assert screens.value(board, r"[1-3]", 1225, 139) == "3"
+        board.hits.append(hit("确认购买", 640, 361))
+        assert not screens.income(board)
+
+
+def test_pc_assistance_rechecks_badge_and_rejects_conflicts():
+    ready = pc_estate_board(ready=False)
+    ready.hits.extend([hit("协助完成，可领取奖励", 1114, 111), Hit("3", (1212, 130, 20, 12), .86)])
+    pc_ui.estate_fields(ready, lambda _: "3")
+    assert screens.at(ready, "3", 1225, 139, threshold=.94)
+    changed = replace(ready, hits=[h for h in ready.hits if h.text != "3"] + [hit("3/3", 1225, 139)])
+    wallet = replace(ready, hits=[hit("999", 1008, 40) if h.point == (1008, 40) else h for h in ready.hits])
+    gap = page()
+    for frames in ((changed,), (wallet,), (gap,) * 5):
+        runner, taps = replay(*frames)
+        with pytest.raises(Manual):
+            estate.assist(runner, ready)
+        assert not taps
+
+
+def test_pc_assist_waits_for_an_animated_report_and_never_reopens_it():
+    ready = pc_estate_board(ready=False)
+    ready.hits.extend([hit("协助完成，可领取奖励", 1114, 111), hit("3", 1225, 139)])
+    report = page(("协助报告", 639, 158), ("关闭", 470, 658), ("一键协助", 813, 657))
+    gap = page(("协助报告", 639, 158))
+    done = pc_estate_board(ready=False)
+    done.hits.append(hit("3/3", 1225, 139))
+    runner, taps = replay(ready, ready, report, gap, report, report, done)
+    runner.task = "estate"
+    assert estate.assist(runner, ready) is done
+    assert taps == [(1225, 109), (813, 657)]
 
 
 def test_two_free_items_use_pc_pitch_and_verify_both_icons():

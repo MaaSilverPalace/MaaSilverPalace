@@ -398,16 +398,39 @@ def select_stage(runner, page, name):
             page = read(runner)
         runner.press(page, group, GROUPS[group]["label"])
         page = wait_for(runner, {group})
-    horizontal_pc = page.pc and GROUPS[group].get("scroll") == "x"
+    spec = GROUPS[group]
+    grid_pc = page.pc and spec["layout"] == "grid"
+    can_settle = grid_pc or (page.pc and spec.get("scroll") == "x")
     if not card(page, name):
-        if not horizontal_pc:
+        if not can_settle:
             runner.wait(0.52)
             page = read(runner)
         page = _find_card(runner, page, name)
 
+    anchors = _scroll_titles(page, (name,)) if grid_pc else []
+    anchor = anchors[0][1] if len(anchors) == 1 else None
+
+    def target(view):
+        # Check for replaced or competing labels before accepting either
+        # frame. catalogue() treats duplicate or merged prices as missing.
+        if anchor and not view.transition and view.scene == "training":
+            cx, cy, bx, _ = card_controls(view, "grid", *anchor)
+            for h in view.hits:
+                if h.icon or h.score < .78:
+                    continue
+                if h.text in GROUP_BY_NAME and h.text != name and near(h.point, anchor, 16):
+                    raise Manual("历练卡片标题变化，未点击")
+                price = re.fullmatch(r"(\d{1,3})(前往)?", h.text)
+                if not price or int(price[1]) == energy_cost(name):
+                    continue
+                x, tolerance = ((cx + bx) // 2, 17) if price[2] else (cx, 36)
+                if abs(h.point[0] - x) < tolerance and abs(h.point[1] - cy) < 18:
+                    raise Manual(f"「{name}」标价变化，未点击")
+        return card(view, name)
+
     def settling(view):
-        # A final snap to the list boundary can shift the button by a full
-        # 36 px. Discard its old position and require a new complete pair.
+        # A missing grid button or a final snap of the sliding list requires
+        # a fresh pair. Discard the previous position while the card moves.
         if view.transition or view.scene == "unknown":
             return True
         listing = catalogue(view)
@@ -415,8 +438,10 @@ def select_stage(runner, page, name):
                 and all(stage.cost in (None, energy_cost(name)) and stage.entry in ("前往", "待确认")
                         for stage in listing.stages if stage.name == name))
 
-    stable_tap(runner, page, lambda v: card(v, name), name + " · 前往",
-               settling=settling if horizontal_pc else None)
+    if grid_pc and not settling(page):
+        raise Manual(f"「{name}」目录或标价变化，未点击")
+    stable_tap(runner, page, target, name + " · 前往",
+               settling=settling if can_settle else None)
     return wait_for(runner, {"battle_map", "battle_stage"}, 22)
 
 

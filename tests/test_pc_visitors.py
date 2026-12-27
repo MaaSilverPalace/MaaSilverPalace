@@ -72,6 +72,23 @@ def test_office_follows_the_f_legend_once(after):
         assert taps == ["down"]
 
 
+def test_office_waits_through_alternating_unknown_frames_without_scrolling_again():
+    top, bottom = office(350), office(400)
+    runner, taps = replay(top, top, *([page(), bottom] * 3), page(), bottom, bottom)
+    runner.device.next_interaction = lambda: taps.append("down")
+    pc_gift.open_dialogue(runner)
+    assert taps == ["down", "F"]
+
+
+def test_office_timeout_reports_the_missing_f_prompt_not_an_inventory_error():
+    top = office(350)
+    runner, taps = replay(top, top, *([page(), office(400)] * 5))
+    runner.device.next_interaction = lambda: taps.append("down")
+    with pytest.raises(Manual, match="滚轮切换.*对话.*F"):
+        pc_gift.open_dialogue(runner)
+    assert taps == ["down"]
+
+
 def test_office_legends_need_the_correct_line_and_agreeing_crops():
     def room():
         return page(("Enter", 84, 687), ("Alt", 1225, 68),
@@ -281,6 +298,91 @@ def test_pc_scene_cache_is_not_shared_with_android():
     assert view.scene != "gift_bag"
     view.pc = True
     assert view.scene == "gift_bag"
+
+
+@pytest.mark.parametrize("shade", ["gold", "purple", "mixed", "other"])
+def test_compact_inventory_reads_both_rows_below_the_dim_upper_edge(shade):
+    view = page(
+        ("赠送礼物", 99, 42), ("默契等级", 1191, 109), (WHO, 1037, 154),
+        (WHO + "今日可接受", 1186, 481), ("！今日可赠送：12", 1194, 535),
+        ("990/2500", 1190, 195), ("请选择要赠送的礼物", 1105, 657),
+    )
+    image = Image.new("RGB", view.size)
+    draw = ImageDraw.Draw(image)
+    gold, purple, other = (255, 214, 105), (146, 110, 230), (82, 233, 117)
+    top, bottom = {"gold": (gold, gold), "purple": (purple, purple),
+                   "mixed": (gold, purple), "other": (other, other)}[shade]
+    for x in (73, 136, 199, 263):
+        draw.line((x - 23, 568, x + 23, 568), fill=(54, 54, 52))
+        draw.line((x - 24, 617, x + 24, 617), fill=(178, 141, 72))
+        draw.line((x - 24, 618, x + 24, 618), fill=top)
+        draw.line((x - 24, 619, x + 24, 619), fill=bottom)
+    draw.rectangle((121, 579, 127, 588), fill=(254, 111, 111))
+    crops = {(1157, 492): "3/3", (1156, 491): "3"}
+    gifting.add_fields(view, image, lambda rect: crops.get(rect[:2], ""))
+    if shade in ("mixed", "other"):
+        with pytest.raises(Manual):
+            gifting.candidate(view, rarity="purple")
+        return
+    assert gifting.candidate(view, rarity="purple") == (WHO, (136, 594))
+    if shade == "purple":
+        assert gifting.candidate(view) == (WHO, (136, 594))
+    else:
+        with pytest.raises(Manual):
+            gifting.candidate(view)
+
+
+@pytest.mark.parametrize("missing", ["quality", "name", "accept", "limit", "daily"])
+def test_pc_selection_waits_for_inventory_fields_and_uses_latest_position_once(missing):
+    bag = inventory()
+    omit = {
+        "quality": lambda h: h.icon in ("gift_purple", "gift_choice"),
+        "name": lambda h: h.text == WHO,
+        "accept": lambda h: h.text.endswith("今日可接受"),
+        "limit": lambda h: h.icon == "gift_limit",
+        "daily": lambda h: h.text.startswith("今日可赠送"),
+    }[missing]
+    empty = replace(bag, hits=[h for h in bag.hits if not omit(h)])
+    shifted = replace(bag, hits=[
+        replace(h, box=(h.box[0] + 3, *h.box[1:])) if h.icon else h for h in bag.hits
+    ])
+    runner, taps = replay(bag, empty, bag, empty, bag, shifted, inventory(selected=True))
+    assert gifting.prepare(runner, WHO, rarity="purple") == WHO
+    assert taps == [(89, 583)]
+
+
+@pytest.mark.parametrize("change", ["quota", "daily", "role", "colour", "heart", "page", "cost"])
+def test_pc_inventory_conflict_after_a_gap_never_selects(change):
+    bag = inventory()
+    changed = inventory(quota=1 if change == "quota" else 2, today=7 if change == "daily" else 8)
+    if change == "role":
+        changed.hits = [replace(h, text=h.text.replace(WHO, "馨西亚二世")) for h in changed.hits]
+    if change in ("colour", "heart"):
+        alternate = {"colour": {"icon": "gift_gold"}, "heart": {"text": "普通"}}[change]
+        changed.hits = [replace(h, **alternate) if h.icon == "gift_purple" else h for h in changed.hits]
+    if change == "page":
+        changed = inventory(selected=True)
+    if change == "cost":
+        changed.hits.append(hit("购买", 700, 510))
+    missing = replace(bag, hits=[h for h in bag.hits if h.icon != "gift_limit"])
+    runner, taps = replay(bag, bag, missing, changed, changed, bag, bag)
+    with pytest.raises(Manual):
+        gifting.prepare(runner, WHO, rarity="purple")
+    assert not taps
+
+
+@pytest.mark.parametrize("missing,message", [
+    ("gift_purple", "紫色或金色"), ("gift_limit", "个人限额"), ("animation", "切换"),
+])
+def test_pc_inventory_timeout_explains_what_was_not_verified(missing, message):
+    bag = inventory()
+    pending = page() if missing == "animation" else replace(
+        bag, hits=[h for h in bag.hits if h.icon != missing]
+    )
+    runner, taps = replay(bag, *[pending] * 6)
+    with pytest.raises(Manual, match=message):
+        gifting.prepare(runner, WHO, rarity="purple")
+    assert not taps
 
 
 @pytest.mark.parametrize("change", ["ok", "missing", "gray", "quota", "gain", "stock"])

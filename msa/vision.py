@@ -36,6 +36,7 @@ from .vision_helpers import (
     icon_edges,
     normalized,
     opening_arrows,
+    pc_sign_sidebar,
     resampled_edges,
     split_training_buttons,
     transition_card,
@@ -615,15 +616,18 @@ class Vision:
                         if label in group["stages"]:
                             hits.append(Hit(label,rect))
                             break
-            if result.event_name == "fortnight" and not result.guard:
+            event = result.event_name
+            if result.pc and event:
+                pc_sign_sidebar(result, read_field)
+            if event == "fortnight" and not result.guard:
                 fortnight_arrows(result, screen)
-            elif result.event_name == "opening" and not result.guard:
+            elif event == "opening" and not result.guard:
                 opening_arrows(result, screen)
             if result.scene == "guide":
                 from .roam import mark_chests
                 mark_chests(result, screen)
             if result.pc:
-                pc_ui.estate_fields(result, read_field)
+                pc_ui.estate_fields(result, read_field, screen)
                 if result.scene in ("gift_talk", "gift_bag", "gift_selected"):
                     from . import pc_gift
 

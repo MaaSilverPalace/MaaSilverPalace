@@ -7,7 +7,8 @@ import re
 from PIL import Image
 
 from . import screens
-from .vision_data import RULES
+from .dungeons import GROUP_BY_NAME, GROUPS, card_controls, energy_cost
+from .vision_data import EVENT_NAMES, RULES
 from .vision_view import Hit
 
 
@@ -265,6 +266,41 @@ def verify_stage_energy(view, read, image=None):
         view.refill_plus = _touch_refill_plus(image, x)
 
 
+def _pc_grid_controls(view, joined, read):
+    # The energy icon changes the left edge of "30前往". The title stays
+    # centred on the same card even when the detector merges both controls.
+    x, y = joined.point
+    titles = []
+    for t in view.hits:
+        group = GROUP_BY_NAME.get(t.text)
+        if t.icon or t.score < .87 or not group or GROUPS[group]["layout"] != "grid":
+            continue
+        if not (294 < t.point[0] < 1160 and 155 < t.point[1] < 575):
+            continue
+        cx, cy, bx, _ = card_controls(view, "grid", *t.point)
+        if abs((cx + bx) / 2 - x) <= 16 and abs(cy - y) <= 12:
+            titles.append(t)
+    if len(titles) != 1:
+        return None
+    title = titles[0]
+    x, y = title.point
+    price = str(energy_cost(title.text))
+    if joined.text != price + "前往":
+        return None
+
+    controls = []
+    for expected, rect in ((price, (x - 57, y + 80, 29, 23)), ("前往", (x - 5, y + 79, 49, 25))):
+        left, top, w, h = rect
+        hit = read(rect)
+        if not hit or hit.text != expected:
+            return None
+        check = read((left - 2, top - 1, w + 4, h + 2))
+        if not check or check.text != expected:
+            return None
+        controls.append(hit)
+    return controls
+
+
 def split_training_buttons(view, read):
     """At small sizes a price and its adjacent button may form one OCR box."""
     if (
@@ -279,7 +315,9 @@ def split_training_buttons(view, read):
             continue
         x, y = joined.point
         _, _, w, h = joined.box
-        if not (125 <= w <= 165 and 18 <= h <= 42 and 350 < x < 1205 and 170 < y < 600):
+        # PC merged boxes measured 121–133 px on the normalized grid.
+        width_ok = 113 <= w <= 141 if view.pc else 125 <= w <= 165
+        if not (width_ok and 18 <= h <= 42 and 350 < x < 1205 and 170 < y < 600):
             continue
         if any(
             other is not joined
@@ -289,11 +327,49 @@ def split_training_buttons(view, read):
             for other in view.hits
         ):
             continue
-        cost = read((x - 49, y - 12, 36, 25))
-        button = read((x + 16, y - 14, 55, 28))
-        if cost and button and cost.text == "30" and button.text == "前往":
+        if view.pc:
+            controls = _pc_grid_controls(view, joined, read)
+        else:
+            cost = read((x - 49, y - 12, 36, 25))
+            button = read((x + 16, y - 14, 55, 28))
+            if not (cost and button and cost.text == "30" and button.text == "前往"):
+                continue
+            controls = cost, button
+        if controls:
             view.hits.remove(joined)
-            view.hits.extend((cost, button))
+            view.hits.extend(controls)
+
+
+def pc_sign_sidebar(view, read):
+    """Verify a missing active label against its title and the PC sidebar rows."""
+    if not view.pc or view.size != screens.BASE or not (active := view.event_name):
+        return
+    label = EVENT_NAMES[active]
+    if (
+        view.scene != "signin" or screens.overlay(view)
+        or not screens.at(view, "城中大事", 86, 43)
+        or not screens.at(view, label, 1174, 142, 70, 32)
+        or any(h.point[0] < 320 for h in view.find(active))
+    ):
+        return
+    # The selected row can disappear from full-frame OCR. A single gap
+    # between visible rows or one row above the list is recoverable.
+    rows = sorted(
+        h.point[1] for h in view.hits
+        if not h.icon and h.score >= .85 and len(h.text) >= 3
+        and 45 <= h.point[0] <= 150 and 125 <= h.point[1] <= 650
+    )
+    if len(rows) < 2:
+        return
+    gaps = [(a + b) // 2 for a, b in zip(rows, rows[1:]) if abs(b - a - 142) <= 6]
+    if abs(rows[0] - 212) <= 5 and abs(rows[1] - rows[0] - 71) <= 5:
+        gaps.append(rows[0] - 71)
+    if len(gaps) != 1:
+        return
+    y = gaps[0]
+    box = (49, y - 12, 84, 24)
+    if read(box) == label and read((51, y - 11, 86, 22)) == label:
+        view.hits.append(Hit(label, box, .94))
 
 
 def fortnight_arrows(view, image):

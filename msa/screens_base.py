@@ -173,7 +173,17 @@ def amount(view, x, y, dx=35):
 def assistance(view):
     label = r"协助完成[，,]可领取奖励"
     if getattr(view, "pc", False):
-        return at(view, label, 1114, 111, 24, 10, .92)
+        reminder = at(view, r"协助完成[，,]?可领取奖励", 1114, 111, 24, 10, .92)
+        if reminder:
+            return reminder
+        # OCR may split at the comma. Exempt only the reward fragment that
+        # belongs to this hint, never an independent reward dialog.
+        first = at(view, r"协助完成[，,]?", 1078, 111, 16, 9, .92)
+        last = at(view, "可领取奖励", 1150, 111, 16, 9, .92)
+        if (first and last and abs(first.point[1] - last.point[1]) <= 5
+                and abs(first.box[0] + first.box[2] - last.box[0]) <= 14):
+            return last
+        return view.single("estate_assist_ready")
     if reminder := at(view, label, 1040, 130, 26, 10, .90):
         return reminder
     # The last glyph can wrap to a second line of the same inline hint.
@@ -181,6 +191,33 @@ def assistance(view):
     last = at(view, "励", 981, 141, 10, 7, .94)
     if first and last and abs(first.box[0] - last.box[0]) <= 8:
         return first
+
+
+def assistance_button(view):
+    """Locate the action on a report, never the notification on the estate itself."""
+    if view.transition or view.guard or view.dark:
+        return None
+    if view.pc:
+        title = at(view, "协助报告", 640, 166, 28, 40, .93)
+        if not title:
+            return None
+        close = at(view, "关闭", 450, 655, 72, 22, .93)
+        start = at(view, "一键协助", 830, 655, 72, 22, .95)
+        if (close and start and abs(close.point[1] - start.point[1]) <= 5
+                and abs(close.point[0] + start.point[0] - 1280) <= 12
+                and sum(h.text == "一键协助" for h in view.hits) == 1):
+            return start
+        return None
+    return (at(view, "协助报告", 640, 190, 30, 16)
+            and at(view, "关闭", 428, 664, 30, 15)
+            and at(view, "一键协助", 854, 664, 30, 15))
+
+
+def assistance_blocked(view):
+    return overlay(view) or any(
+        re.search("购买|消耗|花费|兑换|充值|不足|支付|付费", h.text)
+        for h in view.hits if not h.icon and h.score >= .6
+    )
 
 
 def overlay(view, *, estate=False):

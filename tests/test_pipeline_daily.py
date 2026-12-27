@@ -27,6 +27,7 @@ from msa.pipeline.handlers_daily import register as register_daily
 from msa.pipeline.handlers_enter import register as register_navigation
 from msa.pipeline.runtime import build_base_registry
 from msa.vision import Hit, View
+from msa.vision_helpers import pc_sign_sidebar
 
 # ---------------------------------------------------------------------------
 # Helpers & deterministic fake fixtures
@@ -636,6 +637,42 @@ def test_sign_completed_event_disappears_from_loaded_sidebar(tmp_path, claim):
     assert events[-1][1]["message"] == "十四日推演今日已领取 · 开幕签到入口未显示，已跳过"
 
 
+def test_pc_sign_rechecks_only_the_selected_row_before_skipping_absent_tab():
+    def frame(offset, second_read):
+        view = View(screens.BASE, [
+            hit("城中大事", 85, 43), hit("十四日推演", 1146, 157),
+            hit("今日已领取", 790, 390), hit("成长叙事", 79, 212 + offset),
+            hit("拾星入夜", 76, 283 + offset),
+        ], pc=True)
+        crops = {(49, 129 + offset, 84, 24): "十四日推演", (51, 130 + offset, 86, 22): second_read}
+        pc_sign_sidebar(view, crops.__getitem__)
+        return view
+
+    absent = frame(0, "开幕签到")
+    assert not absent.single("fortnight") and not absent.single("opening")
+    good = [frame(offset, "十四日推演") for offset in (-1, 2, 0)]
+    runner, dev, _, _ = _make_runner(good, is_pc=True)
+    assert runner.next_sign(absent, ["opening"], ["fortnight"]) == (None, good[-1])
+    assert dev.captures == 3 and not dev.inputs
+
+    runner, dev, _, _ = _make_runner([good[0], absent, good[1]], is_pc=True)
+    with pytest.raises(Manual, match="未确认开幕签到"):
+        runner.next_sign(good[0], ["opening"], ["fortnight"])
+    assert not dev.inputs
+
+
+def test_pc_sign_selected_opening_recovers_between_sidebar_rows_without_hiding_other_tab():
+    view = View(screens.BASE, [
+        hit("城中大事", 86, 43), hit("开幕签到", 1202, 127),
+        hit("十四日推演", 88, 140), hit("成长叙事", 80, 282),
+        hit("已领取", 700, 629), hit("明日可领", 826, 629),
+    ], pc=True)
+    crops = {(49, 199, 84, 24): "开幕签到", (51, 200, 86, 22): "开幕签到"}
+    pc_sign_sidebar(view, crops.__getitem__)
+    assert view.single("opening").point == (91, 211)
+    assert view.single("fortnight").point == (88, 140)
+
+
 def test_sign_check_only_multi_event_reports_available_without_claiming(tmp_path):
     pdir = _prepare_daily_pipeline_dir(tmp_path)
     first_done = activity_view("十四日推演", "已领取", "明日可领")
@@ -1043,6 +1080,40 @@ def test_estate_exit_waits_for_balance_without_leaving_a_changed_page(blocked):
     else:
         estate_mod.leave(runner, board)
         assert dev.inputs == [(1185, 42)]
+
+
+@pytest.mark.parametrize("claim", [False, True])
+def test_pc_estate_checks_assistance_during_cooldown_only_when_authorized(tmp_path, claim):
+    board = pc_estate_board(ready=False)
+    board.hits = [h for h in board.hits if h.text not in ("计划阶段", "里程碑")]
+    board.hits.extend([
+        hit("城市地产", 48, 44, icon="estate_crest"),
+        hit("协助完成", 1225, 109, icon="estate_assist_ready"),
+        hit("3", 1225, 138),
+    ])
+    report = View(screens.BASE, [
+        hit("协助报告", 639, 158), hit("关闭", 470, 658), hit("一键协助", 813, 657),
+    ], pc=True)
+    done = pc_estate_board(ready=False)
+    done.hits.append(hit("3/3", 1225, 138))
+
+    def advance(action, dev):
+        if action == ("tap", 1225, 108):
+            dev.frames = [report]
+        elif action == ("tap", 813, 657):
+            dev.frames = [done]
+
+    runner, dev, events, _ = _make_runner(
+        [board], is_pc=True, serial="pc-cn-assist",
+        options=TaskOptions(claim_estate=claim), on_input=advance,
+    )
+    assert run_pipeline(
+        runner, {"op": "run", "tasks": ["estate"]}, root=tmp_path,
+        registry=_daily_registry(), pipeline_dir=_prepare_daily_pipeline_dir(tmp_path),
+    ) == "done"
+    assert dev.inputs == ([(1225, 108), (813, 657)] if claim else [])
+    assert events[-1][1]["status"] == "empty"
+    assert not (tmp_path / "actions.jsonl").exists()
 
 
 def test_estate_pc_claim_and_multi_task_leave_behavior(tmp_path):

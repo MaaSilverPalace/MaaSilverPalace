@@ -2,7 +2,8 @@
 
 from itertools import pairwise
 
-from . import screens
+from . import pc_events, screens
+from .pc_events import completed_event as completed_event, event_rows as event_rows
 
 # Only destinations with an independently verified arrival page are usable.
 SHORTCUTS = {"events": "F1", "guide": "F2", "warrant": "L"}
@@ -320,6 +321,7 @@ def enrich(view, image, read=None):
 
     if menu(view) and not view.find("mail") and envelope(image):
         view.hits.append(Hit("邮箱", (930, 208, 28, 19), 1, "mail"))
+    pc_events.enrich(view, image, read)
     if view.pc and view.size == screens.BASE and read:
         _practice_fields(view, read)
         _world_fields(view, read)
@@ -384,8 +386,8 @@ def exit_anchor(view):
         view.find("mail_empty") or view.single("mail_all", bottom=0.8)
     ):
         return screens.at(view, "邮件|邮箱", 89, 43)
-    if view.scene in {"signin", "event_list"} and view.find("sign"):
-        header = screens.at(view, "城中大事", 86, 43)
+    if view.scene in {"signin", "event_list"} and (view.find("sign") or event_rows(view)):
+        header = pc_events.header(view)
         if header and view.event_name == "fortnight":
             # OCR alternates between including and excluding the icon next
             # to 城中大事. The event title stays fixed in the content pane.
@@ -397,21 +399,102 @@ def exit_anchor(view):
         return screens.at(view, "侦探行令", 97, 32)
 
 
+def _estate_icons(view, image):
+    """Match the building crest and the blue assistance medallion together."""
+    import numpy as np
+    from .vision import Hit
+
+    def gold(rgb):
+        r, g, b = rgb
+        return (r > 145) & (g > 122) & (r - b > 23) & (g - b > 12)
+
+    # Tall gold pillars, a peaked roof and a dark opening between the pillars.
+    crest = gold(np.asarray(image.crop((33, 26, 64, 62)), dtype=np.int16).transpose(2, 0, 1))
+    if not (.22 < crest.mean() < .45 and crest[9:32, 3:8].mean() > .40
+            and crest[9:32, 23:28].mean() > .40 and crest[5:17, 13:18].mean() > .40
+            and crest[23:30, 7:10].mean() < .28):
+        return
+    r, g, b = np.asarray(image.crop((1203, 83, 1255, 125)), dtype=np.int16).transpose(2, 0, 1)
+    blue = (b > 48) & (b - r > 26) & (b - g > 12) & (r < 75)
+    if blue[11:41, :45].mean() < .40 or blue[17:32, 36:45].mean() < .55:
+        return
+    view.hits.append(Hit("城市地产", (33, 26, 31, 36), icon="estate_crest"))
+    # A running assignment has the same blue background but a grey symbol
+    # and no red notification. A red pixel elsewhere is never sufficient.
+    hand = gold((r, g, b))[22:42, 11:36]
+    dot = ((r > 165) & (r - g > 78) & (r - b > 75))[:17, 34:52]
+    if .14 < hand.mean() < .46 and 32 <= dot.sum() <= 110:
+        view.hits.append(Hit("协助完成", (1203, 87, 45, 45), icon="estate_assist_ready"))
+
+
+def _estate_panel(view):
+    # The phase text over the moving map is frequently absent in full-frame OCR.
+    title = screens.at(view, "城市地产", 103, 42)
+    if view.single("estate_crest"):
+        return title or screens.at(view, "里程碑", 68, 178) or screens.at(
+            view, r"当前可领取[*★]?|(?:[0-5]\d[:：])?[0-5]\d后可领取收益", 222, 75, 48, 10, .85
+        )
+    return title and (screens.at(view, "里程碑", 68, 178) or screens.at(view, "计划阶段", 639, 100))
+
+
 def estate_header(view):
-    return bool(
-        screens.at(view, "城市地产", 103, 42)
-        and screens.at(view, "计划阶段", 639, 100)
-        and screens.at(view, "里程碑", 68, 178)
-        and not screens.overlay(view, estate=True)
-    )
+    return bool(_estate_panel(view) and not screens.overlay(view, estate=True))
 
 
-def estate_fields(view, read):
+def _estate_assistance_fields(view, read):
+    from .vision import Hit
+
+    badge = screens.at(view, r"\d(?:/\d)?", 1225, 139, 16, 10, .8)
+    reminder = screens.assistance(view)
+    if not reminder and not (badge and "/" in badge.text):
+        # Check the entire hint before the modal filter sees “领取奖励”.
+        box = (1035, 98, 159, 26)
+        text = read(box).replace(",", "，")
+        if (text in ("协助完成，可领取奖励", "协助完成可领取奖励")
+                and text == read((1037, 99, 155, 24)).replace(",", "，")):
+            old = screens.at(view, r"协助完成[，,]?可领取奖励", 1114, 111, 24, 10, .5)
+            if old:
+                view.hits.remove(old)
+            reminder = Hit(text, box)
+            view.hits.append(reminder)
+
+    if badge and (not reminder or badge.score >= .94):
+        return
+    box = (1206, 126, 38, 24)
+    text = read(box)
+    if badge and text != badge.text:
+        return
+    if reminder:
+        if text not in ("1", "2", "3") or text != read((1211, 127, 29, 23)):
+            return
+    elif text not in ("1/1", "2/2", "3/3") or text != read((1209, 127, 34, 22)):
+        return
+    if badge:
+        view.hits.remove(badge)
+    view.hits.append(Hit(text, box))
+
+
+def estate_fields(view, read, image=None):
     """A separator can be misread as a decimal point, the small badge can be missed."""
     from .vision import Hit
 
+    if view.transition or view.guard or view.dark or view.size != screens.BASE:
+        return
+    if image is not None:
+        _estate_icons(view, image)
+    if not _estate_panel(view):
+        if not (screens.at(view, "计划阶段", 639, 100) and screens.at(view, "里程碑", 68, 178)):
+            return
+        box = (61, 28, 86, 28)
+        if read(box) != "城市地产":
+            return
+        view.hits.append(Hit("城市地产", box))
+    _estate_assistance_fields(view, read)
     if not estate_header(view):
         return
+    ready = screens.at(view, r"当前可领取[*★]?", 242, 75, 20, 8, .8)
+    if ready and ready.score < .92 and read((209, 64, 73, 22)) == "当前可领取":
+        view.hits[view.hits.index(ready)] = Hit("当前可领取", ready.box)
     for x, y, dx, box in (
         (122, 103, 26, (57, 89, 93, 28)), (265, 103, 19, (222, 89, 65, 28)),
         # Six-digit balances start just right of the currency icons. Both
@@ -424,13 +507,6 @@ def estate_fields(view, read):
             left, top, w, h = box
             if read(box) == read((left + 2, top + 1, w - 3, h - 2)) == label:
                 view.hits[view.hits.index(old)] = Hit(label, old.box)
-    if not screens.at(view, r"\d(?:/\d)?", 1225, 139, 16, 10, .8):
-        box = (1206, 126, 38, 24)
-        text = read(box)
-        if (text in ("1", "2", "3") and screens.assistance(view)
-                and text == read((1211, 127, 29, 23))) or (text in ("1/1", "2/2", "3/3") and not screens.assistance(view)
-              and text == read((1209, 127, 34, 22))):
-            view.hits.append(Hit(text, box))
 
 
 def income(view):

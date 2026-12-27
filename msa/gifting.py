@@ -10,6 +10,7 @@ from .gifting_view import (
     DAILY_MAX,
     PERSON_MAX,
     NoGiftsLeft,
+    _bag_choices,
     _batch_plan,
     _selection_state,
     add_fields,
@@ -278,17 +279,70 @@ def _open_bag(runner, target):
     return first, name
 
 
+def _pc_bag_target(runner, first, name, slot, rarity):
+    """The visitor panel can be legible before the card bases finish fading in."""
+    from .flow import Manual
+    from .jobs import ensure, stable
+
+    # Gaps discard coordinates, not the previously verified spending limits.
+    known = {"收礼人": name} if name else {}
+    wanted = f"第 {slot} 格" if slot else "紫色或金色" if rarity else "带爱心的紫色"
+    reason = "礼物库存仍在变化，未选择"
+
+    def remember(key, value):
+        if value and known.setdefault(key, value) != value:
+            raise Manual(f"赠礼{key}读数冲突，未选择")
+
+    def read(view):
+        nonlocal reason
+        ensure(view)
+        if not view.pc or view.scene != "gift_bag" or screens.overlay(view):
+            raise Manual("已离开 PC 礼物库存，未选择")
+        who, today, limit = visitor(view), daily(view), icon(view, "gift_limit")
+        remember("收礼人", who)
+        remember("今日余量", today)
+        for h in view.hits:
+            if h.icon == "gift_mark":
+                raise Manual("礼物页已有已选礼物，请先清空选择")
+            if h.icon == "gift_limit":
+                remember("个人限额", h.text)
+            if not h.icon and h.score >= .93 and h.text.endswith("今日可接受"):
+                remember("收礼人", h.text.removesuffix("今日可接受"))
+        if not (who and today and limit and pc_gift.recipient(view)):
+            reason = "未连续确认收礼人、今日余量或个人限额，未选择"
+            return None
+        _, choices, _, _ = _bag_choices(view, slot, rarity, allow_empty=True)
+        if not choices:
+            reason = f"未确认可用的{wanted}礼物，未选择"
+            return None
+        point = choices[0]
+        for h in view.hits:
+            if h.point == point and h.icon in ("gift_purple", "gift_gold", "gift_slot"):
+                remember("礼物位置" if h.icon == "gift_slot" else "品质或偏好", (h.icon, h.text))
+        reason = "礼物位置尚未稳定，未选择"
+        return who, point
+
+    read(first)
+    return stable(runner, read, timeout_message=lambda: (
+        reason if runner.last_state.mode == "ready" else "赠礼页面仍在切换，未选择"
+    ))
+
+
 def prepare(runner, target="", slot=0, *, select=True, rarity=""):
     from .flow import Manual
     from .jobs import stable
 
     first, name = _open_bag(runner, target)
     if first.scene == "gift_bag":
-        who, pt = stable(runner, lambda view: candidate(view, slot, rarity))
+        if first.pc:
+            who, pt = _pc_bag_target(runner, first, name, slot, rarity)
+        else:
+            who, pt = stable(runner, lambda view: candidate(view, slot, rarity))
         if name and name != who:
             raise Manual("当前赠礼对象与指定收礼人不符，未赠礼" if target else "访客已变化")
         name = who
         if select:
+            runner.wait(0)
             runner.device.tap(*pt)
             runner.until({"gift_selected"}, 8, "未确认礼物选择，只选取一次")
     return name

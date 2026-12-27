@@ -14,6 +14,9 @@ class CatalogueReplay(Replay):
     def scroll_training(self, size):
         self.actions.append(("scroll_training", size))
 
+    def wheel_pc_cards(self, x, y, direction):
+        self.actions.append(("wheel_pc_cards", x, y, direction))
+
 
 def potential(pc, *rows):
     if pc:
@@ -58,7 +61,8 @@ def test_equipment_clipped_price_requires_scroll_and_fresh_controls(pc):
     replay = CatalogueReplay(edge, last)
     found = combat_nav._find_card(replay.runner(), edge, name)
     assert combat_nav.card(found, name)
-    assert replay.actions == [("gesture", 1000, 355, 508, 355, 600)]
+    expected = ("wheel_pc_cards", 1069, 357, 1) if pc else ("gesture", 1000, 355, 508, 355, 600)
+    assert replay.actions == [expected]
 
 
 @pytest.mark.parametrize("pc,bottom_y", [(False, 536), (True, 505)])

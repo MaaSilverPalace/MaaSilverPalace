@@ -9,12 +9,15 @@ from msa import combat, combat_nav, pc_hud, screens
 from msa.flow import Manual
 from msa.ledger import Ledger
 from msa.practice import Practice
+from msa.vision_helpers import split_training_buttons
+from msa.vision_view import Hit
 from tests.test_pc_adaptation import replay, stage
 from tests.test_pc_layout import city, hit, page, training
 from tests.test_pc_settlement import pc_offer
 
 
 NAME = "逃犯的计谋"
+GRID = "亡者的谕示"
 
 
 def difficulty():
@@ -92,6 +95,75 @@ def test_conflicting_card_blocks_travel(changed):
     runner, taps = replay(changed)
     with pytest.raises(Manual):
         combat_nav.select_stage(runner, listing(940), NAME)
+    assert not taps
+
+
+def grid_card(dx=0, *, name=GRID, price="30", button="前往"):
+    return training((name, 558 + dx, 353), (price, 525 + dx, 445), (button, 580 + dx, 445))
+
+
+@pytest.mark.parametrize("box", [(480, 434, 121, 22), (468, 434, 133, 22)])
+def test_grid_splits_merged_price_and_button_from_the_same_title(box):
+    view = training((GRID, 558, 353), ("英雄的道路", 557, 216))
+    joined = Hit("30前往", box, .998)
+    view.hits.append(joined)
+    crops = {
+        (501, 433, 29, 23): "30", (499, 432, 33, 25): "30",
+        (553, 432, 49, 25): "前往", (551, 431, 53, 27): "前往",
+    }
+    read = Mock(side_effect=lambda rect: Hit(crops[rect], rect))
+    split_training_buttons(view, read)
+    assert joined not in view.hits and read.call_count == 4
+    assert combat_nav.card(view, GRID).point == (577, 444)
+    assert not combat_nav.card(view, "英雄的道路")
+
+
+@pytest.mark.parametrize("values", [("30", "60"), ("30", "30", "前往", "未解锁")])
+def test_grid_conflicting_crop_never_supplies_a_tap(values):
+    view = training((GRID, 558, 353))
+    joined = Hit("30前往", (480, 434, 121, 22))
+    view.hits.append(joined)
+    readings = iter(values)
+    split_training_buttons(view, lambda rect: Hit(next(readings), rect))
+    assert joined in view.hits and not combat_nav.card(view, GRID)
+
+
+def test_grid_missing_button_and_animation_discard_stale_positions():
+    target = stage(95)
+    target.hits[:2] = [hit(GRID, 113, 43), hit(GRID + "·三阶", 1035, 80)]
+    moving = grid_card(1)
+    moving.transition = True
+    missing = training((GRID, 558, 353), ("30", 525, 445))
+    runner, taps = replay(moving, grid_card(), missing, grid_card(-3), grid_card(3), target)
+    assert combat_nav.select_stage(runner, grid_card(), GRID) is target
+    assert taps == [(583, 445)]
+
+
+@pytest.mark.parametrize("changed", [
+    grid_card(price="60"), grid_card(name="英雄的道路"), grid_card(button="未解锁"),
+    training((GRID, 558, 353), ("60前往", 540, 445)),
+])
+def test_grid_conflict_stops_even_if_original_card_returns(changed):
+    runner, taps = replay(changed, grid_card(), grid_card())
+    with pytest.raises(Manual):
+        combat_nav.select_stage(runner, grid_card(), GRID)
+    assert not taps
+
+
+@pytest.mark.parametrize("conflict", [("60", 511, 445), ("英雄的道路", 555, 353)])
+def test_grid_rejects_conflicting_labels_in_the_confirmation_frame(conflict):
+    changed = grid_card()
+    changed.hits.append(hit(*conflict))
+    runner, taps = replay(changed, grid_card(), grid_card())
+    with pytest.raises(Manual):
+        combat_nav.select_stage(runner, grid_card(), GRID)
+    assert not taps
+
+
+def test_grid_continuous_motion_never_taps():
+    runner, taps = replay(*[grid_card(dx) for dx in (7, -7) * 5])
+    with pytest.raises(Manual):
+        combat_nav.select_stage(runner, grid_card(-7), GRID)
     assert not taps
 
 
