@@ -12,6 +12,24 @@ from .ui_stability import near, stable_pair
 from .vision import USER
 
 COOLDOWN_SECONDS = 300
+# Per observation, in the same order as the two production counters. A change
+# within this range is not proof that a collection went through.
+MAX_BOND_STEP = 100
+MAX_COIN_STEP = 8
+
+
+def _wallet_continuous(first, second):
+    # The upper wallet can tick in either direction while the board is open.
+    return (abs(second.bonds - first.bonds) <= MAX_BOND_STEP
+            and abs(second.coins - first.coins) <= MAX_COIN_STEP)
+
+
+def _production_continuous(first, second):
+    # Uncollected income may increase. A reset could be another collection.
+    return all(
+        0 <= b - a <= limit
+        for a, b, limit in zip(first, second, (MAX_BOND_STEP, MAX_COIN_STEP), strict=True)
+    )
 
 
 def checked(runner):
@@ -77,11 +95,7 @@ def _missed(row, samples):
             info and info.ready and info.balances() == row["before"] and info.production
             for info in samples
         )
-        and all(
-            0 <= b - a <= limit
-            for first, second in pairwise(samples)
-            for a, b, limit in zip(first.production, second.production, (100, 8))
-        )
+        and all(_production_continuous(a.production, b.production) for a, b in pairwise(samples))
         and samples[-1].production[0] > samples[0].production[0]
     )
 
@@ -99,7 +113,9 @@ def _archive_stale(book, row, first, second, *, review):
         or not second.ready
         or not first.production
         or not second.production
-        or first.balances() != second.balances()
+        or not near(first.ready, second.ready, 8)
+        or not _wallet_continuous(first, second)
+        or not _production_continuous(first.production, second.production)
         or book.latest("estate") != row
     ):
         return None
@@ -112,6 +128,7 @@ def reconcile(runner, book, row, *, collect=False):
     # A stable cooldown is enough to finish collection. Only report amounts
     # actually seen on the screen, never amounts from production estimates.
     before = row["before"]
+    submitted = datetime.fromisoformat(row["at"])
     previous = None
     samples = []
     for _ in range(6):
@@ -125,18 +142,22 @@ def reconcile(runner, book, row, *, collect=False):
         if not result or result.ready:
             previous = None
             continue
+        if (datetime.now() - submitted).total_seconds() >= COOLDOWN_SECONDS:
+            # A cooldown from a later harvest cannot verify this ledger entry.
+            previous = None
+            continue
         delta = (result.bonds - before["bonds"], result.coins - before["coins"])
-        if collect and result.wait and previous is not None and (
-            delta != previous or min(delta) < 0 or max(delta) == 0
-        ):
-            message = "已收取地产收益 · 已进入冷却"
-            book.save(row, "complete", message, cooldown=result.wait)
-            return message
-        if min(delta) >= 0 and max(delta) > 0 and delta == previous:
+        # Even a stable positive difference can be a single ordinary wallet tick.
+        if (delta == previous and min(delta) >= 0
+                and (delta[0] > MAX_BOND_STEP or delta[1] > MAX_COIN_STEP)):
             message = f"已收取地产收益 · 证券 +{delta[0]:,} · 古董币 +{delta[1]:,}"
             book.save(
                 row, "complete", message, after=result.balances(), cooldown=result.wait
             )
+            return message
+        if collect and result.wait and previous is not None:
+            message = "已收取地产收益 · 已进入冷却，到账金额未核实"
+            book.save(row, "complete", message, cooldown=result.wait)
             return message
         previous = delta
     if collect and _missed(row, samples) and book.latest("estate") == row:
@@ -151,7 +172,8 @@ def reconcile(runner, book, row, *, collect=False):
             row, "pending", "余额未变且产出持续增加，重试收益区一次", attempt=2
         )
         runner.device.tap(*point)
-        return reconcile(runner, book, row)
+        # Attempt 2 cannot pass _missed again, even if the wallet keeps ticking.
+        return reconcile(runner, book, row, collect=True)
     raise Manual("未识别到稳定的收益冷却，已停止收取")
 
 
@@ -163,7 +185,7 @@ def assist(runner, scene):
     before = income(scene)
 
     def ready(index):
-        nonlocal expected, saw_hint
+        nonlocal expected, saw_hint, before
         view = scene if not index else runner.observe()
         if view.pc != pc or view.size != scene.size or view.guard:
             raise Manual("地产页面已变化，未检查协助")
@@ -177,8 +199,9 @@ def assist(runner, scene):
         info = income(view)
         if not info:
             return None
-        if before and info.balances() != before.balances():
-            raise Manual("地产余额发生变化，未点击协助")
+        if before and not _wallet_continuous(before, info):
+            raise Manual("地产余额读数跳变，未点击协助")
+        before = info
         if not pc:
             # A missing hint must settle just like a visible one. Once seen,
             # a gap invalidates that sample and cannot stand for "no task".
@@ -306,7 +329,11 @@ def process_board(runner, scene, root):
                 return "done", reconcile(runner, book, last, collect=True)
         if info.wait:
             return "empty", "收益冷却中 · " + info.wait + " 后可领取"
+
+        last_read = info
+
         def read_income(index):
+            nonlocal last_read
             view = runner.observe() if index else scene
             if view.pc != scene.pc or view.size != scene.size or screens.overlay(view, estate=True):
                 raise Manual("地产页面已变化，未收取收益")
@@ -315,16 +342,26 @@ def process_board(runner, scene, root):
             if view.scene not in ("estate", "unknown"):
                 raise Manual("已离开地产，未收取收益")
             current = income(view)
-            if current and (not current.ready or current.balances() != info.balances()):
-                raise Manual("地产余额或入口发生变化，未收取收益")
+            if not current:
+                return None
+            if not current.ready:
+                raise Manual("地产已进入冷却，未收取收益")
+            if not _wallet_continuous(last_read, current):
+                raise Manual("地产余额读数跳变，未收取收益")
+            if (last_read.production and current.production
+                    and not _production_continuous(last_read.production, current.production)):
+                raise Manual("地产可收取产出发生异常变化，未收取收益")
+            last_read = current
             return current
 
         pair = stable_pair(runner.wait, read_income, lambda a, b: near(a.ready, b.ready, 8))
         if not pair:
-            raise Manual("地产余额或入口发生变化，未收取收益")
+            raise Manual("未连续确认地产余额和领取入口，未收取收益")
         previous, again = pair
+        if again.balances() != info.balances():
+            runner.log("地产 · 余额小幅变动，使用本次收取前的最新读数")
         row = book.preview(
-            "estate", ESTATE, info.balances(), info.summary, {}, replay=True
+            "estate", ESTATE, again.balances(), again.summary, {}, replay=True
         )
         runner.wait(0)
         runner.claim_started = True
