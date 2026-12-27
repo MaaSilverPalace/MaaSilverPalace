@@ -7,7 +7,7 @@
     <Nullable>enable</Nullable>
     <ApplicationIcon>App.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>0.2.4</Version>
+    <Version>0.3.0</Version>
     <Product>MaaSilverPalace</Product>
     <AssemblyName>MaaSilverPalace</AssemblyName>
     <RootNamespace>MSA</RootNamespace>
