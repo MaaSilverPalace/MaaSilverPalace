@@ -17,7 +17,7 @@ namespace MSA;
 
 public partial class MainWindow : Window
 {
-    private readonly Workspace vm = new();
+    private readonly Workspace vm = new(deferHistory:true);
     private readonly Worker worker = new();
     private readonly Stopwatch watch = new();
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(1) };
@@ -33,6 +33,7 @@ public partial class MainWindow : Window
     private string livePrefix = "";
     private bool closing;
     private bool exportingDiagnostics;
+    private bool logScrollPending;
 
     public MainWindow()
     {
@@ -55,14 +56,8 @@ public partial class MainWindow : Window
         TimerPage.QueueRequested += () => HomeNav.IsChecked = true;
         SetSidebar(vm.SidebarCollapsed);
         timer.Tick += (_, _) => vm.Elapsed = watch.Elapsed.ToString(@"mm\:ss");
-        vm.Logs.CollectionChanged += (_, _) =>
-        {
-            if (LogScroll.IsVisible) LogScroll.ScrollToBottom();
-        };
-        LogScroll.IsVisibleChanged += (_, _) =>
-        {
-            if (LogScroll.IsVisible) LogScroll.ScrollToBottom();
-        };
+        vm.Logs.CollectionChanged += (_, _) => FollowLiveLog();
+        LiveLog.IsVisibleChanged += (_, _) => FollowLiveLog(force:true);
         liveTimer.Tick += (_, _) => UpdateLiveTime();
         liveTimer.Tick += (_, _) => vm.CheckCalendar(DateTime.Now);
         vm.PropertyChanged += (_, change) =>
@@ -78,7 +73,11 @@ public partial class MainWindow : Window
         var checkUpdatesOnStartup = vm.AutoCheckUpdates;
         vm.Log("MaaSilverPalace 已启动，正在检测运行平台");
         if (vm.IsPc) vm.Log(vm.PcPermission);
+        // Load the large files alongside discovery. Perform awaits the result
+        // before the UI becomes idle or the scheduler can submit a task.
+        vm.RequestActivityRefresh(includeHistory:true);
         await Scan(opening:true);
+        if (HistoryNav.IsChecked == true && RunHistory.SelectedIndex < 0) SelectRecord(vm.Records.FirstOrDefault());
         if (vm.IsPc && vm.PcReady &&
             Environment.GetCommandLineArgs().Contains("--pc-probe") && !closing)
             await ProbePc();
@@ -118,7 +117,12 @@ public partial class MainWindow : Window
                     break;
                 }
                 vm.CheckCalendar(DateTime.Now);
-                if(vm.Idle) vm.RefreshActivities();
+                if (vm.Idle)
+                {
+                    if (vm.PendingActivities.IsCompleted) vm.RequestActivityRefresh();
+                    await vm.PendingActivities;
+                    if (closing || OwnedWindows.OfType<TodayReport>().Any()) break;
+                }
                 var brief=new TodayReport(vm) {Owner=this};
                 brief.NavigateRequested+=target=>OnOverview(target,null);
                 brief.Show();
@@ -212,8 +216,39 @@ public partial class MainWindow : Window
             vm.Log($"{state.Label} · 持续 {state.Elapsed} · {state.Reason}");
     }
 
+    private static ScrollViewer? LogViewer(ItemsControl log) =>
+        log.Template?.FindName("LogViewer", log) as ScrollViewer;
+
+    private void FollowLiveLog(bool force = false)
+    {
+        if (logScrollPending || !LiveLog.IsVisible || vm.Logs.Count == 0) return;
+        // Reading earlier lines pauses following until the user scrolls back.
+        if (!force && LogViewer(LiveLog) is { } viewer && viewer.ScrollableHeight - viewer.VerticalOffset > 1) return;
+        // One pass after layout covers bursts and the paired add/remove at the log limit.
+        logScrollPending = true;
+        Dispatcher.InvokeAsync(() =>
+        {
+            logScrollPending = false;
+            if (LiveLog.IsVisible) LogViewer(LiveLog)?.ScrollToBottom();
+        }, DispatcherPriority.Loaded);
+    }
+
     private void OpenHistory(object sender, RoutedEventArgs e) =>
         OpenRecords(ResultTab.IsChecked == true ? vm.RecentRun : null);
+
+    private void ToggleLogView(object sender, RoutedEventArgs e)
+    {
+        if (sender == LiveLogMode)
+        {
+            vm.LiveView.Toggle();
+            FollowLiveLog(force:true);
+        }
+        else
+        {
+            vm.HistoryView.Toggle();
+            LogViewer(HistoryLog)?.ScrollToTop();
+        }
+    }
 
     private void OpenRecords(Record? record = null)
     {
@@ -230,12 +265,13 @@ public partial class MainWindow : Window
 
     private void SelectRun(object sender, SelectionChangedEventArgs e)
     {
-        HistoryScroll?.ScrollToTop();
+        vm.HistoryView.Select((RunHistory.SelectedItem as Record)?.Logs ?? []);
+        if (HistoryLog != null) LogViewer(HistoryLog)?.ScrollToTop();
         UpdateDiagnosticActions();
     }
 
     private async Task<string> Perform(string stage, Func<CancellationToken, Task<string>> work, int limit = 45,
-        bool foregroundGame = false, Action<string>? onFinished = null)
+        bool foregroundGame = false, Func<string,Task>? onFinished = null)
     {
         if (active != null) return "busy";
         using var cancel = new CancellationTokenSource();
@@ -278,11 +314,11 @@ public partial class MainWindow : Window
         try
         {
             var result = await RunWorker();
-            // Cancellation can interrupt the event stream after the durable
-            // write. A recording run always gets one final on-disk snapshot.
-            if (vm.ActivityChangesPending || onFinished != null) vm.RefreshActivities();
-            // Persist the outcome before the UI is idle, including on manual stops.
-            onFinished?.Invoke(result);
+            // A stop can cut off the final event after a durable ledger write.
+            // Start the last read before callbacks so history can save in parallel.
+            if (onFinished != null || vm.ActivityChangesPending) vm.RequestActivityRefresh();
+            if (onFinished != null) await onFinished(result);
+            await vm.PendingActivities;
             return result;
         }
         finally
@@ -364,8 +400,9 @@ public partial class MainWindow : Window
         LogTab.IsChecked=true;
         vm.Log(archive ? $"申请归档为未核实 · {entry.Task.Name}" : $"核对{entry.Label} · {entry.Task.Name}，不会重复提交消耗");
         await Perform(archive ? "正在核对归档条件…" : "正在核对上次操作…", ct=>worker.Request(request,Handle,ct), 180,
-            foregroundGame:vm.IsPc, onFinished:result=>
+            foregroundGame:vm.IsPc, onFinished:async result=>
             {
+                await vm.PendingActivities;
                 vm.Phase=vm.ReviewResult(entry,result,lastError,archive);
                 vm.Log(vm.Phase, result=="done" && !archive ? "ok" : "warning");
                 if(result=="manual") ShowActivityNotice(vm.Phase);
@@ -565,6 +602,7 @@ public partial class MainWindow : Window
         vm.Updates.Cancel();
         try { active?.Cancel(); } catch (ObjectDisposedException) { }
         worker.Shutdown(500);
+        vm.HistoryWrite.GetAwaiter().GetResult();
         SaveWindowSize();
         vm.SaveSettings();
         timer.Stop();

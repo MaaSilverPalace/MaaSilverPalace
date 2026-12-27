@@ -49,24 +49,24 @@ public partial class MainWindow : Window
     }
 
 
-    private void SaveAnimations(object sender, RoutedEventArgs e)
+    private async void SaveAnimations(object sender, RoutedEventArgs e)
     {
         vm.Animations = AnimationSwitch.IsChecked == true;
-        if (!vm.SaveSettings()) vm.Log("无法保存界面动效偏好", "warning");
+        if (!await vm.QueueSettingsWrite()) vm.Log("无法保存界面动效偏好", "warning");
     }
 
-    private void SaveFastCapture(object sender, RoutedEventArgs e)
+    private async void SaveFastCapture(object sender, RoutedEventArgs e)
     {
         vm.FastCapture = FastCaptureSwitch.IsChecked == true;
-        if (!vm.SaveSettings()) vm.Log("无法保存截图加速偏好", "warning");
+        if (!await vm.QueueSettingsWrite()) vm.Log("无法保存截图加速偏好", "warning");
     }
 
-    private void SaveDebugTools(object sender, RoutedEventArgs e)
+    private async void SaveDebugTools(object sender, RoutedEventArgs e)
     {
         vm.ShowDebugTools = DebugToolsSwitch.IsChecked == true;
         vm.Changed(nameof(Workspace.ShowDebugTools));
         if (!vm.ShowDebugTools && PreviewNav.IsChecked == true) DeviceNav.IsChecked = true;
-        if (!vm.SaveSettings()) vm.Log("无法保存调试工具显示偏好", "warning");
+        if (!await vm.QueueSettingsWrite()) vm.Log("无法保存调试工具显示偏好", "warning");
     }
 
 
@@ -123,7 +123,7 @@ public partial class MainWindow : Window
                 vm.Elapsed=watch.Elapsed.ToString(@"mm\:ss");
                 vm.CurrentRun="";
                 if(row.Status=="running" || result!="done") row.Set(result,vm.Phase);
-                FinishRecord(outcome, [row.Id], vm.Options.WithoutClaims(), label);
+                return FinishRecord(outcome, [row.Id], vm.Options.WithoutClaims(), label);
             });
     }
 

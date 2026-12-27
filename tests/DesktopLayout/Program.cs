@@ -52,15 +52,15 @@ internal static class Program
         }
         T Named<T>(string name) where T : DependencyObject => (T)window.FindName(name);
 
-        bool VisibleInFrame(FrameworkElement element)
+        // IsVisible is always false without a presentation source. Check the
+        // arranged control and its ancestors up to the detached content root.
+        bool OnPage(FrameworkElement control)
         {
-            // This test deliberately never calls Window.Show(). IsVisible is
-            // therefore false even for controls in the rendered bitmap.
-            if(element.ActualWidth<=0 || element.ActualHeight<=0) return false;
-            for(DependencyObject? node=element; node!=null; node=VisualTreeHelper.GetParent(node))
+            if (control.ActualWidth <= 0 || control.ActualHeight <= 0) return false;
+            for (DependencyObject? node = control; node != null; node = VisualTreeHelper.GetParent(node))
             {
-                if(node is UIElement {Visibility:not Visibility.Visible}) return false;
-                if(node==frame) return true;
+                if (node is UIElement { Visibility: not Visibility.Visible }) return false;
+                if (node == frame) return true;
             }
             return false;
         }
@@ -125,6 +125,11 @@ internal static class Program
         Save("overview-new");
         Named<RadioButton>("HomeNav").IsChecked = true;
         Save("home");
+        if (Environment.GetCommandLineArgs().Contains("--ui-load"))
+        {
+            UiLoadChecks.Run(window, vm);
+            return;
+        }
         if(Environment.GetEnvironmentVariable("MSA_UI_PERF")=="1")
         {
             vm.Busy=true;
@@ -574,6 +579,11 @@ internal static class Program
                 title=="免费日常" ? logs : [new(time,title,"#667993")],vm.DeviceAddress,Source:title));
         Named<RadioButton>("HomeNav").IsChecked=true;
         Named<RadioButton>("HistoryNav").IsChecked = true;
+        Save("records-highlights",874,523);
+        if (!historyLog.Items.Cast<Entry>().SequenceEqual(logs.Where(e=>e.Color=="#228465")) ||
+            !OnPage(Named<Button>("HistoryLogMode")))
+            throw new InvalidOperationException("The run did not open with its key outcomes.");
+        Named<Button>("HistoryLogMode").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Save("records");
         if(history.SelectedIndex!=0 || historyLog.Items.Count!=logs.Length || !Equals(historyLog.Items[0],logs[0]) ||
            history.ActualWidth<=0 || history.TranslatePoint(new Point(history.ActualWidth,0),frame).X>=historyLog.TranslatePoint(new Point(),frame).X)
@@ -813,7 +823,7 @@ internal static class Program
         vm.DeviceAddress="Windows";
         Save("settings-pc",874,523);
         if(!vm.ExitTask.HasSettings || vm.ExitTask.HasControls ||
-           !VisibleInFrame(Named<ComboBox>("PcStartPicker")) || !VisibleInFrame(Named<ComboBox>("PcExitPicker")))
+           !OnPage(Named<ComboBox>("PcStartPicker")) || !OnPage(Named<ComboBox>("PcExitPicker")))
             throw new InvalidOperationException("PC queue must expose display settings without standalone shutdown.");
         if(!vm.GrowthEmpty.Contains("PC 国服") || !vm.ResourceEmpty.Contains("PC 国服"))
             throw new InvalidOperationException("Offline PC guidance must refer to the selected client.");
@@ -842,7 +852,7 @@ internal static class Program
         Named<RadioButton>("DeviceNav").IsChecked=true;
         Named<RadioButton>("ConnectionTab").IsChecked=true;
         if(vm.AutoBoot || vm.AndroidIdle || Named<ComboBox>("PlatformPicker").SelectedIndex!=1 ||
-           VisibleInFrame(Named<Button>("BootButton")) || vm.BoundPlayer(mainPlayer.Serial))
+           OnPage(Named<Button>("BootButton")) || vm.BoundPlayer(mainPlayer.Serial))
             throw new InvalidOperationException("PC selection still targets Android.");
         vm.SaveStartup(initialBoot with {Platform=2});
         if(vm.ExitTask.HasSettings || vm.PcDisplayRequest(true,true)!=null)
@@ -996,7 +1006,7 @@ internal static class Program
         Named<RadioButton>("OverviewNav").IsChecked = true;
         Save("overview-growth");
         if (Environment.GetCommandLineArgs().Contains("--motion"))
-            MotionPreview.Run(window, frame, vm, output);
+            MotionPreview.Run(vm, output);
         EditTask(vm.WarrantTask);
         vm.ClaimWarrant=true;
         vm.ClaimLevels=true;
@@ -1068,6 +1078,11 @@ internal static class Program
         vm.UpdateTodayRows();
         if(vm.TodayCount!="2 / 2" || !vm.Records[0].Steps[0].Unstarted)
             throw new InvalidOperationException("A step never reached by the runner overwrote a valid earlier result.");
+        vm.Records[0]=skippedRun with {Steps=[new("sign","活动签到","需处理","领取结果未确认","manual")]};
+        vm.UpdateTodayRows();
+        if(vm.TodayCount!="1 / 2" || vm.Tasks.Single(t=>t.Id=="sign").PlanState!="需确认" ||
+           vm.SuggestedAction!="查看原因")
+            throw new InvalidOperationException("The daily index hid a pending receipt behind an earlier success.");
         vm.Records.RemoveAt(0);
         vm.UpdateTodayRows();
         vm.WarrantTask.Set("empty","暂无等级奖励");
@@ -1327,7 +1342,7 @@ internal static class Program
         vm.Busy=false;
         var checkRequest=JsonSerializer.SerializeToElement(vm.ReviewRequest(dueReview));
         Save("pending-review",874,523);
-        if(!VisibleInFrame(Named<Button>("ReviewPending")))
+        if(!OnPage(Named<Button>("ReviewPending")))
             throw new InvalidOperationException("A pending action has no visible recovery control.");
         if(!vm.ShowReviews || vm.PendingReviews.Length!=2 ||
            checkRequest.GetProperty("mode").GetString()!="check" ||
@@ -1414,7 +1429,12 @@ internal static class Program
             throw new InvalidOperationException("A settled action was offered for review.");
         vm.AllTasks.Single(t=>t.Id=="estate").Set("done","地产收益已核对 · 证券 +3,220 · 古董币 +73");
         vm.BattleTask.Set("done","单倍 1 局 · 消耗 30 精力 · 燃烧实验·二阶 · 击败 7/7");
-        vm.SaveRecord("已完成",["estate","battle"],vm.Options,"运行队列");
+        void SaveRecord(string[] tasks, string source)
+        {
+            if (!vm.SaveRecordAsync("已完成", tasks, vm.Options, source).GetAwaiter().GetResult())
+                throw new InvalidOperationException("Failed to persist run history.");
+        }
+        SaveRecord(["estate","battle"], "运行队列");
         var savedRun=vm.RecentRun!;
         if(savedRun.ActionIds is not {Length:2} || !savedRun.HasResources ||
            vm.FilterRun(savedRun with { Serial="other" }) || vm.FilterRun(savedRun with { ActionIds=null }))
@@ -1467,11 +1487,11 @@ internal static class Program
         vm.BeginRecord();
         vm.ApplyActivity(income);
         vm.ApplyActivity(payout);
-        vm.SaveRecord("已完成",["enter"],vm.Options,"检查日常");
+        SaveRecord(["enter"], "检查日常");
         if(vm.RecentRun?.HasResources!=false) throw new InvalidOperationException("Previous action ids leaked.");
         vm.BeginRecord();
         vm.ApplyActivity(reward);
-        vm.SaveRecord("已完成",["mail"],vm.Options,"免费日常");
+        SaveRecord(["mail"], "免费日常");
         if(vm.RecentRun?.ActionIds is not ["item"]) throw new InvalidOperationException("Missing direct item receipt.");
         var roamReceipt=reward with {Id="activity20", Task=new("roam_gift_20","城中漫游",""), Drops=[20,5,5,600],
             Before=JsonSerializer.SerializeToElement(new {item="城中漫游"}), Icon=null};
@@ -1481,7 +1501,7 @@ internal static class Program
         vm.ApplyActivity(roamReceipt with {Id="old", Task=new("previous","上次奖励","")});
         vm.ApplyActivity(roamReceipt with {Id="other", Serial="other"});
         vm.ApplyActivity(roamReceipt with {Id="unknown", Task=new("roam_gift_999","未知","")});
-        vm.SaveRecord("已完成",["roam"],vm.Options,"运行队列");
+        SaveRecord(["roam"], "运行队列");
         if(vm.RecentRun is not { ActionIds:["activity20"] } cityRun || !vm.FilterRun(cityRun) ||
            vm.VisibleResources.Length!=4 || vm.VisibleResources.Any(r=>r.Source!="漫游"))
             throw new InvalidOperationException("Stroll rewards must be attached to exactly their own run.");
@@ -1598,7 +1618,8 @@ internal static class Program
         vm.ClaimWarrant=vm.ClaimLevels=false;
         foreach(var row in vm.QueueRows) row.Selected=row.Id is "enter" or "warrant" or "exit";
         var runInactive=typeof(MainWindow).GetMethod("RunQueue",flags)!.CreateDelegate<Func<Task>>(window);
-        runInactive().GetAwaiter().GetResult();
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(window.Dispatcher));
+        UiLoadChecks.Drain(runInactive());
         if(vm.Records[0] is not {Outcome:"已跳过",Steps:[{Key:"enter",Unstarted:true},
             {Key:"warrant",Skipped:true},{Key:"exit",Unstarted:true}]} ||
             vm.Records[0].Serial!=vm.DeviceAddress || !vm.Phase.Contains("未开启行令领取"))

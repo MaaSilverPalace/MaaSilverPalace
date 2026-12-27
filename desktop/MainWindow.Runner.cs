@@ -128,7 +128,7 @@ public partial class MainWindow : Window
             vm.CurrentRun="";
             vm.Phase="已跳过 · 未开启行令领取";
             vm.Log(vm.Phase,"warning");
-            FinishRecord(Record.RunOutcome("skip",rows),steps,options,source);
+            await FinishRecord(Record.RunOutcome("skip",rows),steps,options,source);
             return;
         }
         var binding=vm.CaptureRun(clearCoffee ? [] : tasks,requiredSerial);
@@ -192,7 +192,7 @@ public partial class MainWindow : Window
                 foreach(var row in rows.Where(row=>row.Status=="")) row.Set("skip");
                 vm.Phase=selection.Message;
                 vm.CurrentRun="";
-                FinishRecord(Record.RunOutcome(selection.Status=="failed" ? "failed" : "skip",rows),steps,options,source);
+                await FinishRecord(Record.RunOutcome(selection.Status=="failed" ? "failed" : "skip",rows),steps,options,source);
                 if(scheduledBattle==null) OpenCharge();
                 return;
             }
@@ -237,16 +237,18 @@ public partial class MainWindow : Window
                     if(result=="done") vm.Phase=note;
                 }
                 vm.CurrentRun = "";
-                FinishRecord(outcome, steps, options, source);
+                return FinishRecord(outcome, steps, options, source);
             });
     }
 
-    private void FinishRecord(string outcome, string[] steps, TaskOptions options, string source)
+    private async Task FinishRecord(string outcome, string[] steps, TaskOptions options, string source)
     {
         vm.Log($"运行结束 · {outcome} · {vm.Elapsed}", outcome=="已完成" ? "ok" : "warning");
-        vm.SaveRecord(outcome, steps, options, source);
+        var write = vm.SaveRecordAsync(outcome, steps, options, source);
         if (HistoryNav.IsChecked == true && RunHistory.SelectedIndex <= 1)
             SelectRecord(vm.Records[0]);
-        vm.Changed();
+        // A local skip never enters Perform, which normally updates the UI.
+        if (vm.Idle) vm.Changed();
+        if (!await write) vm.Log("本次结果仅保留在内存，无法写入运行记录。", "warning");
     }
 }

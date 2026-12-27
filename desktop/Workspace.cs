@@ -26,6 +26,9 @@ public record Device(string Serial, string Name)
 }
 public record Entry(string Time, string Text, string Color)
 {
+    internal const string Error = "#BF493B", Warning = "#AD701D", Success = "#228465", Info = "#667993";
+    // Older history only stores the display color, not a separate severity.
+    internal int Priority => Color switch { Error => 3, Warning => 2, Success => 1, _ => 0 };
     [JsonIgnore] public string DisplayText => StepResult.DisplayStatus(Text);
 }
 public sealed record StageInfo(string Category, string Name, string Material, int? Cost, string Entry)
@@ -277,8 +280,10 @@ public sealed partial class Workspace : Bindable
     // Serialize all snapshots for the same settings file, including saves on close.
     private static readonly object SettingsGate = new();
     private static Task<bool> settingsWriter = Task.FromResult(true);
-    private static long settingsRevision;
+    private static Settings? pendingSettings;
     public ObservableCollection<Entry> Logs { get; } = [];
+    public LogView LiveView { get; } = new();
+    public LogView HistoryView { get; } = new();
     public string RecognitionStatus { get; private set; } = "未检测";
     public string LastErrorSummary { get; private set; } = "";
     private List<Entry>? RunLog { get; set; }
@@ -286,6 +291,7 @@ public sealed partial class Workspace : Bindable
     private readonly HashSet<string> runActions = [];
     public void BeginRecord()
     {
+        LiveView.StartRun();
         RunLog=[];
         runPreviews.Clear();
         runActions.Clear();
@@ -305,7 +311,20 @@ public sealed partial class Workspace : Bindable
     }
     private StageInfo[] DirectoryItems => catalogue != null && catalogue.Serial == PlanId
         ? catalogue.Items : ReferenceStages;
-    public string[] Categories => ["全部分类", .. DirectoryItems.Select(i => i.Category).Distinct()];
+    // Keep the same ItemsSource on unrelated property notifications. The
+    // active directory changes when a new scan or another device is selected.
+    private (StageInfo[] Source, string[] Values)? categories;
+    public string[] Categories
+    {
+        get
+        {
+            var source = DirectoryItems;
+            if (categories is { } cached && cached.Source == source) return cached.Values;
+            string[] values = ["全部分类", .. source.Select(i => i.Category).Distinct()];
+            categories = (source, values);
+            return values;
+        }
+    }
     private string search = "";
     public string Search
     {
@@ -331,10 +350,22 @@ public sealed partial class Workspace : Bindable
             Changed(nameof(ScanHint));
         }
     }
-    public IEnumerable<StageInfo> Stages => DirectoryItems.Where(i =>
-        (category == "全部分类" || i.Category == category) &&
-        (i.Name.Contains(search.Trim(), StringComparison.OrdinalIgnoreCase) ||
-         i.Material.Contains(search.Trim(), StringComparison.OrdinalIgnoreCase)));
+    private (StageInfo[] Source, string Category, string Term, StageInfo[] Items)? filteredStages;
+    public IEnumerable<StageInfo> Stages
+    {
+        get
+        {
+            var source = DirectoryItems;
+            var term = search.Trim();
+            if (filteredStages is { } cached && cached.Source == source &&
+                cached.Category == category && cached.Term == term) return cached.Items;
+            var items = source.Where(i => (category == "全部分类" || i.Category == category) &&
+                (i.Name.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                 i.Material.Contains(term, StringComparison.OrdinalIgnoreCase))).ToArray();
+            filteredStages = (source, category, term, items);
+            return items;
+        }
+    }
     public string Energy => catalogue?.Serial == PlanId && !string.IsNullOrWhiteSpace(catalogue.Energy) ? catalogue.Energy : "未读到";
     public string ScanInfo => $"本地目录 · {DirectoryItems.Length} 个副本" +
         (DirectoryItems == ReferenceStages ? "" : $"    ·    {catalogue!.At.Replace('T', ' ')}");
@@ -345,12 +376,6 @@ public sealed partial class Workspace : Bindable
         catalogue = result;
         PlanFeedback = "";
         category = "全部分类";
-        Changed(nameof(Categories));
-        Changed(nameof(Category));
-        Changed(nameof(Stages));
-        Changed(nameof(ScanInfo));
-        Changed(nameof(Energy));
-        Changed(nameof(ScanHint));
         Changed();
     }
     public static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
@@ -426,8 +451,29 @@ public sealed partial class Workspace : Bindable
         : null;
     public string RecentHint => HistorySerial!="" ? "此设备还没有任务记录" : "连接设备后可查看最近一次运行结果";
 
-    public Workspace()
+    private static Record[]? ReadHistory()
     {
+        try
+        {
+            if (!File.Exists(HistoryFile)) return [];
+            using var stream = File.Open(HistoryFile, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            return JsonSerializer.Deserialize<Record[]>(stream) ?? [];
+        }
+        catch (Exception ex) when (LocalStore.StorageError(ex)) { return null; }
+    }
+
+    private void LoadHistory(Record[]? records)
+    {
+        if (records == null) Log("无法读取本地历史记录。", "warning");
+        else foreach (var record in records) Records.Add(record);
+    }
+
+    public Workspace() : this(deferHistory:false) { }
+
+    internal Workspace(bool deferHistory)
+    {
+        LiveView.Follow(Logs);
+        Records.CollectionChanged += (_, _) => todayIndex = null;
         ApplyTaskOrder([]);
         foreach (var task in QueueRows) task.SelectionChanged = UpdateSelection;
         try
@@ -439,16 +485,7 @@ public sealed partial class Workspace : Bindable
         {
             Log("无法读取本地副本资料。", "warning");
         }
-        try
-        {
-            if (File.Exists(HistoryFile))
-                foreach (var record in JsonSerializer.Deserialize<Record[]>(File.ReadAllText(HistoryFile)) ?? [])
-                    Records.Add(record);
-        }
-        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
-        {
-            Log("无法读取本地历史记录。", "warning");
-        }
+        if (!deferHistory) LoadHistory(ReadHistory());
         try
         {
             // A second workspace must see the last click even if the user reopened immediately.
@@ -499,7 +536,8 @@ public sealed partial class Workspace : Bindable
         LoadPlans();
         LoadGrowth();
         LoadWarrants();
-        LoadActivities();
+        LoadActivitySettings();
+        if (!deferHistory) RefreshActivities();
         LoadStartup();
         UpdateStartupTasks();
         LoadTimer(DateTime.Now);
@@ -521,7 +559,7 @@ public sealed partial class Workspace : Bindable
         return true;
     }
 
-    private Task<bool> QueueSettingsWrite(AutomationTiming? timing = null)
+    internal Task<bool> QueueSettingsWrite(AutomationTiming? timing = null)
     {
         // Snapshot UI state here. The background writer never reads UI properties.
         var snapshot = new Settings(AutoLaunch, TimeoutIndex,
@@ -529,14 +567,22 @@ public sealed partial class Workspace : Bindable
             FastCapture, Animations, 1, RestartAfterUpdate, daily, ShowDebugTools, TaskOrder, CloseAfterRun, AutoCheckUpdates, StabilizerMode, StabilizerCount);
         lock (SettingsGate)
         {
-            long revision = ++settingsRevision;
+            // Edits that arrive before the writer starts share its actual
+            // result. A superseded snapshot must not report success early.
+            bool scheduled = pendingSettings != null;
+            pendingSettings = snapshot;
+            if (scheduled) return settingsWriter;
             return settingsWriter = settingsWriter.ContinueWith(_ =>
             {
+                Settings next;
                 lock (SettingsGate)
-                    if (revision != settingsRevision) return true;
+                {
+                    next = pendingSettings!;
+                    pendingSettings = null;
+                }
                 try
                 {
-                    LocalStore.Save(SettingsFile, snapshot);
+                    LocalStore.Save(SettingsFile, next);
                     return true;
                 }
                 catch (Exception ex) when (LocalStore.StorageError(ex)) { return false; }
@@ -601,7 +647,7 @@ public sealed partial class Workspace : Bindable
         else if (text.StartsWith("快速模式不可用", StringComparison.Ordinal)) RecognitionStatus = text;
         var c = type switch
         {
-            "warning" => "#AD701D", "error" => "#BF493B", "ok" => "#228465", _ => "#667993"
+            "warning" => Entry.Warning, "error" => Entry.Error, "ok" => Entry.Success, _ => Entry.Info
         };
         var entry = new Entry(DateTime.Now.ToString("HH:mm:ss"), text, c);
         Logs.Add(entry);
@@ -609,9 +655,13 @@ public sealed partial class Workspace : Bindable
         if (Logs.Count > 200) Logs.RemoveAt(0);
     }
 
-    public void SaveRecord(string result, string[] ids, TaskOptions options, string source, DailyReceipt? daily=null)
+    internal Task<bool> HistoryWrite { get; private set; } = Task.FromResult(true);
+
+    public Task<bool> SaveRecordAsync(string result, string[] ids, TaskOptions options, string source, DailyReceipt? daily=null)
     {
-        if(ActivityChangesPending) RefreshActivities();
+        // Direct offline replays can publish events without a worker. A live
+        // run already has an asynchronous refresh pending in Perform.
+        if(ActivityChangesPending && PendingActivities.IsCompleted) RefreshActivities();
         var logs=RunLog?.ToArray() ?? [];
         var actions=runActions.Count>0 ? runActions.ToArray() : null;
         RunLog=null;
@@ -627,16 +677,25 @@ public sealed partial class Workspace : Bindable
         if (Records.Count > 40) Records.RemoveAt(Records.Count - 1);
         UpdateTodayRows();
         Changed(nameof(RecentRun));
+        // Snapshot on the dispatcher and serialize writes, including local skips
+        // that do not have a running worker to prevent overlapping requests.
+        var snapshot = Records.ToArray();
+        return HistoryWrite = HistoryWrite.ContinueWith(_ => WriteHistory(snapshot), TaskScheduler.Default);
+    }
+
+    private static bool WriteHistory(Record[] records)
+    {
         try
         {
             Directory.CreateDirectory(Worker.UserFolder);
             var temporary = HistoryFile + "." + Environment.ProcessId + ".tmp";
-            File.WriteAllText(temporary, JsonSerializer.Serialize(Records));
+            using (var stream = File.Create(temporary)) JsonSerializer.Serialize(stream, records);
             File.Move(temporary, HistoryFile, true);
+            return true;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (LocalStore.StorageError(ex))
         {
-            Log("本次结果仅保留在内存，无法写入运行记录。", "warning");
+            return false;
         }
     }
 }

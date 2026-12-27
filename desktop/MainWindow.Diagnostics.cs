@@ -23,31 +23,45 @@ public partial class MainWindow : Window
         catch (Exception ex) { Fail(ex.Message); }
     }
 
+    private bool copyingRunLog;
+
     private void UpdateDiagnosticActions()
     {
         if (CopyRunLogButton == null) return;
         bool available = !exportingDiagnostics;
-        CopyRunLogButton.IsEnabled = available &&
+        CopyRunLogButton.IsEnabled = available && !copyingRunLog &&
             RunHistory.SelectedItem is Record { Logs.Length: > 0 };
         ExportDiagnosticsButton.IsEnabled = available;
         SettingsExportDiagnosticsButton.IsEnabled = available;
     }
 
-    private void CopySelectedLog(object sender, RoutedEventArgs e)
+    private async void CopySelectedLog(object sender, RoutedEventArgs e)
     {
+        if (copyingRunLog || exportingDiagnostics) return;
         if (RunHistory.SelectedItem is not Record record)
         {
             UpdateDiagnosticActions();
             return;
         }
+        copyingRunLog = true;
+        UpdateDiagnosticActions();
         try
         {
-            Clipboard.SetText(DiagnosticBundle.FormatRunLog(record));
+            // Sanitize the complete saved run off the dispatcher. Only the
+            // clipboard operation itself requires the UI thread.
+            var text = await Task.Run(() => DiagnosticBundle.FormatRunLog(record));
+            if (closing || !ReferenceEquals(record, RunHistory.SelectedItem)) return;
+            Clipboard.SetText(text);
             vm.Log("已复制本次脱敏日志", "ok");
         }
         catch (Exception ex)
         {
             Fail("复制日志未完成：" + DiagnosticPrivacy.Summary(ex.Message, 160));
+        }
+        finally
+        {
+            copyingRunLog = false;
+            UpdateDiagnosticActions();
         }
     }
 

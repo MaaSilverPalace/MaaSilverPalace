@@ -360,7 +360,7 @@
    <Setter Property="Template">
     <Setter.Value>
      <ControlTemplate TargetType="ProgressBar">
-      <Grid x:Name="TemplateRoot" SnapsToDevicePixels="True">
+      <Grid x:Name="TemplateRoot" SnapsToDevicePixels="True" ClipToBounds="True">
        <Border x:Name="PART_Track" Background="{TemplateBinding Background}" CornerRadius="2.5"/>
        <Decorator x:Name="PART_Indicator" HorizontalAlignment="Left">
         <Border Background="{TemplateBinding Foreground}" CornerRadius="2.5"/>

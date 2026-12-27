@@ -19,24 +19,31 @@ public sealed partial class Workspace
         UpdateTodayRows();
         Changed();
     }
-    private IEnumerable<StepResult> TodaySteps
+    private (string Serial, DateTime Day, Dictionary<string,StepResult> Steps)? todayIndex;
+
+    private StepResult? RecentStep(string key)
     {
-        get
+        var serial = HistorySerial;
+        if (serial.Length == 0) return null;
+        if (todayIndex is not { } index || index.Serial != serial || index.Day != day)
         {
-            if(HistorySerial is not {Length:>0} serial) yield break;
+            // Records are newest first. An unexecuted step must not mask an
+            // earlier result, and a run may straddle the daily reset.
+            index = (serial, day, new());
             foreach(var record in Records)
             {
                 if(record.Serial!=serial || !DateTime.TryParse(record.Date,out var end)) continue;
                 foreach(var step in record.Steps)
-                    if(GameDayStart(step.At ?? end)==day) yield return step;
+                    if(step.Key is {Length:>0} && !step.Unstarted &&
+                       GameDayStart(step.At ?? end)==day)
+                        index.Steps.TryAdd(step.Key, step);
             }
+            todayIndex = index;
         }
+        return index.Steps.GetValueOrDefault(key);
     }
-    private StepResult? RecentStep(string key) => TodaySteps
-        .FirstOrDefault(s=>s.Key==key && !s.Unstarted);
-    private string Badge(string key)
+    private static string Badge(string key, StepResult? step)
     {
-        var step=RecentStep(key);
         if(step==null) return "";
         if(step.Status=="manual") return "需确认";
         if(step.Status=="limited") return "精力不足";
@@ -56,7 +63,10 @@ public sealed partial class Workspace
     {
         BattleTask.Describe(FarmCaption);
         foreach(var row in Tasks)
-            row.SetToday(Badge(row.Id), RecentStep(row.Id)?.DisplayDetail ?? "");
+        {
+            var step = RecentStep(row.Id);
+            row.SetToday(Badge(row.Id, step), step?.DisplayDetail ?? "");
+        }
     }
     private TaskRow[] Tracked => OrderedTasks.Where(t=>t.Selected).ToArray();
     private int Completed => Tracked.Count(t=>RecentStep(t.Id) is { Pending:false, Skipped:false });

@@ -28,25 +28,40 @@ public static class DiagnosticPrivacy
         @"(?i)(?<![A-Za-z0-9])/(?:home|Users)/[^/\s""']+",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, PatternTimeout);
 
+    private readonly record struct Paths(string Root, string Profile, string? Home, string Temp, string WorkingDirectory);
+    private sealed record PathRules(Paths Paths, (Regex Pattern, string Label)[] Rules);
+    private static volatile PathRules? cachedPaths;
+
+    private static (Regex Pattern, string Label)[] GetPathRules(string root)
+    {
+        // A log line used to rebuild all path variants and evict the static
+        // regex cache. Keep one immutable set, never the text being redacted.
+        var paths = new Paths(root, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            Environment.GetEnvironmentVariable("HOME"), Path.GetTempPath(), Environment.CurrentDirectory);
+        if (cachedPaths is { } cached && cached.Paths == paths) return cached.Rules;
+
+        var replacements = new Dictionary<string, string>(StringComparer.Ordinal);
+        AddReplacements(replacements, paths.Root, "<DATA>");
+        AddReplacements(replacements, paths.Profile, "<USER>");
+        AddReplacements(replacements, paths.Home, "<USER>");
+        AddReplacements(replacements, Worker.Root, "<APP>");
+        AddReplacements(replacements, AppContext.BaseDirectory, "<APP>");
+        AddReplacements(replacements, paths.Temp, "<TEMP>");
+        var rules = replacements.OrderByDescending(pair => pair.Key.Length)
+            .Select(pair => (new Regex(Regex.Escape(pair.Key),
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, PatternTimeout), pair.Value)).ToArray();
+        cachedPaths = new(paths, rules);
+        return rules;
+    }
+
     public static string Redact(string? text, string? root = null)
     {
         if (string.IsNullOrEmpty(text)) return text ?? "";
         string value = text;
         try
         {
-            var replacements = new Dictionary<string, string>(StringComparer.Ordinal);
-            string defaultRoot = root ?? Worker.UserFolder;
-            AddReplacements(replacements, defaultRoot, "<DATA>");
-            AddReplacements(replacements, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "<USER>");
-            AddReplacements(replacements, Environment.GetEnvironmentVariable("HOME"), "<USER>");
-            AddReplacements(replacements, Worker.Root, "<APP>");
-            AddReplacements(replacements, AppContext.BaseDirectory, "<APP>");
-            AddReplacements(replacements, Path.GetTempPath(), "<TEMP>");
-            foreach (var pair in replacements.OrderByDescending(pair => pair.Key.Length))
-            {
-                try { value = Regex.Replace(value, Regex.Escape(pair.Key), _ => pair.Value, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, PatternTimeout); }
-                catch (RegexMatchTimeoutException) { break; }
-            }
+            foreach (var (pattern, label) in GetPathRules(root ?? Worker.UserFolder))
+                value = pattern.Replace(value, label);
             string machine = Environment.MachineName;
             if (machine.Length >= 4)
                 value = Regex.Replace(value, Regex.Escape(machine), "<MACHINE>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, PatternTimeout);

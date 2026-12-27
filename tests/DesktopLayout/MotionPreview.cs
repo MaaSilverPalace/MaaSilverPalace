@@ -13,8 +13,12 @@ internal static class MotionPreview
 {
     // The presentation surface is never shown. Keep the main window detached
     // so Loaded cannot connect to an emulator or trigger a schedule.
-    public static void Run(MainWindow window, Grid frame, Workspace vm, string output)
+    public static void Run(Workspace vm, string output)
     {
+        // Attaching the content to a presentation source changes its layout
+        // lifetime. Keep that tree separate from the detached layout checks.
+        var window = new MainWindow { DataContext = vm };
+        var frame = (Grid)window.Content;
         const int width = 1000, height = 597;
         var folder = Directory.CreateDirectory(Path.Combine(output, "motion")).FullName;
         T Find<T>(string key) where T : FrameworkElement => (T)window.FindName(key);
@@ -24,6 +28,7 @@ internal static class MotionPreview
         var growth = (Growth)panel.FindName("GrowthPage");
         var home = Find<RadioButton>("HomeNav");
         var stageTab = (RadioButton)growth.FindName("Stages");
+        bool animations = vm.Animations;
         panel.ShowCatalog("budget");
         vm.Online = true;
         vm.Busy = false;
@@ -105,6 +110,9 @@ internal static class MotionPreview
             encoder.Save(outputFile);
         }
         Console.WriteLine($"Generated {files.Count-1} WPF animation frames.");
+        hidden.RootVisual = null;
+        vm.Animations = animations;
+        window.Close();
     }
 
     private static void FontFamilyForPreview(this Grid frame)
