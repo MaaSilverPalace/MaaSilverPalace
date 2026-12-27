@@ -309,8 +309,7 @@ public sealed partial class Workspace : Bindable
                 new StageInfo(group.Value.GetProperty("label").GetString()!, stage.Name, stage.Value.GetString()!,
                     group.Value.GetProperty("energy").GetInt32(), "参考"))).ToArray();
     }
-    private StageInfo[] DirectoryItems => catalogue != null && catalogue.Serial == PlanId
-        ? catalogue.Items : ReferenceStages;
+    private StageInfo[] DirectoryItems => PlanScan?.Items ?? ReferenceStages;
     // Keep the same ItemsSource on unrelated property notifications. The
     // active directory changes when a new scan or another device is selected.
     private (StageInfo[] Source, string[] Values)? categories;
@@ -366,7 +365,7 @@ public sealed partial class Workspace : Bindable
             return items;
         }
     }
-    public string Energy => catalogue?.Serial == PlanId && !string.IsNullOrWhiteSpace(catalogue.Energy) ? catalogue.Energy : "未读到";
+    public string Energy => PlanScan is {} scan && !string.IsNullOrWhiteSpace(scan.Energy) ? scan.Energy : "未读到";
     public string ScanInfo => $"本地目录 · {DirectoryItems.Length} 个副本" +
         (DirectoryItems == ReferenceStages ? "" : $"    ·    {catalogue!.At.Replace('T', ' ')}");
     public string ScanHint => Stages.Any() ? "" : "当前分类没有匹配的副本或材料";

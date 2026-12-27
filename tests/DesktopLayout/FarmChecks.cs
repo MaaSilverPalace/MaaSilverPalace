@@ -6,6 +6,34 @@ internal static class FarmChecks
 {
     internal static void Run(string store)
     {
+        // Each scenario starts with its own empty assistant-wide plan.
+        var farms=Path.Combine(store,"battle-plans.json");
+        var plans=Path.Combine(store,"plans.json");
+        var startup=Path.Combine(store,"startup.json");
+        var backup=new[]{farms,plans,startup}.ToDictionary(path=>path,
+            path=>File.Exists(path) ? File.ReadAllBytes(path) : null);
+        void ResetPlans()
+        {
+            File.WriteAllText(farms,"{}");
+            File.WriteAllText(plans,"{}");
+            File.WriteAllText(startup,JsonSerializer.Serialize(new StartupSettings()));
+        }
+        try
+        {
+            ResetPlans();
+            OfflineFarmChecks.Run(farms,plans);
+            ResetPlans();
+            CheckQuotas(store,farms);
+        }
+        finally
+        {
+            foreach(var (path,bytes) in backup)
+                if(bytes!=null) File.WriteAllBytes(path,bytes); else File.Delete(path);
+        }
+    }
+
+    private static void CheckQuotas(string store,string path)
+    {
         static void Check(bool value,string message)
         {
             if(!value) throw new InvalidOperationException(message);
@@ -32,6 +60,7 @@ internal static class FarmChecks
         imported.ImportFarm();
         Check(imported.FarmLines is [{Limit:4},{Limit:2}] && !imported.CanImportFarm,
             "Import overwrote a goal or lost the requested number of runs.");
+        File.WriteAllText(path,"{}");
         var timer=new PracticeSettings(Rounds:8,Tier:2);
         var smart=new Workspace { DeviceAddress="auto-energy",Online=true,
             BattleReward="auto",BattleCapIndex=0,BattleReserve=0 };
@@ -49,6 +78,7 @@ internal static class FarmChecks
         var fixedRate=smart.EffectiveBattle(auto with { Reward="single" })!;
         Check(smart.BattleRunSummary(fixedRate).Contains("英雄的道路 × 8") &&
             fixedRate.LimitsSummary.Contains("8 局以内"), "Single-rate preview lost its limit.");
+        File.WriteAllText(path,"{}");
         Check(!state.FarmInEffect && state.EffectiveBattle(timer)==timer,"Old settings should not create a plan.");
         state.AddFarm(drill,4);
         state.AddFarm(manual,3);
@@ -82,6 +112,8 @@ internal static class FarmChecks
         state.ConfigureFarm(state.FarmLines[0].Goal,null,null);
         Check(!Fresh().FarmLines[0].Custom && state.FarmLines[1].Goal.Tier==1,"Reset leaked to another dungeon.");
         state.ChangeFarm(state.FarmLines[1].Goal,"remove");
+        var saved=File.ReadAllBytes(path);
+        File.WriteAllText(path,"{}");
         var weekly=new Workspace { DeviceAddress="test-weekly",Online=true };
         weekly.AddFarm(weekly.FarmStages.Single(s=>s.Name=="告别与焚毁"));
         weekly.AddFarm(drill);
@@ -92,11 +124,11 @@ internal static class FarmChecks
         Check(weekly.SelectBattle(timer,beforeGrant) is {Status:"skip",BlocksClose:true},
             "Missing weekly permission looked like a completed quota.");
         weekly.AllowWeekly=true;
-        weekly=new Workspace { DeviceAddress="test-weekly",Online=true };
         Check(weekly.SelectBattle(timer,beforeGrant) is {Status:"failed",Settings:null},
             "A weekly grant during startup expanded the captured plan.");
-        Check(weekly.AllowWeekly && !state.AllowWeekly && weekly.EffectiveBattle(timer) is { WeeklyRounds:1 },
-            "Weekly setting was lost or leaked to another device.");
+        weekly=Fresh();
+        Check(weekly.AllowWeekly && weekly.EffectiveBattle(timer) is { WeeklyRounds:1 },
+            "The shared weekly permission was lost when changing devices.");
         var mixed=weekly.EffectiveBattle(timer with { Reward="single",Mode="party",Refill=true })!;
         Check(mixed is {Rounds:2,WeeklyRounds:1,Maximum:90,Cost:60,Valid:true} &&
             Workspace.Forecast(mixed,90,weekly.BattleSequence(2)) is { Runs:2, Weekly:1,Singles:1, Left:0 } &&
@@ -110,10 +142,9 @@ internal static class FarmChecks
         weekly.ChangeFarm(weekly.FarmLines[1].Goal,"remove");
         weekly.AddFarm(weekly.FarmStages.Single(s=>s.Name=="永恒与瞬息"));
         Check(!weekly.AllowWeekly,"Removing the weekly goal must revoke its setting.");
+        File.WriteAllBytes(path,saved);
         var log=Path.Combine(store,"actions.jsonl");
         var backup=File.ReadAllBytes(log);
-        var path=Path.Combine(store,"battle-plans.json");
-        var saved=File.ReadAllBytes(path);
         try
         {
             void Append(string id, string device,bool clear,string mode="single")
@@ -143,6 +174,10 @@ internal static class FarmChecks
             Check(state.EffectiveBattle(timer with {Rounds=1})?.Rounds==1,"Plan expanded per-run cap.");
             state.ChangeFarm(state.FarmLines[0].Goal,"mark");
             Check(state.EffectiveBattle(timer)?.Rounds==1 && Fresh().FarmLines[0].Done==3,"Lost manual record after restart.");
+            state.DeviceAddress="another";
+            Check(state.FarmLines is [{Limit:4,Done:2,CanUndo:true}],
+                "A shared manual mark was lost or automatic wins crossed devices.");
+            state.DeviceAddress=serial;
             state.CheckCalendar(DateTime.Now.AddDays(1));
             Check(state.DailyLoot==null,"Daily loot shown on another day.");
             Check(state.FarmLines[0].Done==0 && state.EffectiveBattle(timer)?.Rounds==4,"Daily reset failed.");
@@ -175,7 +210,8 @@ internal static class FarmChecks
             Check(withoutReceipt.EffectiveBattle(timer)!=null && withoutReceipt.FarmLines[0].Done==1,
                 "A missing receipt must neither block the plan nor grant a win.");
             state.DeviceAddress="unrelated";
-            Check(!state.FarmEnabled && !state.HasFarmGoals,"Plan leaked across devices.");
+            Check(state.FarmEnabled && state.FarmLines is [{Limit:4,Done:0}],
+                "Changing devices should preserve goals but exclude other devices' settlements.");
             File.WriteAllText(path,"{");
             Check(Fresh().EffectiveBattle(timer)==null,"Broken file granted permission to spend.");
             var broken=Fresh().SelectBattle(timer,beforeRun);

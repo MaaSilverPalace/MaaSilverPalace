@@ -44,6 +44,26 @@ public partial class Plans : UserControl
 
     public void ResetGrowthFilter() => GrowthPage.ResetFilter();
 
+    private void ChooseLegacy(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is not Workspace vm || !vm.Idle) return;
+        var menu = new ContextMenu { PlacementTarget = ChooseLegacyPlan };
+        foreach (var key in vm.LegacyFarmKeys)
+        {
+            var item = new MenuItem { Header = vm.LegacyFarmLabel(key), IsEnabled = vm.FarmEditable };
+            item.Click += (_, _) => { vm.UseLegacyFarm(key); ShowCharge(); };
+            menu.Items.Add(item);
+        }
+        if (menu.Items.Count > 0 && vm.LegacyMaterialKeys.Length > 0) menu.Items.Add(new Separator());
+        foreach (var key in vm.LegacyMaterialKeys)
+        {
+            var item = new MenuItem { Header = vm.LegacyMaterialLabel(key) };
+            item.Click += (_, _) => { vm.UseLegacyMaterial(key); ShowCatalog("budget"); };
+            menu.Items.Add(item);
+        }
+        menu.IsOpen = true;
+    }
+
     private void UseGoal(object sender, RoutedEventArgs e)
     {
         if (DataContext is not Workspace vm || !vm.CanUseGoal) return;

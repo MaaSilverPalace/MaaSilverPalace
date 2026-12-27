@@ -33,7 +33,7 @@
 
 - `settings.json`：任务勾选与顺序（`Selected` / `TaskOrder`）、领取选项、自动战斗 `Practice`、识别节奏、自动启动、结束后关闭、快速截图、超时档位。
 - `startup.json`：平台（安卓 / PC）与上次连接的安卓 ADB serial。
-- `battle-plans.json`：按设备读取刷本计划 Revision、启用的计划目标与周奖励开关；bridge 通过 `acceptSavedPlan` 让 MSA 执行器按该计划自行核对进度，不再要求 AUTO-MAS 重填刷本目标。
+- `battle-plans.json` 保存本地共用的刷本计划。桥接程序读取计划版本、目标和周奖励开关，通过 `acceptSavedPlan` 让执行器按当前设备的实际结算核对进度。若有多份旧计划，请先在助手的「体力计划」中选择一份。
 - `gift-recipient.json` / `activity-settings.json`：赠礼收礼人与咖啡工坊预留行程。
 
 默认账号使用 `<MSA 根目录>/user`；其他账号使用 `<MSA 根目录>/user/<账号 ID>`，需要各自先用 MSA 助手（或设置 `MSA_DATA`）准备好配置。若配置缺失、任务队列为空或安卓 serial 尚未保存，运行前会给出可读的错误提示。

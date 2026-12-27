@@ -7,6 +7,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from .farm_plan import PlanError, load_plan
+
 DEFAULT_TASK_ORDER = (
     "enter",
     "mail",
@@ -153,7 +155,7 @@ def build_profile_request(
     serial = str(startup.get("LastSerial") or "").strip()
     tasks, report_schedule = _tasks_from_settings(settings)
     if platform == "pc":
-        # LastSerial belongs to Android. Use the PC key for activities and plans.
+        # LastSerial belongs to Android. Activity settings still use the PC key.
         serial = (pc_serial or _pc_serial)()
     elif not serial:
         raise ProfileError(
@@ -200,16 +202,18 @@ def build_profile_request(
 
     if battle is not None:
         request["acceptSavedPlan"] = True
-        plans = _load(root, "battle-plans.json")
-        plan = plans.get(serial)
-        if isinstance(plan, dict):
-            revision = plan.get("Revision")
-            if isinstance(revision, str) and revision:
-                request["farmRevision"] = revision
+        try:
+            plan = load_plan(root)
+        except PlanError as exc:
+            raise ProfileError(str(exc)) from exc
+        if plan is not None:
+            request["farmRevision"] = plan["Revision"]
             goals = plan.get("Goals")
             has_weekly = isinstance(goals, list) and any(
                 isinstance(goal, dict) and goal.get("Category") == WEEKLY_CATEGORY
                 for goal in goals
             )
-            request["allowWeekly"] = bool(plan.get("AllowWeekly")) and has_weekly
+            request["allowWeekly"] = (
+                plan.get("Enabled") is True and plan.get("AllowWeekly") is True and has_weekly
+            )
     return request

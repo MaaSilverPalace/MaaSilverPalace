@@ -88,6 +88,17 @@ internal static class Program
         Save("offline");
         if(vm.BriefBattles!="—" || vm.BriefSpent!="—" || vm.BriefClaimed!="—")
             throw new InvalidOperationException("Unbound device showed invented balances.");
+        Named<RadioButton>("PlanNav").IsChecked = true;
+        var offlinePlanner = Named<Plans>("PlansPage");
+        offlinePlanner.ShowCharge();
+        Save("offline-plan", 874, 523);
+        var offlineFarm = (FarmPlanner)offlinePlanner.FindName("FarmEditor");
+        if (((Button)offlineFarm.FindName("FarmAdd")) is not { IsEnabled:true } add || !OnPage(add) ||
+            !((TextBlock)offlinePlanner.FindName("LocalPlanLabel")).Text.Contains("本地计划") ||
+            ((Button)offlinePlanner.FindName("ChooseLegacyPlan")).Visibility!=Visibility.Collapsed ||
+            !vm.CanAddStage || vm.FarmSummary.Contains("连接"))
+            throw new InvalidOperationException("The local plan still requires a connection.");
+        Named<RadioButton>("OverviewNav").IsChecked = true;
 
         void SaveBrief(Workspace data, string name)
         {
@@ -717,8 +728,9 @@ internal static class Program
             clone.Estimate.Ready != 0 || clone.Estimate.Unknown != 0)
             throw new InvalidOperationException("Missing stages were funded on reload.");
         clone.DeviceAddress = "other";
-        if (clone.HasGoals || clone.Estimate.Budget != null || clone.Stages.Count() != vm.FarmStages.Length)
-            throw new InvalidOperationException("Another device received a plan.");
+        if (clone.Estimate.Requested!=6 || clone.Reserve!=30 || clone.Estimate.Budget != null ||
+            clone.Stages.Count() != vm.FarmStages.Length)
+            throw new InvalidOperationException("Device changes must keep local goals but clear device observations.");
         vm.EditGoal(vm.Estimate.Lines[0].Goal, "less");
         vm.EditGoal(vm.Estimate.Lines[2].Goal, "remove");
         if (vm.Estimate is not { Requested: 4, Ready: 4, Unknown: 0 }) throw new InvalidOperationException("Edit failed.");
@@ -844,7 +856,8 @@ internal static class Program
         vm.BattleMode="party";
         vm.BurstMs=1200;
         Save("charge-pc",1000,597);
-        if(!((ComboBox)planner.FindName("ChargeTime")).IsEnabled || vm.CanStartBattle || vm.CanAddStage ||
+        if(!((ComboBox)planner.FindName("ChargeTime")).IsEnabled || vm.CanStartBattle || !vm.CanAddStage ||
+           !((Button)farmEditor.FindName("FarmAdd")).IsEnabled ||
            !vm.RoleHint.Contains("左键") || !vm.RoleHint.Contains("换人"))
             throw new InvalidOperationException("Offline PC must allow configuration without permitting a run.");
         vm.BattleMode=beforePc.Mode;

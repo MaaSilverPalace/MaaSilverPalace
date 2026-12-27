@@ -26,7 +26,11 @@
    <Grid.RowDefinitions><RowDefinition Height="46"/><RowDefinition/></Grid.RowDefinitions>
    <Border BorderBrush="{StaticResource Separator}" BorderThickness="0,0,0,1">
     <DockPanel>
-     <TextBlock DockPanel.Dock="Right" Text="{Binding PlanDevice}" Style="{StaticResource Sub}" FontSize="12.5" Typography.NumeralAlignment="Tabular"/>
+      <TextBlock x:Name="LocalPlanLabel" DockPanel.Dock="Right" Text="本地计划 · 所有设备共用" Style="{StaticResource Sub}" FontSize="12.5"
+                 ToolTip="计划和手动计数保存在本地，自动结算按实际设备统计。"/>
+      <Button x:Name="ChooseLegacyPlan" DockPanel.Dock="Right" Content="选择旧计划" Click="ChooseLegacy"
+              Style="{StaticResource InlineLink}" Height="28" Margin="0,0,12,0" IsEnabled="{Binding Idle}"
+              Visibility="{Binding HasLegacyPlans,Converter={StaticResource VisibleWhenTrue}}"/>
      <StackPanel Orientation="Horizontal">
       <RadioButton x:Name="ChargeTab" Content="刷本与体力" GroupName="Plans" Style="{StaticResource HistoryTab}" IsChecked="True"/>
       <RadioButton x:Name="CatalogTab" Content="培养与目录" GroupName="Plans" Style="{StaticResource HistoryTab}"/>

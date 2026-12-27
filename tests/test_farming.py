@@ -27,8 +27,8 @@ def route(tmp_path):
     }
     root = tmp_path / "battle-plans.json"
 
-    def save():
-        root.write_text(json.dumps({"S": plan}), encoding="utf-8")
+    def save(key="$local"):
+        root.write_text(json.dumps({key: plan}), encoding="utf-8")
 
     save()
     book = Ledger("S", lambda *a, **k: None, tmp_path)
@@ -97,7 +97,55 @@ def test_tiers_and_multipliers_share_one_limit(route):
     route.plan["Enabled"] = False
     route.save()
     assert route.left() is None
-    assert farming.allowance(Ledger("T", None, route.book.root), None) is None
+    other = Ledger("T", None, route.book.root)
+    assert farming.allowance(other, route.plan["Revision"]) is None
+    with pytest.raises(Manual, match="变更"):
+        farming.allowance(other, None)
+
+
+@pytest.mark.parametrize("key", ["$local", "old-android-serial"])
+def test_plan_and_marks_are_shared_but_verified_settlements_follow_device(route, key):
+    route.plan["Goals"] = [goal("实战锻炼", 2, route.now.isoformat())]
+    route.save(key)
+    route.credit("won")
+    revision = route.plan["Revision"]
+    pc = Ledger("pc-cn-test", None, route.book.root)
+    with pytest.raises(farming.LimitReached):
+        farming.stage_allowance(route.book, revision, "实战锻炼")
+    assert farming.allowance(pc, revision, route.now) == 1
+    with pytest.raises(Manual, match="变更"):
+        farming.stage_allowance(pc, None, "实战锻炼")
+    route.credit("won", device=pc.serial)
+    with pytest.raises(farming.LimitReached):
+        farming.stage_allowance(pc, revision, "实战锻炼")
+
+
+def test_local_plan_overrides_matching_legacy_serial_and_never_falls_back(route):
+    old = dict(route.plan, Revision=str(uuid4()), Enabled=False)
+    plans = {"S": old, "$local": route.plan}
+    route.root.write_text(json.dumps(plans), encoding="utf-8")
+    assert route.left() == 3
+    with pytest.raises(Manual, match="变更"):
+        farming.read_plan(route.book, old["Revision"])
+    plans["$local"] = None
+    route.root.write_text(json.dumps(plans), encoding="utf-8")
+    with pytest.raises(Manual, match="无法核对"):
+        farming.read_plan(route.book, old["Revision"])
+
+
+def test_multiple_legacy_plans_require_a_choice_even_with_a_matching_serial(route):
+    other = dict(route.plan, Revision=str(uuid4()))
+    route.root.write_text(json.dumps({"S": route.plan, "T": other}), encoding="utf-8")
+    with pytest.raises(Manual, match="体力计划.*选择"):
+        route.left()
+    with pytest.raises(Manual, match="体力计划.*选择"):
+        farming.read_plan(Ledger("pc-cn-new", None, route.book.root), None)
+
+
+def test_invalid_legacy_key_cannot_authorize_a_shared_plan(route):
+    route.save(" ")
+    with pytest.raises(Manual, match="无法核对"):
+        route.left()
 
 
 def test_stage_order_and_shared_run_limit(route):

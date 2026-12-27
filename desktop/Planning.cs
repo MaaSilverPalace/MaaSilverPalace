@@ -85,25 +85,38 @@ internal static class LocalStore
 
 public sealed partial class Workspace
 {
+    // Older files used device addresses as keys. A single existing entry is
+    // unambiguous. Keep the original entries when the user saves a local plan.
+    private const string LocalPlanKey = "$local";
+    private static T? LocalPlan<T>(Dictionary<string,T> entries) where T : class =>
+        entries.TryGetValue(LocalPlanKey,out var shared) ? shared :
+        entries.Count==1 ? entries.Values.First() : null;
+    private static bool NeedsChoice<T>(Dictionary<string,T> entries) =>
+        entries.Count>1 && !entries.ContainsKey(LocalPlanKey);
+    private static string[] LegacyKeys<T>(Dictionary<string,T> entries) =>
+        NeedsChoice(entries) ? entries.Keys.Order().ToArray() : [];
+
     private Dictionary<string, DungeonPlan> plans = [];
     private const string PlanFile = "plans.json";
-    private string PlanId => Online ? DeviceAddress :
-        catalogue is { Serial: { Length: > 0 } serial } && IsPcSerial(serial)==IsPc ? serial : "";
-    public string PlanDevice => IsPc ? PcReady ? "PC 国服" : "PC 国服 · 离线" :
-        PlanId is "" or "—" ? "请先连接设备" : (Online ? "ADB  " : "离线  ") + PlanId;
+    public string[] LegacyMaterialKeys => LegacyKeys(plans);
+    public bool HasLegacyPlans => NeedsFarmChoice || NeedsChoice(plans);
+    internal string LegacyMaterialLabel(string key) =>
+        $"材料估算 · {key} · {plans[key].Goals.Length} 个副本 · 预留 {plans[key].Reserve} 点";
+    public void UseLegacyMaterial(string key)
+    {
+        if(NeedsChoice(plans) && plans.TryGetValue(key,out var plan))
+            CommitPlan(plan,"已沿用旧材料估算",key);
+    }
+    private Catalogue? PlanScan => catalogue is { Serial.Length: > 0 } &&
+        catalogue.Serial==HistorySerial && IsPcSerial(catalogue.Serial)==IsPc ? catalogue : null;
     public string PlanScanDate => NewerGoal ? $"培养清单 · {ShortTime(Target!.At)}" :
-        catalogue?.Serial == PlanId ? $"本地记录 · {ShortTime(catalogue.At)}" : "本地参考目录";
-    public bool CanAddStage => Idle && PlanId is not ("" or "—");
-    private DungeonPlan Plan => plans.GetValueOrDefault(PlanId, DungeonPlan.Empty);
+        PlanScan is {} scan ? $"本地记录 · {ShortTime(scan.At)}" : "本地参考目录";
+    public bool CanAddStage => Idle;
+    private DungeonPlan Plan => LocalPlan(plans) ?? DungeonPlan.Empty;
     public bool HasGoals => Plan.Goals.Length > 0;
     public int[] EnergyChoices { get; } = Enumerable.Range(0, 25).Select(x => x * 10).ToArray();
     public string[] CapChoices { get; } = ["不限", .. Enumerable.Range(1, 24).Select(x => (x * 10).ToString())];
-    private string feedbackDevice = "";
-    public string PlanFeedback
-    {
-        get => feedbackDevice == PlanId ? field : "";
-        private set { feedbackDevice = PlanId; field = value; }
-    } = "";
+    public string PlanFeedback { get; private set; } = "";
     public string PlanNotes => PlanFeedback.StartsWith("保存失败") ? PlanFeedback : Estimate.Notes;
     public int Reserve
     {
@@ -122,7 +135,7 @@ public sealed partial class Workspace
     {
         get
         {
-            var scan = catalogue?.Serial == PlanId ? catalogue : null;
+            var scan = PlanScan;
             var observed = Online ? EnergyValue : scan?.Energy;
             int? energy = observed?.Split('/') is [var current, var total] &&
                 int.TryParse(current, out var n) && n >= 0 && int.TryParse(total, out var maximum) && maximum > 0 ? n : null;
@@ -136,14 +149,20 @@ public sealed partial class Workspace
         }
     }
 
+    private static Dictionary<string,DungeonPlan> ReadMaterialPlans()
+    {
+        var data=LocalStore.Load<Dictionary<string,DungeonPlan>>(PlanFile) ??
+            (File.Exists(Path.Combine(Worker.UserFolder,PlanFile)) ? throw new JsonException() : []);
+        if(data.Any(p => string.IsNullOrWhiteSpace(p.Key) || p.Value is not { Valid:true }))
+            throw new JsonException("材料估算数据不完整");
+        return data;
+    }
+
     private void LoadPlans()
     {
         try
         {
-            var data = LocalStore.Load<Dictionary<string, DungeonPlan>>(PlanFile);
-            if (data != null)
-                plans = data.Where(p => !string.IsNullOrWhiteSpace(p.Key) && p.Value is { Valid: true })
-                    .ToDictionary(p => p.Key, p => p.Value);
+            plans=ReadMaterialPlans();
         }
         catch (Exception ex) when (LocalStore.StorageError(ex))
         {
@@ -151,23 +170,38 @@ public sealed partial class Workspace
         }
     }
 
-    private void CommitPlan(DungeonPlan next, string feedback = "已保存")
+    private void CommitPlan(DungeonPlan next, string feedback = "已保存", string? legacyKey = null)
     {
-        if (PlanId is "" or "—" || !next.Valid) return;
-        var updated = new Dictionary<string, DungeonPlan>(plans) { [PlanId] = next };
+        if (!Idle || !next.Valid) return;
         try
         {
-            LocalStore.Save(PlanFile, updated);
-            plans = updated;
-            PlanFeedback = feedback;
+            using var locked=LockPlans();
+            var updated = ReadMaterialPlans();
+            if (NeedsChoice(updated)!=NeedsChoice(plans) || !SamePlan(LocalPlan(updated),LocalPlan(plans)) ||
+                (legacyKey!=null && !SamePlan(updated.GetValueOrDefault(legacyKey),next)))
+            {
+                plans=updated;
+                PlanFeedback="材料估算已在其他窗口修改，请重试";
+            }
+            else
+            {
+                updated[LocalPlanKey] = next;
+                LocalStore.Save(PlanFile, updated);
+                plans = updated;
+                PlanFeedback = feedback;
+            }
         }
         catch (Exception ex) when (LocalStore.StorageError(ex))
         {
-            PlanFeedback = "保存失败，请检查目录权限";
+            PlanFeedback = "保存失败，请检查材料估算文件或运行中的任务";
             Log(PlanFeedback, "warning");
         }
         Changed();
     }
+
+    private static bool SamePlan(DungeonPlan? left,DungeonPlan? right) =>
+        left==null ? right==null : right!=null && left.Reserve==right.Reserve &&
+        left.Limit==right.Limit && left.Goals.SequenceEqual(right.Goals);
 
     public void AddStage(StageInfo stage)
     {

@@ -139,7 +139,7 @@ def test_resource_check_is_an_optional_final_step(tmp_path, daily):
     assert engine["closeAfterRun"] is True
 
 
-def test_pc_settings_use_resolved_pc_serial_for_plan(tmp_path):
+def test_pc_settings_use_single_legacy_plan_from_another_device(tmp_path):
     write_json(
         tmp_path / "settings.json",
         {"Selected": ["mail", "battle"], "Practice": PRACTICE},
@@ -148,7 +148,7 @@ def test_pc_settings_use_resolved_pc_serial_for_plan(tmp_path):
     write_json(
         tmp_path / "battle-plans.json",
         {
-            "pc-cn-test": {
+            "old-android": {
                 "Revision": "rev-1",
                 "Enabled": False,
                 "AllowWeekly": False,
@@ -167,6 +167,39 @@ def test_pc_settings_use_resolved_pc_serial_for_plan(tmp_path):
     assert request["timeout"] == 90
     assert request["autoLaunch"] is True
     assert request["fastCapture"] is True
+
+
+@pytest.mark.parametrize("platform", [0, 1, 2])
+@pytest.mark.parametrize(
+    "enabled,consent,allowed",
+    [(True, True, True), (False, True, False), (True, False, False), (True, "false", False)],
+)
+def test_local_plan_controls_revision_and_weekly_authorization(
+    tmp_path, platform, enabled, consent, allowed
+):
+    serial = android_config(tmp_path)
+    write_json(tmp_path / "startup.json", {"Platform": platform, "LastSerial": serial})
+    path = tmp_path / "battle-plans.json"
+    plans = json.loads(path.read_text(encoding="utf-8"))
+    revision = "2d195e8d-94c7-47d5-ba3b-c6d121f699fe"
+    plans["$local"] = dict(plans[serial], Revision=revision, Enabled=enabled, AllowWeekly=consent)
+    write_json(path, plans)
+    request = build_profile_request(tmp_path, pc_serial=lambda: "pc-cn-test")
+    assert request["farmRevision"] == revision
+    assert request["allowWeekly"] is allowed
+
+
+def test_multiple_legacy_plans_block_only_battle_requests(tmp_path):
+    serial = android_config(tmp_path)
+    path = tmp_path / "battle-plans.json"
+    plans = json.loads(path.read_text(encoding="utf-8"))
+    plans["another"] = dict(plans[serial], Revision="another-revision")
+    write_json(path, plans)
+    with pytest.raises(ProfileError, match="体力计划.*选择"):
+        build_profile_request(tmp_path)
+    write_json(tmp_path / "settings.json", {"Selected": ["mail"]})
+    request = build_profile_request(tmp_path)
+    assert request["tasks"] == ["mail"] and "farmRevision" not in request
 
 
 @pytest.mark.parametrize("saved,expected", [({"emu": ""}, ""), ({}, "灰姑娘")])

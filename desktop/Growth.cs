@@ -139,7 +139,7 @@ public sealed partial class Workspace
         var matched = ReferenceStages.FirstOrDefault(g => g.Category == source.Category && g.Name == source.Name);
         if (matched == null) { AddMaterial(source); return; }
         if (AddStageToFarm(matched)) NoteGrowth(PlanFeedback);
-        else NoteGrowth("请先连接设备或查看刷本计划");
+        else NoteGrowth("未能添加副本，请检查刷本计划和局数上限");
     }
 
     // A later directory scan supersedes a goal list. World and weekly links

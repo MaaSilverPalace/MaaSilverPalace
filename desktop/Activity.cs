@@ -274,11 +274,10 @@ public sealed partial class Workspace
         string? serial=requiredSerial;
         if(spending && serial==null)
             serial=Online ? DeviceAddress : SavedInstanceSerial is {Length:>0} saved ? saved : null;
-        var plan=serial!=null ? farmPlans.GetValueOrDefault(serial) : null;
         // Connecting also applies offline activity drafts. Even a mail-only
         // run must reject a port known to belong to another instance.
         return new(IsPlayer ? PlayerChoice?.Key : null, serial,
-            plan?.Revision.ToString("D"), plan?.AllowWeekly==true, activities);
+            FarmRevision, AllowWeekly, activities);
     }
 
     private string? CheckRunIdentity(RunBinding binding, string serial)

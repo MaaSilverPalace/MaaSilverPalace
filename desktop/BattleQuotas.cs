@@ -10,7 +10,7 @@ public sealed record BattleSelection(PracticeSettings? Settings, string Status="
     public string Outcome(string result) => BlocksClose && result=="done" ? "partial" : result;
 }
 
-// The per-device plan is a ceiling. It can never authorize more runs than the
+// The local plan is a ceiling. It can never authorize more runs than the
 // confirmed battle settings. Automatic credits are derived from the action log.
 public sealed record FarmGoal(string Category, string Name, int Limit, DateTime[] Marks,
     [property: JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] int? Tier=null,
@@ -69,13 +69,20 @@ public sealed partial class Workspace
     private const string FarmFile="battle-plans.json";
     private Dictionary<string,FarmPlan> farmPlans=[];
     private string farmError="";
-    private (string Serial,FarmPlan? Plan,DateTime Day) farmCache;
+    private (string Serial,bool Pc,FarmPlan? Plan,DateTime Day) farmCache;
     private FarmLine[] farmLines=[];
-    private string FarmSerial => IsPc && !PcReady ? "" : HistorySerial;
-    private FarmPlan? CurrentFarm => farmPlans.GetValueOrDefault(FarmSerial);
+    private FarmPlan? CurrentFarm => LocalPlan(farmPlans);
+    public string[] LegacyFarmKeys => LegacyKeys(farmPlans);
+    internal string LegacyFarmLabel(string key)
+    {
+        var plan=farmPlans[key];
+        var first=plan.Goals.FirstOrDefault()?.Name ?? "空计划";
+        return $"刷本 · {key} · {first} · 共 {plan.Goals.Length} 个副本"+(plan.AllowWeekly ? " · 周奖励开启" : "");
+    }
+    private bool NeedsFarmChoice => NeedsChoice(farmPlans);
     public static string[] FarmPeriods { get; }=["每日","累计"];
     public StageInfo[] FarmStages => ReferenceStages;
-    public bool FarmEditable => Idle && FarmSerial is not ("" or "—") && farmError=="" && ledgerError=="";
+    public bool FarmEditable => Idle && farmError=="" && ledgerError=="";
     public string? FarmRevision => CurrentFarm?.Revision.ToString("D");
     public bool FarmEnabled
     {
@@ -111,12 +118,15 @@ public sealed partial class Workspace
     {
         get
         {
-            var snapshot=(FarmSerial,CurrentFarm,day);
+            // Goals and manual adjustments are local. Receipts only count on
+            // the device which actually earned them.
+            var serial=IsPc && !PcReady ? "" : HistorySerial;
+            var snapshot=(serial,IsPc,CurrentFarm,day);
             if(snapshot==farmCache) return farmLines;
             var goals=CurrentFarm?.Goals ?? [];
             var since=FarmFrom;
             farmLines=goals.Select((g,i)=>new FarmLine(g,
-                activities.Cleared.GetValueOrDefault((FarmSerial,g.Name))?.Count(at=>at>=since) ?? 0,
+                activities.Cleared.GetValueOrDefault((serial,g.Name))?.Count(at=>at>=since) ?? 0,
                 g.Marks.Count(at=>at>=since),i,goals.Length,
                 n=>ChangeFarm(g,"limit",n),IsPc)).ToArray();
             farmCache=snapshot;
@@ -128,14 +138,15 @@ public sealed partial class Workspace
     public bool ShowFarmSwitch => HasFarmGoals || FarmEnabled;
     public bool ShowFarmOptions => HasFarmGoals || CanImportFarm;
     public bool CanSwitchFarm => FarmEditable && ShowFarmSwitch;
-    public bool CanImportFarm => FarmEditable && PlanId==FarmSerial && Plan.Goals.Any(g=>
+    public bool CanImportFarm => FarmEditable && Plan.Goals.Any(g=>
         FarmStages.Any(s=>s.Category==g.Category && s.Name==g.Name) &&
         !FarmLines.Any(l=>l.Goal.Category==g.Category && l.Goal.Name==g.Name));
     private FarmLine? NextFarm => FarmLines.FirstOrDefault(l=>l.Left>0);
-    public bool FarmInEffect => FarmEnabled || farmError!="" || ledgerError!="";
+    public bool FarmInEffect => FarmEnabled || NeedsFarmChoice || farmError!="" || ledgerError!="";
     public string FarmProgress => HasFarmGoals ?
         $"已刷 {FarmLines.Sum(l=>l.Done)} 局 · 还差 {FarmLines.Sum(l=>l.Left)} 局" : "未添加副本";
     private string FarmBlock => farmError!="" ? farmError : ledgerError!="" ? ledgerError :
+        NeedsFarmChoice ? "请在体力计划中选择旧计划或添加副本新建计划" :
         !FarmEnabled ? "" : !HasFarmGoals ? "计划为空，已暂停自动战斗" :
         NextFarm==null ? "刷本计划已完成" :
         NextFarm.Weekly && !AllowWeekly ? "周奖励未开启，请在体力计划中设置" : "";
@@ -171,7 +182,6 @@ public sealed partial class Workspace
     }
     public bool IsWeeklyStage(string name) => BattleStages.Weekly.Contains(name);
     public string FarmSummary => FarmBlock!="" ? FarmBlock :
-        FarmSerial is "" or "—" ? "连接设备后可设置刷本计划" :
         !HasFarmGoals ? "添加副本后按顺序执行" :
         !FarmEnabled ? "计划已停用，按战斗设置运行实战锻炼" :
         $"{BattleName}剩 {NextFarm!.Left} 局 · "+(NextBattle.AutoEnergy ? "按可用精力刷本" :
@@ -187,11 +197,11 @@ public sealed partial class Workspace
     public BattleSelection SelectBattle(PracticeSettings original, RunBinding binding, bool single=false)
     {
         if(ledgerError!="") return new(null,"failed",ledgerError);
+        if(farmError!="" || NeedsFarmChoice) return new(null,"failed",FarmBlock);
+        if(binding.FarmRevision!=FarmRevision || FarmEnabled && AllowWeekly && !binding.AllowWeekly)
+            return new(null,"failed","刷本计划已变化，请重新核对目标和授权");
         if(!single)
         {
-            if(farmError!="") return new(null,"failed",farmError);
-            if(binding.FarmRevision!=FarmRevision || FarmEnabled && AllowWeekly && !binding.AllowWeekly)
-                return new(null,"failed","刷本计划已变化，请重新核对目标和授权");
             if(FarmEnabled && !HasFarmGoals) return new(null,"failed",FarmBlock);
             if(FarmEnabled && NextFarm==null) return new(null,"quota",FarmBlock);
         }
@@ -259,23 +269,33 @@ public sealed partial class Workspace
         try { snapshot.Plans=ReadFarms(); }
         catch(Exception ex) when(LocalStore.StorageError(ex)) { snapshot.Plans=null; }
     }
-    private void SaveFarm(FarmPlan next)
+    public void UseLegacyFarm(string key)
+    {
+        if(NeedsFarmChoice && farmPlans.TryGetValue(key,out var plan))
+            SaveFarm(plan,key);
+    }
+    private static FileStream LockPlans()
+    {
+        Directory.CreateDirectory(Worker.UserFolder);
+        return File.Open(Path.Combine(Worker.UserFolder,"actions.lock"),
+            FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);
+    }
+    private void SaveFarm(FarmPlan next,string? legacyKey=null)
     {
         if(!FarmEditable) return;
         try
         {
-            Directory.CreateDirectory(Worker.UserFolder);
-            using var locked=File.Open(Path.Combine(Worker.UserFolder,"actions.lock"),
-                FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);
+            using var locked=LockPlans();
             var data=ReadFarms();
-            if(data.GetValueOrDefault(FarmSerial)?.Revision!=CurrentFarm?.Revision)
+            if(NeedsChoice(data)!=NeedsFarmChoice || LocalPlan(data)?.Revision!=CurrentFarm?.Revision ||
+                (legacyKey!=null && data.GetValueOrDefault(legacyKey)?.Revision!=next.Revision))
             {
                 farmPlans=data;
                 OptionFeedback="计划已在其他窗口修改，请重试";
             }
             else
             {
-                data[FarmSerial]=next with
+                data[LocalPlanKey]=next with
                 {
                     Revision=Guid.NewGuid(), Since=DateTime.SpecifyKind(next.Since,DateTimeKind.Unspecified),
                     AllowWeekly=next.AllowWeekly && next.Goals.Any(g=>g.Category=="重案回顾")

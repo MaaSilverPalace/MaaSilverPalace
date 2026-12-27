@@ -1,4 +1,4 @@
-"""Recheck the per-device battle ceiling before any travel or resource use."""
+"""Apply the local battle plan to this device's verified settlements."""
 
 import json
 from collections import Counter
@@ -9,6 +9,7 @@ from uuid import UUID
 from . import game_day, screens
 from .combat_modes import COMBAT_MODES
 from .dungeons import GROUPS, energy_cost
+from .farm_plan import PlanError, load_plan
 from .flow import Manual
 
 
@@ -81,16 +82,12 @@ def read_plan(book, revision, now=None, *, include_complete=False):
     """Load one revision of the ordered targets, or None for a standalone drill."""
     now = now or datetime.now()
     try:
-        path = book.root / "battle-plans.json"
-        plans = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-        if not isinstance(plans, dict):
-            raise TypeError
-        if book.serial not in plans:
+        plan = load_plan(book.root)
+        if plan is None:
             if revision is not None:
                 raise Manual("刷本计划已变更，请重新运行")
             return None
-        plan = plans[book.serial]
-        if not isinstance(plan, dict) or not UUID(plan["Revision"]).int:
+        if not UUID(plan["Revision"]).int:
             raise ValueError
         if revision != plan["Revision"]:
             raise Manual("刷本计划已变更，请重新运行")
@@ -136,6 +133,8 @@ def read_plan(book, revision, now=None, *, include_complete=False):
         if queue or include_complete:
             return queue
         raise LimitReached("刷本计划已完成" if goals else "计划为空，已暂停自动战斗")
+    except PlanError as exc:
+        raise Manual(str(exc)) from exc
     except (OSError, KeyError, ValueError, TypeError, AttributeError) as exc:
         raise Manual("刷本计划或结算记录无法核对，未开始战斗") from exc
 
