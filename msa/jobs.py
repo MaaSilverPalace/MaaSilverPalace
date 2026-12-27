@@ -5,10 +5,12 @@ from dataclasses import asdict
 
 from . import gifting, mission, warrant
 from .flow import Manual
-from .ledger import Ledger, exclusive, needs_review
+from .ledger import Ledger, exclusive
 from .ui_stability import near, stable_pair
 from .vision import USER
 from .warrant import inside, unique
+
+GIFT_TASK = {"tab": "gift", "name": "赠礼", "progress": ""}
 
 
 def field(view, box, pattern):
@@ -64,14 +66,20 @@ def validate(before, options):
     return reserve
 
 
-def stable(runner, read, *, attempts=6, keep=False, timeout_message=None):
+def stable(runner, read, *, attempts=6, keep=False, timeout_message=None, same=None, blocked=None):
     # A loading overlay can leave both the old balance and button visible.
     def observe(_index):
         view = runner.observe()
+        # A real dialog may itself make the underlying page unrecognizable.
+        if blocked and blocked(view):
+            raise Manual("出现其他弹窗或消耗提示，已停止操作")
         return read(view) if runner.last_state.mode == "ready" else None
 
     def matches(previous, current):
-        if previous[0] != current[0]:
+        if same is not None:
+            if not same(previous[0], current[0]):
+                return False
+        elif previous[0] != current[0]:
             raise Manual("目标或库存正在变化，已停止")
         return near(previous[1], current[1], 4)
 
@@ -83,9 +91,42 @@ def stable(runner, read, *, attempts=6, keep=False, timeout_message=None):
     raise Manual(timeout_message or "页面仍在加载，未连续确认目标和库存，已停止")
 
 
+def check_coffee(runner, book, row):
+    """Recover only the recorded round. Never start a round or resubmit a claim."""
+    from . import coffee
+
+    task = row["task"]
+    pending = row["state"] == "pending"
+    now = runner.observe()
+    at_menu = now.scene in {"coffee_menu", "coffee_peak"}
+    if (pending and task == coffee.REPLAY and row.get("replay")
+            and now.scene in {"home", *warrant.PAGES, "city_events", "city_tasks", "coffee_map"}):
+        stage, _ = coffee.config(row["options"])
+        if row["before"]["item"] != stage.name or row["before"]["cost"] != stage.reward:
+            raise Manual("记录中的工坊关卡或标价不一致")
+        runner.log("仅前往工坊核对历史和行程，不会开局")
+        coffee.prepare(runner, stage)
+        at_menu = True
+    if pending and row.get("claimSent"):
+        coffee.finish_claim(runner, book, row)
+    elif pending and row.get("replay") and at_menu:
+        coffee.reconcile_menu(runner, book, row)
+        return
+    elif now.scene == "coffee_result":
+        coffee.leave(runner, book, row)
+    elif now.scene in {"coffee_clear", "coffee_item"}:
+        coffee.inspect_clear(runner, book, row)
+    review(runner, book, "coffee", task)
+
+
 def review(runner, book, kind, task):
     """Resume only the remaining navigation and progress checks, never the debit."""
     row = book.latest(kind)
+    if kind == "gift" and task == GIFT_TASK:
+        if not row.get("replay") or row["task"] != task or row["state"] != "verified":
+            raise Manual("请回到原收礼人的赠礼库存页核对余量，不会重复赠送")
+        book.save(row, "complete", row["message"])
+        return
     if kind == "coffee" and row.get("replay"):
         from .coffee import finish_replay
 
@@ -94,10 +135,12 @@ def review(runner, book, kind, task):
     if row["state"] == "verified" and current.scene in (
         "gift_bag",
         "coffee_menu",
+        "coffee_peak",
     ):
         if (kind, current.scene) not in {
             ("gift", "gift_bag"),
             ("coffee", "coffee_menu"),
+            ("coffee", "coffee_peak"),
         }:
             raise Manual("当前页面与执行记录不符，请返回侦探行令")
 
@@ -147,6 +190,60 @@ def review(runner, book, kind, task):
         raise Manual("纪事尚未确认增加，保留原记录，不会重试消耗")
 
 
+def check_record(runner, book, kind, task, token=None, *, archive=False):
+    """Review only the selected operation, shared by the pipeline and direct jobs."""
+    from . import warrant_rewards
+
+    row = book.review_row(runner, kind, task, token, archive=archive)
+    if row["state"] == "complete" and row.get("settlement") == "result":
+        return
+    if archive:
+        if kind == "level":
+            warrant_rewards.archive(runner, book, row)
+        elif kind == "warrant":
+            from . import warrant_claim
+
+            warrant_claim.archive(book, row)
+        elif kind == "battle":
+            from . import combat
+
+            combat.archive(book, row)
+        else:
+            raise Manual("请先核对上次结果，未归档")
+    elif kind in ("level", "warrant"):
+        from . import warrant_claim
+
+        previous = runner.task
+        try:
+            runner.task = "warrant"
+            if kind == "warrant":
+                warrant_claim.review(runner, book, row)
+            else:
+                warrant_rewards.review(runner, book, row)
+        finally:
+            runner.task = previous
+    elif kind == "estate":
+        from .estate import reconcile
+
+        reconcile(runner, book, row)
+    elif kind == "refill":
+        from .energy import reconcile
+
+        reconcile(runner, book, row)
+    elif kind == "battle":
+        from . import combat
+
+        combat.review(runner, book, row, token)
+    elif kind == "coffee":
+        check_coffee(runner, book, row)
+    elif kind == "gift":
+        if row["state"] == "pending" and runner.observe().scene not in {"home", *warrant.PAGES}:
+            gifting.verify(runner, book, row)
+        review(runner, book, kind, task)
+    else:
+        raise ValueError("不支持的任务或操作")
+
+
 def run(runner, data, root=USER):
     from . import warrant_rewards
     from .coffee import REPLAY
@@ -163,57 +260,12 @@ def run(runner, data, root=USER):
             raise Manual("仅可在游戏前台核对这条记录")
         with exclusive(root):
             book = Ledger(data["serial"], runner.emit, root)
-            row = book.latest(task["tab"])
-            if (
-                not row
-                or not needs_review(row)
-                or not row.get("id")
-                or row.get("task") != task
-                or (
-                    (archive or data.get("token") or row["state"] == "complete")
-                    and data.get("token") != row["id"]
-                )
-            ):
-                raise Manual("没有需要复核的记录")
-            if (archive or is_battle(task)) and (
-                not runner.serial or runner.serial != book.serial
-            ):
-                raise Manual("未匹配原设备，未更新记录")
-            if archive:
-                if task == warrant_rewards.TASK:
-                    warrant_rewards.archive(runner, book, row)
-                elif is_battle(task):
-                    from . import combat
-
-                    combat.archive(book, row)
-                else:
-                    raise Manual("请先核对上次结果，未归档")
-                return "done"
-            if task == warrant_rewards.TASK or is_warrant:
-                from . import warrant_claim
-
-                previous = runner.task
-                try:
-                    runner.task = "warrant"
-                    if is_warrant:
-                        warrant_claim.review(runner, book, row)
-                    else:
-                        warrant_rewards.review(runner, book, row)
-                finally:
-                    runner.task = previous
-                return "done"
-            if task == ESTATE:
-                from .estate import reconcile
-            elif task == REFILL:
-                from .energy import reconcile
-            else:
-                from . import combat
-
-                combat.review(runner, book, row, data.get("token"))
-                return "done"
-            reconcile(runner, book, row)
+            check_record(runner, book, task["tab"], task, data.get("token"), archive=archive)
             return "done"
-    goal = "coffee_map" if task == REPLAY else mission.resolve(task)[1]
+    if task == GIFT_TASK and data.get("mode") == "check":
+        goal = "profile_gift"
+    else:
+        goal = "coffee_map" if task == REPLAY else mission.resolve(task)[1]
     kind = {
         "profile_gift": "gift",
         "coffee_map": "coffee",
@@ -227,57 +279,7 @@ def run(runner, data, root=USER):
         raise Manual("请先将游戏置于前台")
     with exclusive(root):
         if mode == "check":
-            row = book.latest(kind)
-            if (
-                not row
-                or row["state"] not in ("pending", "verified")
-                or row["task"] != task
-                or (data.get("token") and data["token"] != row["id"])
-            ):
-                raise Manual("没有需要复核的记录")
-            now = runner.observe()
-            if (
-                task == REPLAY
-                and row["state"] == "pending"
-                and now.scene
-                in {"home", *warrant.PAGES, "city_events", "city_tasks", "coffee_map"}
-            ):
-                from . import coffee
-
-                stage, _ = coffee.config(row["options"])
-                if (
-                    row["before"]["item"] != stage.name
-                    or row["before"]["cost"] != stage.reward
-                ):
-                    raise Manual("记录中的工坊关卡或标价不一致")
-                runner.log("仅前往日常营业核对历史和行程，不会开局")
-                coffee.prepare(runner, stage)
-                coffee.reconcile_menu(runner, book, row)
-                return "done"
-            if now.scene in {"home", *warrant.PAGES}:
-                review(runner, book, kind, task)
-                return "done"
-            if row["state"] == "pending" and kind == "gift":
-                gifting.verify(runner, book, row)
-            elif kind == "coffee" and now.scene == "coffee_result":
-                from . import coffee
-
-                coffee.leave(runner, book, row)
-            elif kind == "coffee" and now.scene in {"coffee_clear", "coffee_item"}:
-                from .coffee import inspect_clear
-
-                inspect_clear(runner, book, row)
-            elif (
-                kind == "coffee"
-                and now.scene == "coffee_menu"
-                and row.get("replay")
-                and row["state"] == "pending"
-            ):
-                from .coffee import reconcile_menu
-
-                reconcile_menu(runner, book, row)
-                return "done"
-            review(runner, book, kind, task)
+            check_record(runner, book, kind, task, data.get("token"))
             return "done"
         row = (
             book.authorize(kind, task, data.get("token")) if mode == "execute" else None

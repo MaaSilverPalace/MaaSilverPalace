@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from . import energy
 from . import screens as s
 from .flow import Manual
+from .recovery import ENERGY
 from .states import identify
 from .ui_stability import near, stable_pair
 
@@ -86,7 +87,18 @@ def inspect(runner):
     raise Manual("领奖画面读取超时，未提交")
 
 
-def _stable_offer(runner, read, error, interval):
+def _check_entry_energy(row, current):
+    """One tick may be imminent. Further ticks require elapsed combat time."""
+    before = row["before"]["have"]
+    if current == before:
+        return
+    gained = energy.balance(current) - energy.balance(before)
+    start = row.get("entered_at", row.get("at"))
+    if not 0 < gained <= ENERGY.maximum_gain(start):
+        raise Manual(f"进本至领奖精力变化异常 · {before} → {current}，未领取")
+
+
+def _stable_offer(runner, read, error, interval, row=None):
     """Keep the authorization across gaps, never the previous button position."""
     baseline = None
     ticked = False
@@ -96,6 +108,8 @@ def _stable_offer(runner, read, error, interval):
         current = read()
         if current is None:
             return None
+        if row is not None:
+            _check_entry_energy(row, current.energy)
         if baseline is None:
             baseline = current
         if (current.choice != baseline.choice
@@ -125,8 +139,8 @@ def _stable_offer(runner, read, error, interval):
     return pair[1]
 
 
-def stable(runner, settings):
-    second = _stable_offer(runner, lambda: inspect(runner), "领奖页面正在变化，未提交", .22)
+def stable(runner, settings, row=None):
+    second = _stable_offer(runner, lambda: inspect(runner), "领奖页面正在变化，未提交", .22, row)
     if (
         not COST[settings.reward] + settings.reserve
         <= int(second.energy.split("/")[0])
@@ -136,10 +150,10 @@ def stable(runner, settings):
     return second
 
 
-def select(runner, settings):
+def select(runner, settings, row=None):
     if settings.reward == "weekly":
         raise Manual("周本不使用普通历练的奖励选项")
-    offer = stable(runner, settings)
+    offer = stable(runner, settings, row)
     if offer.choice != settings.reward:
         runner.wait(0)
         if getattr(runner.device, "is_pc", False) is True:
@@ -147,7 +161,7 @@ def select(runner, settings):
         else:
             runner.device.tap(934, 420 if settings.reward == "double" else 308)
         runner.wait(0.65)
-        updated = stable(runner, settings)
+        updated = stable(runner, settings, row)
         if updated.choice != settings.reward or (
             updated.energy != offer.energy
             and not energy.gained_one(offer.energy, updated.energy)
@@ -201,14 +215,12 @@ def weekly_result(runner, row, settings):
             or not button
             or not have.endswith("/240")
             or not settings.reserve + 60 <= int(have.split("/")[0]) <= 240
-            or (view.pc and have != row["before"]["have"]
-                and not energy.gained_one(row["before"]["have"], have))
             or not verified_count
         ):
             raise Manual("未核对周奖励、60 精力和本周次数，未点击领取")
         return Offer("weekly", have, button.point)
 
-    return _stable_offer(runner, verify, "周本结算画面发生变化，未提交", .25)
+    return _stable_offer(runner, verify, "周本结算画面发生变化，未提交", .25, row)
 
 
 def submit(runner, book, row, settings):
@@ -224,7 +236,7 @@ def submit(runner, book, row, settings):
     weekly = s.GROUP_BY_NAME.get(row["task"]["name"].rpartition("·")[0]) == "cases"
     if weekly != (settings.reward == "weekly"):
         raise Manual("副本与奖励类型不符，未领取")
-    offer = weekly_result(runner, row, settings) if weekly else select(runner, settings)
+    offer = weekly_result(runner, row, settings) if weekly else select(runner, settings, row)
     cost = COST[settings.reward]
     runner.wait(0)
     mode = LABEL[offer.choice]
@@ -324,13 +336,19 @@ def single_loot(vision, image, view, task):
     return {material: int(qty), "盎司": amount, "声望": 150}
 
 
+def _bonus_slots(view):
+    """Only badges attached to a drop in the first row identify a double payout."""
+    xs, y = ((417, 514, 612, 711, 809), 300) if view.pc else ((360, 483, 606, 728), 289)
+    return frozenset(x for x in xs if s.at(view, "双倍", x, y, 12, 9, .93))
+
+
 def pc_double_grid(view):
     """The PC result puts a bonus badge on each of five bonus drops."""
     return bool(
         view.pc
         and s.victory(view)
         and len([h for h in view.hits if not h.icon and h.text == "双倍"]) == 5
-        and all(s.at(view, "双倍", x, 300, 10, 7, .93) for x in (417, 514, 612, 711, 809))
+        and len(_bonus_slots(view)) == 5
         and s.at(view, "消耗[：:]30", 809, 627, 17, 9, .92)
         and s.at(view, "150", 781, 387, 14, 9, .93)
         and s.at(view, "150", 683, 497, 14, 9, .93)
@@ -399,11 +417,17 @@ def finish(runner, book, pending, *, review=False):
             ):
                 break
             continue
-        double = [h for h in view.hits if not h.icon and h.text == "双倍"]
-        if ((bool(double) != (pending["claim"] == "double"))
-                or (view.pc and double and not pc_double_grid(view)
-                    and (len(double) != 1 or double[0].score < .93))):
+        if view.pc != (getattr(runner.device, "is_pc", False) is True):
+            raise Manual("结算平台变化，未退出历练")
+        double = pending["claim"] == "double"
+        if not double and any(h.text == "双倍" for h in view.hits if not h.icon):
             raise Manual("结算档位与选择不一致，未操作")
+        # The buttons can fade in before the badges. Wait for evidence of
+        # the submitted multiplier, without reopening or repeating the claim.
+        slots = _bonus_slots(view) if double else None
+        if double and not slots:
+            previous = None
+            continue
         # Keep unknown layouts unlabelled. Require two identical observations.
         items = {}
         if pending.get("task") == s.BATTLE:
@@ -419,8 +443,9 @@ def finish(runner, book, pending, *, review=False):
             or previous[0] != items
             or not near(previous[1], button.point, 5)
             or previous[2] != button.text
+            or (double and slots.isdisjoint(previous[3]))
         ):
-            previous = (items, button.point, button.text)
+            previous = (items, button.point, button.text, slots)
             continue
         message = "历练成功 · " + (
             "、".join(f"{k} +{n}" for k, n in items.items()) or "已获得奖励"

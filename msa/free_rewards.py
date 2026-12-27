@@ -10,11 +10,15 @@ PREVIEW_SIZE = 40
 
 
 def unsafe_prompt(view):
-    return len(view.find("dismiss")) > 1 or any(
+    return screens.free_claim_blocked(view) or len(view.find("dismiss")) > 1 or any(
         re.search("选择|购买|解锁|提交|兑换|消耗|继续挑战|再来|确定", h.text)
         for h in view.hits
         if not h.icon and h.score >= 0.55
     )
+
+
+def dismissal_blocked(view):
+    return screens.overlay(view, reward=True) or unsafe_prompt(view)
 
 
 def close_button(view):

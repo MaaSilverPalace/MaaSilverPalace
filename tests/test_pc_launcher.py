@@ -238,6 +238,38 @@ def test_start_progress_distinguishes_process_from_window(monkeypatch):
     assert not taps
 
 
+def test_slow_cold_launcher_and_window_share_the_configured_time(monkeypatch):
+    device, _, taps = setup_launcher(monkeypatch)
+    clock = [0.]
+    monkeypatch.setattr(pc.time, "monotonic", lambda: clock[0])
+    device.startup_timeout = 45
+    device.startup_deadline = 45
+    device.wait = lambda seconds: clock.__setitem__(0, clock[0] + seconds)
+    blank = replace(PLAY, hits=[])
+    vision = SimpleNamespace(read=lambda _: PLAY if clock[0] > 37 else blank)
+    owner = device._launch_when_ready("launcher", vision)
+    assert 37 <= clock[0] < 40
+    assert taps == [(WINDOW, (1134, 588))]
+    with pytest.raises(DeviceError, match="超时"):
+        device._wait_for_client((owner, vision))
+    assert clock[0] == pytest.approx(45) and len(taps) == 1
+
+
+def test_launcher_ocr_that_outlives_the_deadline_never_clicks(monkeypatch):
+    device, _, taps = setup_launcher(monkeypatch)
+    clock = [0.]
+    monkeypatch.setattr(pc.time, "monotonic", lambda: clock[0])
+    device.startup_deadline = 10
+
+    def read(window):
+        clock[0] += 6
+        return PLAY
+
+    with pytest.raises(DeviceError, match="超时"):
+        device._launch_when_ready("launcher", SimpleNamespace(read=read))
+    assert not taps
+
+
 @pytest.mark.parametrize("change", [
     "flicker", "missing", "dialog", "switched", "other_prompt", "lost_menu", "late_dialog"
 ])
@@ -251,8 +283,8 @@ def test_title_waits_for_two_fresh_matching_prompts(change):
         "flicker": (loading, title, title),
         "missing": (loading,) * 13,
         "dialog": (loading, replace(title, hits=[*title.hits, hit("确认", 640, 350)])),
-        "switched": (loading, page()),
-        "lost_menu": (loading, title, replace(title, hits=title.hits[-1:])),
+        "switched": (loading,) + (page(),) * 12,
+        "lost_menu": (loading, title) + (replace(title, hits=title.hits[-1:]),) * 11,
         "late_dialog": (loading, title, replace(title, hits=[*title.hits, hit("确认", 640, 350)])),
         "other_prompt": (loading, replace(loading, hits=[*loading.hits, hit("开始", 640, 510, "start")])),
     }

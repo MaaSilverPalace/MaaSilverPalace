@@ -3,15 +3,14 @@
 from __future__ import annotations
 
 import threading
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from pathlib import Path
 from time import monotonic
 from typing import Any
 
-from .. import screens
 from ..adb import DeviceError, FocusLost
-from ..flow import Manual, Runner
-from ..states import State, identify
+from ..flow import Manual, Runner, classify_state
+from ..states import State
 from ..vision import USER, View
 
 
@@ -86,7 +85,7 @@ class FrameCache:
         """Populate cache from an already-observed View (zero duplicate capture)."""
         viewport = getattr(runner.device, "current", None)
         snap = self.store(raw, viewport)
-        resolved = state if state is not None else _classify_state(runner, view)
+        resolved = state if state is not None else classify_state(runner, view)
         last_key = runner.last_state.key if runner.last_state else ""
         cache_key = (
             snap.frame_id,
@@ -164,7 +163,7 @@ class FrameCache:
                     last_key if last_key == "coffee_wait" else "",
                 )
             view = runner.vision.read(snap.raw)
-            state = _classify_state(
+            state = classify_state(
                 runner,
                 view,
                 accepted_entrances=accepted_entrances,
@@ -181,48 +180,6 @@ class FrameCache:
         if raise_manual and state.mode == "manual":
             raise Manual(state.label + "，请在游戏中手动处理")
         return view, state
-
-
-def _classify_state(
-    runner: Runner,
-    view: View,
-    *,
-    accepted_entrances: tuple[str, ...] = (),
-    accept_update: bool = False,
-) -> State:
-    """Mirror Runner.observe() state transitions without side effects."""
-    state = identify(view)
-    if (
-        runner.task == "activity"
-        and runner.last_state
-        and runner.last_state.key == "coffee_wait"
-        and state.key in ("coffee_beans", "coffee_mix")
-    ):
-        state = runner.last_state
-    if (
-        state.key in accepted_entrances
-        and runner.task == "enter"
-        and state.key in ("battle_stage", "battle_map")
-        and state.key == view.scene
-    ):
-        state = replace(state, mode="ready")
-    if (
-        accept_update
-        and runner.task == "enter"
-        and (
-            state.key == "confirm_download"
-            or (
-                state.key in {"download", "verify", "unknown"}
-                and screens.update_download(view)
-            )
-        )
-    ):
-        state = State("confirm_download", "核对游戏资源下载", "wait")
-    if accept_update and state.key == "restart" and runner.task == "enter":
-        state = replace(
-            state, label="更新完成 · 核对重启提示", mode="wait", hint=""
-        )
-    return state
 
 
 @dataclass

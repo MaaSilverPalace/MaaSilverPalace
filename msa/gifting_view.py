@@ -6,6 +6,7 @@ import re
 import unicodedata
 
 from . import gift_profile, pc_gift, screens
+from .ui_stability import near
 from .warrant import inside, unique
 
 DAILY_MAX = 12
@@ -224,21 +225,34 @@ def add_fields(view, screen, read):
         )
         return text if re.fullmatch(r"[0-3]", text) else ""
 
-    limit = limit_digit(read((1094, 454, 26, 40)))
-    if not limit:
-        limit = limit_digit(read((1093, 453, 28, 42)))
-    if not limit:
-        nearby = {
-            limit_digit(h.text)
-            for h in view.hits
-            if not h.icon
-            and h.score >= 0.80
-            and abs(h.point[0] - 1107) <= 20
-            and abs(h.point[1] - 474) <= 20
+    def quantity(text):
+        text = re.sub(r"\s+", "", unicodedata.normalize("NFKC", text))
+        return text if re.fullmatch(r"[1-9]\d{0,2}/[1-9]\d{0,2}", text) else ""
+
+    def read_count(boxes, center, tolerance, parse):
+        # Keep neighboring cards and the trust counter out of the vote. A
+        # missing line is recoverable, contradictory digits are not.
+        values = {
+            value for h in view.hits
+            if not h.icon and h.score >= .90 and inside(h, center, *tolerance)
+            and (value := parse(h.text))
         }
-        nearby.discard("")
-        if len(nearby) == 1:
-            limit = nearby.pop()
+        for rect in boxes:
+            if value := parse(read(rect)):
+                values.add(value)
+            if len(values) > 1:
+                view.hits.append(Hit("赠礼数量读数冲突", boxes[0], 1, "gift_conflict"))
+                return ""
+        return next(iter(values), "")
+
+    limit = read_count(
+        ((1094, 454, 26, 40), (1093, 453, 28, 42)), (1107, 474), (20, 20), limit_digit
+    )
+    if not limit and not any(h.icon == "gift_conflict" for h in view.hits):
+        limit = unique(
+            limit_digit(h.text) for h in view.hits
+            if not h.icon and h.score >= .80 and inside(h, (1107, 474), 20, 20)
+        )
     if limit:
         view.hits.append(Hit(limit, (1094, 454, 26, 40), 1, "gift_limit"))
 
@@ -303,22 +317,36 @@ def add_fields(view, screen, read):
                     view.hits.append(Hit(who, (970, 172, 8, 16)))
 
     for x in selected:
-        text = ""
-        for candidate in ((x + 28, 590, 41, 25), (x + 33, 594, 33, 22), (x + 20, 594, 42, 20)):
-            value = read(candidate)
-            if re.fullmatch(r"([1-9]\d{0,2})/([1-9]\d{0,2})", value):
-                text = value
-                break
-        match = re.fullmatch(r"([1-9]\d{0,2})/([1-9]\d{0,2})", text)
         box = (x + 28, 590, 41, 25)
-        if match and int(match[1]) <= int(match[2]):
+        text = read_count(
+            (box, (x + 33, 594, 33, 22), (x + 20, 594, 42, 20)),
+            (x + 48, 602), (23, 12), quantity,
+        )
+        if text:
+            count, have = map(int, text.split("/"))
+            if count > have:
+                view.hits.append(Hit("已选数量超过库存", box, 1, "gift_conflict"))
+                continue
             view.hits.append(Hit(text, box, 1, "gift_pick"))
-            if len(selected) == 1 and match[1] == "1":
+            if len(selected) == 1 and count == 1:
                 view.hits.append(Hit(text, box, 1, "gift_amount"))
 
 
 def icon(view, key):
     return unique(h.text for h in view.hits if h.icon == key)
+
+
+def _check_gift_readings(view):
+    from .flow import Manual
+
+    if screens.free_claim_blocked(view):
+        raise Manual("赠礼页有其他弹窗或费用，未赠送")
+    if not view.pc:
+        names, labels = _recipient_names(view)
+        if len(names | labels) > 1:
+            raise Manual("收礼人读数冲突，未赠送")
+    if any(h.icon == "gift_conflict" for h in view.hits):
+        raise Manual("赠礼数量或限额读数冲突，未赠送")
 
 
 def person(view):
@@ -396,6 +424,7 @@ def _bag_choices(view, slot, rarity, *, allow_empty=False):
     from .jobs import ensure
 
     ensure(view)
+    _check_gift_readings(view)
     who = visitor(view)
     today, limit = daily(view), icon(view, "gift_limit")
     if (
@@ -441,56 +470,54 @@ def _accepts(view, who):
     return screens.at(view, re.escape(who) + "今日可接受", 1118, 440, 66, 19, threshold)
 
 
-def selected(view, slot=0, rarity=""):
+def selected(view, slot=0, rarity="", *, known=None):
+    """Read one selection. During a replay retain any visible terms across OCR gaps."""
     from .flow import Manual
     from .jobs import button, ensure
 
     ensure(view)
-    who = visitor(view)
-    if (
-        screens.overlay(view)
-        or view.scene != "gift_selected"
-        or not who
-        or not (pc_gift.recipient(view) if view.pc else _accepts(view, who))
-    ):
+    _check_gift_readings(view)
+    if screens.overlay(view) or view.scene != "gift_selected":
         raise Manual("请核对角色与赠送界面")
+    who = visitor(view)
     marks = [h.point for h in view.hits if h.icon == "gift_mark"]
-    item = _item_name(view)
-    amount = icon(view, "gift_amount")
-    trust = icon(view, "trust")
+    amount, gain = icon(view, "gift_amount"), icon(view, "gain")
+    today, limit = daily(view), icon(view, "gift_limit")
     allowed = (
         [_slot_point(view, slot)] if slot
         else _rarity_points(view, rarity) if rarity
         else [h.point for h in view.hits if h.icon == "gift_choice"]
     )
-    flexible_gain = bool(slot or rarity)
-    if (
-        len(marks) != 1
-        or marks[0] not in allowed
-        or not re.fullmatch(r"1/[1-9]\d{0,2}", amount or "")
-        or not item
-        or not trust
-        or (not flexible_gain and icon(view, "gain") != "+200")
-        or (flexible_gain and not re.fullmatch(r"\+[1-9]\d{0,3}", icon(view, "gain") or ""))
-    ):
-        if slot:
-            raise Manual(f"未确认第 {slot} 格的礼物、数量和默契加成，未送出")
-        if rarity:
-            raise Manual("未确认所选礼物的名称、数量和默契加成，未送出")
-        raise Manual("需选中 1 件角色偏好的紫色礼物，请核对礼物名称、图标及数量")
-    today, limit = int(daily(view) or 0), int(icon(view, "gift_limit") or 0)
-    if not 0 < limit <= PERSON_MAX or not 0 < today <= DAILY_MAX:
+    if (len(marks) > 1
+            or (marks and any(allowed) and not any(p and near(marks[0], p, 4) for p in allowed))
+            or (amount and not re.fullmatch(r"1/[1-9]\d{0,2}", amount))
+            or (gain and not re.fullmatch(r"\+[1-9]\d{0,3}" if slot or rarity else r"\+200", gain))):
+        raise Manual("礼物选框、数量或默契加成不符，未赠送")
+    if ((today and not 0 < int(today) <= DAILY_MAX)
+            or (limit and not 0 < int(limit) <= PERSON_MAX)):
         raise Manual("未确认剩余赠送次数")
-    return {
-        "person": who,
-        "item": item,
-        "have": int(amount.split("/")[1]),
-        "cost": 1,
-        "slot": marks[0][0],
-        "today": today,
-        "limit": limit,
-        "trust": trust,
-    }, (pc_gift.send_button(view).point if view.pc else button(view, "赠送", 1107, 663))
+    before = {
+        "person": who, "item": _item_name(view), "cost": 1,
+        "have": int(amount.split("/")[1]) if amount else None,
+        "slot": marks[0][0] if marks else None,
+        "today": int(today) if today else None, "limit": int(limit) if limit else None,
+        "trust": icon(view, "trust"), "gain": gain,
+    }
+    if known is not None:
+        for key, value in before.items():
+            if value is None or value == "":
+                continue
+            original = known.setdefault(key, value)
+            if key == "slot" and near((value,), (original,), 4):
+                before[key] = original
+            elif value != original:
+                raise Manual("赠礼对象、礼物、数量、加成或剩余额度已变化，未赠送")
+    if (not all(before.values()) or not any(allowed)
+            or not (pc_gift.recipient(view) if view.pc else _accepts(view, who))):
+        if known is not None:
+            return None
+        raise Manual("未确认收礼人、所选礼物、数量、余量和默契加成，未赠送")
+    return before, (pc_gift.send_button(view).point if view.pc else button(view, "赠送", 1107, 663))
 
 
 def _item_name(view):
@@ -521,9 +548,10 @@ def _batch_picks(view):
         if not match:
             return None
         dx = h.point[0] - view.gift_origin - 15
-        if dx < 0 or dx % 79:
+        index = round(dx / 79)
+        if not near((dx, h.point[1]), (79 * index, 602), 4):
             return None
-        card = dx // 79 + 1
+        card = index + 1
         if not 1 <= card <= 14:
             return None
         count, have = int(match[1]), int(match[2])
@@ -546,6 +574,7 @@ def _selection_state(view):
     from .jobs import button, ensure
 
     ensure(view)
+    _check_gift_readings(view)
     if screens.overlay(view) or view.scene != "gift_selected":
         return None
     who = visitor(view)
@@ -555,7 +584,8 @@ def _selection_state(view):
     picks = _batch_picks(view)
     if not marks or not picks or len(marks) != len(picks):
         return None
-    if set(marks) != {(p["slot"], 583) for p in picks}:
+    if any(not near(mark, (p["slot"], 583), 4)
+           for mark, p in zip(sorted(marks), picks, strict=True)):
         raise Manual("已选礼物标记与数量不一致，未送出")
     item = _item_name(view)
     today, limit = daily(view), icon(view, "gift_limit")
@@ -587,10 +617,12 @@ def _selection_state(view):
     }
 
 
-def _batch_plan(view, slot, rarity="", count=PERSON_MAX):
+def _batch_plan(view, slot, rarity="", count=PERSON_MAX, *, allow_empty=False):
     from .flow import Manual
 
-    who, choices, today, limit = _bag_choices(view, slot, rarity)
+    who, choices, today, limit = _bag_choices(view, slot, rarity, allow_empty=allow_empty)
+    if not choices:
+        return None
     point = choices[0]
     if slot:
         order = [i for i in range(slot, 15) if _slot_point(view, i)]

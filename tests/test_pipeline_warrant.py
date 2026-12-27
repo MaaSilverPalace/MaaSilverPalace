@@ -389,33 +389,37 @@ def test_pc_open_with_shortcut_and_check_only_converges_at_warrant_ready(tmp_pat
 # ---------------------------------------------------------------------------
 
 
-def test_single_tab_option_still_uses_one_click_bulk_claim_without_tab_scan(tmp_path):
+@pytest.mark.parametrize("pc", [False, True])
+def test_single_tab_option_collects_authorized_row_only(tmp_path, pc):
     pdir = _pipeline_dir(tmp_path)
     registry = _build_registry()
     graph = load_pipeline_graph(pdir)
 
-    page = log_page()
-    page.hits.extend([icon("warrant_close", 1185, 42), hit("一键收取", 818, 664)])
-    after = log_page(claimed=(0, 1))
-    after.hits.append(icon("warrant_close", 1185, 42))
+    page = _pc_warrant_log() if pc else log_page(claimed=(1,))
+    page.hits.append(hit("一键收取", *((937, 658) if pc else (818, 664))))
+    after = _pc_warrant_log(claimed=(0,)) if pc else log_page(claimed=(0, 1))
+    point = (1126, 287) if pc else (1054, 273)
+    if not pc:
+        for frame in (page, after):
+            frame.hits.append(icon("warrant_close", 1185, 42))
 
-    class OneClickOnlyDevice(Replay):
+    class DailyDevice(Replay):
         def __init__(self):
             super().__init__(page)
-            self.is_pc = False
+            self.is_pc = pc
 
         def tap(self, x, y):
             super().tap(x, y)
-            assert (x, y) == (818, 664)
+            assert (x, y) == point
             self.frames = [after]
 
         def scroll_warrant(self, *a, **kw):
-            pytest.fail("warrant must never scroll or scan tabs one by one")
+            pytest.fail("all four daily rows are already visible")
 
-    device = OneClickOnlyDevice()
+    device = DailyDevice()
     runner, events = _make_runner(
         device,
-        serial="test",
+        serial="pc-cn-test" if pc else "test",
         options={"warrant_tabs": ["day"], "claim_warrant": True},
         lock_root=tmp_path,
     )
@@ -434,11 +438,13 @@ def test_single_tab_option_still_uses_one_click_bulk_claim_without_tab_scan(tmp_
     assert session.error is None
     assert ok
     status, message = session.task_results["warrant"]
-    assert status == "clicked"
-    assert "已点击纪事一键收取" in message
-    assert device.inputs == [(818, 664)]
-    assert not any(kind == "warrant" for kind, _ in events)
-    assert not (tmp_path / "actions.jsonl").exists()
+    assert status == "claimed"
+    assert "已核对领取 1 项" in message
+    assert device.inputs == [point]
+    assert any(kind == "warrant" and data["tabs"] == ["day"] for kind, data in events)
+    with pytest.raises(Manual, match="未授权全部纪事"):
+        warrant.collect_all(runner, page)
+    assert device.inputs == [point]
 
 
 @pytest.mark.parametrize("pc", [False, True])
@@ -509,7 +515,7 @@ def test_collect_then_switch_to_levels_after_highlight_and_button_flicker(tmp_pa
     page.hits.append(hit("一键收取", 818, 664))
     device.frames = [page]
     runner, _ = _make_runner(
-        device, options={"claim_warrant": True, "claim_levels": True, "warrant_tabs": ["day"]}
+        device, options={"claim_warrant": True, "claim_levels": True, "warrant_tabs": list(warrant.TABS)}
     )
     runner.task = "warrant"
     assert warrant.collect_all(runner, page).claimed == 1
@@ -789,7 +795,58 @@ def test_android_roam_then_warrant_keeps_separate_results(tmp_path, second_row):
     assert "城中漫游" not in message
     assert session.task_results["roam"] == ("done", "城中漫游 · 活跃度 80")
     assert any(kind == "free_receipt" for kind, _ in events)
-    assert not any(kind == "warrant" for kind, _ in events)
+    assert [e["tabs"] for kind, e in events if kind == "warrant"] == [["day"]]
+
+
+@pytest.mark.parametrize("title", ["历练", "作战范式"])
+def test_android_roam_takes_over_guide_tab_after_missing_label(tmp_path, title):
+    from tests.test_msa import training
+
+    first = training(title=title)
+    gap = training(title=title)
+    gap.hits.pop(2)
+    shifted = training(title=title)
+    shifted.hits[2] = hit("城中漫游", 178, 117)
+
+    class OpenGuide(Replay):
+        def tap(self, x, y):
+            super().tap(x, y)
+            if (x, y) == (178, 117):
+                self.frames = [_android_roam_view(has_row=False)]
+            elif (x, y) == (1185, 42):
+                self.frames = [_android_home(in_menu=True)]
+
+    device = OpenGuide(first, gap, first, shifted)
+    runner, _ = _make_runner(device)
+    session = PipelineSession(runner=runner, request={"op": "run", "tasks": ["roam"]}, root=tmp_path)
+    ok, session = execute_graph(session, "Roam_Start", {}, _build_registry(), pipeline_dir=_pipeline_dir(tmp_path))
+    assert ok and not session.error
+    assert device.inputs == [(178, 117), (1185, 42)]
+
+
+@pytest.mark.parametrize("settled", [False, True])
+def test_roam_fourth_claim_must_read_final_page(tmp_path, settled):
+    pages = [_android_roam_view(), _android_roam_view(False, second_row=True),
+             _android_roam_view(False), _android_roam_view(False, True)]
+    pages[2].hits.extend([hit("进度3/3", 350, 534), hit("领取", 1125, 499)])
+    final = _android_roam_view(False, score="100") if settled else pages[3]
+
+    class FourClaims(Replay):
+        def tap(self, x, y):
+            super().tap(x, y)
+            self.frames = [[*pages, final, _android_home(in_menu=True)][len(self.inputs)]]
+
+    device = FourClaims(pages[0])
+    runner, _ = _make_runner(device)
+    session = PipelineSession(runner=runner, request={"op": "run", "tasks": ["roam"]}, root=tmp_path)
+    _, session = execute_graph(session, "Roam_Start", {}, _build_registry(), pipeline_dir=_pipeline_dir(tmp_path))
+    assert device.inputs[:4] == [(1125, 219), (1125, 359), (1125, 499), (114, 272)]
+    if settled:
+        assert not session.error and session.task_results["roam"] == ("done", "城中漫游 · 活跃度 100")
+        assert device.inputs[4:] == [(1185, 42)]
+    else:
+        assert isinstance(session.error, Manual) and "roam" not in session.task_results
+        assert len(device.inputs) == 4
 
 
 def test_pc_roam_switches_from_training_tab_to_city_roam_and_returns_home(tmp_path):

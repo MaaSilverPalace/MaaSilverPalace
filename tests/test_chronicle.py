@@ -279,12 +279,22 @@ def test_row_must_be_unique_complete_and_stable(condition, tmp_path):
     elif condition == "bought":
         new.hits[13] = hit("购买", 1054, 273)
     else:
-        new.hits[13] = hit("领取", 1061, 273)
-    device = Replay(first, new)
+        new.hits[13] = hit("领取", 1068, 273)
+    device = Replay(*([first, new] * 3 if condition == "wobble" else [first, new]))
     r = runner(device)
     with pytest.raises(Manual):
         warrant_claim.collect(r, [row], warrant.metadata(first), root=tmp_path)
     assert not device.inputs and not (tmp_path / "actions.jsonl").exists()
+
+
+def test_authorized_row_tolerates_gap_and_uses_latest_hit():
+    first, gap, shifted = log_page(), log_page(), log_page()
+    gap.hits.pop(13)
+    shifted.hits[13] = hit("领取", 1061, 275)
+    device = Replay(first, gap, first, shifted)
+    row = warrant.missions(first)[0]
+    point = warrant_claim._confirm(runner(device), row, warrant.metadata(first))
+    assert point == (1061, 275) and not device.inputs
 
 
 def test_only_matching_known_task_and_selected_scope(tmp_path):

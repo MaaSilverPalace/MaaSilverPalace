@@ -110,6 +110,12 @@ def test_progress_journal(tmp_path):
     assert lines[3]["reason"] == "转到编译着色器"
 
 
+def android_title():
+    title = page("进入游戏")
+    title.hits += [Hit("公告", (1173, 50, 45, 30)), Hit("登出", (1173, 250, 45, 30))]
+    return title
+
+
 def test_title_requires_visible_target():
     menu = [
         Hit(t, (1173, i * 100 + 50, 45, 30))
@@ -205,7 +211,7 @@ def test_bad_timing(values):
 def test_timing_for_navigation_and_taps():
     assert Timing.parse(None) == Timing()
     timing = Timing.parse({"page_seconds": 8, "poll_ms": 350, "post_tap_ms": 1000})
-    title = page("进入游戏")
+    title = android_title()
     replay = Replay(page("正在加载"), title)
     runner = Runner(
         replay,
@@ -253,10 +259,16 @@ def test_slow_menu_transition_can_only_wait_once(end):
     assert sum("切换较慢" in e["message"] for _, e in replay.events) == 1
 
 
+def android_mailbox(label="领取全部"):
+    return View((1280, 720), [
+        hit("邮件", 118, 45), hit(label, 338, 661), hit("删除已读", 111, 661),
+    ])
+
+
 def test_enter_mail_sign():
-    title = page("进入游戏")
+    title = android_title()
     home = page("邮件", "城中大事")
-    mail = page("邮件", "一键领取", "删除已读")
+    mail = android_mailbox("一键领取")
     reward = page("获得奖励", "点击空白处关闭")
     inbox = page("邮件", "暂无可领取附件", "删除已读")
     sign = activity("开幕签到", "今日可领")
@@ -287,7 +299,7 @@ def test_enter_mail_sign():
     assert replay.inputs == [
         (500, 531),
         (500, 531),
-        (610, 531),
+        (338, 661),
         (610, 531),
         "back",
         (610, 531),
@@ -315,7 +327,7 @@ def test_idempotent(task):
 
 
 def test_no_repeat_after_unconfirmed_tap():
-    replay = Replay(page("邮件", "全部领取"))
+    replay = Replay(android_mailbox("全部领取"))
     assert replay.run("mail") == "manual"
     assert len(replay.inputs) == 1
 
@@ -340,7 +352,7 @@ def test_no_blind_input(frame):
 
 
 def test_scene_shift():
-    replay = Replay(page("进入游戏"), page("进入游戏", "用户协议与隐私政策"))
+    replay = Replay(android_title(), page("进入游戏", "用户协议与隐私政策"))
     assert replay.run("enter") == "manual"
     assert not replay.inputs
 
@@ -454,7 +466,7 @@ class RestartReplay(Replay):
 
 @pytest.mark.parametrize("self_start,launches", [(2, 0), (None, 1)])
 def test_update_restart_continues_queue(self_start, launches):
-    title = page("进入游戏")
+    title = android_title()
     notice = update_notice()
     replay = RestartReplay(
         page("资源下载并解压中", "86%"),
@@ -481,7 +493,7 @@ def test_update_restart_continues_queue(self_start, launches):
 
 
 def test_update_after_title_and_slow_dialog_exit():
-    title = page("进入游戏")
+    title = android_title()
     notice = update_notice()
     replay = Replay(
         title,
@@ -519,7 +531,7 @@ def test_update_ignores_uncertain_or_unapproved_prompt(case):
     if case == "missing":
         first.hits.pop(1)
     elif case == "moved":
-        second.hits[-1] = hit("确认", 657, 503)
+        second.hits[-1] = hit("确认", 661, 503)
     elif case == "second":
         second = page("是否购买", "确认")
     elif case == "extra":
@@ -538,6 +550,17 @@ def test_update_ignores_uncertain_or_unapproved_prompt(case):
     )  # Passive monitoring never acknowledges it.
     assert replay.run("enter", auto=case != "disabled") == "manual"
     assert not replay.inputs
+
+
+def test_update_waits_for_moving_button_and_uses_the_last_verified_position():
+    original, shifted, settled = update_notice(), update_notice(), update_notice()
+    shifted.hits[-1] = hit("确认", 657, 503)
+    settled.hits[-1] = hit("确认", 655, 505)
+    replay = Replay(*([original, shifted] * 3))
+    assert replay.run("enter") == "manual" and not replay.inputs
+    replay = Replay(original, shifted, settled, page("健康游戏忠告"), page("邮件", "城中大事"))
+    assert replay.run("enter") == "done"
+    assert replay.inputs == [(655, 505)]
 
 
 @pytest.mark.parametrize("enabled", [False, None, "yes", 1])
@@ -1049,7 +1072,7 @@ class DailyCrash(RestartReplay):
 def test_crash_after_opening_events_continues_only_current_daily():
     empty = page("邮件", "暂无邮件")
     menu = page("邮件", "城中大事")
-    title = page("进入游戏")
+    title = android_title()
     replay = DailyCrash(
         empty,
         empty,
@@ -1114,19 +1137,19 @@ def test_no_recovery_loop_or_repeated_claim():
     replay = DailyCrash(menu, menu, menu, None, menu, menu, menu, None)
     assert replay.run("mail") == "manual"
     assert replay.launches == 1 and replay.inputs == [(500, 531)] * 2
-    box = page("邮件", "全部领取")
+    box = android_mailbox("全部领取")
     replay = DailyCrash(box, box, box, None)
     assert replay.run("mail") == "manual"
-    assert not replay.launches and replay.inputs == [(610, 531)]
+    assert not replay.launches and replay.inputs == [(338, 661)]
     assert "领取结果不明，不会重复点击" in replay.events[-1][1]["message"]
 
 
-def test_crash_never_resumes_a_queue_with_combat(monkeypatch):
+def test_crash_before_mail_submission_may_recover_once_even_with_combat_later(monkeypatch):
     monkeypatch.setattr(combat, "validate", lambda *args: None)
     menu = page("邮件", "城中大事")
-    replay = DailyCrash(menu, menu, menu, None)
+    replay = DailyCrash(menu, menu, menu, None, menu, menu, menu, None)
     assert replay.run("mail", "battle") == "manual"
-    assert not replay.launches and replay.inputs == [(500, 531)]
+    assert replay.launches == 1 and replay.inputs == [(500, 531)] * 2
     assert replay.events[-1][1]["task"] == "mail"
 
 
@@ -1400,7 +1423,9 @@ def test_warrant_guards_and_local_recognition():
     assert not warrant.ratio("2/1") and not warrant.ratio("0/0")
 
 
-def test_warrant_stops_if_bulk_button_moves_before_click():
+def test_warrant_stops_if_bulk_button_moves_before_click(tmp_path):
+    from msa.pipeline import run_pipeline
+
     first = warrant_frame()
     first.hits.extend([
         Hit("侦探行令 · 关闭", (1179, 36, 12, 12), 0.99, "warrant_close"),
@@ -1412,9 +1437,9 @@ def test_warrant_stops_if_bulk_button_moves_before_click():
         hit("一键收取", 845, 664),
     ])
     replay = Replay(first, first, moved)
-    r = configured(replay, {"warrant_tabs": ["day"], "claim_warrant": True})
+    r = configured(replay, {"warrant_tabs": list(warrant.TABS), "claim_warrant": True})
     r.serial = "test"
-    assert r.run(["warrant"]) == "manual"
+    assert run_pipeline(r, {"op": "run", "tasks": ["warrant"]}, root=tmp_path) == "manual"
     assert not replay.inputs and not any(k == "warrant" for k, _ in replay.events)
 
 
@@ -1542,7 +1567,7 @@ def test_other_mission_destinations():
 
 
 def test_check_only_and_filtered_activities():
-    replay = Replay(page("邮件", "一键领取", "删除已读"))
+    replay = Replay(android_mailbox("一键领取"))
     assert configured(replay, {"claim_mail": False}).run(["mail"]) == "done"
     assert replay.events[-1][1]["status"] == "available"
     assert not replay.inputs and "未领取" in replay.events[-1][1]["message"]
@@ -1580,7 +1605,7 @@ def test_disabled_sign_never_starts_game_or_reads_a_frame(tasks, options):
 def test_scheduled_check_returns_home_and_hands_off_to_battle(monkeypatch):
     home = page("邮件", "城中大事", "背包", "设置")
     home.hits.append(hit("待办事项", 310, 290))
-    mail = page("邮件", "一键领取", "删除已读")
+    mail = android_mailbox("一键领取")
     first = activity("十四日推演", "今日可领")
     second = activity("开幕签到", "今日可领")
     second.hits.append(Hit("", (1170, 44, 40, 40), 0.99, "close"))

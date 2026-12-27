@@ -177,6 +177,12 @@ def launcher_config_error(view):
 class PCDevice:
     is_pc = True
     display_plan = DisplayPlan()
+    startup_timeout = 90
+    startup_deadline = None
+
+    def _check_start_deadline(self):
+        if self.startup_deadline is not None and time.monotonic() >= self.startup_deadline:
+            raise DeviceError("PC 启动等待超时，请检查官方启动器和游戏窗口")
 
     def change_display(self, *, closing):
         if (self.display_plan.exit if closing else self.display_plan.start) == "keep":
@@ -235,6 +241,7 @@ class PCDevice:
             return
         self.change_display(closing=False)
         self.wait(0)
+        self._check_start_deadline()
         self.emit("log", message="等待官方启动器 · 仅识别「开始游戏」")
         existing = self.desktop.locate(launcher, launcher=True)
         if not existing:
@@ -285,9 +292,11 @@ class PCDevice:
             raise FocusLost("国服启动器窗口已改变，未重开")
         self.emit("log", message="国服启动器持续等待且无游戏进程，尝试正常退出并重开一次")
         self.wait(0)
+        self._check_start_deadline()
         self.desktop.request_close(window)
         for tick in range(90):
             self.wait(.5)
+            self._check_start_deadline()
             if self.desktop.locate(self.game):
                 return
             if self.desktop.foreground_dialog(window):
@@ -303,6 +312,7 @@ class PCDevice:
             if self.desktop.locate(launcher, launcher=True) is not None:
                 break
             self.wait(0)
+            self._check_start_deadline()
             self._open_launcher(launcher)
             return self._launch_when_ready(launcher, vision)
         raise DeviceError("原启动器未退出，请检查启动器提示或从托盘退出后重试")
@@ -328,7 +338,9 @@ class PCDevice:
 
     def _launch_when_ready(self, launcher, vision, *, previous_pids=()):
         """Bind only to the current launcher. Never retry a dispatched click."""
-        deadline = time.monotonic() + 35
+        started = time.monotonic()
+        deadline = self.startup_deadline or started + 35
+        max_attempts = int(self.startup_timeout / .4) + 1 if self.startup_deadline else 80
         bound = None
         io = None
         previous = None
@@ -345,13 +357,14 @@ class PCDevice:
                 self.emit("log", message=reason)
                 last_reason = reason
 
-        while time.monotonic() < deadline and attempts < 80:
+        while time.monotonic() < deadline and attempts < max_attempts:
             attempts += 1
             if not waiting:
                 idle_since = None
                 idle_frames = 0
             waiting = False
             self.wait(0.4)
+            self._check_start_deadline()
             if self.desktop.locate(self.game):
                 return
             window = self.desktop.locate(launcher, launcher=True)
@@ -407,6 +420,11 @@ class PCDevice:
                             idle_since = time.monotonic()
                         idle_frames += 1
                     note("国服启动器显示「等待中」，正在检测客户端，未点击")
+                    # Preserve the old 35 s idle threshold within the shared
+                    # budget. A stuck pre-existing launcher may be reopened once.
+                    if (idle_frames >= 3 and time.monotonic() - started >= 35
+                            and time.monotonic() - idle_since >= 25):
+                        break
                 else:
                     note("国服启动器 · " + (view.guard or "等待「开始游戏」，请检查更新或登录提示"))
                 continue
@@ -428,12 +446,14 @@ class PCDevice:
                 continue
             # Channel checks focus, PID, geometry and occlusion at the point
             # of input. An uncertain submission is never replayed.
+            self._check_start_deadline()
             try:
                 io.click(*button)
             except FocusLost as exc:
                 raise FocusLost("未能确认国服启动器在前台且按钮无遮挡，已停止启动") from exc
             self.emit("log", message="已点击开始游戏，等待 PC 客户端")
             return bound
+        self._check_start_deadline()
         if waiting:
             try:
                 check_stopped()
@@ -447,12 +467,14 @@ class PCDevice:
 
     def _wait_for_client(self, launch):
         started = time.monotonic()
+        deadline = self.startup_deadline or started + self.startup_timeout
         next_status = 12
-        while time.monotonic() - started < 90:
-            self.wait(0.6)
+        while time.monotonic() < deadline:
+            self.wait(max(0, min(.6, deadline - time.monotonic())))
             window = self.desktop.locate(self.game)
             if window:
-                self.wait(1.2)
+                self.wait(max(0, min(1.2, deadline - time.monotonic())))
+                self._check_start_deadline()
                 if window == self.desktop.locate(self.game):
                     return window
                 continue
@@ -473,12 +495,15 @@ class PCDevice:
         raise DeviceError("启动超时，请检查官方启动器提示和运行权限")
 
     def prepare(self, vision, auto_launch):
+        self.startup_deadline = None
         window = self.desktop.locate(self.game)
         if window and auto_launch and self.display_plan.start != "keep":
             self.emit("log", message="PC 客户端已在运行，跳过启动前设置，直接核对实际分辨率")
         if not window:
             if not auto_launch:
                 raise DeviceError("未开启自动启动，请先进入 PC 国服")
+            self.startup_deadline = time.monotonic() + self.startup_timeout
+            self.emit("log", message=f"等待 PC 启动器和游戏窗口，限时 {self.startup_timeout} 秒")
             launch = None
             try:
                 check_stopped()
@@ -500,6 +525,7 @@ class PCDevice:
             if not current or current.pid != window.pid:
                 raise FocusLost("初始化识别时 PC 客户端已变化，请重新检测")
             window = current
+        self._check_start_deadline()
         window = prepare_window(self.desktop, window, self.wait, self.emit)
         self.channel = Channel(self.desktop, window, self.wait)
         self._client = self.desktop.watch_client(window)

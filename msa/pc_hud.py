@@ -7,6 +7,7 @@ from .viewport import PCFrame
 from .vision import Hit
 
 CHAT = r"(?i)(?:…|\.{3})?enter"
+_DIALOG = re.compile("提示|确定|返回登录|退出历练|重新挑战")
 
 
 def indoor_sprint(view):
@@ -38,8 +39,32 @@ def hotkeys(view):
     }
 
 
+def office_rows(view):
+    """The two lobby options stay aligned even when OCR joins an icon to a label."""
+    interact = screens.at(view, "互动", 721, 350, 20, 8, .95)
+    talk = screens.at(view, "对话", 721, 400, 20, 8, .95)
+    return bool(interact and talk and abs(interact.point[0] - talk.point[0]) <= 22
+                and abs(talk.point[1] - interact.point[1] - 50) <= 8)
+
+
+def prompt_keys(view):
+    return [h for h in view.hits if not h.icon and h.text.upper() == "F" and h.score >= .88
+            and 595 <= h.point[0] <= 655 and 320 <= h.point[1] <= 425]
+
+
+def office_key(view):
+    """Never act while the F legend and the highlighted row disagree."""
+    keys = prompt_keys(view)
+    if len(keys) != 1:
+        return None
+    focus = view.find("office_focus")
+    if focus and (len(focus) != 1 or abs(focus[0].point[1] - keys[0].point[1]) > 10):
+        return None
+    return keys[0]
+
+
 def world_anchor(view):
-    """The city collapses the shortcut bar to Alt and hides the combat skills."""
+    """Accept either the expanded shortcut bar or the compact movement HUD."""
     if (
         not view.pc
         or view.size != screens.BASE
@@ -51,12 +76,17 @@ def world_anchor(view):
         or any(
             screens.GOAL.fullmatch(h.text)
             or screens.CLOCK.fullmatch(h.text)
-            or re.fullmatch("提示|确定|返回登录|退出历练|重新挑战", h.text)
+            or _DIALOG.fullmatch(h.text)
             for h in view.hits
             if not h.icon and h.score >= 0.60
         )
     ):
         return None
+    # The panel itself is sufficient when its two rows, border and key agree.
+    # This works with either toolbar layout even if all corner text is lost.
+    focus = view.single("office_focus")
+    if focus and office_rows(view) and office_key(view):
+        return focus
     # Accept both the joined and split OCR forms of the key legends.
     wheel = screens.at(view, r"(?i)功能轮盘(?:tab)?", 1201, 690, 38, 11, 0.88)
     walk = screens.at(view, r"(?i)(?:缓行|奔跑)(?:ctrl)?", 1214, 662, 38, 11, 0.88)
@@ -72,6 +102,21 @@ def world_anchor(view):
     )
     chat = screens.at(view, CHAT, 84, 687, 27, 13, 0.88)
     bar = screens.at(view, r"(?i)alt|esc", 1225, 68, 22, 12, 0.78)
+    # The expanded office bar moves Alt to the left of the shortcuts. On
+    # reflective floors the entire lower-right block may be unreadable.
+    shortcut = bar or screens.at(view, "(?i)alt", 722, 68, 18, 10, .88)
+    if shortcut:
+        expanded = sum(
+            bool(screens.at(view, f"(?i)F{i}", x, 68, 14, 10, .82))
+            for i, x in enumerate((889, 945, 1001), 1)
+        ) >= 2
+        if expanded and (chat or office_rows(view)):
+            return shortcut
+        if chat and office_rows(view) and (
+            walk or wheel or indoor_mouse(view)
+            or screens.at(view, r"(?i)(?:缓行)?ctrl", 1220, 662, 34, 10, .85)
+        ):
+            return shortcut
     if (wheel or walk) and moves >= 3 and (chat or bar):
         return wheel or walk
 
@@ -145,9 +190,11 @@ def prompt(view, label):
     """Identify the F legend without depending on the world classification."""
     if (
         not getattr(view, "pc", False)
+        or view.dark or view.transition
         or view.guard
         or any(
-            re.search("购买|支付|补充|消耗|放弃|是否|确认|取消|重试", h.text)
+            _DIALOG.fullmatch(h.text)
+            or re.search("购买|支付|补充|消耗|放弃|是否|确认|取消|重试|充值|花费|付费", h.text)
             for h in view.hits
             if not h.icon and h.score >= 0.6
         )

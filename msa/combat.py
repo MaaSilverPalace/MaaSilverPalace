@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from contextlib import nullcontext
 from dataclasses import asdict, replace
 
 from . import energy, farming, pc_hud, pc_weekly, profiling, rewards, roles
@@ -44,7 +45,8 @@ from .party import Party
 from .practice import local_view
 from .rotation import WAIT, Rotation
 from .states import State, identify
-from .viewport import PCFrame
+from .ui_stability import near, stable_pair
+from .viewport import PCFrame, ScreenDevice, StaleFrame
 from .vision import USER, as_bgr
 
 __all__ = [
@@ -56,6 +58,7 @@ __all__ = [
     "alternate_controls",
     "archive",
     "cancel_assist",
+    "check_stage_labels",
     "countdown",
     "exit_defeat",
     "fading_finish",
@@ -119,7 +122,7 @@ def fight(runner, settings):
     next_input = start
     prev = -1
     pending_jump = None
-    finishing = False
+    finish_total = None
     restored = None
     rollback = False
     last_confirmed = None
@@ -180,7 +183,7 @@ def fight(runner, settings):
             seen = runner.clock()
             if seen - tick <= .8 and pc_hud.visible_timer(image):
                 sampled = pc_controls(image, adaptive=True)
-                if feedback.preview(sampled, seen - active_since):
+                if finish_total is None and feedback.preview(sampled, seen - active_since):
                     next_frame = seen + .04
                     continue
         view_out = {} if pc else None
@@ -201,19 +204,38 @@ def fight(runner, settings):
             break
         if hud and runner.battle_total and runner.battle_total != hud.total:
             hud = None
+        recheck = (searching or (pc and frame_view is not None and can_search and not hud)
+                   or (now - last_seen >= .65 and now - last_full >= .85))
+        # A full-screen objective and the narrow OCR crop are two ways to
+        # read the same frame. Neither alone can end a fight.
+        if (not hud and not weekly and runner.battle_total
+                and (recheck or finish_total is not None)):
+            if frame_view is None:
+                frame_view = runner.vision.read(image)
+            if (identify(frame_view).key == "battle_goal"
+                    and s.goal_meter(frame_view) == (runner.battle_total, runner.battle_total)):
+                hud = Hud(runner.battle_total, total=runner.battle_total)
+                now = runner.clock()
+        previous_finish, finish_total = finish_total, None
+        if hud and hud.kills == hud.total:
+            if now - tick > .8:
+                hud = None
+            elif previous_finish != hud.total:
+                finish_total = hud.total
+                if prev >= 0 and not weekly:
+                    # A living HUD after this candidate needs a new pair.
+                    rollback = True
+                pending_jump = restored = None
+                rotation.interrupt()
+                party.interrupt()
+                runner.reward_search.reset_pair()
+                next_frame = now + .09
+                continue
         if hud:
             if searching:
                 runner.reward_search.reset_pair()
                 searching = False
             runner.battle_total = hud.total
-        fading = bool(pc and hud and hud.kills == hud.total and not hud.seconds)
-        if fading and not finishing:
-            finishing = True
-            rotation.interrupt()
-            party.interrupt()
-            next_frame = now + 0.09
-            continue
-        finishing = fading
         if hud and hud.kills == hud.total:
             runner.report(
                 State(
@@ -264,12 +286,10 @@ def fight(runner, settings):
             rotation.interrupt()
             pending_jump = None
             restored = None
-            if searching or (pc and frame_view is not None and can_search and not hud) or (
-                now - last_seen >= 0.65 and now - last_full >= 0.85
-            ):
+            if recheck:
                 profiling.bump("combat.recheck_branch")
                 if frame_view is not None:
-                    # Reuse the PC observation for classification and passive
+                    # Reuse the full observation for classification and passive
                     # reward checks. Approach always acquires a fresh pair.
                     fr = frame_view
                     profiling.bump("combat.full_read_reused")
@@ -341,14 +361,6 @@ def fight(runner, settings):
                     weekly
                     and prev >= 0
                     and state.key in ("weekly_claim", "battle_success")
-                ):
-                    runner.report(state)
-                    profiling.combat_flush(backend=getattr(runner.vision, "backend", ""))
-                    return counts
-                if (
-                    state.key == "battle_goal"
-                    and runner.battle_total
-                    and s.goal_meter(fr) == (runner.battle_total, runner.battle_total)
                 ):
                     runner.report(state)
                     profiling.combat_flush(backend=getattr(runner.vision, "backend", ""))
@@ -594,12 +606,21 @@ def fight(runner, settings):
             continue
         duration = settings.burst_ms if move.hold else settings.hold_ms
         input_started = runner.clock()
-        if pc:
-            runner.device.combat_action(move, duration)
-        elif move.hold:
-            runner.device.gesture(*point, *point, duration)
-        else:
-            runner.device.short_press(*point, settings.hold_ms)
+        device = runner.device
+        try:
+            deadline = min(tick + .8, start + settings.seconds)
+            with (device.combat_deadline(deadline, runner.clock)
+                  if isinstance(device, ScreenDevice) else nullcontext()):
+                if pc:
+                    device.combat_action(move, duration)
+                elif move.hold:
+                    device.gesture(*point, *point, duration)
+                else:
+                    device.short_press(*point, settings.hold_ms)
+        except StaleFrame:
+            party.interrupt()
+            rotation.interrupt()
+            continue
         rotation.sent(move, controls, elapsed, hud.seconds)
         if name == "切换角色":
             party.sent(switch, elapsed)
@@ -632,12 +653,15 @@ def fight(runner, settings):
     raise Manual("已到本局操作上限，停止战斗输入")
 
 
-def _check_stage_labels(view, name, tier, cost):
+def check_stage_labels(view, name, tier, cost, action="未进本"):
     """Missing fields can recover. A contradictory label vetoes even a partial frame."""
+    if s.unexpected_charge(view, allow_cost=True):
+        raise Manual(f"难度页出现额外消耗或确认提示，{action}")
     if s.stage_name(view) not in ("", name) or s.tier(view) not in ("", tier):
-        raise Manual("副本或难度发生变化，未进本")
+        raise Manual(f"副本或难度发生变化，{action}")
     # The selected title can still be visible while the left header fades.
     title_x, title_y = (1026, 81) if view.pc else (931, 91)
+    listed = s.stage_price(view)
     balances = set()
     for h in view.hits:
         if h.icon or h.score < .85:
@@ -646,19 +670,19 @@ def _check_stage_labels(view, name, tier, cost):
         if (abs(x - title_x) <= 32 and abs(y - title_y) <= 13
                 and (title := re.fullmatch(r"(.+?)·?([一二三四五六]阶)", h.text))
                 and title[1] in s.GROUP_BY_NAME and title.groups() != (name, tier)):
-            raise Manual("副本或难度发生变化，未进本")
-        if (re.fullmatch(r"消耗[：:]\d+", h.text) and h.text[3:] != str(cost)):
-            raise Manual("历练标价发生变化，未进本")
+            raise Manual(f"副本或难度发生变化，{action}")
+        # The extra price on a popup can even match the listed cost.
+        price = re.fullmatch(r"消耗(?:精力)?[：:×xX]?[.。·]?(\d+)", h.text)
+        if price and (price[1] != str(cost) or (listed and not near(h.point, listed.point, 36))):
+            raise Manual(f"历练标价发生变化，{action}")
         if 955 <= x <= 1210 and 28 <= y <= 52 and re.fullmatch(r"\d+/\d+[+＋]?", h.text):
             balances.add(h.text.rstrip("+＋"))
     if len(balances) > 1:
-        raise Manual("难度页精力读数冲突，未进本")
+        raise Manual(f"难度页精力读数冲突，{action}")
 
 
 def stage(runner, *, expected=None, first=None):
     """Keep resource checks across gaps, but never reuse a stale tap target."""
-    from .ui_stability import near, stable_pair
-
     name, tier = runner.battle_name, runner.battle_tier
     cost = energy_cost(name)
     pc = getattr(runner.vision, "pc", False) is True
@@ -670,12 +694,12 @@ def stage(runner, *, expected=None, first=None):
         view = first if index == 0 and first is not None else read(runner)
         if view.pc != pc or view.size != s.BASE or s.overlay(view):
             raise Manual("难度页发生变化，未进本")
+        check_stage_labels(view, name, tier, cost)
         if view.dark or view.transition:
             return None
         state = identify(view).key
         if state not in ("battle_stage", "unknown"):
             raise Manual("已离开难度页，未进本")
-        _check_stage_labels(view, name, tier, cost)
         current_left = s.weekly_left(view)
         if current_left is not None:
             if cost != 60 or (left is not None and left != current_left):
@@ -730,11 +754,13 @@ def once(runner, settings, root):
         book = Ledger(runner.serial, runner.emit, root)
         previous = book.latest("battle")
         if previous and needs_review(previous):
-            if previous.get("claim") or previous.get("receipt"):
-                raise Manual("本次已提交领奖，未重复执行")
             book.end_interrupted({"battle"})
+            if needs_review(book.latest("battle")):
+                runner.battle_pending = True
+                raise Manual("上次已提交领奖，待核对，未重复执行")
         old = book.latest("refill")
         if old and old["state"] in ("pending", "verified"):
+            runner.battle_pending = True
             raise Manual("本次已提交稳定剂使用请求，不重复使用")
         # A second window may have settled a fight since the start of this queue.
         daily_stage = getattr(runner, "daily_stage", None)
@@ -774,6 +800,7 @@ def once(runner, settings, root):
         if energy.may_restore(runner, settings, energy.balance(have), remaining):
             runner.refill_stage_frame = None
             have = energy.restore(runner, book, have, settings)
+            runner.battle_pending = False
             first, runner.refill_stage_frame = runner.refill_stage_frame, None
             fresh, have = stage(runner, expected=have, first=first)
         selected = energy.choose(settings, energy.balance(have), remaining, weekly)
@@ -839,6 +866,7 @@ def finish_round(runner, book, row, settings):
     except Defeated:
         book.save(row, "failed", "战斗失败，未领奖", defeated=True)
         exit_defeat(runner)
+        runner.battle_pending = False
         raise Defeated(f"{task['name']} · 战斗失败，未领奖") from None
     progress = f"{runner.battle_total}/{runner.battle_total}"
     note = (
@@ -849,7 +877,8 @@ def finish_round(runner, book, row, settings):
         + " · ".join(f"{k} {n}" for k, n in counts.items() if n)
     )
     row = book.save(
-        row, "verified", note + " · 正在定位奖励", progress=progress, inputs=counts
+        row, "verified", note + " · 正在定位奖励", progress=progress, inputs=counts,
+        entered_at=row["at"],
     )
     if selected != "weekly" or (
         getattr(runner, "weekly_arena", False) and not getattr(runner.device, "is_pc", False)
@@ -864,12 +893,14 @@ def finish_round(runner, book, row, settings):
     if getattr(runner.device, "is_pc", False) is True:
         # On PC, verify the debit before the next round can pick another target.
         after = return_to_balance(runner, book, receipt, same_stage=runner.same_next)
+        runner.battle_pending = False
         return message + f" · 余额 {after}", after
     # The result screen, not another trip to the stage menu, ends this run.
     # The remaining amount only estimates whether another run is possible.
     # once() always checks the live balance and reserve before entering.
     estimate = max(0, energy.balance(pending["before"]["have"]) - cost)
     book.save(receipt, "complete", message, settlement="result")
+    runner.battle_pending = False
     return message, f"{estimate}/240"
 
 

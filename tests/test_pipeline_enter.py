@@ -76,8 +76,10 @@ def _android_home(*, in_menu=False, icons=()):
     return View((1280, 720), hits)
 
 
-def _android_title():
-    return View((1280, 720), [_hit("进入游戏", 500, 531)])
+def _android_title(x=500, y=531):
+    return View((1280, 720), [
+        _hit("公告", 1195, 65), _hit("登出", 1195, 265), _hit("进入游戏", x, y),
+    ])
 
 
 def _android_mailbox(*, with_close=True, empty=True):
@@ -474,6 +476,91 @@ def test_pc_start_text_without_title_controls_never_dispatches(tmp_path):
     assert any("标题页" in event.get("message", "") for kind, event in events if kind == "task")
 
 
+@pytest.mark.parametrize("label", ["点击进入", "进入游戏", "开始游戏"])
+def test_android_start_requires_the_title_rail_and_expected_button_band(label):
+    text = _hit(label, 640, 550)
+    assert View((1280, 720), [text]).scene != "title"
+    assert _android_title(640, 265).scene != "title"
+    assert _android_title(98, 550).scene != "title"
+    crowded = _android_title()
+    crowded.hits.append(_hit("确认", 622, 311))
+    assert crowded.scene != "title"
+
+
+@pytest.mark.parametrize("size", [(1280, 720), (1920, 1080), (1920, 864)])
+def test_android_start_uses_centered_roi_at_native_scale(size):
+    width, height = size
+    scale = height / 720
+    point = round(width / 2 - 140 * scale), round(531 * scale)
+    view = View(size, [
+        _hit("登出", width - 60, 300), _hit("修复", width - 60, 400),
+        _hit("TAPTOSTART", *point, icon="start")
+    ])
+    assert view.scene == "title" and view.single("start").point == point
+
+
+def test_android_start_reacquires_after_missing_labels_and_uses_last_position(tmp_path):
+    title = _android_title()
+    missing = View(title.size, title.hits[:-1])
+    frames = [title, missing, _android_title(602), _android_title(640),
+              _android_title(644, 535), _android_home()]
+    runner, dev, _ = _make_runner(frames)
+    result = run_pipeline(runner, {"op": "run", "tasks": ["enter"]},
+                          registry=_registry(), pipeline_dir=_pipeline_dir(tmp_path))
+    assert result == "done" and dev.taps == [(644, 535)]
+    runner, dev, _ = _make_runner([_android_title(640), _android_title(515)] * 3)
+    runner.task = "enter"
+    with pytest.raises(Manual):
+        runner.press(runner.observe(), "start", "开始游戏")
+    assert not dev.taps
+
+
+@pytest.mark.parametrize("budget,delay,succeeds", [(30, 18, True), (10, 18, False)])
+def test_android_foreground_wait_uses_configured_time_once(tmp_path, budget, delay, succeeds):
+    runner, dev, _ = _make_runner([_android_home()], foreground=False, timeout=budget)
+    dev.foreground = lambda: bool(dev.launches) and dev.now >= delay
+    result = run_pipeline(runner, {"op": "run", "tasks": ["enter"]},
+                          registry=_registry(), pipeline_dir=_pipeline_dir(tmp_path))
+    assert (result == "done") == succeeds
+    assert dev.launches == 1 and not dev.taps
+    assert min(delay, budget) <= dev.now <= min(delay + .61, budget)
+
+
+@pytest.mark.parametrize("pc", [False, True])
+def test_enter_only_has_remaining_cold_launch_time_after_window_appears(tmp_path, pc):
+    frames = [View((1280, 720), [], pc=pc)]
+    runner, dev, _ = _make_runner(frames, is_pc=pc, timeout=10)
+    if pc:
+        dev.now = 7
+        dev.startup_deadline = 10
+    else:
+        dev.foreground = lambda: bool(dev.launches) and dev.now >= 7
+    result = run_pipeline(runner, {"op": "run", "tasks": ["enter"]},
+                          registry=_registry(), pipeline_dir=_pipeline_dir(tmp_path))
+    assert result == "manual" and dev.now == pytest.approx(10)
+    assert dev.launches == int(not pc) and not dev.taps
+
+
+def test_resource_only_entry_preserves_difficulty_for_the_read_only_clock(tmp_path):
+    from tests.test_combat import stage
+
+    view = stage()
+    assert view.scene == "battle_stage"
+    for enabled in (False, True):
+        runner, dev, _ = _make_runner([view])
+        session = PipelineSession(
+            runner=runner, request={"op": "run", "tasks": ["enter"], "reportSchedule": enabled},
+        )
+        session.queue = ["enter"]
+        ok, session = execute_graph(session, "Enter_Start", {}, _registry(),
+                                    pipeline_dir=_pipeline_dir(tmp_path))
+        assert bool(ok) == enabled and not dev.taps
+        if enabled:
+            assert session.scratch["enter.landed_view"] is view
+        else:
+            assert isinstance(session.error, Manual)
+
+
 def test_enter_auto_launch_and_foreground_guards(tmp_path):
     pdir = _pipeline_dir(tmp_path)
     reg = _registry()
@@ -786,6 +873,26 @@ def test_enter_update_rejects_second_restart_prompt(tmp_path):
     assert any("再次出现重启提示" in d.get("message", "") for _, d in events)
 
 
+def test_download_rechecks_after_gap_and_never_repeats_lingering_confirmation(tmp_path):
+    first, shifted, last = _download_notice(), _download_notice(), _download_notice()
+    shifted.hits[-1] = _hit("确认下载", 773, 495)
+    last.hits[-1] = _hit("确认下载", 775, 499)
+    runner, dev, _ = _make_runner([first, View(first.size, []), shifted, last, last, last, _android_home()])
+    result = run_pipeline(runner, {"op": "run", "tasks": ["enter"]},
+                          registry=_registry(), pipeline_dir=_pipeline_dir(tmp_path))
+    assert result == "done" and dev.taps == [(775, 499)]
+
+
+def test_alternating_unchanged_progress_cannot_keep_extending_startup(tmp_path):
+    loading = _text_view("资源下载并解压中", "86%")
+    verify = _text_view("检查资源完整性", "20%")
+    runner, dev, _ = _make_runner([loading, verify] * 36, timeout=10)
+    result = run_pipeline(runner, {"op": "run", "tasks": ["enter"]},
+                          registry=_registry(), pipeline_dir=_pipeline_dir(tmp_path))
+    assert result == "manual" and 10 <= dev.now <= 11
+    assert not dev.taps
+
+
 # ---------------------------------------------------------------------------
 # 5. Timeout & 12s login_pending handling
 # ---------------------------------------------------------------------------
@@ -803,7 +910,7 @@ def test_enter_timeout_and_login_pending_12s(tmp_path):
         runner, {"op": "run", "tasks": ["enter"]}, registry=reg, pipeline_dir=pdir
     )
     assert status == "manual"
-    assert dev.now > 10
+    assert dev.now == pytest.approx(10)
     assert any("等待进入游戏超时" in d.get("message", "") for _, d in events)
 
     # 12s login_pending timer fires before 30s startup timeout.
@@ -1137,18 +1244,19 @@ def test_enter_cleanup_item_received_and_warrant_return_home(tmp_path):
     assert d2.taps == [(1185, 42)]
 
 
-def _monthly_card_claim(days="28", *, pc=False):
+def _monthly_card_claim(days="28", *, pc=False, dx=0):
     return View(
         (1280, 720),
-        [_hit(f"剩余天数:{days}", 663, 168, 0.95), _hit("点击领取", 638, 620, 1.0)],
+        [_hit(f"剩余天数:{days}", 663, 202 if pc else 168, 0.95),
+         _hit("点击领取", 638 + dx, 566 if pc else 620, 1.0)],
         pc=pc,
     )
 
 
-def _monthly_card_reward(days="28", qty="90", *, pc=False):
+def _monthly_card_reward(days="28", qty="90", *, pc=False, dx=0):
     hits = [
-        _hit(f"剩余天数:{days}", 663, 168, 0.98),
-        _hit("点击空白区域关闭", 639, 619, 0.998),
+        _hit(f"剩余天数:{days}", 663, 202 if pc else 168, 0.98),
+        _hit("点击空白区域关闭", 639 + dx, 566 if pc else 619, 0.998),
     ]
     if qty:
         hits.append(_hit(qty, 640, 402, 0.96))
@@ -1203,7 +1311,7 @@ def test_enter_monthly_card_guards_purchase_and_limits_retries(tmp_path):
     )
     assert renewal.scene == "unknown"
 
-    # Stuck monthly card screen must abort after bounded attempts rather than looping.
+    # One submission only, regardless of how many frames retain the claim prompt.
     stuck = _monthly_card_claim("15")
     runner, dev, _ = _make_runner([stuck] * 12, is_pc=False)
     session = PipelineSession(runner=runner, request={"op": "run", "tasks": ["enter"]})
@@ -1211,4 +1319,97 @@ def test_enter_monthly_card_guards_purchase_and_limits_retries(tmp_path):
     _ok, session = execute_graph(session, "Enter_Start", {}, reg, pipeline_dir=pdir)
     assert isinstance(session.error, Manual)
     assert "月卡" in str(session.error)
-    assert len(dev.taps) == 4
+    assert dev.taps == [(638, 620)] and runner.claim_started
+
+
+@pytest.mark.parametrize("pc", [False, True])
+@pytest.mark.parametrize("direct", [False, True])
+def test_monthly_card_shared_flow_waits_through_gaps_and_lingering_pages(tmp_path, pc, direct):
+    claim, reward = _monthly_card_claim(pc=pc), _monthly_card_reward(pc=pc)
+    gap = View((1280, 720), [], dark=True, pc=pc)
+    home = _pc_city() if pc else _android_home()
+    frames = [claim, gap, claim, _monthly_card_claim(pc=pc, dx=4),
+              claim, claim, gap, reward, gap, reward, _monthly_card_reward(pc=pc, dx=-3),
+              reward, reward, home]
+    runner, dev, _ = _make_runner(frames, is_pc=pc)
+    if direct:
+        runner.task = "enter"
+        status, message = runner.enter(None)
+    else:
+        session = PipelineSession(runner=runner, request={"op": "run", "tasks": ["enter"]})
+        session.queue = ["enter"]
+        ok, session = execute_graph(session, "Enter_Start", {}, _registry(),
+                                    pipeline_dir=_pipeline_dir(tmp_path))
+        assert ok and not session.error
+        status, message = session.task_results["enter"]
+    assert status == "done" and "已领取月卡奖励" in message
+    assert dev.taps == [(642, 566 if pc else 620), (636, 566 if pc else 619)]
+    assert not runner.claim_started
+    assert runner.sent["monthly_card_claim"] == runner.sent["monthly_card_close"] == 1
+
+
+@pytest.mark.parametrize("pc", [False, True])
+@pytest.mark.parametrize("direct", [False, True])
+def test_monthly_card_no_receipt_never_claims_success_or_retries_on_restart(tmp_path, pc, direct):
+    claim = _monthly_card_claim(pc=pc)
+    home = _pc_city() if pc else _android_home()
+    runner, dev, _ = _make_runner([claim, claim, home, home], is_pc=pc)
+    if direct:
+        runner.task = "enter"
+        _, message = runner.enter(None)
+    else:
+        session = PipelineSession(runner=runner, request={"op": "run", "tasks": ["enter"]})
+        session.queue = ["enter"]
+        ok, session = execute_graph(session, "Enter_Start", {}, _registry(),
+                                    pipeline_dir=_pipeline_dir(tmp_path))
+        assert ok and not session.error
+        _, message = session.task_results["enter"]
+    assert "未看到奖励回执" in message and "已领取" not in message
+    assert runner.monthly_unconfirmed and not runner.claim_started
+    dev.frames = [claim, claim, home, home]
+    runner.enter(None, recovering=True)
+    assert dev.taps == [(638, 566 if pc else 620)]
+
+
+@pytest.mark.parametrize("pc", [False, True])
+def test_unconfirmed_monthly_allows_the_check_but_does_not_close_the_game(tmp_path, monkeypatch, pc):
+    claim = _monthly_card_claim(pc=pc)
+    home = _pc_city() if pc else _android_home()
+    runner, dev, events = _make_runner([claim, claim, home, home], is_pc=pc)
+    actions = []
+    dev.close_game = lambda: actions.append("close")
+
+    def report(_runner):
+        actions.append("read")
+        return "done"
+
+    monkeypatch.setattr("msa.pipeline.runtime._check_resources", report)
+    result = run_pipeline(
+        runner, {"op": "run", "tasks": ["enter"], "reportSchedule": True, "closeAfterRun": True},
+        registry=_registry(), pipeline_dir=_pipeline_dir(tmp_path),
+    )
+    assert result == "manual" and actions == ["read"]
+    assert any(k == "task" and data.get("status") == "manual" and "回执" in data["message"]
+               for k, data in events)
+
+
+@pytest.mark.parametrize("pc", [False, True])
+@pytest.mark.parametrize("case", ["days", "renewal", "moving", "unstable_home"])
+def test_monthly_card_conflict_or_unsettled_target_never_submits_again(pc, case):
+    claim = _monthly_card_claim(pc=pc)
+    if case == "days":
+        frames = [claim, _monthly_card_claim("27", pc=pc)]
+    elif case == "renewal":
+        renewal = _monthly_card_claim(pc=pc)
+        renewal.hits.append(_hit("确认购买", 668, 355))
+        frames = [claim, renewal]
+    elif case == "moving":
+        frames = [claim, _monthly_card_claim(pc=pc, dx=30)] * 4
+    else:
+        frames = [claim, claim, _pc_city() if pc else _android_home(), View(claim.size, [], pc=pc)]
+    runner, dev, _ = _make_runner(frames, is_pc=pc)
+    runner.task = "enter"
+    with pytest.raises(Manual):
+        runner.enter(None)
+    assert len(dev.taps) == int(case == "unstable_home")
+    assert runner.claim_started == (case == "unstable_home")

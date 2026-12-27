@@ -356,7 +356,7 @@ def test_claim_only_once_even_on_interruption(tmp_path, monkeypatch):
     book = Ledger("test", lambda *a, **k: None, tmp_path)
     settings = Practice(mode="skills", reward="double")
     row = book.preview(
-        "battle", screens.BATTLE, {"have": "119/240"}, "", asdict(settings), replay=True
+        "battle", screens.BATTLE, {"have": "120/240"}, "", asdict(settings), replay=True
     )
     row = book.save(row, "verified", "10/10", progress="10/10")
     replay = Replay()
@@ -457,7 +457,7 @@ def test_multi_kill_jump_pauses_input_until_confirmed(monkeypatch, confirmed):
         combat.Hud(0, 120, (1020, 540), total=7),
         combat.Hud(6, 119, (1040, 570), total=7),
         combat.Hud(6 if confirmed else 0, 119, (1020, 540), total=7),
-        combat.Hud(7, total=7),
+        combat.Hud(7, total=7), combat.Hud(7, total=7),
     )
     runner = replay.runner()
     messages = []
@@ -473,7 +473,7 @@ def test_interrupted_jump_needs_two_fresh_frames(monkeypatch):
     start = combat.Hud(0, 120, (1020, 540), total=7)
     jump = replace(start, kills=6, seconds=119, attack=(1040, 570))
     confirmed = replace(jump, attack=start.attack)
-    replay = Replay(start, jump, None, jump, confirmed, combat.Hud(7, total=7))
+    replay = Replay(start, jump, None, jump, confirmed, combat.Hud(7, total=7), combat.Hud(7, total=7))
     combat.fight(replay.runner(), Practice(mode="basic", interval_ms=300))
     assert replay.actions == [("press", 1020, 540, 65)] * 2
 
@@ -536,7 +536,7 @@ def test_recovery_waits_without_taps_and_cannot_extend_forever(
     )
     # The simulated clock advances 0.10 s per failed HUD read.
     replay = Replay(
-        stable, *([broken] * (gap * 10)), after, after, combat.Hud(7, total=7)
+        stable, *([broken] * (gap * 10)), after, after, combat.Hud(7, total=7), combat.Hud(7, total=7)
     )
     r = replay.runner()
     messages = []
@@ -572,7 +572,7 @@ def test_flickering_new_progress_allows_waiting_only(monkeypatch, evidence):
         *([missing] * (54 if evidence == "expired" else 28)),
         after,
         after,
-        combat.Hud(7, total=7),
+        combat.Hud(7, total=7), combat.Hud(7, total=7),
     )
     if evidence == "live":
         combat.fight(replay.runner(), Practice(mode="basic"))
@@ -596,7 +596,7 @@ def test_one_bad_read_pauses_until_two_fresh_living_huds(monkeypatch, glitch):
             combat.fight(replay.runner(), Practice(mode="basic"))
         assert replay.actions == [("press", 1020, 540, 65)]
         return
-    replay = Replay(start, bad, after, end if glitch == "unconfirmed" else after, end)
+    replay = Replay(start, bad, after, end if glitch == "unconfirmed" else after, end, end)
     combat.fight(replay.runner(), Practice(mode="basic"))
     expected = 1 if glitch == "unconfirmed" else 2
     assert replay.actions == [("press", 1020, 540, 65)] * expected
@@ -607,7 +607,7 @@ def test_fleeting_home_during_combat_needs_two_living_huds(monkeypatch, recovery
     live = combat.Hud(0, 179, (1020, 540), "9085/9085", 1)
     home = panel(("菜单", 1188, 47, "menu"))
     after = replace(live, seconds=178)
-    replay = Replay(live, *([home] * 6), *([after] * recovery_frames), combat.Hud(1, total=1))
+    replay = Replay(live, *([home] * 6), *([after] * recovery_frames), combat.Hud(1, total=1), combat.Hud(1, total=1))
     monkeypatch.setattr(combat, "scan", lambda _, f, **kw: None if f is home else f)
     combat.fight(replay.runner(), Practice(mode="basic"))
     # The first restored HUD is evidence only, never an attack.
@@ -638,7 +638,7 @@ def test_ending_or_time_jump_blocks_input(monkeypatch):
         combat.Hud(1, 89, (1020, 540)),
         combat.Hud(5, 135, (1020, 540)),
     ):
-        frames = (combat.Hud(2, 90, (1020, 540)), end)
+        frames = (combat.Hud(2, 90, (1020, 540)), end, end)
         monkeypatch.setattr(combat, "scan", lambda _, f, **kw: f)
         replay = Replay(*frames)
         if end.kills == 10:
@@ -662,7 +662,7 @@ def test_burst_requires_another_fresh_frame(monkeypatch, controls, button):
     monkeypatch.setattr(combat, "scan", lambda _, f, **kw: f)
     h = combat.Hud(1, 95, (1020, 540))
     for first in [(h,), (h, h)]:
-        replay = Replay(*first, combat.Hud(10))
+        replay = Replay(*first, combat.Hud(10), combat.Hud(10))
         combat.fight(replay.runner(), Practice(mode="burst", burst_ms=900))
         assert replay.actions[0] == ("press", 1020, 540, 65)
         assert replay.actions[1:] == (
@@ -1104,7 +1104,7 @@ def test_auto_switch_after_zero_needs_two_living_frames(monkeypatch):
         human(""),
         human("4070/4070"),
         human("3999/4070"),
-        combat.Hud(7, total=7),
+        combat.Hud(7, total=7), combat.Hud(7, total=7),
     )
     counts = combat.fight(replay.runner(), Practice(mode="basic"))
     assert counts["普攻"] == 2
@@ -1665,7 +1665,7 @@ def test_estate_cooldown_and_manual_mode(tmp_path):
         (board(False), False, "empty"),
         (board(False), True, "empty"),
     ]:
-        rp = Replay(frame)
+        rp = Replay(frame, frame)
         assert estate.run(rp.runner(enabled), tmp_path)[0] == result
         assert not rp.actions
     frame = board()
@@ -1686,7 +1686,7 @@ def test_estate_assist_is_an_independent_indicator():
 
 
 def test_income_only_from_wallet_difference(tmp_path):
-    rp = Replay(board(), board(), board(False), board(False))
+    rp = Replay(board(), board(), board(), board(False), board(False))
     assert "32,453" in estate.run(rp.runner(), tmp_path)[1]
     assert rp.actions == [("tap", 324, 85)]
     latest = Ledger("test", None, tmp_path).latest("estate")
@@ -1708,7 +1708,7 @@ def earning(delta=0):
 
 
 def test_income_prefers_the_hit_area_below_the_gold_label(tmp_path):
-    rp = Replay(earning(), earning(3), board(False), board(False))
+    rp = Replay(earning(), earning(1), earning(3), board(False), board(False))
     assert "32,453" in estate.run(rp.runner(), tmp_path)[1]
     assert rp.actions == [("tap", 301, 119)]
 
@@ -1718,7 +1718,7 @@ def test_estate_waits_for_menu_text_after_closing_sign_in(tmp_path):
 
     waiting = mail_menu()
     ready = mail_menu(hit("地产", 970, 414))
-    rp = Replay(waiting, waiting, ready, ready, board(False))
+    rp = Replay(waiting, waiting, ready, ready, board(False), board(False))
     assert estate.run(rp.runner(), tmp_path)[0] == "empty"
     assert rp.actions == [("tap", 970, 414)]
 
@@ -1731,6 +1731,7 @@ def test_dropped_estate_tap_is_recovered_at_most_once(tmp_path, monkeypatch):
         type("Clock", (datetime,), {"now": lambda: now + timedelta(seconds=20)}),
     )
     rp = Replay(
+        earning(),  # wait for the assistance reminder to settle
         earning(),
         earning(),
         *(earning(i) for i in range(6)),
@@ -1807,7 +1808,7 @@ def test_yesterdays_interruption_does_not_lock_today(tmp_path):
     import json
 
     book, old = old_harvest(tmp_path, timedelta(days=1))
-    rp = Replay(earning(), earning(2), earning(4), board(False), board(False))
+    rp = Replay(earning(), earning(1), earning(2), earning(4), board(False), board(False))
     assert "32,453" in estate.run(rp.runner(), tmp_path)[1]
     assert rp.actions == [("tap", 301, 119)]
     assert any(
@@ -1820,7 +1821,7 @@ def test_yesterdays_interruption_does_not_lock_today(tmp_path):
 
 def test_aged_estate_interruption_still_needs_new_harvest_proof(tmp_path):
     book, row = old_harvest(tmp_path, timedelta(days=1))
-    rp = Replay(*([board()] * 8))
+    rp = Replay(*([board()] * 9))
     with pytest.raises(Manual, match="收益冷却"):
         estate.run(rp.runner(), tmp_path)
     assert not rp.actions and book.latest("estate") == row
@@ -1867,7 +1868,7 @@ def test_single_choice_never_switches_or_reissues(monkeypatch, tmp_path):
         rewards, "inspect", lambda _: rewards.Offer("single", "121/240", (782, 544))
     )
     row = book.preview(
-        "battle", screens.BATTLE, {"have": "119/240"}, "", asdict(settings), replay=True
+        "battle", screens.BATTLE, {"have": "120/240"}, "", asdict(settings), replay=True
     )
     row = book.save(row, "verified", "10/10", progress="10/10")
     pending = rewards.submit(runner, book, row, settings)
@@ -1989,7 +1990,7 @@ def test_estate_handoff_to_combat_goes_straight_to_guide(monkeypatch, tmp_path):
         ("行装整顿", 135, 429),
     )
     # Estate exit, return-home, guide navigation and the final pre-tap check.
-    replay = Replay(*([board(False)] * 4 + [city] * 4 + [menu] * 2 + [guide]))
+    replay = Replay(*([board(False)] * 5 + [city] * 4 + [menu] * 2 + [guide]))
     runner = replay.runner()
     monkeypatch.setattr("msa.pipeline.runtime.USER", tmp_path)
 
@@ -2239,7 +2240,9 @@ def test_daily_recovery_requires_unchanged_safe_page(monkeypatch, risk):
         "dialog": offer(),
         "foreign": stage(),
     }[risk]
-    replay = Replay(home, home, other)
+    # A single displaced frame now clears the candidate. Keep moving for
+    # the entire observation window to test the persistent instability case.
+    replay = Replay(home, home, other, *([home, other] * 2 if risk == "moved" else []))
     runner = replay.runner()
     ran = []
 
@@ -2251,6 +2254,25 @@ def test_daily_recovery_requires_unchanged_safe_page(monkeypatch, risk):
     _stub_daily_result(monkeypatch, run_daily)
     assert runner.run(["mail", "sign"]) == "manual"
     assert ran == ["mail"] and not replay.actions
+
+
+def test_daily_handoff_waits_out_a_moving_menu_before_continuing(monkeypatch):
+    home = panel(("菜单", 1188, 47, "menu"))
+    moved = panel(("菜单", 1070, 40, "menu"))
+    recovered = panel(("菜单", 1191, 47, "menu"))
+    replay = Replay(home, home, moved, home, recovered)
+    runner = replay.runner()
+    ran = []
+
+    def run_daily(task):
+        ran.append(task)
+        if task == "mail":
+            raise Manual("需要核对")
+        return "done", "已完成"
+
+    _stub_daily_result(monkeypatch, run_daily)
+    assert runner.run(["mail", "sign"]) == "manual"
+    assert ran == ["mail", "sign"] and not replay.actions
 
 
 def test_small_hud_requires_matching_fraction_never_fabricates_victory(monkeypatch):

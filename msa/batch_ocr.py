@@ -161,6 +161,9 @@ class BatchOCR:
             return None
         short, long = [], []
         for box in boxes:
+            if box[2] * 48 > box[3] * _LONG_LINE[1]:
+                # Delegate the intact page to Maa before doing any inference.
+                return None
             (short if box[2] * 48 <= box[3] * _SHORT_BATCH[1] else long).append(box)
         hits = list(self._lines(data, short, *_SHORT_BATCH, threshold))
         hits.extend(self._lines(data, long, *_LONG_LINE, threshold))

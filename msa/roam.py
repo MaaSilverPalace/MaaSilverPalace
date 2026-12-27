@@ -119,31 +119,43 @@ def claim_once(runner, view, button, taken):
 
 
 def tab_button(page, scene):
-    """The PC guide page exposes the roaming tab only next to its header."""
-    if page.pc and page.guide_header and page.scene == scene:
-        return screens.at(page, "城中漫游", 251, 158, 25, 12)
+    if page.guide_header and page.scene == scene and scene in {"training", "tutorial"}:
+        point = (251, 158) if page.pc else (172, 114)
+        return screens.at(page, "城中漫游", *point, 25, 14)
     return None
 
 
-def collect(runner):
-    if getattr(runner.device, "is_pc", False) is True:
-        from .combat_nav import stable_tap
-        from .flow import GUIDE_PAGES
+def open_guide(runner):
+    from .flow import GUIDE_PAGES
 
-        view = runner.open_page("guide", "待办事项", GUIDE_PAGES)
-        if view.scene != "guide":
-            stable_tap(
-                runner,
-                view,
-                lambda page: tab_button(page, view.scene),
-                "城中漫游",
-            )
-    else:
-        runner.open_page("guide", "待办事项", {"guide"})
+    view = runner.open_page("guide", "待办事项", GUIDE_PAGES)
+    if view.scene != "guide":
+        _, _, button = runner.confirm_control(
+            view, lambda page: tab_button(page, view.scene),
+            "未确认城中漫游页签，未点击", sliding=True,
+        )
+        runner.wait(0)
+        runner.device.tap(*button.point)
+        runner.log("已点击城中漫游")
     runner.wait(1.2)
+
+
+MAX_CLAIMS = 4
+
+
+def check_iteration(runner, count):
+    # Limit inputs, never the read after the last submission.
+    view, button = next_target(runner)
+    if button and count >= MAX_CLAIMS:
+        raise Manual("城中漫游仍显示可领取奖励，已达领取次数上限，未重复点击")
+    return view, button
+
+
+def collect(runner):
+    open_guide(runner)
     taken = set()
-    for _ in range(4):
-        view, button = next_target(runner)
+    while True:
+        view, button = check_iteration(runner, len(taken))
         if not button:
             break
         key = claim_once(runner, view, button, taken)

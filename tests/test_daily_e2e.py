@@ -8,7 +8,7 @@ import pytest
 from msa import combat, jobs, rewards, screens, warrant_claim
 from msa.flow import Manual
 from msa.ledger import Ledger
-from tests.test_combat import hit, offer, panel
+from tests.test_combat import hit, offer, panel, travel_panel
 from tests.test_daily import BATTLE, TASKS, page
 from tests.test_msa import Replay, configured, mail_menu
 
@@ -53,8 +53,17 @@ class DailyGame(Replay):
         before = page()
         before.hits.append(hit(*CLOSE))
         super().__init__(before)
+        # A planned first round must visit the named card even if the
+        # current (unidentified) world gate already has an interaction.
+        gate = panel(CITY, ("开启历练", 756, 379))
+        cards = directory()
+        cards.hits.extend([hit("30", 447, 296), hit("前往", 527, 296)])
         self.steps = [
-            ((1185, 42), panel(CITY, ("开启历练", 756, 379))),
+            ((1185, 42), gate),
+            ((1188, 47), mail_menu()),
+            ((304, 314), cards),
+            ((527, 296), travel_panel()),
+            ((1002, 663), gate),
             ((756, 379), difficulty(energy)),
         ]
         if energy >= 30:
@@ -62,8 +71,6 @@ class DailyGame(Replay):
             reward.hits[-1] = hit("120/240+", 1151, 39)
             after = page(False)
             after.hits.extend([hit(*CLOSE), hit("一键收取", 818, 664)])
-            settled_after = page(False)
-            settled_after.hits.append(hit(*CLOSE))
             self.steps.extend(
                 [
                     ((1038, 663), panel(CITY, ("领取奖励", 757, 379))),
@@ -88,8 +95,7 @@ class DailyGame(Replay):
                 ((1060, 314), after),
             ]
         )
-        if energy >= 30:
-            self.steps.append(((818, 664), settled_after))
+        # Day-only authorization does not include the all-tab bulk button.
 
     def tap(self, x, y):
         target, dest = self.steps.pop(0)

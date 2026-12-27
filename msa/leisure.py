@@ -7,11 +7,10 @@ from .adb import DeviceError, FocusLost
 from .flow import Manual
 from .jobs import stable
 from .pipeline.context import Stopped, is_stopped
-from .recovery import RecoveryClock
+from .recovery import SCHEDULE as CLOCK
 from .warrant import inside
 
-CAP = 300
-CLOCK = RecoveryClock("空闲行程", CAP, 24 * 60)
+CAP = CLOCK.cap
 PAGES = {"city_events", "coffee_menu", "coffee_peak"}
 
 
@@ -76,7 +75,12 @@ def read_clock(runner):
             raise Manual("空闲行程页面已变化，未点击")
         return anchor(view)
 
-    (scene, have), icon = stable(runner, same_page)
+    def same_balance(a, b):
+        if a[0] != b[0] or b[1] not in (a[1], a[1] + 1):
+            raise Manual("空闲行程读数变化，未点击")
+        return a[1] == b[1]
+
+    (scene, have), icon = stable(runner, same_page, same=same_balance)
     reading = CLOCK.read(runner, have, icon, cancel_point, lambda view: balance(view, popup=True))
     if icon and have < CAP:
         runner.until({scene}, 7, "未确认返回行程页面")
@@ -110,7 +114,8 @@ def report(runner) -> bool:
             coffee.route_to_shop(runner, first, city_only=True)
         message = read_clock(runner)
         if navigate:
-            current = runner.observe()
+            current = runner.until({"city_events", "home"}, runner.timing.page_seconds,
+                                   "已读取行程，未确认返回城中动向")
             if current.scene == "city_events":
                 runner.return_home(current)
     except (Manual, DeviceError) as exc:
@@ -119,6 +124,10 @@ def report(runner) -> bool:
         if isinstance(exc, FocusLost):
             raise
         runner.log(f"核对空闲行程 · {exc}")
+        if message:
+            runner.emit("schedule", message=message)
+            runner.log("已保留空闲行程读数，返程未完成，不自动关闭游戏")
+        return False
     finally:
         runner.task = task
     if message:

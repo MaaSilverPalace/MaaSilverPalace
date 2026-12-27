@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Any
 
 from maa.context import Context
@@ -10,13 +9,11 @@ from maa.custom_action import CustomAction
 from maa.custom_recognition import CustomRecognition
 
 from .. import estate as estate_mod
-from .. import game_day, screens
+from .. import screens
 from ..flow import Manual
-from ..ledger import Ledger, exclusive
 from ..states import State
 from .context import PipelineSession
 from .daily_common import blocked_message, require_platform
-
 
 # ---------------------------------------------------------------------------
 # Estate callbacks
@@ -159,64 +156,9 @@ def _estate_claim(
     scene, _ = session.cache.observe(runner, raise_manual=True)
     if session.is_pc != scene.pc:
         raise Manual("地产页面与所选设备不匹配")
-    if runner.options.claim_estate and runner.serial:
-        scene = estate_mod.assist(runner, scene)
-        session.cache.invalidate()
-    info = screens.income(scene)
-    if not info:
-        raise Manual("未确认地产余额或领取状态")
-    if not runner.serial:
-        raise Manual("未确认设备，未收取收益")
-
-    with exclusive(session.root):
-        book = Ledger(runner.serial, runner.emit, session.root)
-        last = book.latest("estate")
-        if (
-            last
-            and last["state"] == "pending"
-            and (
-                not info.ready
-                or game_day.start(datetime.fromisoformat(last["at"])) >= game_day.start()
-                or not estate_mod._archive_stale(
-                    book, last, info, estate_mod.checked(runner), review=False
-                )
-            )
-        ):
-            message = estate_mod.reconcile(runner, book, last, collect=True)
-            session.cache.invalidate()
-            session.scratch["estate.result"] = ("done", message)
-            return True
-        if info.wait:
-            session.scratch["estate.result"] = (
-                "empty",
-                "收益冷却中 · " + info.wait + " 后可领取",
-            )
-            return True
-        runner.wait(0.25)
-        again = estate_mod.checked(runner)
-        if (
-            not again
-            or not again.ready
-            or again.balances() != info.balances()
-            or max(abs(x - y) for x, y in zip(again.ready, info.ready)) > 6
-        ):
-            raise Manual("地产余额或入口发生变化，未收取收益")
-        row = book.preview(
-            "estate", screens.ESTATE, info.balances(), info.summary, {}, replay=True
-        )
-        runner.wait(0)
-        runner.claim_started = True
-        # Prefer the centre of the income panel on Android when both frames verify production.
-        point = (
-            (301, 119)
-            if not scene.pc and info.production and again.production
-            else again.ready
-        )
-        row = book.boundary(row, runner, point, "正在收取地产收益")
-        message = estate_mod.reconcile(runner, book, row, collect=True)
-        session.cache.invalidate()
-        session.scratch["estate.result"] = ("done", message)
-        return True
+    session.cache.invalidate()
+    session.scratch["estate.result"] = estate_mod.process_board(runner, scene, session.root)
+    return True
 
 
 def _estate_leave(
@@ -226,8 +168,7 @@ def _estate_leave(
     _params: dict[str, Any],
 ) -> bool:
     if session.current_index + 1 < len(session.queue):
-        screen, state = session.cache.observe(session.runner, raise_manual=True)
-        if state.mode == "ready" and screen.scene == "estate":
-            estate_mod.leave(session.runner, screen)
-            session.cache.invalidate()
+        screen, _ = session.cache.observe(session.runner, raise_manual=True)
+        session.cache.invalidate()
+        estate_mod.leave(session.runner, screen)
     return True

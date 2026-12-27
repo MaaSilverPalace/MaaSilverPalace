@@ -427,10 +427,11 @@ class Vision:
 
         screen = normalized(image)
         data = as_bgr(screen)
+        pc = getattr(self, "pc", False)
         if int(data[:, :, 1].max()) < 21 and screen.convert("L").getextrema()[1] < 12:
-            return View(image.size, [], True)
+            return View(image.size, [], True, pc=pc)
         if transition_card(screen):
-            return View(image.size, [], transition=True)
+            return View(image.size, [], transition=True, pc=pc)
         scale = image.height / screen.height
 
         def raw(box):
@@ -438,7 +439,7 @@ class Vision:
 
         texts = self.recognize(JRecognitionType.OCR, JOCR(threshold=0.5), data)
         hits = [Hit(re.sub(r"\s+", "", t.text), raw(t.box), t.score) for t in texts]
-        view = View(image.size, hits, pc=getattr(self, "pc", False))
+        view = View(image.size, hits, pc=pc)
         if not view.pc and image.size == screens.BASE and (hint := screens.reward_energy_hint(view)):
             box = (1106, 26, 72, 30)
             lines = self.recognize(
@@ -474,11 +475,11 @@ class Vision:
         if view.pc and view.on_title and view.size == screens.BASE and not view.guard:
             # The PC prompt uses spaced letters and a higher baseline. A
             # full-screen detector often returns only "LI", "C" and "K".
-            roi = (489, 493, 302, 32)
+            roi = pc_ui.START_ROI
             prompt = self.recognize(
                 JRecognitionType.OCR, JOCR(roi=roi, only_rec=True, threshold=0.89), data
             )
-            if (len(prompt) == 1 and not view.find("start") and not screens.overlay(view)
+            if (len(prompt) == 1 and not pc_ui.title_prompts(view.find("start")) and not screens.overlay(view)
                     and re.sub(r"\s+", "", prompt[0].text).upper() == "CLICKTOSTART"):
                 hits.append(Hit("CLICKTOSTART", roi, prompt[0].score, "start"))
         elif view.on_title and not view.single("start") and screen.width >= 820:
@@ -713,7 +714,9 @@ class Vision:
                     result, r"消耗[：:][.。·]?\d+", 1039, 617, 20, 10, 0.79
                 )
                 price = region((1067, 606, 27, 24))
-                if title and price in ("30", "60") and title.text.endswith(price):
+                if title and price in ("30", "60") and re.fullmatch(
+                    r"消耗[：:][.。·]?" + price, title.text
+                ):
                     hits.remove(title)
                     hits.append(Hit("消耗：" + price, title.box))
             if screens.tier(result):

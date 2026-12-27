@@ -555,34 +555,46 @@ class Inspection:
     bulk: bool = False
 
 
+def bulk_authorized(runner):
+    return runner.options.claim_warrant is True and set(runner.options.warrant_tabs) == set(TABS)
+
+
 def collect_all(runner, view) -> Inspection:
     """Submit the game's aggregate action once, without a post-claim row scan."""
     from . import screens, warrant_rewards
     from .flow import Manual, stable
+    from .ui_stability import stable_pair
 
-    if runner.task != "warrant" or not runner.serial or runner.options.claim_warrant is not True:
+    if runner.task != "warrant" or not runner.serial or not bulk_authorized(runner):
         raise Manual("本次未授权全部纪事收取")
 
-    def button(page):
-        if (page.scene != "warrant_log" or not exit_button(page) or screens.overlay(page)
-                or page.pc != view.pc):
-            raise Manual("未确认纪事页面，未领取")
-        pos = (937, 658) if page.pc else (818, 664)
-        return screens.at(page, "一键收取", *pos, 18, 12, .92)
+    seen = False
 
-    target = button(view)
-    runner.wait(.35)
-    fresh = runner.observe()
-    other = button(fresh)
-    if not target and other:
-        view, target = fresh, other
-        runner.wait(.25)
-        fresh = runner.observe()
-        other = button(fresh)
-    if runner.last_state.mode != "ready" or (target or other) and not (
-        target and stable(view, target, fresh, other)
-    ):
+    def read(index):
+        nonlocal seen
+        page = runner.observe() if index else view
+        if (page.pc != view.pc or page.size != view.size or screens.overlay(page)
+                or screens.free_claim_blocked(page)
+                or page.scene not in {"warrant_log", "unknown", "black", "world_loading"}):
+            raise Manual("未确认纪事页面，未领取")
+        if (page.scene != "warrant_log" or not exit_button(page)
+                or (index and runner.last_state.mode != "ready")):
+            return None
+        pos = (937, 658) if page.pc else (818, 664)
+        button = screens.at(page, "一键收取", *pos, 18, 12, .92)
+        if button:
+            seen = True
+        return (page, button) if button or not seen else None
+
+    def same(a, b):
+        if not a[1] or not b[1]:
+            return a[1] is b[1] is None
+        return stable(*a, *b)
+
+    pair = stable_pair(runner.wait, read, same, interval=.3)
+    if not pair:
         raise Manual("纪事一键收取位置已变化，未点击")
+    fresh, other = pair[1]
     # The normal queue only wants the click. A daily drill still uses its
     # already visible goals. Never change tabs to reconstruct an XP receipt.
     rows = missions(fresh) if runner.daily_stage else []
@@ -593,7 +605,7 @@ def collect_all(runner, view) -> Inspection:
     return Inspection(metadata(fresh), rows, int(bool(other)), False, bulk=True)
 
 
-def inspect(runner, tabs, *, claim=False, root=None) -> Inspection:
+def inspect(runner, tabs, *, claim=False, root=None, opened=None) -> Inspection:
     from . import game_day
     from .flow import Manual
 
@@ -603,13 +615,17 @@ def inspect(runner, tabs, *, claim=False, root=None) -> Inspection:
     if claim:
         from .warrant_claim import pending_tab
 
+        if not order or not set(order).issubset(runner.options.warrant_tabs):
+            raise Manual("本次未授权所选纪事范围，未领取")
         pending = pending_tab(runner, root)
+        if pending and pending not in order:
+            raise Manual("上次待核对的纪事不在本次授权范围，未领取")
         if pending in order:
             # Verify a late receipt before considering any new claims.
             order.remove(pending)
             order.insert(0, pending)
     bulk = claim and not pending and set(tabs) == set(TABS)
-    view, info = open_warrant(runner, tabs, quick=bulk or (not tabs and runner.options.claim_levels))
+    view, info = opened or open_warrant(runner, tabs, quick=bulk or (not tabs and runner.options.claim_levels))
     found = []
     claimed = 0
     if bulk:
@@ -631,6 +647,7 @@ def inspect(runner, tabs, *, claim=False, root=None) -> Inspection:
 
             rows, info, count = collect(runner, rows, info, root=root)
             claimed += count
+            runner.claim_started = False
         found.extend(rows)
         runner.log(
             f"{TABS[tab]} · 识别 {len(rows)} 项，已领取 {sum(r.status == '已领取' for r in rows)} 项"
@@ -713,19 +730,18 @@ def run_warrant(runner, root=None):
         resumed = warrant_rewards.resume(runner, root) or runner.level_reviewed
         runner.level_reviewed = False
     if claim:
-        tabs = list(TABS)
+        tabs = list(runner.options.warrant_tabs)
     elif runner.options.claim_levels:
         tabs = []
     elif runner.daily_stage:
         tabs = ["day"]
     else:
         tabs = None
-    quick = bool(claim or (tabs == [] and runner.options.claim_levels))
-    view, info = open_warrant(runner, tabs, quick=quick)
     if claim:
-        report = collect_all(runner, view)
-        info, found, claimed, bulk = report.info, report.rows, report.claimed, True
+        report = inspect(runner, tabs, claim=True, root=root)
+        info, found, claimed, bulk = report.info, report.rows, report.claimed, report.bulk
     else:
+        view, info = open_warrant(runner, tabs, quick=not tabs and runner.options.claim_levels)
         found = missions(view) if runner.daily_stage else []
         claimed, bulk = 0, False
         if not runner.options.claim_levels and all(
@@ -737,6 +753,6 @@ def run_warrant(runner, root=None):
     level_done = warrant_rewards.run(runner, root=root) if runner.options.claim_levels else False
     return outcome(
         runner, info, found, claimed=claimed, bulk=bulk,
-        reconciled=False, level_done=level_done, resumed=resumed,
+        reconciled=claim and report.reconciled, level_done=level_done, resumed=resumed,
         claim=claim, claim_levels=runner.options.claim_levels,
     )

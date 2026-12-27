@@ -16,7 +16,7 @@ from .context import PipelineSession
 
 # A list item can run on the current game page without a Warrant scan.
 _STANDALONE = {
-    "gift": {"tab": "gift", "name": "赠礼", "progress": ""},
+    "gift": jobs.GIFT_TASK,
     "coffee": coffee.REPLAY,
 }
 
@@ -42,20 +42,6 @@ def _serial(session: PipelineSession) -> str:
     if "serial" in session.request:
         return session.request["serial"]
     return session.runner.serial
-
-
-def _require_check_row(
-    book: Ledger, kind: str, task: dict[str, Any], token: str | None
-) -> dict[str, Any]:
-    row = book.latest(kind)
-    if (
-        not row
-        or row["state"] not in ("pending", "verified")
-        or row["task"] != task
-        or (token and token != row["id"])
-    ):
-        raise Manual("没有需要复核的记录")
-    return row
 
 
 # ---------------------------------------------------------------------------
@@ -106,65 +92,14 @@ def _activity_review_run(
     params: dict[str, Any],
 ) -> bool:
     data = session.request
-    runner = session.runner
-    task = session.scratch["activity.task"]
-    archive = data.get("mode") == "archive"
-    kind = params["kind"]
-
+    kind = session.scratch["activity.review_kind"]
+    if params["kind"] != kind:
+        raise Manual("记录类型已变化，未进行核对")
     session.cache.invalidate()
     with exclusive(session.root):
-        book = Ledger(_serial(session), runner.emit, session.root)
-        row = book.latest(task["tab"])
-        if (
-            not row
-            or not needs_review(row)
-            or not row.get("id")
-            or row.get("task") != task
-            or (
-                (archive or data.get("token") or row["state"] == "complete")
-                and data.get("token") != row["id"]
-            )
-        ):
-            raise Manual("没有需要复核的记录")
-        if (archive or kind == "battle") and (
-            not runner.serial or runner.serial != book.serial
-        ):
-            raise Manual("未匹配原设备，未更新记录")
-        if archive:
-            if kind == "level":
-                warrant_rewards.archive(runner, book, row)
-            elif kind == "battle":
-                from .. import combat
-
-                combat.archive(book, row)
-            else:
-                raise Manual("请先核对上次结果，未归档")
-        elif kind in ("level", "warrant"):
-            from .. import warrant_claim
-
-            previous = runner.task
-            try:
-                runner.task = "warrant"
-                if kind == "warrant":
-                    warrant_claim.review(runner, book, row)
-                else:
-                    warrant_rewards.review(runner, book, row)
-            finally:
-                runner.task = previous
-        elif kind == "estate":
-            from ..estate import reconcile
-
-            reconcile(runner, book, row)
-        elif kind == "refill":
-            from ..energy import reconcile
-
-            reconcile(runner, book, row)
-        elif kind == "battle":
-            from .. import combat
-
-            combat.review(runner, book, row, data.get("token"))
-        else:
-            raise ValueError("不支持的任务或操作")
+        book = Ledger(_serial(session), session.runner.emit, session.root)
+        jobs.check_record(session.runner, book, kind, session.scratch["activity.task"],
+                          data.get("token"), archive=data.get("mode") == "archive")
     session.cache.invalidate()
     return True
 
@@ -172,6 +107,13 @@ def _activity_review_run(
 # ---------------------------------------------------------------------------
 # Gift / Coffee Activities (Activity_Start)
 # ---------------------------------------------------------------------------
+
+
+def clearing_coffee(data):
+    """Only the explicit standalone clear action shares normal cold startup."""
+    return (data.get("op") == "activity" and data.get("mode") == "run"
+            and data.get("clearCoffee") is True and data.get("mission") == coffee.REPLAY
+            and data.get("activityOptions", {}) == {} and "token" not in data)
 
 
 def _activity_validate(
@@ -186,7 +128,9 @@ def _activity_validate(
     task = data.get("mission")
     mode = data.get("mode")
 
-    if mode == "run" and task in _STANDALONE.values():
+    if data.get("clearCoffee") and not clearing_coffee(data):
+        raise ValueError("普通关卡通关请求不能附带领取或其他任务设置")
+    if mode in ("run", "check") and task in _STANDALONE.values():
         kind = task["tab"]
     else:
         goal = "coffee_map" if task == coffee.REPLAY else mission.resolve(task)[1]
@@ -198,7 +142,7 @@ def _activity_validate(
         raise ValueError("不支持的任务或操作")
 
     runner.task = "activity"
-    if not runner.device.foreground():
+    if not runner.device.foreground() and not (runner.auto_launch and clearing_coffee(data)):
         raise Manual("请先将游戏置于前台")
 
     session.scratch["activity.kind"] = kind
@@ -238,7 +182,7 @@ def _leave_activity(runner, kind):
 def _run_selection(session, kind, task, options):
     """A new input is allowed only after the previous receipt has been closed."""
     runner = session.runner
-    if kind == "coffee" and session.op == "activity" and session.request.get("clearCoffee") is True:
+    if kind == "coffee" and clearing_coffee(session.request):
         cleared = 0
         for stage in coffee.STAGES.values():
             if stage.id == "peak":
@@ -323,7 +267,7 @@ def _queue_activity(session, _context, _argv, params):
         runner.log(f"{_STANDALONE[kind]['name']} · {exc}，已安全返回，继续下一项")
         session.in_warrant = False
         session.cache.invalidate()
-        finish_task(session, kind, "failed", str(exc))
+        finish_task(session, kind, "manual", str(exc))
         return True
     if session.scratch.pop("activity.skipped", False) or session.scratch.pop("coffee.skipped", False):
         status = "skip"
@@ -372,7 +316,10 @@ def _execute_once(session, kind, task, options):
     session.cache.invalidate()
     with exclusive(session.root):
         book = Ledger(runner.serial, runner.emit, session.root)
-        book.end_interrupted({kind})
+        prior = book.latest(kind)
+        if prior and needs_review(prior):
+            runner.claim_started = kind == "gift" or bool(prior.get("claimSent"))
+            raise Manual(f"上次{_STANDALONE[kind]['name']}结果待核对，请先复核记录，不重复执行")
         try:
             if kind != "gift" and task != _STANDALONE[kind] and runner.observe().scene in {"home", *warrant.PAGES}:
                 mission.locate(runner, task)
@@ -392,7 +339,6 @@ def _execute_once(session, kind, task, options):
             runner.log(str(exc))
             return str(exc)
         finally:
-            book.end_interrupted({kind})
             session.cache.invalidate()
 
 
@@ -452,14 +398,7 @@ def _activity_gift_check(
     session.cache.invalidate()
     with exclusive(session.root):
         book = Ledger(_serial(session), runner.emit, session.root)
-        row = _require_check_row(book, "gift", task, data.get("token"))
-        now = runner.observe()
-        if now.scene in {"home", *warrant.PAGES}:
-            jobs.review(runner, book, "gift", task)
-        else:
-            if row["state"] == "pending":
-                gifting.verify(runner, book, row)
-            jobs.review(runner, book, "gift", task)
+        jobs.check_record(runner, book, "gift", task, data.get("token"))
     session.cache.invalidate()
     return True
 
@@ -521,39 +460,7 @@ def _activity_coffee_check(
     session.cache.invalidate()
     with exclusive(session.root):
         book = Ledger(_serial(session), runner.emit, session.root)
-        row = _require_check_row(book, "coffee", task, data.get("token"))
-        now = runner.observe()
-        if (
-            task == coffee.REPLAY
-            and row["state"] == "pending"
-            and now.scene
-            in {"home", *warrant.PAGES, "city_events", "city_tasks", "coffee_map"}
-        ):
-            stage, _ = coffee.config(row["options"])
-            if (
-                row["before"]["item"] != stage.name
-                or row["before"]["cost"] != stage.reward
-            ):
-                raise Manual("记录中的工坊关卡或标价不一致")
-            runner.log("仅前往日常营业核对历史和行程，不会开局")
-            coffee.prepare(runner, stage)
-            coffee.reconcile_menu(runner, book, row)
-        elif now.scene in {"home", *warrant.PAGES}:
-            jobs.review(runner, book, "coffee", task)
-        elif now.scene == "coffee_result":
-            coffee.leave(runner, book, row)
-            jobs.review(runner, book, "coffee", task)
-        elif now.scene in {"coffee_clear", "coffee_item"}:
-            coffee.inspect_clear(runner, book, row)
-            jobs.review(runner, book, "coffee", task)
-        elif (
-            now.scene == "coffee_menu"
-            and row.get("replay")
-            and row["state"] == "pending"
-        ):
-            coffee.reconcile_menu(runner, book, row)
-        else:
-            jobs.review(runner, book, "coffee", task)
+        jobs.check_record(runner, book, "coffee", task, data.get("token"))
     session.cache.invalidate()
     return True
 

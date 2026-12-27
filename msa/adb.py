@@ -17,6 +17,7 @@ from PIL import Image
 
 from . import diagnostics
 from .capture import connect_mumu
+from .viewport import check_combat_frame
 
 PACKAGE = "com.happyelements.silverpalace"
 MUMU = Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "Netease/MuMu/nx_main"
@@ -226,6 +227,8 @@ def _adb_socket_shell(
     # shell write onward only an explicit FAIL permits another transport.
     try:
         with sock:
+            if command.startswith("input "):
+                check_combat_frame()
             _adb_send(sock, f"shell,v2:{command}")
             ok, _ = _adb_status(sock)
             if ok:
@@ -281,6 +284,8 @@ def _adb_socket_shell(
         if sock is None:
             return ""
         with sock:
+            if command.startswith("input "):
+                check_combat_frame()
             _adb_send(sock, f"shell:{command}")
             ok, _ = _adb_status(sock)
             if not ok:
@@ -408,6 +413,8 @@ class Android:
             if reply is not None:
                 return reply
             self.check()
+        if args[:1] == ("input",):
+            check_combat_frame()
         return execute([*self.args, "shell", *args], **kwargs)
 
     def foreground(self) -> bool:
@@ -539,6 +546,8 @@ class Android:
                 self.close_focus_reader()
                 self.require_focus()
         frame = self._adb_screenshot()
+        if self._display_size and tuple(sorted(frame.size)) != self._display_size:
+            raise DeviceError("ADB 截图与安卓输入分辨率不一致，已停止输入。请重新检测设备。")
         self._report_capture("ADB")
         return frame
 
@@ -562,6 +571,7 @@ class Android:
     def tap(self, x: int, y: int):
         self.require_focus()
         self.check()
+        check_combat_frame()
         self.shell("input", "tap", str(x), str(y))
 
     def short_press(self, x: int, y: int, duration_ms: int):
@@ -569,6 +579,7 @@ class Android:
             raise DeviceError("普攻短按时间无效")
         self.require_focus()
         self.check()
+        check_combat_frame()
         self.shell("input", "swipe", str(x), str(y), str(x), str(y), str(duration_ms))
 
     def back(self):
@@ -579,6 +590,7 @@ class Android:
     def gesture(self, x, y, xx, yy, ms):
         self.require_focus()
         self.check()
+        check_combat_frame()
         self.shell("input", "swipe", str(x), str(y), str(xx), str(yy), str(ms))
 
     def scroll_warrant(self, up: bool, *, compact=False):

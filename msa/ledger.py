@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from . import diagnostics, game_day
 from .flow import Manual
+from .recovery import ENERGY, SCHEDULE
 from .vision import USER
 
 ACTIVITIES = ("gift", "coffee")
@@ -83,6 +84,52 @@ class Ledger:
     def latest(self, kind):
         return self.latest_many((kind,))[kind]
 
+    def _confirmed_result(self, row):
+        """Android can settle on the victory receipt. PC also requires the debit."""
+        return (row["kind"] == "battle" and not self.serial.startswith("pc-cn-")
+                and row["state"] == "verified" and row.get("receipt") is True
+                and row.get("claim") in ("single", "double", "weekly")
+                and row.get("matched") is not False)
+
+    def _finish_result(self, row):
+        return self.save(row, "complete", "已记录历练成功画面", settlement="result")
+
+    def review_row(self, runner, kind, task, token=None, *, archive=False):
+        """Match the original receipt before any reconciliation or navigation."""
+        row = self.latest(kind)
+        if (not row or not needs_review(row) or not row.get("id") or row.get("task") != task
+                or ((archive or token or row["state"] == "complete") and token != row["id"])):
+            raise Manual("没有需要复核的记录")
+        serial = getattr(runner, "serial", "")
+        if (serial or archive or kind == "battle") and (not serial or serial != self.serial):
+            raise Manual("未匹配原设备，未更新记录")
+        if archive or kind not in ("refill", "coffee", "gift", "battle"):
+            return row
+        if row["state"] == "verified" and kind in ACTIVITIES and row.get("after"):
+            return row
+        # A later edit (e.g. a lost-focus note) cannot renew a debit.
+        try:
+            at = datetime.fromisoformat(row.get("claim_at") or row.get("submitted_at") or row["at"])
+            now = datetime.now()
+            age = (now - at).total_seconds()
+        except (ValueError, TypeError, KeyError) as exc:
+            raise Manual("上次提交时间无效，未更新记录") from exc
+        if age < 0:
+            raise Manual("上次提交时间异常，未更新记录")
+        # During the second interval the first tick may still be the only
+        # one seen. Beyond two intervals a one-tick balance check is stale.
+        stale = (game_day.start(at) != game_day.start(now)
+                 or (kind == "refill" and age >= 2 * ENERGY.tick)
+                 or (kind == "coffee" and row.get("claimSent") and age >= 2 * SCHEDULE.tick))
+        if stale:
+            if token != row["id"] or not serial:
+                raise Manual("上次结果已超出核对时限，请从原设备选择这条记录复核")
+            if self._confirmed_result(row):
+                return self._finish_result(row)
+            self.save(row, "expired", "超出核对时限，原操作未核实，不计入收益")
+            raise Manual("上次结果已过期，不计入收益，本次未重新提交")
+        return row
+
     def latest_many(self, kinds):
         """Read one snapshot for this device, keeping only the requested kinds."""
         latest = dict.fromkeys(kinds)
@@ -124,6 +171,11 @@ class Ledger:
             event["window"] = game_day.window(row["task"]["tab"], now)
         if event["kind"] == "battle" and event.get("claim"):
             event.setdefault("claim_at", row["at"] if row.get("claim") else event["at"])
+        if state == "pending" and event["kind"] == "coffee" and row.get("state") == "preview":
+            event.setdefault("entered_at", event["at"])
+        if state == "pending" and (event["kind"] == "gift" or event["kind"] == "refill"
+                                   or (event["kind"] == "coffee" and event.get("claimSent"))):
+            event.setdefault("submitted_at", event["at"])
         with self.path.open("ab") as stream:
             stream.write((json.dumps(event, ensure_ascii=False) + "\n").encode("utf-8"))
             stream.flush()
@@ -132,18 +184,21 @@ class Ledger:
         return event
 
     def end_interrupted(self, kinds):
-        """Close interrupted actions at a request boundary, never while issuing input."""
+        """Retire only a proven result or a battle that never sent a claim.
+
+        A request ending says nothing about an input the game may have accepted.
+        Keep the original id, timestamp and values for the normal review path.
+        """
         for kind, row in self.latest_many(sorted(kinds)).items():
             if not row or not needs_review(row):
                 continue
-            # Only the victory panel proves a payout. Keep attempted submissions
-            # in the history without inventing a debit, balance or successful run.
-            if (kind == "battle" and row["state"] == "verified"
-                    and row.get("receipt") is True and row.get("claim") in ("single", "double", "weekly")
-                    and row.get("matched") is not False):
-                self.save(row, "complete", "已记录历练成功画面", settlement="result")
-            else:
-                self.save(row, "failed", "上次操作未完成，未计入收益")
+            if kind != "battle":
+                continue
+            # Energy is charged on claiming, not on entering a battle.
+            if not row.get("claim") and not row.get("receipt"):
+                self.save(row, "cancelled", "历练已中断，未提交领奖")
+            elif self._confirmed_result(row):
+                self._finish_result(row)
 
     def preview(self, kind, task, before, summary, options, *, replay=False):
         previous = self.latest(kind)
@@ -153,7 +208,7 @@ class Ledger:
                 previous["state"] not in ("preview", "complete", "cancelled", "failed")
                 and not (
                     previous["state"] == "expired"
-                    and kind in ("warrant", "estate", "level", "battle", *ACTIVITIES)
+                    and kind in ("warrant", "estate", "level", "battle", "refill", *ACTIVITIES)
                 )
             )
         ):
@@ -196,8 +251,11 @@ class Ledger:
         if self.authorize(row["kind"], row["task"], row["id"]) != row:
             raise Manual("操作记录已变化，不重复提交")
         pending = self.save(row, "pending", message)
-        if row["kind"] in ("gift", "coffee") and getattr(runner.device, "is_pc", False) is True:
+        # Coffee starts a round here. Only the later reward claim spends points.
+        if row["kind"] == "gift":
             runner.claim_started = True
+        if row["kind"] in ("battle", "refill"):
+            runner.battle_pending = True
         runner.device.tap(*point)
         return pending
 

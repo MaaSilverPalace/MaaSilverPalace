@@ -5,13 +5,13 @@ from __future__ import annotations
 import re
 
 from . import gift_profile, pc_gift, screens
-from .ui_stability import near
 from .gifting_view import (
     DAILY_MAX,
     PERSON_MAX,
     NoGiftsLeft,
     _bag_choices,
     _batch_plan,
+    _check_gift_readings,
     _selection_state,
     add_fields,
     candidate,
@@ -29,32 +29,57 @@ from .gifting_view import (
     visitor,
     visitor_prompt,
 )
+from .ui_stability import near, stable_pair
+
+
+def _gift_blocked(view):
+    return screens.overlay(view) or screens.free_claim_blocked(view)
 
 
 def _wait_batch_selection(runner, plan, expected_counts, total, previous_gain):
     from .flow import Manual
+    from .jobs import stable
 
-    for attempt in range(16):
-        if attempt:
-            runner.wait(0.25)
-        view = runner.observe()
-        if runner.last_state.mode != "ready":
-            continue
+    confirmed = None
+
+    def identity(info):
+        return (
+            info["item"], info["trust"], info["gain"],
+            tuple((p["card"], p["have"]) for p in info["picks"]),
+        )
+
+    def read(view):
+        nonlocal confirmed
         info = _selection_state(view)
         if info is None:
-            continue
+            return None
         if info["person"] != plan["person"]:
             raise Manual("赠礼对象已变化")
         if info["today"] != plan["today"] or info["limit"] != plan["limit"]:
             raise Manual("赠礼余量已变化，未送出")
-        if info["total"] < total or info["gain"] <= previous_gain:
-            continue
+        if plan["trust"] and info["trust"] != plan["trust"]:
+            raise Manual("赠礼对象的默契读数已变化，未送出")
         if info["total"] > total:
             raise Manual("已选礼物数量超出预期，未送出")
+        if info["total"] < total:
+            return None
         if {p["card"]: p["count"] for p in info["picks"]} != expected_counts:
             raise Manual("已选礼物数量与预期不符，未送出")
-        return view, info
-    raise Manual("未确认已选礼物，未送出")
+        if info["gain"] <= previous_gain:
+            return None  # The trust animation can finish after the badges appear.
+        if not near((view.gift_origin,), (plan["origin"],), 4):
+            return None
+        current = identity(info)
+        if confirmed is not None and confirmed != current:
+            raise Manual("礼物、库存或加成读数冲突，未送出")
+        confirmed = current
+        return info, (view.gift_origin, *info["send"])
+
+    info, (origin, *_) = stable(
+        runner, read, attempts=16, same=lambda a, b: identity(a) == identity(b),
+        timeout_message="未连续确认已选礼物，未送出", blocked=_gift_blocked,
+    )
+    return origin, info
 
 
 def _select_batch(runner, target, slot, rarity="", count=PERSON_MAX):
@@ -62,12 +87,39 @@ def _select_batch(runner, target, slot, rarity="", count=PERSON_MAX):
     from .jobs import stable
 
     _, name = _open_bag(runner, target)
-    plan, _ = stable(
-        runner, lambda view: _batch_plan(view, slot, rarity, count), attempts=10, keep=True
-    )
     expected = name or target
-    if expected and plan["person"] != expected:
-        raise Manual("当前赠礼对象与指定收礼人不符，未赠礼" if target else "访客已变化")
+    known = {}
+
+    def read_plan(view):
+        _check_gift_readings(view)
+        if view.pc or screens.overlay(view) or view.scene != "gift_bag":
+            raise Manual("已离开安卓礼物库存，未选择")
+        who, today, limit = visitor(view), daily(view), icon(view, "gift_limit")
+        if expected and who and who != expected:
+            raise Manual("当前赠礼对象与指定收礼人不符，未赠礼" if target else "访客已变化")
+        for key, value in (
+            ("收礼人", who), ("今日余量", today),
+            ("个人限额", limit), ("默契", icon(view, "trust")),
+        ):
+            if value and known.setdefault(key, value) != value:
+                raise Manual(f"赠礼{key}读数冲突，未选择")
+        if not (who and today and limit):
+            return None
+        result = _batch_plan(view, slot, rarity, count, allow_empty=True)
+        if result is None:
+            return None
+        plan, point = result
+        if known.setdefault("order", plan["order"]) != plan["order"]:
+            raise Manual("可选礼物顺序发生变化，未选择")
+        # Keep positions out of the spending terms, including on a fresh pair
+        # after an unreadable frame. Both positions come from the latest frame.
+        return {k: v for k, v in plan.items() if k not in {"origin", "point", "trust"}}, (
+            view.gift_origin, *point
+        )
+
+    plan, (origin, x, y) = stable(runner, read_plan, attempts=10, blocked=_gift_blocked)
+    plan["origin"] = origin
+    plan["trust"] = known.get("默契", "")
     want = plan["want"]
     picked = {}
     total = 0
@@ -83,12 +135,12 @@ def _select_batch(runner, target, slot, rarity="", count=PERSON_MAX):
         if existing and existing["count"] >= existing["have"]:
             idx += 1
             continue
-        point = (plan["origin"] + 79 * (card - 1), 583)
+        point = (x, y) if not picked else (origin + 79 * (card - 1), 583)
         expected = {c: value["count"] for c, value in picked.items()}
         expected[card] = existing["count"] + 1 if existing else 1
         runner.wait(0)
         runner.device.tap(*point)
-        _, info = _wait_batch_selection(
+        origin, info = _wait_batch_selection(
             runner, plan, expected, total + 1, gain
         )
         by_card = {p["card"]: p for p in info["picks"]}
@@ -111,17 +163,7 @@ def _select_batch(runner, target, slot, rarity="", count=PERSON_MAX):
         raise Manual("未确认已选礼物，未送出")
     # The focused item is the last one tapped, even when a preferred card
     # on the right runs out and the next choice is to its left.
-    items = list(picked.values())
-    last, _ = _batch_snapshot(info, items)
-
-    def confirm(view):
-        state = _selection_state(view)
-        return _batch_snapshot(state, items) if state else None
-
-    before, point = stable(runner, confirm)
-    if before != last:
-        raise Manual("赠礼对象、礼物或余量已变化，未送出")
-    return before, point
+    return _batch_snapshot(info, list(picked.values()))
 
 
 def _batch_snapshot(info, items):
@@ -131,7 +173,9 @@ def _batch_snapshot(info, items):
     # card's position, count and stock before using the recorded names.
     visible = [(p["slot"], p["count"], p["have"]) for p in info["picks"]]
     expected = sorted((p["slot"], p["count"], p["have"]) for p in items)
-    if not items or visible != expected or info["item"] != items[-1]["item"]:
+    if (not items or len(visible) != len(expected) or info["item"] != items[-1]["item"]
+            or any(a[1:] != b[1:] or not near(a[:1], b[:1], 4)
+                   for a, b in zip(visible, expected, strict=True))):
         raise Manual("已选礼物与预览不符，请重新预览")
     return {
         "person": info["person"],
@@ -217,27 +261,26 @@ def _open_bag(runner, target):
         runner.log(f"赠礼 · 前往{place}，收礼人 {name}")
         runner.device.tap(*pt)
 
-        def office_option(f, label, x, y, dx, dy, threshold):
+        def office_option(f):
+            if (f.pc or f.scene != "home" or f.in_menu or screens.overlay(f)
+                    or screens.free_claim_blocked(f)):
+                raise Manual("访客附近的页面已变化，未点击对话")
             hits = [
                 h
                 for h in f.hits
                 if not h.icon
-                and h.score >= threshold
-                and re.fullmatch(r"[|｜丨│回囬]?" + label, h.text)
-                and abs(h.point[0] - x) <= dx
-                and abs(h.point[1] - y) <= dy
+                and h.score >= .78
+                and re.fullmatch(r"[|｜丨│回囬]?对话", h.text)
+                and abs(h.point[0] - 741) <= 42
+                and abs(h.point[1] - 410) <= 16
             ]
-            return hits[0] if len(hits) == 1 else None
+            return ("对话", hits[0].point) if len(hits) == 1 else None
 
         def office_ready(f):
             # The home HUD can appear before the visitor's actions.
-            if f.pc and f.scene == "home":
-                return bool(pc_gift.office_action(f))
-            return f.scene != "home" or (
-                not f.in_menu
-                and not screens.overlay(f)
-                and office_option(f, "对话", 741, 410, 42, 16, 0.78)
-            )
+            if f.scene != "home":
+                return True
+            return bool(pc_gift.office_action(f) if f.pc else office_option(f))
 
         first = runner.until(
             {"gift_talk", "gift_bag", "home"},
@@ -246,19 +289,11 @@ def _open_bag(runner, target):
             check=office_ready,
         )
         if first.scene == "home":
-
-            def dialogue(f):
-                hit = None if f.pc or f.scene != "home" else office_option(
-                    f, "对话", 741, 410, 42, 16, 0.78
-                )
-                if not hit or not office_ready(f):
-                    raise Manual("请走到对应访客旁，打开「对话」")
-                return "对话", hit.point
-
             if first.pc:
                 pc_gift.open_dialogue(runner)
             else:
-                _, pt = stable(runner, dialogue)
+                _, pt = stable(runner, office_option, blocked=_gift_blocked,
+                               timeout_message="未连续识别访客的「对话」选项")
                 runner.device.tap(*pt)
             first = runner.until({"gift_talk", "gift_bag"}, 18, "未确认访客赠礼菜单")
     if first.scene == "gift_talk":
@@ -272,10 +307,12 @@ def _open_bag(runner, target):
                 return None  # The menu and visitor title fade in separately.
             return who, controls[0].point
 
-        visitor, pt = stable(runner, option)
+        visitor, pt = stable(runner, option, blocked=_gift_blocked)
         name = visitor
         runner.device.tap(*pt)
         first = runner.until({"gift_bag"}, 12, "未确认礼物库存")
+    if first.scene in {"gift_bag", "gift_selected"} and _gift_blocked(first):
+        raise Manual("赠礼页有其他弹窗或费用，未赠送")
     return first, name
 
 
@@ -323,7 +360,7 @@ def _pc_bag_target(runner, first, name, slot, rarity):
         return who, point
 
     read(first)
-    return stable(runner, read, timeout_message=lambda: (
+    return stable(runner, read, blocked=_gift_blocked, timeout_message=lambda: (
         reason if runner.last_state.mode == "ready" else "赠礼页面仍在切换，未选择"
     ))
 
@@ -337,7 +374,7 @@ def prepare(runner, target="", slot=0, *, select=True, rarity=""):
         if first.pc:
             who, pt = _pc_bag_target(runner, first, name, slot, rarity)
         else:
-            who, pt = stable(runner, lambda view: candidate(view, slot, rarity))
+            who, pt = stable(runner, lambda view: candidate(view, slot, rarity), blocked=_gift_blocked)
         if name and name != who:
             raise Manual("当前赠礼对象与指定收礼人不符，未赠礼" if target else "访客已变化")
         name = who
@@ -349,31 +386,21 @@ def prepare(runner, target="", slot=0, *, select=True, rarity=""):
 
 
 def _single_selection(runner, slot, rarity, expected, preview):
-    from .flow import Manual
     from .jobs import stable
 
-    # On PC the slot field stores the detected card's x coordinate. Keep the
-    # ledger identity fixed while the card edges move a few normalized pixels.
-    reference = preview
-
-    def read(view):
-        nonlocal reference
-        before, point = selected(view, slot, rarity)
-        if expected and before["person"] != expected:
-            raise Manual("赠礼对象已变化")
-        if view.pc:
-            before["gain"] = icon(view, "gain")
-            if reference is None:
-                reference = before
-            elif not near((before["slot"],), (reference["slot"],), 4):
-                raise Manual("礼物选框已移动，未赠送")
-            else:
-                before["slot"] = reference["slot"]
-                if before != reference:
-                    raise Manual("礼物、数量、加成或剩余额度已变化，未赠送")
-        return before, point
-
-    return stable(runner, read)
+    known = dict(preview or {})
+    if expected:
+        known["person"] = expected
+    before, point = stable(
+        runner, lambda view: selected(view, slot, rarity, known=known),
+        blocked=_gift_blocked, timeout_message=lambda: (
+            "未连续确认收礼人、礼物与剩余额度，未赠送" if runner.last_state.mode == "ready"
+            else "赠礼页面仍在加载，未赠送"
+        ),
+    )
+    if preview is not None and "gain" not in preview:  # Legacy Android previews.
+        before.pop("gain")
+    return before, point
 
 
 def run(runner, book, task, mode, options, row):
@@ -398,7 +425,7 @@ def run(runner, book, task, mode, options, row):
                 info = _selection_state(view)
                 return _batch_snapshot(info, row["before"]["items"]) if info else None
 
-            before, point = stable(runner, recheck)
+            before, point = stable(runner, recheck, blocked=_gift_blocked)
         else:
             raise Manual("未找到批量赠礼记录，请重新预览")
         detail = f"{before['item']} · 本次 {before['cost']} 件"
@@ -455,10 +482,6 @@ def verify(runner, book, row):
         f = runner.until(pages | {"item_received"}, 18, hint)
     if f.scene == "item_received":
         raise Manual(hint)
-    who = visitor(f)
-    if who and who != before["person"]:
-        raise Manual("角色已变化，未再次赠送")
-
     def complete(view):
         if view.scene != "gift_bag" or screens.overlay(view):
             return False
@@ -475,26 +498,34 @@ def verify(runner, book, row):
             and icon(view, "gift_limit")
         )
 
-    def changed(view):
-        return bool(
-            complete(view)
-            and int(daily(view)) == before["today"] - sent
-            and int(icon(view, "gift_limit")) == before["limit"] - sent
-        )
+    expected = before["today"] - sent, before["limit"] - sent
 
-    if not changed(f):
-        if complete(f):
+    def settled(view):
+        if view.dark or view.transition or view.scene == "unknown":
+            return None
+        if view.pc != f.pc or view.scene not in pages or screens.overlay(view):
             raise Manual(hint)
+        name = visitor(view)
+        if name and name != before["person"]:
+            raise Manual("角色已变化，未再次赠送")
+        if not complete(view):
+            return None
+        remaining = int(daily(view)), int(icon(view, "gift_limit"))
+        if remaining == (before["today"], before["limit"]):
+            return None  # The inventory can still show the pre-gift counters.
+        if remaining != expected:
+            raise Manual(hint)
+        return view
 
-        def settled(view):
-            who = visitor(view)
-            if who and who != before["person"]:
-                raise Manual("角色已变化，未再次赠送")
-            return changed(view)
-
-        # A trust level-up animation or a zero remaining quota can leave the
-        # first inventory frame incomplete. Wait for a settled receipt frame.
-        f = runner.until({"gift_bag"}, 18 if pc else 15, hint, check=settled)
+    # Give a trust animation its normal arrival window. Once the counters
+    # change, require the new pair again without ever resubmitting the gift.
+    if not settled(f):
+        f = runner.until(pages, 18 if pc else 15, hint, check=settled)
+    pair = stable_pair(runner.wait, lambda i: settled(runner.observe() if i else f),
+                       lambda a, b: True, interval=.3)
+    if not pair:
+        raise Manual(hint)
+    f = pair[1]
     count = f"已送 {sent} 件 · " if sent > 1 else ""
     book.save(
         row,
@@ -506,6 +537,7 @@ def verify(runner, book, row):
             "trust": icon(f, "trust"),
         },
     )
+    runner.claim_started = False
 
 
 __all__ = [

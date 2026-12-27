@@ -40,7 +40,7 @@ def reveal_clock(runner, arrival, name):
         or name != "乱党的骚动"
         or identify(arrival).key != "home"
         or not arrival.single("menu")
-        or s.overlay(arrival)
+        or s.overlay(arrival) or s.unexpected_charge(arrival)
         or any(
             h.text in ("开启历练", "对话", "领取奖励", "F")
             or (h.text in GROUP_BY_NAME and h.text != name)
@@ -85,7 +85,8 @@ def _pc_arrival(runner, name):
     def observe(_):
         nonlocal in_range
         view = read(runner)
-        if (not view.pc or view.size != s.BASE or view.guard or view.in_menu or s.overlay(view)
+        if (not view.pc or view.size != s.BASE or view.in_menu or s.overlay(view)
+                or s.unexpected_charge(view)
                 or any(h.text in ("对话", "领取奖励", "咖啡工坊", "解锁训练") for h in view.hits)):
             raise Manual("入口附近画面或交互变化，已停止移动")
         if view.dark or view.transition or view.scene == "unknown":
@@ -144,6 +145,8 @@ def seek_gate(runner, name, *, after_travel=False):
         runner.wait(0.25)
         image = runner.device.screenshot()
         view = read(runner, image)
+        if s.unexpected_charge(view):
+            raise Manual("入口附近出现额外消耗或确认提示，已停止移动")
         if (identify(view).key != "home" or s.overlay(view) or not view.single("menu")
                 or view.size != s.BASE or view.guard or view.dark or view.transition):
             if runner.last_state.mode == "manual":
@@ -151,9 +154,11 @@ def seek_gate(runner, name, *, after_travel=False):
             previous = None
             clear_frames = 0
             continue
-        if not view.pc and any(h.text in ("对话", "领取奖励", "咖啡工坊") for h in view.hits):
+        if not view.pc and any(h.text in ("对话", "领取奖励", "咖啡工坊", "解锁训练") for h in view.hits):
             raise Manual("入口附近有其他交互，已停止移动")
-        if open_gate(view):
+        # A partial Android prompt already puts the avatar within reach.
+        # Stay put until the same control is readable twice, as on PC.
+        if open_gate(view) or (not view.pc and any(h.text == "开启历练" for h in view.hits)):
             if not after_travel and not view.pc and not getattr(runner, "repeat_stage", False):
                 return open_local_gate(runner, view, name)
             stable_tap(runner, view, open_gate, "开启历练")
@@ -165,11 +170,6 @@ def seek_gate(runner, name, *, after_travel=False):
             continue
         if steps >= (8 if after_travel and not view.pc else 4):
             break
-        if not view.pc and any(h.text == "开启历练" for h in view.hits):
-            # Even a partial prompt means we are already within reach.
-            previous = None
-            clear_frames = 0
-            continue
         point = landmark(view, name)
         if not point and after_travel and not view.pc:
             point = _lit_gate(image)

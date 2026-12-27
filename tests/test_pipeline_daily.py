@@ -108,7 +108,9 @@ def mail_view(*, empty: bool = False, pc: bool = False) -> View:
         if empty:
             hits.append(Hit("领取全部不可用", hits[1].box, 1, "mail_empty"))
         return View(screens.BASE, hits, pc=True)
-    return page("邮件", "暂无可领取附件" if empty else "领取全部", "删除已读")
+    from tests.test_msa import android_mailbox
+
+    return android_mailbox("暂无可领取附件" if empty else "领取全部")
 
 
 def popup_view(number: str = "10", *extra: Hit) -> View:
@@ -422,9 +424,10 @@ def test_mail_available_check_only_never_clicks(tmp_path):
     )
 
 
-@pytest.mark.parametrize("bad", ["body", "delete", "duplicate", "missing", "shifted"])
-def test_pc_mail_rejects_text_outside_the_verified_control_row(bad):
-    inbox = mail_view(pc=True)
+@pytest.mark.parametrize("pc", [True, False])
+@pytest.mark.parametrize("bad", ["body", "delete", "duplicate", "missing", "shifted", "disabled"])
+def test_mail_rejects_text_outside_the_verified_control_row(bad, pc):
+    inbox = mail_view(pc=pc)
     if bad == "body":
         inbox.hits[1] = hit("领取全部", 785, 650)
     elif bad == "delete":
@@ -433,6 +436,8 @@ def test_pc_mail_rejects_text_outside_the_verified_control_row(bad):
         inbox.hits.append(hit("一键收取", 810, 654))
     elif bad == "missing":
         inbox.hits.pop(0)
+    elif bad == "disabled":
+        inbox.hits.append(Hit("领取全部不可用", inbox.hits[1].box, 1, "mail_empty"))
     else:
         inbox.hits[2] = hit("删除已读", 101, 578)
     assert not inbox.single("mail_all", bottom=.42)
@@ -473,7 +478,7 @@ def test_mail_claim_with_item_received_emits_free_receipt(tmp_path, gap):
     award = popup_view("10")
 
     def transition(action, dev):
-        if action == ("tap", 610, 531):
+        if action == ("tap", 338, 661):
             # A half-rendered receipt is not evidence for the final count.
             transient = [popup_view("1"), page(), page()] if gap else []
             dev.frames = [inbox_empty, *transient, award, award, inbox_empty]
@@ -493,7 +498,7 @@ def test_mail_claim_with_item_received_emits_free_receipt(tmp_path, gap):
         pipeline_dir=pdir,
     )
     assert status == "done"
-    assert dev.inputs == [(610, 531), (640, 664)]
+    assert dev.inputs == [(338, 661), (640, 664)]
     receipts = [data for kind, data in events if kind == "free_receipt"]
     assert receipts == [{"scope": "mail", "name": "邮件附件", "counts": [10]}]
     assert events[-1] == (
@@ -538,7 +543,7 @@ def test_mail_claim_with_reward_dismiss_and_3s_settled_fallback(tmp_path):
 
     # Case B: persistently empty without award popup -> waits >= 3s
     def on_empty(action, dev):
-        if action == ("tap", 610, 531):
+        if action == ("tap", 338, 661):
             dev.frames = [inbox_empty]
 
     runner2, dev2, events2, now2 = _make_runner(
@@ -556,7 +561,7 @@ def test_mail_claim_with_reward_dismiss_and_3s_settled_fallback(tmp_path):
         )
         == "done"
     )
-    assert dev2.inputs == [(610, 531)]
+    assert dev2.inputs == [(338, 661)]
     assert now2[0] >= 3.0
     assert events2[-1] == (
         "task",
@@ -620,6 +625,55 @@ def test_mail_read_on_error_timeout_and_pc_esc_open(tmp_path):
 # ---------------------------------------------------------------------------
 # 3. Sign pipeline tests
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("pc", [False, True])
+def test_sign_weak_paid_makeup_must_not_authorize_free_claim(tmp_path, pc):
+    page = activity_view("开幕签到", "今日可领", pc=pc)
+    page.hits.append(hit("付费补签", 759, 500, .70))
+    assert page.sign_status == "unknown" and not page.single("sign_take")
+    runner, dev, _, _ = _make_runner([page], is_pc=pc)
+    result = run_pipeline(
+        runner, {"op": "run", "tasks": ["sign"]}, root=tmp_path,
+        registry=_daily_registry(), pipeline_dir=_prepare_daily_pipeline_dir(tmp_path),
+    )
+    assert result != "done" and not dev.inputs
+
+
+def _android_events(dy=0):
+    labels = ("成长叙事", "拾星入夜", "都市游览", "活动预告", "故事回顾", "相片纪念")
+    return View(screens.BASE, [hit("城中大事", 167, 46), *(
+        hit(label, 142, 167 + 89 * index + dy) for index, label in enumerate(labels)
+    )])
+
+
+def test_android_both_sign_events_absent_requires_full_stable_sidebar(tmp_path):
+    first = _android_events()
+    gap = _android_events()
+    gap.hits.pop(3)
+    assert first.scene == "event_list" and not gap.event_rows
+    runner, dev, events, _ = _make_runner(
+        [first, first, gap, _android_events(2), first, _android_events(-1)]
+    )
+    assert run_pipeline(
+        runner, {"op": "run", "tasks": ["sign"]}, root=tmp_path,
+        registry=_daily_registry(), pipeline_dir=_prepare_daily_pipeline_dir(tmp_path),
+    ) == "done"
+    assert not dev.inputs and dev.captures >= 6
+    assert events[-1][1]["status"] == "empty"
+    assert "十四日推演、开幕签到入口未显示" in events[-1][1]["message"]
+
+
+@pytest.mark.parametrize("problem", ["clipped", "ambiguous", "moving"])
+def test_android_incomplete_sidebar_cannot_prove_expired_sign_events(problem):
+    page = _android_events()
+    if problem == "clipped":
+        page.hits.pop()
+    elif problem == "ambiguous":
+        page.hits[1] = hit("十四日推寅", 144, 167, .9)
+    else:
+        page = _android_events(28)
+    assert not page.event_rows and page.scene != "event_list"
 
 
 @pytest.mark.parametrize("claim", [True, False])
@@ -735,7 +789,8 @@ def test_sign_multi_event_claim_with_showcase_award_and_23px_check(tmp_path):
             dev.frames = [showcase]
         elif action == ("tap", 646, 654):
             stage["step"] = 2
-            dev.frames = [award]
+            # Closing the showcase takes several frames before the receipt arrives.
+            dev.frames = [showcase, showcase, award]
         elif action == ("tap", 640, 664) and stage["step"] == 2:
             stage["step"] = 3
             dev.frames = [first_done]
@@ -1012,6 +1067,40 @@ def test_estate_android_assists_during_income_cooldown(tmp_path, reminder, expec
     assert events_a[-1][1]["status"] == "empty"
 
 
+def test_android_estate_checks_late_and_wrapped_reminder_once():
+    first = estate_board(ready=False)
+    hint = estate_board(ready=False)
+    hint.hits.append(hit("协助完成，可领取奖励", 1040, 130))
+    wrapped = estate_board(ready=False)
+    wrapped.hits.extend([Hit("协助完成，可领取奖", (973, 109, 152, 19)), Hit("励", (972, 132, 18, 18))])
+    report = View(screens.BASE, [
+        hit("协助报告", 640, 190), hit("关闭", 428, 664), hit("一键协助", 854, 664)
+    ])
+    done = estate_board(ready=False)
+    done.hits.append(hit("3/3", 1180, 162))
+    runner, dev, _, _ = _make_runner([hint, first, hint, wrapped, report, report, done])
+    runner.task = "estate"
+    assert estate_mod.assist(runner, first) is done
+    assert dev.inputs == [(1179, 130), (854, 664)]
+
+
+@pytest.mark.parametrize("pc", [False, True])
+def test_estate_paid_assistance_above_income_is_not_a_board(pc):
+    frame = pc_estate_board() if pc else estate_board()
+    frame.hits.extend([
+        hit("协助报告", 640, 166 if pc else 190),
+        hit("关闭", 450 if pc else 428, 655 if pc else 664),
+        hit("一键协助", 830 if pc else 854, 655 if pc else 664),
+        hit("消耗100", 640, 411),
+    ])
+    assert frame.scene != "estate" and not screens.income(frame)
+    runner, dev, _, _ = _make_runner([frame], is_pc=pc)
+    runner.task = "estate"
+    with pytest.raises(Manual):
+        estate_mod.assist(runner, frame)
+    assert not dev.inputs
+
+
 def test_estate_android_missed_retry_and_stale_archive(tmp_path, monkeypatch):
     pdir = _prepare_daily_pipeline_dir(tmp_path)
     root2 = tmp_path / "retry_root"
@@ -1080,6 +1169,73 @@ def test_estate_exit_waits_for_balance_without_leaving_a_changed_page(blocked):
     else:
         estate_mod.leave(runner, board)
         assert dev.inputs == [(1185, 42)]
+
+
+@pytest.mark.parametrize("pc", [False, True])
+@pytest.mark.parametrize("gap", ["black", "unknown", "world_loading"])
+@pytest.mark.parametrize("entry", ["leave", "pipeline"])
+def test_estate_exit_requires_a_new_pair_after_a_gap(tmp_path, pc, gap, entry):
+    make_board = pc_estate_board if pc else estate_board
+    board, first, latest = [make_board(ready=False) for _ in range(3)]
+    if not pc:
+        for frame, x in zip((board, first, latest), (1185, 1186, 1190)):
+            frame.hits.append(hit("关闭", x, 42, icon="close"))
+    missing = View(screens.BASE, [], pc=pc, dark=gap == "black", transition=gap == "world_loading")
+    assert missing.scene == gap
+    city = pc_city_view() if pc else View(screens.BASE, [hit("菜单", 1188, 47, icon="menu")])
+    submitted = []
+    runner, dev, _, _ = _make_runner(
+        [missing, first, latest, latest, city], is_pc=pc,
+        serial="pc-cn-estate" if pc else "emu-estate",
+        on_input=lambda action, device: submitted.append(device.captures),
+    )
+    runner.task = "estate"
+    if entry == "pipeline":
+        session = PipelineSession(
+            runner=runner, request={"op": "run", "tasks": ["estate", "mail"]}, root=tmp_path,
+        )
+        session.queue = ["enter", "estate", "mail"]
+        session.current_index = 1
+        session.current_task = "estate"
+        session.scratch["estate.result"] = ("empty", "收益冷却中")
+        ok, session = execute_graph(
+            session, "Estate_Leave", {}, _daily_registry(),
+            pipeline_dir=_prepare_daily_pipeline_dir(tmp_path),
+        )
+        assert ok and session.error is None
+        assert session.task_results["estate"][0] == "empty"
+    else:
+        estate_mod.leave(runner, board)
+    assert submitted == [3]  # two fresh boards after missing the header
+    assert dev.inputs == (["back"] if pc else [(1190, 42)])
+    assert dev.captures == 5  # the old board lingered after the one exit action
+
+
+@pytest.mark.parametrize("pc", [False, True])
+@pytest.mark.parametrize("change", ["page", "overlay", "never_stable"])
+def test_estate_exit_rejects_a_changed_or_unstable_board(pc, change):
+    board = (pc_estate_board if pc else estate_board)(ready=False)
+    missing = View(screens.BASE, [], pc=pc)
+    if change == "page":
+        frames = [missing, mail_view(pc=pc), board, board]
+    elif change == "overlay":
+        overlay = View(screens.BASE, [*board.hits, hit("是否购买", 640, 350)], pc=pc)
+        frames = [missing, overlay, board, board]
+    else:
+        frames = [missing, board] * 4
+    runner, dev, _, _ = _make_runner(frames, is_pc=pc)
+    with pytest.raises(Manual):
+        estate_mod.leave(runner, board)
+    assert not dev.inputs and dev.captures <= 5
+
+
+def test_estate_exit_does_not_substitute_a_fixed_point_for_a_missing_icon():
+    board = estate_board(ready=False)
+    board.hits.append(hit("关闭", 1187, 45, icon="close"))
+    runner, dev, _, _ = _make_runner([estate_board(ready=False)])
+    with pytest.raises(Manual):
+        estate_mod.leave(runner, board)
+    assert not dev.inputs
 
 
 @pytest.mark.parametrize("claim", [False, True])
@@ -1182,7 +1338,7 @@ def test_mail_stalled_popup_and_blocked_never_duplicate_or_click(tmp_path):
     runner, dev, events, _ = _make_runner(
         [inbox_ready],
         options=TaskOptions(claim_mail=True),
-        on_input=lambda act, d: setattr(d, "frames", [award]) if act == ("tap", 610, 531) else None,
+        on_input=lambda act, d: setattr(d, "frames", [award]) if act == ("tap", 338, 661) else None,
     )
     assert (
         run_pipeline(
@@ -1194,7 +1350,7 @@ def test_mail_stalled_popup_and_blocked_never_duplicate_or_click(tmp_path):
         )
         == "manual"
     )
-    assert dev.inputs == [(610, 531), (640, 664)]
+    assert dev.inputs == [(338, 661), (640, 664)]
     assert "奖励提示尚未消失" in events[-1][1]["message"]
 
     # Ambiguous multiple mail_all buttons -> zero taps, manual

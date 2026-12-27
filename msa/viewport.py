@@ -1,5 +1,7 @@
 """Convert landscape captures and input coordinates as one reversible operation."""
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from time import perf_counter
 
@@ -8,6 +10,19 @@ from PIL import Image
 from . import profiling
 
 BASE = (1280, 720)
+_combat_deadline = ContextVar("combat_deadline", default=None)
+
+
+class StaleFrame(Exception):
+    """No input was dispatched. The combat loop may reacquire the HUD."""
+
+
+def check_combat_frame():
+    current = _combat_deadline.get()
+    if current is not None:
+        deadline, clock = current
+        if clock() > deadline:
+            raise StaleFrame("战斗画面已过期，等待下一帧")
 
 
 def upscaled_from(image):
@@ -141,6 +156,16 @@ class ScreenDevice:
         self.current = None
         self.bound = None
         self._on_invalidate = None
+
+    @contextmanager
+    def combat_deadline(self, deadline, clock):
+        """Limit one synchronous input, including its focus and transport checks."""
+        token = _combat_deadline.set((deadline, clock))
+        try:
+            check_combat_frame()
+            yield
+        finally:
+            _combat_deadline.reset(token)
 
     def set_invalidator(self, callback):
         previous = self._on_invalidate

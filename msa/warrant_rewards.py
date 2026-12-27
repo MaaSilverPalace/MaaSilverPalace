@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from . import free_rewards, screens, warrant
 from .flow import Manual
 from .ledger import Ledger, exclusive
+from .ui_stability import near, stable_pair
 from .vision import USER, Hit
 
 TASK = {"tab": "level", "name": "行录等级奖励", "progress": ""}
@@ -76,24 +77,23 @@ class Rail:
         }
 
 
+def _unsafe(view):
+    return screens.overlay(view) or screens.free_claim_blocked(view) or any(
+        re.search("充值|购买等级|确认|取消|支付|兑换|解锁条件|选择奖励|返还|领取奖励|消耗|是否", h.text)
+        for h in view.hits if not h.icon and h.score >= .55
+    )
+
+
 def inspect(view, *, require_stats=True):
     if (
         view.scene != "warrant_book"
         or view.size != screens.BASE
         or view.dark
         or view.transition
-        or screens.overlay(view)
+        or _unsafe(view)
         or not warrant.exit_button(view)
         or not screens.at(view, "等级购买", *( (919, 181) if view.pc else (796, 142) ), 28, 12, 0.9)
         or not view.single("warrant_log")
-        or any(
-            re.search(
-                "充值|购买等级|确认|取消|支付|兑换|解锁条件|选择奖励|返还|领取奖励|消耗|是否",
-                h.text,
-            )
-            for h in view.hits
-            if not h.icon and h.score >= 0.55
-        )
     ):
         return None
     meta = warrant.metadata(view)
@@ -110,24 +110,45 @@ def inspect(view, *, require_stats=True):
         if not ready and mark.box != BADGE:
             return None
         return Rail(meta["level"], meta["xp"], meta["weekly"], ready, mark.point)
-    if ready and (mark.text != "一键收取" or not warrant.inside(mark, CLAIM, 5, 5)):
+    if ready and (mark.text != "一键收取" or not warrant.inside(mark, CLAIM, 12, 10)):
         return None
     if not ready and not warrant.inside(mark, (127, 96), 3, 3):
         return None
-    return Rail(meta["level"], meta["xp"], meta["weekly"], ready)
+    return Rail(meta["level"], meta["xp"], meta["weekly"], ready, mark.point)
 
 
-def stable(runner):
-    previous = None
-    for _ in range(5):
+def stable(runner, *, initial=None, quick=False):
+    pc = getattr(runner.device, "is_pc", False) is True
+    known = initial.balances() if initial else {}
+
+    def read(index):
+        if index == 0 and initial:
+            return initial
         page = runner.observe()
-        if page.scene != "warrant_book" or runner.last_state.mode != "ready":
+        if (page.pc != pc or page.size != screens.BASE or _unsafe(page)
+                or page.scene not in {"warrant_book", "unknown", "black", "world_loading"}):
             raise Manual("未确认行录页，未收取等级奖励")
-        current = inspect(page)
-        if current and previous == current:
-            return current
-        previous = current
-        runner.wait(0.4)
+        current = inspect(page, require_stats=not quick)
+        if not current or runner.last_state.mode != "ready":
+            return None
+        if initial and initial.ready and not current.ready:
+            raise Manual("行录领取状态已变化，未提交")
+        # A compact header can omit stats, but two legible readings must agree.
+        balances = current.balances()
+        for field, value in balances.items():
+            if known.get(field) and value and value != known[field]:
+                raise Manual("行录等级或经验已变化，未提交")
+            if value:
+                known[field] = value
+        return current if all(balances[k] for k in known if known[k]) else None
+
+    pair = stable_pair(
+        runner.wait, read,
+        lambda a, b: a.ready == b.ready and a.balances() == b.balances() and near(a.point, b.point, 10),
+        interval=.25,
+    )
+    if pair:
+        return pair[1]
     raise Manual("等级、行录红点或一键收取按钮不明确，未点击")
 
 
@@ -141,6 +162,7 @@ def submit(runner, book, state, *, quick=False):
         or not state.ready
     ):
         raise Manual("未启用行录等级奖励领取")
+    state = stable(runner, initial=state, quick=quick)
     before = state.balances()
     entry = book.preview(
         "level",
@@ -150,13 +172,7 @@ def submit(runner, book, state, *, quick=False):
         {"claim_levels": True},
         replay=True,
     )
-    fresh = inspect(runner.observe(), require_stats=not quick)
-    if (not fresh or not fresh.ready or fresh.point != state.point
-            or (not quick and fresh != state) or runner.last_state.mode != "ready"):
-        book.save(entry, "cancelled", "行录状态已变化，未提交")
-        raise Manual("行录状态已变化，未提交")
-    runner.wait(0)
-    runner.claim_started = True
+    _reserve_click(runner, "等级奖励")
     return book.boundary(entry, runner, state.point, "正在领取等级奖励")
 
 
@@ -524,12 +540,22 @@ def _dismiss_if_present(runner):
     button = level_popup(view)
     if not button:
         return
-    runner.wait(.2)
-    fresh = runner.observe()
-    if (runner.last_state.mode != "ready" or fresh.pc != view.pc
-            or not same_button(view, button, fresh, level_popup(fresh))):
+
+    def read(index):
+        fresh = runner.observe() if index else view
+        if (fresh.pc != view.pc or fresh.size != view.size or fresh.guard
+                or fresh.scene not in (view.scene, "unknown", "black", "world_loading")
+                or any(re.search("购买|支付|消耗|是否|取消|充值", h.text)
+                       for h in fresh.hits if not h.icon and h.score >= .55)):
+            raise Manual("行令奖励弹窗已变化，未点击确认")
+        close = level_popup(fresh)
+        return (fresh, close) if close and runner.last_state.mode == "ready" else None
+
+    pair = stable_pair(runner.wait, read, lambda a, b: same_button(*a, *b), interval=.2)
+    if not pair:
         return
-    runner.device.tap(*button.point)
+    runner.wait(0)
+    runner.device.tap(*pair[1][1].point)
     runner.wait(runner.timing.post_tap_ms / 1000)
 
 
@@ -555,16 +581,13 @@ def run(runner, *, root=None):
             return review(runner, book, previous)
         view, _ = warrant.open_warrant(runner, [], quick=True)
         state = inspect(view, require_stats=False)
-        if not state:
-            runner.wait(.4)
-            state = inspect(runner.observe(), require_stats=False)
-        if not state or runner.last_state.mode != "ready":
-            raise Manual("未识别行录一键收取区域，未点击")
+        if _unsafe(view):
+            raise Manual("行录有弹窗或消耗提示，未收取等级奖励")
+        if not state or not state.ready:
+            state = stable(runner, initial=state, quick=True)
         if not state.ready:
             runner.log("行录 · 暂无可领取的等级奖励")
             return False
-        runner.wait(.25)
-        _reserve_click(runner, "等级奖励")
         entry = submit(runner, book, state, quick=True)
         book.save(entry, "complete", "行录 · 已点击等级奖励一键收取", submitted=True)
     # The completed ledger entry already emits this exact message to the desktop.

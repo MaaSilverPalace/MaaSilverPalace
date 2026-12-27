@@ -50,7 +50,7 @@ def replay(monkeypatch, frames, *, mode="adaptive", weekly=False, latency=.35, i
     runner.vision.pc = True
     runner.vision.read.return_value = View(BASE, [], pc=True)
     live = combat.Hud(0, 178, (640, 360), "8047/9085", 1)
-    frames = [*frames, "end"]
+    frames = [*frames, "end", "end"]
     scan_hud = combat.scan
 
     def wait(seconds=0):
@@ -113,7 +113,7 @@ def test_regular_verified_role_uses_crops_without_skipping_any_hud_checks(monkey
 
     monkeypatch.setattr(PCFrame, "full", no_full_frame)
     actions, scans, _ = replay(monkeypatch, [role, role])
-    assert scans == {0: False, 1: True, 2: True}
+    assert scans == {0: False, 1: True, 2: True, 3: False}
     assert all(i in scans for i, _, _ in actions)
 
 
@@ -152,7 +152,7 @@ def test_fifth_attack_refund_arriving_after_point_nine_seconds_still_links(monke
     frames = [2, 2, 1, 1, 0, 0] + [0] * 9 + [2, 2]
     actions, scans, captures = replay(monkeypatch, frames)
     assert [name for _, name, _ in actions] == ["技能", "技能", "普攻", "技能"]
-    assert .9 < captures[-3] - actions[2][2] < 1.5
+    assert .9 < captures[-4] - actions[2][2] < 1.5
     assert not set(scans).intersection(range(6, len(frames) - 1))
     assert actions[-1][0] == len(frames) - 1
 

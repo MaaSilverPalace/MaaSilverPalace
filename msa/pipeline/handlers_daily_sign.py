@@ -9,10 +9,10 @@ from maa.custom_action import CustomAction
 from maa.custom_recognition import CustomRecognition
 
 from ..flow import Manual
+from ..flow_rewards import sign_card_settled
 from ..vision import EVENT_NAMES
 from .context import PipelineSession
 from .daily_common import _open_page_for_platform, blocked_message
-
 
 # ---------------------------------------------------------------------------
 # Sign callbacks
@@ -298,8 +298,8 @@ def _sign_claim_event(
     name = session.scratch["sign.active_event"]
     label = EVENT_NAMES[name]
     view, _ = session.cache.observe(runner, raise_manual=True)
+    view = runner.press(view, "sign_take", label + "今日免费奖励", bottom=0)
     pending_hit = view.single("sign_take") if view.pending_sign else None
-    runner.press(view, "sign_take", label + "今日免费奖励", bottom=0)
     session.cache.invalidate()
     session.scratch["sign.claim_view"] = view
     session.scratch["sign.claim_pending"] = pending_hit
@@ -308,6 +308,7 @@ def _sign_claim_event(
     )
     session.scratch["sign.settled_since"] = None
     session.scratch["sign.dismissed"] = False
+    session.scratch["sign.showcase_closed"] = False
     return True
 
 
@@ -320,28 +321,6 @@ def _sign_unclear(
     name = session.scratch.get("sign.active_event", "")
     label = EVENT_NAMES.get(name, name)
     raise Manual(label + "领取条件不明确，未点击")
-
-
-def _sign_card_settled(view, claim_view, pending_hit) -> bool:
-    return (
-        view.scene == "signin"
-        and view.event_name == claim_view.event_name
-        and (
-            view.sign_status == "done"
-            or (
-                pending_hit is not None
-                and view.event_name == "opening"
-                and view.sign_status == "other_week"
-            )
-        )
-        and (
-            not pending_hit
-            or any(
-                max(abs(a - b) for a, b in zip(h.point, pending_hit.point)) <= 23
-                for h in view.find("taken")
-            )
-        )
-    )
 
 
 def _sign_claim_state(
@@ -365,6 +344,7 @@ def _sign_claim_state(
         return (
             True
             if pending_hit
+            and not session.scratch.get("sign.showcase_closed")
             and claim_view.event_name == "fortnight"
             and view.scene == "sign_showcase"
             else None
@@ -378,7 +358,7 @@ def _sign_claim_state(
             return True
         return None
     if branch == "settled":
-        if _sign_card_settled(view, claim_view, pending_hit):
+        if sign_card_settled(view, claim_view, pending_hit):
             if dismissed or not pending_hit:
                 return True
             if settled_since is not None and runner.clock() - settled_since >= 2.5:
@@ -400,6 +380,10 @@ def _sign_dismiss_showcase(
     runner = session.runner
     view, _ = session.cache.observe(runner, raise_manual=True)
     runner.press(view, "dismiss", "关闭馨西亚二世展示", scope="fortnight_showcase")
+    session.scratch["sign.showcase_closed"] = True
+    session.scratch["sign.claim_deadline"] = max(
+        session.scratch.get("sign.claim_deadline", 0.0), runner.clock() + 5
+    )
     session.cache.invalidate()
     return True
 
@@ -476,7 +460,7 @@ def _sign_claim_poll(
     claim_view = session.scratch["sign.claim_view"]
     pending_hit = session.scratch.get("sign.claim_pending")
     dismissed = bool(session.scratch.get("sign.dismissed", False))
-    if _sign_card_settled(view, claim_view, pending_hit):
+    if sign_card_settled(view, claim_view, pending_hit):
         if (
             not dismissed
             and pending_hit

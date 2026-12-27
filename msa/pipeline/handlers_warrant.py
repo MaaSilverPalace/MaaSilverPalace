@@ -9,9 +9,8 @@ from maa.context import Context
 from maa.custom_action import CustomAction
 from maa.custom_recognition import CustomRecognition
 
-from .. import daily, game_day, roam, screens, warrant, warrant_rewards
-from ..combat_nav import stable_tap
-from ..flow import GUIDE_PAGES, Manual
+from .. import daily, game_day, roam, screens, warrant, warrant_claim, warrant_rewards
+from ..flow import Manual
 from ..vision import USER
 from .actions import CallbackRegistry, begin_task, finish_task, run_subgraph
 from .context import PipelineSession
@@ -168,17 +167,8 @@ def _pc_roam_open(
 ) -> bool:
     if not session.is_pc:
         raise Manual("当前设备不是 PC 端，无法执行 PC 城中漫游入口")
-    runner = session.runner
     session.cache.invalidate()
-    view = runner.open_page("guide", "待办事项", GUIDE_PAGES)
-    if view.scene != "guide":
-        stable_tap(
-            runner,
-            view,
-            lambda page: roam.tab_button(page, view.scene),
-            "城中漫游",
-        )
-    runner.wait(1.2)
+    roam.open_guide(session.runner)
     session.cache.invalidate()
     return True
 
@@ -191,10 +181,8 @@ def _android_roam_open(
 ) -> bool:
     if session.is_pc:
         raise Manual("当前设备不是安卓端，无法执行安卓城中漫游入口")
-    runner = session.runner
     session.cache.invalidate()
-    runner.open_page("guide", "待办事项", {"guide"})
-    runner.wait(1.2)
+    roam.open_guide(session.runner)
     session.cache.invalidate()
     return True
 
@@ -207,11 +195,8 @@ def _roam_check_iteration(
 ) -> bool:
     runner = session.runner
     iterations = int(session.scratch.get("roam.iterations", 0))
-    if iterations >= 4:
-        session.scratch["roam.loop_done"] = True
-        return True
     session.cache.invalidate()
-    view, button = roam.next_target(runner)
+    view, button = roam.check_iteration(runner, iterations)
     session.scratch["roam.last_view"] = view
     if not button:
         session.scratch["roam.loop_done"] = True
@@ -345,11 +330,9 @@ def _warrant_prepare(
         runner.level_reviewed = False
     session.scratch["warrant.resumed"] = resumed
 
-    # The queue only presses the game's aggregate 「一键收取」. It never walks
-    # the individual Chronicle tabs, whatever subset an older timer saved.
     claim = runner.options.claim_warrant is True
     if claim:
-        tabs: list[str] | None = list(warrant.TABS)
+        tabs: list[str] | None = list(runner.options.warrant_tabs)
     elif runner.options.claim_levels:
         tabs = []
     elif runner.daily_stage:
@@ -359,7 +342,7 @@ def _warrant_prepare(
     session.scratch["warrant.day"] = game_day.start()
     session.scratch["warrant.tabs"] = tabs
     session.scratch["warrant.quick"] = bool(
-        claim or (tabs == [] and runner.options.claim_levels)
+        warrant.bulk_authorized(runner) or (tabs == [] and runner.options.claim_levels)
     )
     return True
 
@@ -462,7 +445,21 @@ def _warrant_init_inspect(
     session.scratch["warrant.bulk"] = False
     session.scratch["warrant.reconciled"] = False
     session.scratch["warrant.level_done"] = False
-    session.scratch["warrant.try_bulk"] = runner.options.claim_warrant is True
+    session.scratch["warrant.try_bulk"] = (
+        warrant.bulk_authorized(runner) and not warrant_claim.pending_tab(runner, session.root)
+    )
+    if runner.options.claim_warrant and not session.scratch["warrant.try_bulk"]:
+        # A pending row still needs its own receipt even if the user has
+        # since expanded the selection to all tabs.
+        session.cache.invalidate()
+        report = warrant.inspect(
+            runner, session.scratch["warrant.tabs"], claim=True, root=session.root,
+            opened=(session.scratch["warrant.view"], session.scratch["warrant.info"]),
+        )
+        session.scratch["warrant.info"] = report.info
+        session.scratch["warrant.found"] = report.rows
+        session.scratch["warrant.claimed"] = report.claimed
+        session.scratch["warrant.reconciled"] = report.reconciled
     return True
 
 

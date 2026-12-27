@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from itertools import count, pairwise
 
 from . import screens as s
-from .combat import line, read
+from .combat import check_stage_labels, line, read
 from .dungeons import GROUP_BY_NAME, GROUPS, card_controls, catalogue, energy_cost
 from .flow import GUIDE_PAGES, Manual
 from .probes import world_controls_absent
@@ -62,10 +63,30 @@ def wait_for(runner, keys, seconds=15, *, check=None, transient=()):
     raise Manual(f"未核实目标页面，已停止 · {runner.last_state.summary}")
 
 
+def _tap_charge(view, which):
+    if which in (s.defeat, s.weekly_exit):
+        # The defeat selectors verify the native hint and weekly retry price
+        # at their own locations. A second occurrence still blocks the exit.
+        expected = {"提示"}
+        if which is s.weekly_exit:
+            expected.add("消耗:60")
+        other = []
+        for h in view.hits:
+            text = h.text.replace("：", ":")
+            if not h.icon and text in expected:
+                expected.remove(text)
+            else:
+                other.append(h)
+        return s.unexpected_charge(replace(view, hits=other))
+    return s.unexpected_charge(view, allow_cost=view.scene == "battle_stage")
+
+
 def stable_tap(runner, first, which, label, *, settling=None, settle_until=None):
     def checked(view):
-        if view.pc != first.pc or view.size != s.BASE or view.dark or view.guard or s.overlay(view):
+        if view.pc != first.pc or view.size != s.BASE or s.overlay(view) or _tap_charge(view, which):
             raise Manual("未确认" + label + "，没有点击")
+        if view.dark or view.transition:
+            return None
         return which(view)
 
     a = checked(first)
@@ -73,17 +94,8 @@ def stable_tap(runner, first, which, label, *, settling=None, settle_until=None)
         # The title can vanish between the initial panel and the final lineup.
         # A missing title invalidates the pair, even when both buttons stay put.
         settling = s.pc_squad_loading
-    if which is open_gate and first.pc and a and settling is None:
-        # When the player stops, the F key can fade for one frame before
-        # settling. Keep observing only this prompt on the same world HUD.
-        def settling(v):
-            return (
-                v.pc and not v.transition and identify(v).key == "home"
-                and s.at(v, "开启历练", *a0, 15, 9, .90)
-                and not any(h.text in ("领取奖励", "对话", "咖啡工坊") for h in v.hits)
-            )
-
-        a0 = a.point
+    if which is open_gate and settling is None:
+        settling = _gate_settling
     # Only an explicitly recognised settling state may extend the read window.
     # The tap itself is never retried.
     for attempt in count():
@@ -99,7 +111,7 @@ def stable_tap(runner, first, which, label, *, settling=None, settle_until=None)
             runner.log(("已按 F " if which is open_gate and view.pc else "已点击") + label)
             runner.wait(1.45)
             return True
-        if not settling or not settling(view):
+        if not settling or not (view.dark or view.transition or settling(view)):
             break
         if settle_until is None:
             if attempt >= 8:
@@ -393,33 +405,35 @@ def _find_card(runner, page, name):
 def select_stage(runner, page, name):
     group = GROUP_BY_NAME[name]
     if identify(page).key != group:
-        if not page.single(group):
-            runner.wait(0.55)
-            page = read(runner)
         runner.press(page, group, GROUPS[group]["label"])
         page = wait_for(runner, {group})
     spec = GROUPS[group]
-    grid_pc = page.pc and spec["layout"] == "grid"
-    can_settle = grid_pc or (page.pc and spec.get("scroll") == "x")
     if not card(page, name):
-        if not can_settle:
+        if not page.pc and not _scroll_titles(page, (name,)):
             runner.wait(0.52)
             page = read(runner)
         page = _find_card(runner, page, name)
 
-    anchors = _scroll_titles(page, (name,)) if grid_pc else []
+    anchors = _scroll_titles(page, (name,))
     anchor = anchors[0][1] if len(anchors) == 1 else None
 
     def target(view):
         # Check for replaced or competing labels before accepting either
         # frame. catalogue() treats duplicate or merged prices as missing.
-        if anchor and not view.transition and view.scene == "training":
-            cx, cy, bx, _ = card_controls(view, "grid", *anchor)
+        nonlocal anchor
+        titles = _scroll_titles(view, (name,))
+        if len(titles) == 1:
+            anchor = titles[0][1]
+        if anchor and view.scene == "training":
+            cx, cy, bx, by = card_controls(view, spec["layout"], *anchor)
             for h in view.hits:
                 if h.icon or h.score < .78:
                     continue
                 if h.text in GROUP_BY_NAME and h.text != name and near(h.point, anchor, 16):
                     raise Manual("历练卡片标题变化，未点击")
+                if h.text in ("未解锁", "暂未开放", "未开放") and (
+                        abs(h.point[0] - bx) < 45 and abs(h.point[1] - by) < 22):
+                    raise Manual(f"「{name}」入口不可用，未点击")
                 price = re.fullmatch(r"(\d{1,3})(前往)?", h.text)
                 if not price or int(price[1]) == energy_cost(name):
                     continue
@@ -434,19 +448,33 @@ def select_stage(runner, page, name):
         if view.transition or view.scene == "unknown":
             return True
         listing = catalogue(view)
-        return (view.scene == "training" and listing.group == group
+        return (view.scene == "training" and listing.group in ("", group)
+                and not any(h.text in GROUP_BY_NAME and GROUP_BY_NAME[h.text] != group
+                            and h.score >= .78 and h.point[0] > 294 and 155 < h.point[1] < 575
+                            for h in view.hits if not h.icon)
                 and all(stage.cost in (None, energy_cost(name)) and stage.entry in ("前往", "待确认")
                         for stage in listing.stages if stage.name == name))
 
-    if grid_pc and not settling(page):
+    if not settling(page):
         raise Manual(f"「{name}」目录或标价变化，未点击")
-    stable_tap(runner, page, target, name + " · 前往",
-               settling=settling if can_settle else None)
+    if not anchor and identify(page).key == group and _scroll_direction(page, name):
+        raise Manual(f"未确认{name} · 前往，没有点击")
+    stable_tap(runner, page, target, name + " · 前往", settling=settling)
     return wait_for(runner, {"battle_map", "battle_stage"}, 22)
 
 
+def _map_action(view, name):
+    # map_target validates the price under the title. A second price over
+    # the map may belong to a confirmation even when both amounts agree.
+    prices = [h for h in view.hits if not h.icon and h.score >= .88
+              and re.fullmatch(r"消耗精力[:：×xX]?\d+", h.text)]
+    if len(prices) > 1 or s.unexpected_charge(view):
+        raise Manual("副本地图出现额外消耗或确认提示，没有点击")
+    return s.map_action(view, name)
+
+
 def travel_to(runner, view, name):
-    action = s.map_action(view, name)
+    action = _map_action(view, name)
     if not action:
         raise Manual(f"地图未匹配「{name}」及标价，未移动")
     if action.text != "快速移动":
@@ -458,7 +486,7 @@ def travel_to(runner, view, name):
         )
 
     def same(v):
-        hit = s.map_action(v, name)
+        hit = _map_action(v, name)
         return hit if hit and hit.text == action.text and settling(v) else None
 
     stable_tap(runner, view, same, name + " · 快速移动", settling=settling)
@@ -469,9 +497,17 @@ def travel_to(runner, view, name):
     return seek_gate(runner, name, after_travel=True)
 
 
+def _gate_settling(view):
+    """Once a gate prompt appears, wait in place through brief HUD gaps."""
+    return (not view.in_menu and identify(view).key in ("home", "unknown")
+            and not any(h.text in ("对话", "领取奖励", "咖啡工坊", "解锁训练")
+                        for h in view.hits))
+
+
 def open_gate(view):
     if (identify(view).key != "home" or not view.single("menu") or s.overlay(view)
-            or any(h.text in ("对话", "领取奖励", "咖啡工坊") for h in view.hits)):
+            or s.unexpected_charge(view)
+            or any(h.text in ("对话", "领取奖励", "咖啡工坊", "解锁训练") for h in view.hits)):
         return None
     if view.pc:
         from .pc_hud import interaction
@@ -481,7 +517,8 @@ def open_gate(view):
 
 
 def gate_step(runner, image, view):
-    if identify(view).key != "home" or s.overlay(view) or not view.single("menu"):
+    if (identify(view).key != "home" or s.overlay(view) or not view.single("menu")
+            or s.unexpected_charge(view)):
         return None
     if open_gate(view):
         return "gate"
@@ -562,7 +599,7 @@ def pc_reopen_in_place(runner, view, target):
         nonlocal view
         if index:
             view = read(runner)
-        if view.guard or s.overlay(view) or view.in_menu or view.size != s.BASE:
+        if s.overlay(view) or s.unexpected_charge(view) or view.in_menu or view.size != s.BASE:
             raise Manual("原地入口页面已变化，未按 F")
         if view.dark or view.transition or view.scene == "unknown":
             return None
@@ -656,11 +693,7 @@ def _reopen_in_place(runner, view):
     """Return from the Android result screen without moving the character."""
     # A late or flickering prompt shares one deadline, starting on the world HUD.
     def settling(page):
-        return (
-            not page.pc and not page.in_menu and not page.transition
-            and identify(page).key in ("home", "unknown")
-            and not any(h.text in ("领取奖励", "对话", "咖啡工坊") for h in page.hits)
-        )
+        return not page.pc and not page.transition and _gate_settling(page)
 
     if not settling(view):
         raise Manual("未确认原地历练入口，未移动")
@@ -744,12 +777,12 @@ def close_map(runner, view):
     """Return to the catalogue without selecting travel or tracking."""
     name = s.map_name(view)
     if (view.scene != "battle_map" or s.overlay(view)
-            or not (action := s.map_action(view, name))):
+            or not (action := _map_action(view, name))):
         raise Manual("未核实当前副本地图，未退出")
     runner.wait(.25)
     fresh = read(runner)
     if (fresh.pc != view.pc or fresh.transition or fresh.scene != "battle_map" or s.overlay(fresh)
-            or not (current := s.map_action(fresh, name))
+            or not (current := _map_action(fresh, name))
             or current.text != action.text
             or max(abs(a - b) for a, b in zip(action.point, current.point)) > 6):
         raise Manual("副本地图已变化，未退出")
@@ -824,6 +857,7 @@ def select_tier(runner, view, target, tier):
             )
         if page.scene != "battle_stage" or not page.unlocked_tier:
             raise Manual("难度页未稳定，未确认最高已解锁阶数")
+        check_stage_labels(page, target, s.tier(page), energy_cost(target))
         if tier > page.unlocked_tier:
             raise Manual(f"{s.TIERS[tier]}尚未解锁，未进入其他难度")
         return tier or page.unlocked_tier
@@ -900,55 +934,73 @@ def locate(runner, tier=0, *, settings=None):
 def close_difficulty(runner, stage=None, tier=None):
     name = stage or runner.battle_name
     selected = tier or runner.battle_tier
-
-    def button(view):
-        close = view.single("close")
-        if (
-            view.scene == "battle_stage"
-            and s.entrance(view, selected, name)
-            and close
-            and abs(close.point[0] - (1230 if view.pc else 1185)) <= 12
-            and abs(close.point[1] - 42) <= 10
-        ):
-            return close
-
     first = read(runner)
+
+    def exit_control(index):
+        page = read(runner) if index else first
+        if page.pc != first.pc or page.size != s.BASE or s.overlay(page):
+            raise Manual("副本页面发生变化，未退出")
+        if page.dark or page.transition:
+            return None
+        if page.scene not in ("battle_stage", "unknown"):
+            raise Manual("副本页面发生变化，未退出")
+        check_stage_labels(page, name, selected, energy_cost(name), "未退出")
+        control = s.entrance(page, selected, name)
+        if page.scene != "battle_stage" or not control:
+            return None
+        if page.pc:
+            return control.point
+        close = page.single("close")
+        if close:
+            if abs(close.point[0] - 1185) > 12 or abs(close.point[1] - 42) > 10:
+                raise Manual("难度页关闭图标位置不符，未退出")
+            return close.point
+
+    pair = stable_pair(runner.wait, exit_control, lambda a, b: near(a, b, 6))
+    if not pair:
+        raise Manual("未能再次确认副本和难度，未退出")
+    runner.wait(0)
     if first.pc:
         # Escape does not depend on the user's close-button template.
-        def entrance(index):
-            page = read(runner) if index else first
-            if not page.pc or page.size != first.size or s.overlay(page):
-                raise Manual("副本页面发生变化，未退出")
-            if page.dark or (page.scene == "unknown" and not page.hits):
-                return None
-            if (page.scene != "battle_stage" or s.stage_name(page) not in ("", name)
-                    or s.tier(page) not in ("", selected)):
-                raise Manual("副本或难度发生变化，未退出")
-            if page.transition:
-                return None
-            control = s.entrance(page, selected, name)
-            return control.point if control else None
-
-        if not stable_pair(runner.wait, entrance, lambda a, b: near(a, b, 6)):
-            raise Manual("未能再次确认副本和难度，未退出")
-        runner.wait(0)
         runner.device.back()
         runner.wait(.8)
     else:
-        stable_tap(runner, first, button, "关闭" + name + "难度页")
+        runner.device.tap(*pair[1])
+        runner.log("已点击关闭" + name + "难度页")
+        runner.wait(1.45)
     return wait_for(runner, {"home", "menu", "training", "growth", *GROUPS}, 25)
 
 
 def open_refill_preview(runner):
-    previous = None
-    for _ in range(2):
+    from .energy import gained_one
+
+    baseline = None
+
+    def observe(_):
+        nonlocal baseline
         page = read(runner)
-        point = s.refill_icon(page)
-        if (page.scene != "training" or not point or (previous and previous != point)):
+        if (s.overlay(page) or s.unexpected_charge(page) or page.size != s.BASE
+                or getattr(page, "pc", False) != (getattr(runner.device, "is_pc", False) is True)):
             raise Manual("请从历练目录预览补充方式")
-        previous = point
-        runner.wait(0.15)
-    runner.device.tap(*point)
+        if page.dark or getattr(page, "transition", False) or page.scene == "unknown":
+            return None
+        if page.scene != "training":
+            raise Manual("请从历练目录预览补充方式")
+        have = s.energy(page)
+        if not have:
+            return None
+        if baseline and have != baseline and not gained_one(baseline, have):
+            raise Manual("精力读数变化，未打开补充预览")
+        baseline = have
+        point = s.refill_icon(page)
+        return (point, have) if point else None
+
+    pair = stable_pair(runner.wait, observe, lambda a, b: a[1] == b[1] and near(a[0], b[0], 5),
+                       interval=.15)
+    if not pair:
+        raise Manual("未稳定确认精力加号，未打开补充预览")
+    runner.wait(0)
+    runner.device.tap(*pair[1][0])
     runner.wait(0.95)
 
 
@@ -1059,8 +1111,10 @@ def _pc_prize_core(vision, image, x, y, w, h):
 def _pc_pin_on_bright_background(vision, image, params):
     """Look inside the icon first, then verify the original outline."""
     from dataclasses import replace
+
     from maa.pipeline import JRecognitionType
     from PIL import Image
+
     from .vision import ASSETS, USER
 
     if getattr(vision, "pc", False) is not True:
@@ -1107,9 +1161,9 @@ def marker(vision, image):
         m for m in matches[:12] if m.score >= 0.80 or prize_edges(vision, image, *m.box)
         or (m.score >= 0.70 and _pc_prize_core(vision, image, *m.box))
     ]
-    if not viable and getattr(vision, "pc", False) is True:
-        if pins := _pc_pin_on_bright_background(vision, image, params):
-            return pins[0] if len(pins) == 1 else None
+    if (not viable and getattr(vision, "pc", False) is True
+            and (pins := _pc_pin_on_bright_background(vision, image, params))):
+        return pins[0] if len(pins) == 1 else None
     if not viable:
         # The reward's glow can hide the pin before it even reaches the
         # candidate list. Remove diffuse light only for locating candidates.
@@ -1125,7 +1179,7 @@ def marker(vision, image):
 
 def reward_field(view):
     """Reject interruptions before a post-battle turn, step or interaction."""
-    if (view.size != s.BASE or view.dark or view.transition or view.guard
+    if (view.size != s.BASE or view.dark or view.transition or view.guard or s.unexpected_charge(view)
             or view.in_menu or s.energy(view)
             or any(h.icon in ("battle_exit", "battle_attack", "close", "inner_home")
                    or h.text in ("开启历练", "对话", "咖啡工坊", "战斗失败", "复苏", "重试")
@@ -1174,7 +1228,7 @@ def waypoint(vision, img, view):
 
         # When the outdoor strip is washed out, require a real marker
         # plus the return of Alt and disappearance of all combat indicators.
-        if (not view.pc or identify(view).key != "unknown"
+        if (not view.pc or identify(view).key != "unknown" or s.unexpected_charge(view)
                 or any(h.text in ("开启历练", "领取奖励", "对话", "咖啡工坊", "F")
                        for h in view.hits)
                 or not pc_hud.arena_ended(vision, img, view)):
@@ -1434,13 +1488,17 @@ def _open_reward(runner, goal):
             weekly = s.GROUP_BY_NAME.get(runner.battle_name) == "cases"
             if state.key == ("weekly_claim" if weekly else "battle_claim"):
                 return
-            button = field_reward_button(page)
+            charge = s.unexpected_charge(page)
+            button = None if charge else field_reward_button(page)
             if not button or page.pc != pc:
-                if state.mode == "manual" or page.guard:
+                # The field prompt itself has manual mode. It may briefly
+                # remain under a fading offer, but a different offer is final.
+                covered_prompt = charge and state.key == "battle_arrived" and page.pc == pc
+                if (state.mode == "manual" and not covered_prompt) or page.guard:
                     raise Manual(state.summary + "，未提交领奖")
                 # A partial offer can precede the full prompt. Once it starts
                 # appearing, only wait for the complete offer.
-                if s.overlay(page) or s.energy(page):
+                if charge or s.overlay(page) or s.energy(page):
                     retry = False
                 previous = None
                 continue

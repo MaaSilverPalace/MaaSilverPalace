@@ -105,13 +105,14 @@ def test_squad_animation_requires_two_new_complete_frames_before_start():
                  ("开始战斗", 1142, 657), ("关闭", 1230, 42, "close"))
     ready = replace(panel, hits=panel.hits + [hit("搭档", 88, 42)])
     assert not screens.squad_button(panel) and screens.pc_squad_loading(panel)
-    r, taps = replay(panel, ready, ready)
-    combat_nav.stable_tap(r, ready, screens.squad_button, "开始战斗")
-    assert taps == [(1142, 657)]
+    for fading in (panel, replace(panel, transition=True)):
+        r, taps = replay(fading, ready, ready)
+        combat_nav.stable_tap(r, ready, screens.squad_button, "开始战斗")
+        assert taps == [(1142, 657)]
     for invalid in (
         replace(panel, hits=panel.hits[1:]), replace(panel, hits=panel.hits[:-1]),
         replace(panel, hits=panel.hits + [hit("消耗晶体", 600, 350)]),
-        replace(panel, pc=False), replace(panel, transition=True),
+        replace(panel, pc=False),
     ):
         r, taps = replay(invalid, ready, ready)
         with pytest.raises(Manual):

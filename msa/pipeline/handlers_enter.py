@@ -10,10 +10,10 @@ from maa.custom_action import CustomAction
 from maa.custom_recognition import CustomRecognition
 
 from .. import pc_ui, screens
-from ..adb import FocusLost
 from ..entry import entrances, unwind
-from ..flow import TASK_PAGES, Manual, stable
-from ..states import State, identify, inactive
+from ..flow import TASK_PAGES, Manual
+from ..flow_enter import LaunchBudget
+from ..states import State
 from ..vision import USER, View
 from .actions import CallbackRegistry, begin_task, finish_task, run_subgraph
 from .context import PipelineSession
@@ -47,7 +47,6 @@ from .nav_pc import (
     _pc_return_home_init,
     _pc_return_home_store,
 )
-
 
 # ---------------------------------------------------------------------------
 # Public reusable navigation helpers (invoking platform-isolated sub-graphs)
@@ -120,7 +119,10 @@ def return_home(
 def _enter_valid_scenes(
     session: PipelineSession, next_task: str | None, before_warrant: bool
 ) -> set[str]:
-    return entrances(next_task, session.runner.options.claim_levels, before_warrant, pc=session.is_pc)
+    valid = entrances(next_task, session.runner.options.claim_levels, before_warrant, pc=session.is_pc)
+    if not next_task and session.request.get("reportSchedule") is True:
+        valid.add("battle_stage")
+    return valid
 
 
 def _enter_observe(session: PipelineSession) -> tuple[View, State, set[str], set[str]]:
@@ -163,13 +165,8 @@ def _enter_start(
     session.scratch["enter.accept_title"] = True
     session.scratch["enter.logo_opened"] = False
     session.scratch["enter.wait_hint"] = "等待进入游戏超时"
-    session.scratch["enter.wait_transition"] = ""
-    session.scratch["enter.deadline"] = None
-    session.scratch["enter.progress"] = None
     session.scratch["enter.login_since"] = None
     session.scratch["enter.landed_view"] = None
-    session.scratch["enter.monthly_card_taps"] = 0
-    session.scratch["enter.monthly_card_claimed"] = False
     return True
 
 
@@ -181,33 +178,7 @@ def _enter_prepare(
 ) -> bool:
     runner = session.runner
     recovering = bool(session.scratch.get("enter.recovering", False))
-    if not runner.device.foreground():
-        if session.is_pc:
-            raise FocusLost("PC 游戏不在前台，请切回游戏后再运行")
-        if not recovering:
-            runner.report(inactive(runner.device))
-        if not runner.auto_launch:
-            raise Manual("未开启自动启动，请手动进入游戏")
-        if recovering and not runner.device.at_launcher():
-            raise Manual("已离开安卓桌面，取消自动恢复")
-        runner.report(State("launch", "启动安卓国服", "wait"))
-        runner.log("正在启动安卓国服")
-        runner.device.launch()
-        for _ in range(25):
-            if runner.device.foreground():
-                break
-            runner.wait(0.6)
-        else:
-            raise Manual("游戏未切换到前台，请检查启动状态")
-
-    session.scratch["enter.deadline"] = runner.clock() + runner.timeout
-    session.scratch["enter.progress"] = None
-    session.scratch["enter.login_since"] = None
-    session.scratch["enter.accept_title"] = True
-    session.scratch["enter.wait_hint"] = "等待进入游戏超时"
-    session.scratch["enter.wait_transition"] = ""
-    session.scratch["enter.monthly_card_taps"] = 0
-    session.scratch["enter.monthly_card_claimed"] = False
+    session.scratch["enter.budget"] = runner.prepare_entry(recovering=recovering)
     session.cache.invalidate()
     return True
 
@@ -233,8 +204,12 @@ def _enter_state(
                 return {"detail": {"reason": "reward_receipt"}}
         return None
 
+    budget = session.scratch["enter.budget"]
+    if (branch in {"confirm_download", "restart", "title", "monthly_card"}
+            and runner.clock() >= budget.deadline):
+        return None
     if branch == "confirm_download":
-        return True if state.key == "confirm_download" else None
+        return True if state.key == "confirm_download" and not runner.sent["download"] else None
 
     if branch == "restart":
         return True if state.key == "restart" else None
@@ -248,12 +223,7 @@ def _enter_state(
         return None
 
     if branch == "monthly_card":
-        if state.mode == "ready" and view.scene in (
-            "monthly_card",
-            "monthly_card_reward",
-        ):
-            return True
-        return None
+        return True if state.mode == "ready" and runner.monthly_action(view.scene) else None
 
     if branch == "landed":
         if view.scene == "reward":
@@ -273,15 +243,7 @@ def _enter_state(
             and runner.clock() - login_since >= 12
         ):
             return {"detail": {"reason": "login"}}
-        if runner.task == "enter" and state.mode == "wait" and state.progress:
-            value = (state.key, float(state.progress.rstrip("%")))
-            prev = session.scratch.get("enter.progress")
-            if not prev or value[0] != prev[0] or value[1] > prev[1]:
-                # Progressing download/shader build extends deadline in Enter_WaitStep.
-                return None
-        deadline = session.scratch.get("enter.deadline")
-        transition = session.scratch.get("enter.wait_transition", "")
-        if deadline is not None and runner.clock() > deadline and not transition:
+        if runner.clock() >= budget.deadline and not budget.advancing(state):
             return {"detail": {"reason": "deadline"}}
         return None
 
@@ -315,21 +277,7 @@ def _enter_download_confirm(
 ) -> bool:
     runner = session.runner
     view, _state, _valid, _scenes = _enter_observe(session)
-    button = screens.update_download(view)
-    if not button:
-        raise Manual("无法核实游戏资源下载提示")
-    runner.wait(0.35)
-    session.cache.invalidate()
-    fresh = runner.observe(accept_update=True)
-    if not stable(view, button, fresh, screens.update_download(fresh)):
-        raise Manual("更新提示已变化，未提交")
-    if not runner.sent["download"]:
-        runner.device.tap(*button.point)
-        runner.sent["download"] += 1
-        runner.log("已确认下载游戏资源")
-    deadline = session.scratch.get("enter.deadline")
-    if deadline is not None and runner.clock() > deadline:
-        raise Manual("游戏资源下载未开始，不重复提交")
+    runner.confirm_update(view)
     session.cache.invalidate()
     runner.wait(1)
     return True
@@ -345,18 +293,7 @@ def _enter_restart_confirm(
     if session.scratch.get("enter.attempt", 0) > 0:
         raise Manual("更新后再次出现重启提示，已停止以避免循环")
     view, _state, _valid, _scenes = _enter_observe(session)
-    button = screens.update_restart(view)
-    if not button:
-        raise Manual("重启提示与已知的更新完成页面不符，未点击确认")
-    runner.wait(0.35)
-    session.cache.invalidate()
-    fresh = runner.observe(accept_update=True)
-    confirm = screens.update_restart(fresh)
-    if runner.last_state.key != "restart" or not stable(view, button, fresh, confirm):
-        raise Manual("重启提示已变化，未点击确认")
-    runner.device.tap(*confirm.point)
-    runner.log("已确认游戏更新完成，等待客户端重启")
-    runner.report(State("restarting", "更新完成 · 等待游戏重启", "wait"))
+    runner.confirm_update(view, restart=True)
     session.scratch["enter.restart_deadline"] = runner.clock() + runner.timeout
     session.cache.invalidate()
     return True
@@ -368,53 +305,16 @@ def _enter_restart_wait(
     _argv: CustomAction.RunArg,
     _params: dict[str, Any],
 ) -> bool:
-    """Wait for the client to exit and restart without tripping CaptureController FocusLost."""
     runner = session.runner
-    deadline = session.scratch.get("enter.restart_deadline")
-    if deadline is None:
-        deadline = runner.clock() + runner.timeout
-    away = None
-    launched = False
-    while runner.clock() < deadline:
-        runner.wait(0.6)
-        try:
-            image = runner.device.screenshot()
-        except FocusLost:
-            if away is None:
-                away = runner.clock()
-                runner.report(
-                    State("update_exit", "游戏已退出 · 等待自动重启", "wait")
-                )
-            elif (
-                not launched
-                and runner.clock() - away >= 3
-                and runner.device.at_launcher()
-            ):
-                runner.report(State("launch", "更新后重新启动安卓国服", "wait"))
-                runner.log("已返回模拟器桌面，正在重新打开游戏")
-                runner.device.launch()
-                launched = True
-            continue
-        away = None
-        state = identify(runner.vision.read(image))
-        if state.key == "restart":
-            continue
-        runner.report(state)
-        if state.mode == "manual":
-            raise Manual(state.label + "，请在模拟器中手动处理")
-        if state.key not in {"black", "portrait", "unknown"}:
-            session.scratch["enter.attempt"] = (
-                session.scratch.get("enter.attempt", 0) + 1
-            )
-            session.scratch["enter.accept_title"] = True
-            session.scratch["enter.wait_hint"] = "等待进入游戏超时"
-            session.scratch["enter.wait_transition"] = ""
-            session.scratch["enter.deadline"] = runner.clock() + runner.timeout
-            session.scratch["enter.progress"] = None
-            session.scratch["enter.login_since"] = None
-            session.cache.invalidate()
-            return True
-    raise Manual("更新后未确认游戏重新启动，不重复点击或拉起游戏")
+    runner.wait_for_restart(session.scratch["enter.restart_deadline"])
+    session.scratch["enter.attempt"] += 1
+    session.scratch["enter.accept_title"] = True
+    session.scratch["enter.logo_opened"] = False
+    session.scratch["enter.wait_hint"] = "等待进入游戏超时"
+    session.scratch["enter.budget"] = LaunchBudget(runner.clock() + runner.timeout)
+    session.scratch["enter.login_since"] = None
+    session.cache.invalidate()
+    return True
 
 
 def _enter_tap_title(
@@ -427,15 +327,13 @@ def _enter_tap_title(
     view, _state, _valid, _scenes = _enter_observe(session)
     attempt = session.scratch.get("enter.attempt", 0)
     if pc_ui.is_title_logo(view):
-        runner.press(view, "start", "显示 PC 开始提示", scope="PC 标题标志")
+        scope = "更新后 PC 标题标志" if attempt else "PC 标题标志"
+        runner.press(view, "start", "显示 PC 开始提示", scope=scope)
         session.scratch["enter.logo_opened"] = True
     else:
         runner.press(view, "start", "进入游戏", scope="更新后标题" if attempt else "")
         session.scratch["enter.accept_title"] = False
     session.scratch["enter.wait_hint"] = "进入游戏后未确认主界面"
-    session.scratch["enter.wait_transition"] = ""
-    session.scratch["enter.deadline"] = runner.clock() + runner.timeout
-    session.scratch["enter.progress"] = None
     session.scratch["enter.login_since"] = None
     session.cache.invalidate()
     return True
@@ -448,68 +346,12 @@ def _enter_monthly_card(
     _params: dict[str, Any],
 ) -> bool:
     runner = session.runner
-    taps = int(session.scratch.get("enter.monthly_card_taps", 0))
-    if taps >= 4:
-        raise Manual("月卡奖励界面未能关闭，请在游戏中手动处理")
     view, _state, _valid, _scenes = _enter_observe(session)
-    if view.scene == "monthly_card":
-        if view.pc and runner.sent.get("monthly_card_claim"):
-            raise Manual("月卡领取已提交，未重复点击，请核对奖励画面")
-        button = screens.monthly_card_claim(view)
-        if not button:
-            raise Manual("无法核实月卡领取按钮")
-        runner.wait(0.35)
-        session.cache.invalidate()
-        fresh = runner.observe()
-        if fresh.scene != "monthly_card":
-            session.cache.invalidate()
-            return True
-        confirm = screens.monthly_card_claim(fresh)
-        if not stable(view, button, fresh, confirm) or (
-            view.pc and screens.monthly_card_days(view) != screens.monthly_card_days(fresh)
-        ):
-            raise Manual("月卡画面已变化，未点击领取")
-        days = screens.monthly_card_days(fresh)
-        runner.device.tap(*confirm.point)
-        runner.sent["monthly_card_claim"] += 1
-        session.scratch["enter.monthly_card_taps"] = taps + 1
-        session.scratch["enter.monthly_card_claimed"] = True
-        runner.log(f"检测到月卡每日奖励（剩余 {days} 天），已点击领取")
-        if view.pc:
-            runner.wait(1.3)
-    elif view.scene == "monthly_card_reward":
-        button = screens.monthly_card_close(view)
-        if not button:
-            raise Manual("无法核实月卡关闭区域")
-        runner.wait(0.35)
-        session.cache.invalidate()
-        fresh = runner.observe()
-        if fresh.scene != "monthly_card_reward":
-            session.cache.invalidate()
-            return True
-        confirm = screens.monthly_card_close(fresh)
-        if not stable(view, button, fresh, confirm):
-            raise Manual("月卡奖励画面已变化，未点击关闭")
-        days = screens.monthly_card_days(fresh)
-        qty = screens.monthly_card_amount(fresh)
-        runner.device.tap(*confirm.point)
-        runner.sent["monthly_card_close"] += 1
-        session.scratch["enter.monthly_card_taps"] = taps + 1
-        session.scratch["enter.monthly_card_claimed"] = True
-        extra = f" · 数量 {qty}" if qty else ""
-        runner.log(f"已关闭月卡奖励弹窗（剩余 {days} 天{extra}）")
-    else:
-        session.cache.invalidate()
-        return True
-
+    runner.handle_monthly(view)
     session.scratch["enter.accept_title"] = False
-    session.scratch["enter.wait_hint"] = "领取月卡后未确认主界面"
-    session.scratch["enter.wait_transition"] = ""
-    session.scratch["enter.deadline"] = runner.clock() + runner.timeout
-    session.scratch["enter.progress"] = None
+    session.scratch["enter.wait_hint"] = "月卡操作后未确认结果，不重复点击"
     session.scratch["enter.login_since"] = None
     session.cache.invalidate()
-    runner.wait(runner.timing.post_tap_ms / 1000)
     return True
 
 
@@ -520,7 +362,7 @@ def _enter_landed(
     _params: dict[str, Any],
 ) -> bool:
     view, _state, _valid, _scenes = _enter_observe(session)
-    session.scratch["enter.landed_view"] = view
+    session.scratch["enter.landed_view"] = session.runner.settle_monthly(view)
     return True
 
 
@@ -558,23 +400,11 @@ def _enter_wait_step(
     else:
         session.scratch["enter.login_since"] = None
 
-    if runner.task == "enter" and state.mode == "wait" and state.progress:
-        value = (state.key, float(state.progress.rstrip("%")))
-        prev = session.scratch.get("enter.progress")
-        if not prev or value[0] != prev[0] or value[1] > prev[1]:
-            # As long as the client is progressing, do not time out a multi-GB update.
-            session.scratch["enter.deadline"] = runner.clock() + runner.timeout
-            session.scratch["enter.progress"] = value
-
-    deadline = session.scratch.get("enter.deadline")
-    transition = session.scratch.get("enter.wait_transition", "")
-    if deadline is not None and runner.clock() > deadline and transition:
-        runner.log(f"{transition}切换较慢，继续等待 20 秒，不重复点击")
-        session.scratch["enter.wait_transition"] = ""
-        session.scratch["enter.deadline"] = runner.clock() + 20
+    budget = session.scratch["enter.budget"]
+    budget.observe(state, runner.clock(), runner.timeout)
 
     session.cache.invalidate()
-    runner.wait(runner.timing.poll_ms / 1000)
+    runner.wait(max(0, min(runner.timing.poll_ms / 1000, budget.deadline - runner.clock())))
     return True
 
 
@@ -651,7 +481,7 @@ def _enter_cleanup(
     if next_task:
         screen = unwind(runner, screen, TASK_PAGES[next_task])
         session.cache.invalidate()
-    if screen.scene == "battle_stage" and next_task != "battle":
+    if screen.scene == "battle_stage" and next_task and next_task != "battle":
         from ..combat_nav import close_difficulty
 
         stage, tier = screens.stage_name(screen), screens.tier(screen)
@@ -668,10 +498,7 @@ def _enter_cleanup(
     ):
         return_home(session, context, screen)
 
-    message = "已完成更新重启并确认游戏画面" if attempt else "已确认游戏画面"
-    if session.scratch.get("enter.monthly_card_claimed"):
-        message += "（已领取月卡奖励）"
-    session.scratch["enter.result"] = ("done", message)
+    session.scratch["enter.result"] = ("done", runner.entry_message(attempt))
     return True
 
 

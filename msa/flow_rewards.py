@@ -6,13 +6,13 @@ from . import entry, pc_ui, screens, warrant
 from .adb import DeviceError
 from .flow_types import NAMES, TASK_PAGES, Manual, stable
 from .states import State, inactive
-from .ui_stability import near
+from .ui_stability import near, stable_pair
 from .vision import EVENT_NAMES, Hit
 
 
-def _pc_event_rows(page):
-    if page.pc and page.scene == "event_list" and not page.event_name:
-        return pc_ui.event_rows(page)
+def _event_rows(page):
+    if page.scene == "event_list" and not page.event_name:
+        return page.event_rows
     return ()
 
 
@@ -44,6 +44,8 @@ def _sign_anchors(page, pending):
     """A visible but ambiguous tab cannot count as absent."""
     if any(page.find(key) for key in pending):
         return ()
+    if page.scene == "event_list":
+        return _event_rows(page)
     if page.scene != "signin":
         return ()
     # A title alone can survive a tab animation. Require the active
@@ -58,17 +60,30 @@ def _sign_anchors(page, pending):
     return ()
 
 
+def sign_card_settled(view, claim_view, pending_hit):
+    """A claimed card must be the same event and slot as the final pre-tap frame."""
+    if view.scene != "signin" or view.event_name != claim_view.event_name:
+        return False
+    complete = view.sign_status == "done" or (
+        pending_hit and view.event_name == "opening" and view.sign_status == "other_week"
+    )
+    return bool(complete and (not pending_hit or any(
+        near(h.point, pending_hit.point, 23) for h in view.find("taken")
+    )))
+
+
 class RewardTasks:
     def claim(self, view, key, label, empty_key):
         if view.find(empty_key):
             return "empty", "无需领取"
+        view = self.press(view, key, label, bottom=0.42 if key == "mail_all" else 0)
         pending = view.single(key) if key == "sign_take" and view.pending_sign else None
-        self.press(view, key, label, bottom=0.42 if key == "mail_all" else 0)
         deadline = self.clock() + (
             max(20, self.timing.page_seconds) if pending else self.timing.page_seconds
         )
         settled_since = None
         dismissed = False
+        showcase_closed = False
         while True:
             result = self.observe()
             if (
@@ -76,9 +91,16 @@ class RewardTasks:
                 and view.event_name == "fortnight"
                 and result.scene == "sign_showcase"
             ):
+                if showcase_closed:
+                    if self.clock() > deadline:
+                        raise Manual("展示页尚未消失，不重复点击")
+                    self.wait(self.timing.poll_ms / 1000)
+                    continue
                 self.press(
                     result, "dismiss", "关闭馨西亚二世展示", scope="fortnight_showcase"
                 )
+                showcase_closed = True
+                deadline = max(deadline, self.clock() + 5)
                 continue
             if result.scene in ("reward", "item_received"):
                 if dismissed:
@@ -98,26 +120,7 @@ class RewardTasks:
                 if dismissed:
                     deadline = max(deadline, self.clock() + 5)
                     continue
-            if (
-                key == "sign_take"
-                and result.scene == "signin"
-                and result.event_name == view.event_name
-                and (
-                    result.sign_status == "done"
-                    or (
-                        pending is not None
-                        and result.event_name == "opening"
-                        and result.sign_status == "other_week"
-                    )
-                )
-                and (
-                    not pending
-                    or any(
-                        max(abs(a - b) for a, b in zip(h.point, pending.point)) <= 23
-                        for h in result.find("taken")
-                    )
-                )
-            ):
+            if key == "sign_take" and sign_card_settled(result, view, pending):
                 if dismissed or not pending:
                     return "done", "已确认今日签到完成"
                 # Some reward overlays appear after the card itself has changed.
@@ -240,9 +243,9 @@ class RewardTasks:
 
 
     def settle_sign_entry(self, page, *, invalidate=None):
-        # A complete PC sidebar is rechecked in next_sign. A partial one
+        # A complete sidebar is rechecked in next_sign. A partial one
         # can still be followed by the active card sliding into view.
-        if (page.scene == "event_list" and not _pc_event_rows(page)
+        if (page.scene == "event_list" and not _event_rows(page)
                 and not (page.pc and any(pc_ui.completed_event(page, k) for k in self.options.events))):
             self.log("等待活动列表和奖励卡片展开")
             self.wait(1.05)
@@ -267,7 +270,7 @@ class RewardTasks:
         # Only called after the claimed card itself has been verified.
         return self.until(
             {"signin", "event_list"}, self.timing.page_seconds, "请先关闭奖励弹窗",
-            check=lambda v: v.event_name == name or bool(_pc_event_rows(v)),
+            check=lambda v: v.event_name == name or bool(_event_rows(v)),
         )
 
 
@@ -280,9 +283,11 @@ class RewardTasks:
         pc_list = page.pc and (page.scene == "event_list" or any(
             pc_ui.completed_event(page, key) for key in pending
         ))
-        attempts = 6 if pc_list else 4
+        checking_list = pc_list or page.scene == "event_list"
+        original_pc = page.pc
+        attempts = 6 if checking_list else 4
         for attempt in range(attempts):
-            if pc_list and (not page.pc or page.scene not in (
+            if checking_list and (page.pc != original_pc or page.scene not in (
                 "signin", "event_list", "unknown", "black", "world_loading"
             )):
                 raise Manual("活动列表已变化，未执行签到")
@@ -297,22 +302,20 @@ class RewardTasks:
                 name = page.event_name if page.event_name in pending else next(
                     (key for key in pending if page.single(key)), None
                 )
-                if pc_list and not ready:
+                if checking_list and not ready:
                     name = None
                 if name:
                     return name, page
                 rows = _sign_anchors(page, pending) if ready else ()
             # Both expired tabs may disappear. In that case only a complete
-            # PC list with the same rows on three consecutive frames suffices.
+            # list with the same rows on three consecutive frames suffices.
             if not rows:
                 stable = 0
             elif marks == previous_marks and len(previous_rows) == len(rows) and all(
                 # A fixed-width label crop can shift the x centre by 16 px
                 # relative to full-page OCR. Neither changes the row height.
-                a.text == b.text and (not page.pc or (
-                    near(a.point, b.point, 18 if pc_list else 6)
-                    and abs(a.point[1] - b.point[1]) <= 6
-                ))
+                a.text == b.text and near(a.point, b.point, 18 if checking_list else 8)
+                and abs(a.point[1] - b.point[1]) <= (6 if page.pc else 8)
                 for a, b in zip(previous_rows, rows)
             ):
                 stable += 1
@@ -335,7 +338,7 @@ class RewardTasks:
                     invalidate()
                 # Observe each intermediate frame so even one blank frame
                 # invalidates earlier evidence that a tab is absent.
-                page = self.observe() if pc_list else self.until(
+                page = self.observe() if checking_list else self.until(
                     {"signin", "event_list"}, self.timing.page_seconds, "未确认活动列表"
                 )
         missing = "、".join(EVENT_NAMES[k] for k in pending)
@@ -364,7 +367,7 @@ class RewardTasks:
                     invalidate()
                 page = self.until(
                     {"signin"}, self.timing.page_seconds, f"未确认{label}的今日奖励",
-                    check=lambda v: v.event_name == name and _sign_content_ready(v),
+                    check=lambda v, expected=name: v.event_name == expected and _sign_content_ready(v),
                 )
             if not page.pc or not pc_ui.completed_event(page, name):
                 return name, page
@@ -515,19 +518,12 @@ class RewardTasks:
 
     def _daily_handoff(self):
         """Continue from two stable, known screens with no unresolved claim."""
-        def mode_ok():
-            return self.last_state is not None and (
-                self.last_state.mode == "ready"
-                or (self.task == "battle" and self.last_state.key == "battle_stage")
-            )
-
-        if (
-            self.claim_started
-            or not mode_ok()
-            or self.task not in (
-                "mail", "sign", "estate", "warrant", "roam", "battle", "gift", "coffee"
-            )
-        ):
+        state = self.last_state
+        if self.claim_started or self.battle_pending or state is None or self.task not in TASK_PAGES:
+            return False
+        transient = {"black", "unknown", "world_loading"}
+        difficulty = self.task == "battle" and state.key == "battle_stage"
+        if state.mode != "ready" and not difficulty and not (state.mode == "wait" and state.key in transient):
             return False
 
         def anchor(view):
@@ -551,17 +547,6 @@ class RewardTasks:
                 return screens.at(view, "城市地产", 103 if view.pc else 161, 43)
             if view.scene in warrant.PAGES:
                 return warrant.exit_button(view)
-            if view.scene == "battle_stage":
-                name, tier = screens.stage_name(view), screens.tier(view)
-                start = screens.entrance(view, tier, name) if name else None
-                if not start:
-                    return None
-                if view.pc:
-                    return start
-                close = view.single("close")
-                if close and warrant.inside(close, (1185, 42), 12, 10):
-                    return close
-                return None
             if view.scene in ("coffee_menu", "coffee_peak"):
                 if view.pc:
                     return screens.at(view, "日常营业", 130, 92, 95, 36)
@@ -587,28 +572,53 @@ class RewardTasks:
             return None
 
         try:
-            first = self.observe()
-            hit = anchor(first)
-            if not hit or not mode_ok():
-                return False
-            self.wait(0.4)
-            fresh = self.observe()
-            if (
-                not mode_ok()
-                or first.pc != fresh.pc
-                or not stable(first, hit, fresh, anchor(fresh))
-                or bool(first.in_menu) != bool(fresh.in_menu)
-            ):
-                return False
             previous = self.task
+            if difficulty:
+                # The ordinary observer rejects a difficulty panel. Use the
+                # battle reader only before entry, then let close_difficulty
+                # recheck the same stage, tier, price and exit on fresh frames.
+                from . import combat_nav
+
+                for attempt in range(6):
+                    if attempt:
+                        self.wait(.25)
+                    stage = combat_nav.read(self)
+                    if screens.overlay(stage):
+                        return False
+                    if not (stage.dark or stage.transition or stage.scene in transient):
+                        break
+                else:
+                    return False
+                name, tier = screens.stage_name(stage), screens.tier(stage)
+                if (stage.scene != "battle_stage" or not name or not tier
+                        or name != self.battle_name or (self.battle_tier and tier != self.battle_tier)
+                        or not screens.entrance(stage, tier, name)):
+                    return False
+                fresh = combat_nav.close_difficulty(self, name, tier)
+            else:
+                def sample(_):
+                    frame = self.observe()
+                    if screens.overlay(frame):
+                        raise Manual("页面被弹窗遮挡，未交接")
+                    if frame.dark or frame.transition or self.last_state.key in transient:
+                        return None
+                    if self.last_state.mode != "ready":
+                        raise Manual("页面不允许交接")
+                    hit = anchor(frame)
+                    return (frame, hit) if hit else None
+
+                def same(a, b):
+                    if (a[0].pc != b[0].pc or a[0].scene != b[0].scene
+                            or bool(a[0].in_menu) != bool(b[0].in_menu)):
+                        raise Manual("交接时页面已变化")
+                    return stable(*a, *b)
+
+                pair = stable_pair(self.wait, sample, same, interval=.4)
+                if not pair:
+                    return False
+                fresh = pair[1][0]
             try:
                 self.task = f"handoff:{previous}"
-                if fresh.scene == "battle_stage":
-                    from . import combat_nav
-
-                    fresh = combat_nav.close_difficulty(
-                        self, screens.stage_name(fresh), screens.tier(fresh)
-                    )
                 if fresh.scene != "home":
                     self.return_home(fresh)
             finally:

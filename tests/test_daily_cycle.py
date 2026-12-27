@@ -4,14 +4,13 @@ import json
 
 import pytest
 
-from msa import combat, free_rewards, rewards, warrant_claim
+from msa import combat, free_rewards, rewards, warrant, warrant_claim
 from msa.ledger import Ledger
 from tests.test_chronicle import log_page
 from tests.test_combat import board, earning, hit, panel
 from tests.test_daily import BATTLE
 from tests.test_daily_e2e import CLOSE, DailyGame
-from tests.test_msa import activity, configured, mail_menu
-from tests.test_msa import page as inbox
+from tests.test_msa import activity, android_mailbox, configured, mail_menu
 
 QUEUE = ["enter", "mail", "sign", "estate", "battle", "warrant"]
 
@@ -69,21 +68,21 @@ class Schedule(DailyGame):
             self.steps = [
                 *self.free,
                 ((1060, 314), preflight),
-                *self.steps[:-2],  # Reuse the stage and single-payout sequence.
+                *self.steps[:-1],  # Include the return from the stage list to the menu.
                 ((1060, 314), ready_log),
             ]
             if collect:
                 self.steps.append(((818, 664), earned(4)))
 
     def free_steps(self, repeat):
-        empty = inbox("邮件", "暂无可领取附件", "删除已读")
-        take = inbox("邮件", "一键领取", "删除已读")
+        empty = android_mailbox("暂无可领取附件")
+        take = android_mailbox("一键领取")
         first = card("十四日推演", 1065, 385, not repeat)
         second = card("开幕签到", 696, 629, not repeat)
         self.free = [((1019, 187), empty if repeat else take)]
         if not repeat:
             # The button dims before the result appears.
-            self.free += [((610, 531), [empty, empty, item(10)]), ((640, 664), empty)]
+            self.free += [((338, 661), [empty, empty, item(10)]), ((640, 664), empty)]
         self.free += [("back", self.menu), ((125, 295), first)]
         if not repeat:
             self.free += [
@@ -117,7 +116,8 @@ class Schedule(DailyGame):
     def execute(self, path, collect):
         runner = configured(
             self,
-            {"claim_estate": True, "claim_warrant": collect, "warrant_tabs": ["day"]},
+            {"claim_estate": True, "claim_warrant": collect,
+             "warrant_tabs": list(warrant.TABS) if collect else ["day"]},
         )
         runner.serial = "virtual"
         runner.daily_stage = "燃烧实验"
