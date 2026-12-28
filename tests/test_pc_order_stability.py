@@ -10,19 +10,20 @@ from msa.flow import Manual
 from tests.test_pc_adaptation import replay
 
 
-def milk_replay(monkeypatch, offsets):
-    """Feed gauge observations at 50 ms intervals, then return to the counter."""
+def milk_replay(monkeypatch, offsets, *, read_time=.04, wide=False):
+    """Feed timed gauge observations, then return to the counter."""
     runner, taps = replay()
     remaining = iter(offsets)
     active = []
 
     def sample(_):
-        runner.wait(.04)
+        runner.wait(read_time)
         value = next(remaining, "end")
         active.append(value)
         return (False, None, "coffee_beans") if value == "end" else (value, None, "")
 
     monkeypatch.setattr(pc_orders, "read", sample)
+    monkeypatch.setattr(pc_orders, "wide_field", lambda _: True if wide else None)
     monkeypatch.setattr(pc_orders, "foam_offset", lambda value: value)
     monkeypatch.setattr(pc_orders, "ready", bool)
     runner.device.coffee_space = lambda: taps.append(active[-1])
@@ -39,6 +40,18 @@ def test_pc_milk_only_hits_incoming_arrow_then_ignores_success_flash(monkeypatch
 
 def test_pc_milk_needs_a_new_pass_to_press_again(monkeypatch):
     assert milk_replay(monkeypatch, [38, 23, None, 18, 9, -37, -24, -12]) == [23, -24]
+
+
+@pytest.mark.parametrize("sign", [-1, 1])
+def test_wide_milk_leads_a_slow_capture_only_on_verified_motion(monkeypatch, sign):
+    path = [sign * n for n in (61, 38, 20, 8, 8, -11, -27, -58, -36, -20)]
+    assert milk_replay(monkeypatch, path, read_time=.08, wide=True) == [sign * 38, -sign * 36]
+    assert milk_replay(monkeypatch, path, read_time=.08) == [sign * 20, -sign * 20]
+
+
+def test_wide_milk_never_extrapolates_a_gap_or_stale_frame(monkeypatch):
+    assert milk_replay(monkeypatch, [64, None, 39, 39, 41, 60], read_time=.08, wide=True) == []
+    assert milk_replay(monkeypatch, [67, 41, 19, 0], read_time=.17, wide=True) == []
 
 
 def test_pc_milk_reacquires_motion_after_blank_without_reusing_old_sample(monkeypatch):

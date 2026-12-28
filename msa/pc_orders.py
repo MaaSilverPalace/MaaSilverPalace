@@ -7,7 +7,7 @@ from PIL import Image
 
 from . import orders, pc_coffee, screens
 from .flow import Manual
-from .pc_ultrawide import coffee_gauge, field_crop
+from .pc_ultrawide import coffee_gauge, field_crop, wide_field
 from .states import State
 from .ui_stability import stable_pair
 
@@ -183,6 +183,7 @@ def after_submit(runner, *, milk, heat=False):
     missing = 0
     heated = False
     while True:
+        started = runner.clock()
         image, icons, current = read(runner)
         if current == "coffee_beans" and not ready(image):
             return image, icons, current
@@ -205,16 +206,20 @@ def after_submit(runner, *, milk, heat=False):
         missing = 0
         # A stationary success flash and the receding arrow can both be in
         # the band. Require fresh motion *toward* its centre on the same pass.
-        # In 60 fps PC footage the key takes effect about six frames later.
         now = runner.clock()
         delay = None
-        if abs(delta) > 30:
+        # Keep the 100 ms lead of the 40 ms PC replay. Compensate only for
+        # this wide frame's read time. Re-arm outside the entire strike zone
+        # even if a faster subsequent frame needs less lead.
+        wide = wide_field(image) is not None
+        lead = min(.15, max(.10, now - started + .06)) if wide else .10
+        if abs(delta) > (45 if wide else 30):
             armed = True
         if armed and previous is not None:
             offset, stamp = previous
             elapsed = now - stamp
-            if 0 < elapsed <= .16 and abs(delta) <= 30 and abs(delta - offset) <= 400 * elapsed + 5:
-                delay = orders.foam_delay(offset, delta, elapsed, lead=.10)
+            if 0 < elapsed <= .16 and abs(delta) <= 300 * lead and abs(delta - offset) <= 400 * elapsed + 5:
+                delay = orders.foam_delay(offset, delta, elapsed, lead=lead)
         if delay is not None and delay <= .04 and taps < 9:
             runner.wait(delay)
             runner.device.coffee_space()
