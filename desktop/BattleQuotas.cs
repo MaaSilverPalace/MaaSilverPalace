@@ -55,7 +55,7 @@ public sealed class FarmLine(FarmGoal goal, int marked, int index, int count,
     public string Color => Left==0 ? "#167557" : Weekly ? "#885700" : "#285781";
     public string Fill => Left==0 ? "#E3F5EE" : Weekly ? "#FFF0CD" : "#E6F0FB";
     public string Hint => $"{goal.Category} · {goal.Name}\n手动记录 {marked} 局，本次最多 {Left} 局。"+
-        (Custom ? "\n本副本单独设置了"+Options+"。" : "\n难度和策略跟随战斗设置。")+
+        (Custom ? "\n本副本单独设置了"+Options+"。" : "\n使用默认难度和换人设置。")+
         (Status=="可选关" ? "\nPC 端已核实选关和地图。首次挑战建议先用「仅定位难度页」。" : "")+
         (Status=="待验证" ? "\n当前平台尚未验证完整路线，建议先用「仅定位难度页」。" : "")+
         (Weekly ? "\n领取一次消耗 60 精力和 1 次周奖励。开启周奖励后才会挑战，战败不重试。" :
@@ -187,7 +187,7 @@ public sealed partial class Workspace
             $"本次共 ≤ {EffectiveBattle(NextBattle)?.RoundLimit ?? 0} 局");
     public string FarmHint => "每次运行按计划局数减去手动记录，依次挑战各副本。双倍奖励算一局。\n"+
         (FarmPeriod==0 ? "手动记录每天 04:00 重置。" : $"累计 {FarmFrom:MM/dd HH:mm} 起的手动记录。")+
-        "点副本右侧的「…」可单独设置难度和策略。所有副本共用预留精力和消耗上限。";
+        "点副本右侧的「…」可单独设置难度。所有副本共用预留精力和消耗上限。";
     public string FarmMessage(PracticeSettings battle) => $"刷本计划 · {FarmProgress}"+
         (battle.AutoEnergy ? "" : $" · 本次共 ≤ {battle.RoundLimit} 局");
     public string FarmCaption => !FarmInEffect ? Practice.Summary :

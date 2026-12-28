@@ -21,10 +21,10 @@ public partial class MainWindow
         yield return new("咖啡工坊 · 普通关卡", "通关", "\uEC32", "日常营业 通关 普通关卡", () => CoffeeNav.IsChecked=true);
         yield return new("单次挑战", "体力计划", "\uE73A", "指定副本 单倍 一局 打一局 燃烧实验", OpenSingleStage);
         yield return new("今日简报", "总览", "\uE9D5", "每日 日常 今日执行 结果 收支 汇总 消耗 掉落 核实", () => OnOverview("report", null));
-        yield return new("刷本与体力", "体力计划", "\uE945", "自动战斗 常规战斗 日常清体力 一阶 普攻 技能 单倍 双倍 切人 换人 连招 侦探 灰姑娘 馨西亚二世 刷本计划 副本规划 难度 自动 智能 预留 预约 稳定剂 用药 补充精力 局数 消耗上限 精力上限 倍率 战斗策略 长按 蓄力时长 刷本上限 次数 进度 打本 快速移动 周本 " +
+        yield return new("刷本与体力", "体力计划", "\uE945", "自动战斗 常规战斗 日常清体力 一阶 普攻 技能 单倍 双倍 切人 自动换人 连招 侦探 灰姑娘 馨西亚二世 刷本计划 副本规划 难度 自动 智能 预留 预约 稳定剂 用药 补充精力 局数 消耗上限 精力上限 倍率 战斗策略 刷本上限 次数 进度 打本 快速移动 周本 " +
             string.Join(" ",PracticeSettings.Modes.Select(mode => mode.Label)) + " " +
             string.Join(" ",vm.FarmStages.Select(stage => stage.Name)), OpenCharge);
-        yield return new("战斗时限、按键与测试", "体力计划", "\uE7FC", "每局时限 普攻间隔 短按时长 仅定位难度页 精力补充 补充预览", () =>
+        yield return new("副本检查", "体力计划", "\uE7FC", "仅定位难度页 精力补充 补充预览", () =>
         {
             PlanNav.IsChecked=true;
             PlansPage.ShowCharge(expandAdvanced:true);
@@ -34,7 +34,7 @@ public partial class MainWindow
         yield return new("材料估算", "体力计划", "\uE945", "精力 预算 次数 排序 预留 上限 核对", OpenBudget);
         yield return new("定时任务", "自动化", "\uE823", "计划 时间 自动 星期 每日", OpenTimer);
         yield return new("检查更新", "设置", "\uE72C", "助手更新 版本 GitHub Mirror酱 下载 新版 自动检查更新 立即更新 原目录安装 更新说明 校验 SHA256 数据目录 升级 迁移", ShowUpdates);
-        yield return new("连接与启动", "设置", "\uE7F4", "进入游戏 登录 启动 超时 更新重启 MuMu ADB 模拟器 地址 运行平台 PC 国服 雷电 LDPlayer 夜神 逍遥 蓝叠 BlueStacks", ShowConnection);
+        yield return new("连接与启动", "设置", "\uE7F4", "进入游戏 登录 启动 更新重启 MuMu ADB 模拟器 地址 运行平台 PC 国服 雷电 LDPlayer 夜神 逍遥 蓝叠 BlueStacks", ShowConnection);
         yield return new("偏好与高级", "设置", "\uE713", "动效 调试" + (vm.IsAndroid ? " MuMu 增强截图" : ""), () =>
         {
             DeviceNav.IsChecked = true;
@@ -46,12 +46,12 @@ public partial class MainWindow
             AutomationTab.IsChecked = true;
             PreferencesScroll.ScrollToTop();
         });
-        yield return new("识别与响应时间", "设置", "\uE713", "等待 间隔 超时 调优 侦探教学 " + (vm.IsPc ? "启动并探测 PC 普攻测试" : "安卓普攻测试"), () =>
+        yield return new("连接与普攻测试", "设置", "\uE713", "侦探教学 " + (vm.IsPc ? "启动并探测 PC 普攻测试" : "安卓普攻测试"), () =>
         {
             DeviceNav.IsChecked = true;
             AutomationTab.IsChecked = true;
-            AdvancedTiming.IsExpanded = true;
-            AdvancedTiming.BringIntoView();
+            PracticeTools.IsExpanded = true;
+            PracticeTools.BringIntoView();
         });
         yield return new("识别调试", "工具", "\uE722", "图标 模板 截图 OCR 校准", () =>
         {

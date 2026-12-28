@@ -39,8 +39,8 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         RestoreWindowSize();
-        AdvancedTiming.Expanded += (_, _) => PreferencesScroll.ScrollToEnd();
-        AdvancedTiming.Collapsed += (_, _) => PreferencesScroll.ScrollToTop();
+        PracticeTools.Expanded += (_, _) => PreferencesScroll.ScrollToEnd();
+        PracticeTools.Collapsed += (_, _) => PreferencesScroll.ScrollToTop();
         AutomationTab.Checked += (_, _) => PreferencesScroll.ScrollToTop();
         if (Environment.GetCommandLineArgs().Contains("--pc")) vm.UsePcForSession();
         DataContext = vm;
@@ -304,8 +304,7 @@ public partial class MainWindow : Window
             try
             {
                 combined.Token.ThrowIfCancellationRequested();
-                // The worker activates the verified game window via pc_focus.
-                // Leave the assistant's window state and focus alone, even on completion.
+                // A verified client can request a one-time minimize if this window blocks its target.
                 if (foregroundGame)
                     vm.Log("请保持游戏在前台，按 F10 停止 PC 操作");
                 var outcome = await work(combined.Token);
@@ -438,6 +437,14 @@ public partial class MainWindow : Window
         var msg = e.Text("message");
         switch (e.Text("event"))
         {
+            case "assistant_occluded":
+                if (vm.IsPc && active != null && !active.IsCancellationRequested && IsVisible && !IsActive &&
+                    WindowState != WindowState.Minimized)
+                {
+                    WindowState = WindowState.Minimized;
+                    vm.Log("助手挡住了游戏操作区域，已自动最小化。按 F10 可停止。");
+                }
+                break;
             case "pc_capabilities":
                 ReadPcCapabilities(e);
                 break;

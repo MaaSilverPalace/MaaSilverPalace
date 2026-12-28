@@ -273,20 +273,24 @@ internal static class UiLoadChecks
         if (restored.FarmLines.FirstOrDefault()?.Goal.Name != stage.Name)
             throw new InvalidOperationException("An older report read replaced an edited plan.");
         startup.Close();
-        var broken = reward with {Kind = "coffee", Receipts = [null!]};
+        var broken = reward with {Id = "bad-coffee", Kind = "coffee", Receipts = [null!]};
         foreach (var invalid in new[] { "{invalid", JsonSerializer.Serialize(broken) })
         {
             vm.Busy = true;
             vm.ApplyActivity(reward);
-            File.WriteAllText(ledger, invalid);
+            // A bad historical line must not discard the good rows or imply zero spending.
+            File.WriteAllLines(ledger, [JsonSerializer.Serialize(reward), invalid,
+                JsonSerializer.Serialize(reward with {Id = "after-damage"})]);
             Drain(vm.PendingActivities);
             vm.Busy = false;
-            if (vm.FarmEditable || !vm.ResourceEmpty.Contains("暂停提交"))
-                throw new InvalidOperationException("Broken ledger did not block editing.");
+            if (!vm.FarmEditable || !vm.BriefEmpty.Contains("统计可能不完整") || vm.BriefSpent != "—" ||
+                !vm.ResourceRows.Select(r=>r.ActionId).Order().SequenceEqual(["after-damage", reward.Id]))
+                throw new InvalidOperationException("A bad receipt hid valid history, lost the warning or changed the plan.");
         }
         File.WriteAllText(ledger, JsonSerializer.Serialize(reward));
         vm.RefreshActivities();
-        if (!vm.FarmEditable || vm.ResourceRows.Length != 1) throw new InvalidOperationException("Ledger recovery failed.");
+        if (!vm.FarmEditable || vm.ResourceRows.Length != 1 || vm.BriefSpent == "—")
+            throw new InvalidOperationException("Ledger recovery failed.");
 
         // Attach only the content to a hidden presentation source, as in
         // MotionPreview. Loading MainWindow itself would start device discovery.

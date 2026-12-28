@@ -107,8 +107,6 @@ public partial class MainWindow
         if(!IsLoaded || vm.Busy) return;
         if(sender==TriggerPicker && TriggerPicker.SelectedIndex is >=0 and <=2)
             vm.SaveStartup(vm.Startup with {Trigger=TriggerPicker.SelectedIndex});
-        if(sender==BootTimeout && BootTimeout.SelectedItem is int seconds)
-            vm.SaveStartup(vm.Startup with {Timeout=seconds});
         if(!vm.Online && vm.IsPlayer && vm.PlayerChoice is { } p) Standby(p);
     }
 

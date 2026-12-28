@@ -130,15 +130,9 @@ public partial class FarmPlanner : UserControl
         Choice(tiers,"跟随战斗设置",goal.Tier==null,()=>Model.ConfigureFarm(goal,null,goal.Mode));
         foreach(var (name,tier) in PracticeSettings.Tiers.Select((name,i)=>(name,i)))
             Choice(tiers,name,goal.Tier==tier,()=>Model.ConfigureFarm(goal,tier,goal.Mode));
-        var modes=new MenuItem {Header="战斗策略",FontFamily=menu.FontFamily};
-        Choice(modes,"跟随战斗设置",goal.Mode==null,()=>Model.ConfigureFarm(goal,goal.Tier,null));
-        if(goal.Mode==PracticeSettings.LegacyBasic.Id)
-            modes.Items.Add(new MenuItem { Header=PracticeSettings.LegacyBasic.Label,
-                IsChecked=true, IsEnabled=false, FontFamily=menu.FontFamily });
-        foreach(var mode in PracticeSettings.Modes)
-            Choice(modes,mode.Label,goal.Mode==mode.Id,()=>Model.ConfigureFarm(goal,goal.Tier,mode.Id));
         menu.Items.Add(tiers);
-        menu.Items.Add(modes);
+        if (goal.Mode != null)
+            menu.Items.Add(Option("清除旧战斗策略", true, () => Model.ConfigureFarm(goal, goal.Tier, null)));
         menu.Items.Add(new Separator());
         menu.Items.Add(Option("上移",row.CanUp,()=>Change("up")));
         menu.Items.Add(Option("下移",row.CanDown,()=>Change("down")));

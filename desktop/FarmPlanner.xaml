@@ -83,8 +83,8 @@
             PreviewTextInput="LimitInput" PreviewKeyDown="LimitKey" GotKeyboardFocus="LimitFocus" LostFocus="LimitCommit" DataObject.Pasting="LimitPaste"
             AutomationProperties.Name="副本局数上限" ToolTip="每个周期内最多完成的局数（1–99），双倍奖励算一局"/>
         <DockPanel Grid.Column="3">
-         <Button x:Name="RowMore" DockPanel.Dock="Right" Style="{StaticResource More}" Click="RowOptions" ToolTip="设置难度和战斗策略、调整顺序、撤销记录或移除"
-             AutomationProperties.Name="副本难度、战斗策略和其他操作"/>
+         <Button x:Name="RowMore" DockPanel.Dock="Right" Style="{StaticResource More}" Click="RowOptions" ToolTip="设置难度、调整顺序、撤销记录或移除"
+             AutomationProperties.Name="副本难度和其他操作"/>
          <Button x:Name="Mark" Content="记一局" Style="{StaticResource FarmLink}" IsEnabled="{Binding CanMark}" Click="Mark"
              ToolTip="仅补记手动通关的一局。不操作游戏，点右侧菜单可撤销。"/>
         </DockPanel>

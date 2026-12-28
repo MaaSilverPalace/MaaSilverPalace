@@ -687,12 +687,9 @@
           </StackPanel>
          </Border>
          <Grid IsEnabled="{Binding Idle}" Margin="0,10,0,0">
-          <Grid.ColumnDefinitions><ColumnDefinition Width="100"/><ColumnDefinition Width="184"/><ColumnDefinition/><ColumnDefinition Width="78"/><ColumnDefinition Width="92"/><ColumnDefinition Width="26"/></Grid.ColumnDefinitions>
+          <Grid.ColumnDefinitions><ColumnDefinition Width="100"/><ColumnDefinition/></Grid.ColumnDefinitions>
           <TextBlock Text="启动时机" VerticalAlignment="Center"/>
           <ComboBox Grid.Column="1" x:Name="TriggerPicker" ToolTip="{Binding StartupHint}" ItemsSource="{Binding Triggers}" SelectedIndex="{Binding Startup.Trigger,Mode=OneWay}" SelectionChanged="StartupEdited" AutomationProperties.Name="启动时机"/>
-          <TextBlock Grid.Column="3" Text="启动超时" VerticalAlignment="Center"/>
-          <ComboBox Grid.Column="4" x:Name="BootTimeout" ItemsSource="{Binding BootTimeouts}" SelectedItem="{Binding Startup.Timeout,Mode=OneWay}" SelectionChanged="StartupEdited" AutomationProperties.Name="启动超时秒数"/>
-          <TextBlock Grid.Column="5" Style="{StaticResource Sub}" Text="秒" Margin="6,0,0,0"/>
          </Grid>
         </StackPanel>
         <StackPanel Visibility="{Binding IsPc,Converter={StaticResource VisibleWhenTrue}}" IsEnabled="{Binding Idle}">
@@ -765,7 +762,7 @@
         <Border Style="{StaticResource SoftBox}" Padding="14,6,14,6" Margin="0,8,0,0" IsEnabled="{Binding Idle}">
          <Grid>
           <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="16"/><ColumnDefinition/></Grid.ColumnDefinitions>
-          <Grid.RowDefinitions><RowDefinition Height="32"/><RowDefinition Height="34"/></Grid.RowDefinitions>
+          <Grid.RowDefinitions><RowDefinition Height="32"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
           <DockPanel>
            <CheckBox x:Name="ToggleAutoLaunch" DockPanel.Dock="Right" Style="{StaticResource Toggle}" IsChecked="{Binding AutoLaunch,Mode=TwoWay}" AutomationProperties.Name="自动启动游戏"/>
            <TextBlock Text="任务前启动游戏" VerticalAlignment="Center" ToolTip="与任务队列中的「启动游戏」同步"/>
@@ -774,13 +771,7 @@
            <CheckBox x:Name="ToggleUpdateRestart" DockPanel.Dock="Right" Style="{StaticResource Toggle}" IsChecked="{Binding RestartAfterUpdate,Mode=TwoWay}" AutomationProperties.Name="更新完成后自动重启游戏"/>
            <TextBlock Text="更新后重启游戏" VerticalAlignment="Center"/>
           </DockPanel>
-          <DockPanel Grid.Row="1">
-           <ComboBox DockPanel.Dock="Right" Width="108" SelectedIndex="{Binding TimeoutIndex, Mode=TwoWay}" VerticalAlignment="Center" AutomationProperties.Name="进入游戏超时">
-            <ComboBoxItem>30 秒</ComboBoxItem><ComboBoxItem>60 秒</ComboBoxItem><ComboBoxItem>90 秒</ComboBoxItem><ComboBoxItem>120 秒</ComboBoxItem>
-           </ComboBox>
-           <TextBlock Text="进入游戏超时" VerticalAlignment="Center"/>
-          </DockPanel>
-          <TextBlock Grid.Row="1" Grid.Column="2" Style="{StaticResource Sub}" FontSize="12.5" VerticalAlignment="Center" TextWrapping="Wrap" Text="登录验证和协议需手动处理。"/>
+          <TextBlock Grid.Row="1" Grid.ColumnSpan="3" Style="{StaticResource Sub}" FontSize="12.5" Margin="0,2,0,4" Text="登录验证和协议需手动处理。"/>
          </Grid>
         </Border>
         <StackPanel Visibility="{Binding IsAndroid,Converter={StaticResource VisibleWhenTrue}}">
@@ -932,32 +923,8 @@
           </StackPanel>
          </DockPanel>
         </Border>
-        <Expander x:Name="AdvancedTiming" Style="{StaticResource SectionExpander}" Header="识别与响应时间 · 保存后生效" Margin="0,12,0,0" FontSize="13.5">
-         <StackPanel Margin="0,6,0,2">
-          <UniformGrid Columns="2" Margin="0,0,-20,0">
-           <DockPanel Height="38" Margin="0,0,20,0" ToolTip="打开菜单或领取奖励后，等待目标画面出现的时间">
-            <ComboBox x:Name="PageDelay" DockPanel.Dock="Right" Width="118" VerticalAlignment="Center"
-                      AutomationProperties.Name="页面等待上限" ItemsSource="{x:Static local:AutomationTiming.PageChoices}"
-                      ItemStringFormat="{}{0} 秒" SelectedItem="{Binding Draft.PageSeconds,Mode=TwoWay,NotifyOnSourceUpdated=True}" SourceUpdated="TimingEdited"/>
-            <TextBlock Text="页面等待上限" VerticalAlignment="Center"/>
-           </DockPanel>
-           <DockPanel Height="38" Margin="0,0,20,0" ToolTip="等待页面变化时，每次识别结束后暂停的时间">
-            <ComboBox x:Name="PollDelay" DockPanel.Dock="Right" Width="118" VerticalAlignment="Center"
-                      AutomationProperties.Name="画面检查间隔" ItemsSource="{x:Static local:AutomationTiming.PollChoices}"
-                      ItemStringFormat="{}{0} 毫秒" SelectedItem="{Binding Draft.PollMs,Mode=TwoWay,NotifyOnSourceUpdated=True}" SourceUpdated="TimingEdited"/>
-            <TextBlock Text="画面检查间隔" VerticalAlignment="Center"/>
-           </DockPanel>
-           <DockPanel Height="38" Margin="0,0,20,0" ToolTip="发送点击后，留给界面响应的时间">
-            <ComboBox x:Name="TapDelay" DockPanel.Dock="Right" Width="118" VerticalAlignment="Center"
-                      AutomationProperties.Name="点击后等待" ItemsSource="{x:Static local:AutomationTiming.TapChoices}"
-                      ItemStringFormat="{}{0} 毫秒" SelectedItem="{Binding Draft.PostTapMs,Mode=TwoWay,NotifyOnSourceUpdated=True}" SourceUpdated="TimingEdited"/>
-            <TextBlock Text="点击后等待" VerticalAlignment="Center"/>
-           </DockPanel>
-          </UniformGrid>
-          <DockPanel Margin="0,8,0,2">
-           <Button x:Name="SaveTimingButton" DockPanel.Dock="Right" Click="ApplyTiming" IsEnabled="False" Content="保存调优" Style="{StaticResource Action}" Width="96" Height="32" Margin="8,0,0,0"/>
-           <Button DockPanel.Dock="Right" Click="ResetTiming" Style="{StaticResource SecondaryButton}" Content="恢复默认" Height="32" Width="92"/>
-           <Button x:Name="UndoTimingButton" DockPanel.Dock="Right" Click="UndoTiming" IsEnabled="False" Style="{StaticResource InlineLink}" Content="撤销修改" Height="32" Margin="0,0,8,0"/>
+        <Expander x:Name="PracticeTools" Style="{StaticResource SectionExpander}" Header="连接与普攻测试" Margin="0,12,0,0" FontSize="13.5">
+         <StackPanel Orientation="Horizontal" Margin="0,6,0,2">
            <Button DockPanel.Dock="Left" Click="ProbePcClick" Style="{StaticResource InlineLink}" Height="28" Content="启动并探测 PC"
                    Visibility="{Binding IsPc,Converter={StaticResource VisibleWhenTrue}}" IsEnabled="{Binding PcReady}" Margin="-6,0,8,0"
                    ToolTip="通过官方启动器启动客户端，检测游戏窗口和画面，不进入游戏或执行任务。"/>
@@ -966,8 +933,6 @@
            <Button x:Name="PcLessonButton" DockPanel.Dock="Left" Click="RunPractice" Style="{StaticResource InlineLink}" Height="28" Content="PC 普攻测试"
                    ToolTip="先打开侦探定制训练的普攻短按教学。仅在该教学中短按鼠标左键，教学变化后停止。"
                    IsEnabled="{Binding TaskIdle}" Visibility="{Binding IsPc,Converter={StaticResource VisibleWhenTrue}}" Margin="-6,0,8,0"/>
-           <TextBlock x:Name="TimingFeedback" Style="{StaticResource Sub}" VerticalAlignment="Center"/>
-          </DockPanel>
          </StackPanel>
         </Expander>
        </StackPanel>

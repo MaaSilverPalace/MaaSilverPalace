@@ -77,7 +77,6 @@ public sealed record PracticeSettings(
     public static BattleStrategy[] Modes { get; } = [new(DefaultMode,"角色适配"), new("party","多角色轮换")];
     // Only a saved, explicitly attack-only queue may retain this restriction.
     internal static readonly BattleStrategy LegacyBasic = new("basic","仅普攻（旧设置）");
-    internal static readonly BattleStrategy[] LegacyChoices = [.. Modes, LegacyBasic];
     public static BattleStrategy? SavedStrategy(string? mode) =>
         mode == LegacyBasic.Id ? LegacyBasic : Modes.FirstOrDefault(m=>m.Id==mode);
     public static int[] Counts { get; } = [1, 3, 5, 8];
@@ -151,8 +150,21 @@ public sealed partial class Workspace
         battle.StockLimited ? "按可用精力和稳定剂库存刷本" :
         battle.Valid ? $"自动清体力 · 上限 {battle.Maximum} 精力" :
         battle.Cap > 0 && battle.Cap < battle.Cost ? $"上限至少 {battle.Cost} 点" : $"最多预留 {240-battle.Cost} 点";
-    public BattleStrategy[] BattleModes => Practice.Mode==PracticeSettings.LegacyBasic.Id
-        ? PracticeSettings.LegacyChoices : PracticeSettings.Modes;
+    public bool AutoSwitch
+    {
+        get => BattleMode == "party";
+        set => UseSwitchPreference(value);
+    }
+    // Preserve old single-stage and attack-only profiles until the user changes the switch.
+    public bool HasLegacyMode => BattleMode == "basic" || BattleMode != DailyMode;
+    public void UseSwitchPreference(bool enabled)
+    {
+        var mode = enabled ? "party" : PracticeSettings.DefaultMode;
+        if (BattleMode == mode && DailyMode == mode) return;
+        daily = daily with { Mode = mode };
+        Practice = Practice with { Mode = mode };
+        OptionChanged();
+    }
     public string BattleMode
     {
         get=>Practice.Mode;
@@ -168,18 +180,12 @@ public sealed partial class Workspace
         get=>Practice.Seconds;
         set { if(PracticeSettings.Limits.Contains(value) && value!=BattleSeconds) { Practice=Practice with { Seconds=value }; OptionChanged(); } }
     }
-    public bool ShowChargeTime => BattleMode!="basic" ||
-        FarmEnabled && FarmLines.Any(line => line.Left>0 && line.Goal.Mode is not (null or "basic"));
-    public string RoleHint => DescribeRole(BattleMode);
-    public string NextRoleHint => DescribeRole(NextSettings.Mode);
-    public string DailyRoleHint => DescribeRole(DailyMode);
-    private string DescribeRole(string mode) => mode switch
+    public string RoleHint => (BattleMode switch
     {
-        "party" => IsPc ? "沿用角色适配的连招和左键普攻，用 1–4 换人。" : "沿用角色适配的连招，低生命或反应釜高亮时优先换人。",
-        "adaptive" => "按当前角色和资源选择连招，不主动换人。未适配的角色仅短按普攻。",
-        "basic" => "沿用旧设置，仅短按普攻。选择角色适配后会启用技能和蓄力。",
-        _ => "请重新选择战斗策略。"
-    };
+        "party" => IsPc ? "按角色使用连招，左键普攻，自动用 1–4 换人。" : "按角色使用连招，低生命或反应釜高亮时优先换人。",
+        "basic" => "刷本沿用旧设置，仅短按普攻。",
+        _ => "按角色使用连招，不主动换人。未适配时仅短按普攻。"
+    }) + (DailyMode == BattleMode ? "" : $" 单次挑战沿用{SingleBattle.Strategy}。");
     public string BattleReward
     {
         get=>Practice.Reward;

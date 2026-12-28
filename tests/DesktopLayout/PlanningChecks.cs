@@ -109,6 +109,46 @@ internal static class PlanningChecks
             "The request lost its independent legacy warrant scope.");
     }
 
+    public static void CheckBattleProfiles()
+    {
+        var path = Path.Combine(Worker.UserFolder, "settings.json");
+        foreach (var mode in new[] { "basic", "skills", "burst", "adaptive", "party" })
+        {
+            File.WriteAllText(path, JsonSerializer.Serialize(new { Version=1, Selected=new[] {"enter","battle"},
+                Practice=new { mode, reward="single", reserve=30, cap=90 } }));
+            var vm = new Workspace();
+            var expected = mode is "skills" or "burst" ? "adaptive" : mode;
+            var battle = vm.SelectBattle(vm.NextBattle, vm.CaptureRun(["enter","battle"])).Settings!;
+            var stage = new FarmGoal("日常筹备", "实战锻炼", 3, [], 2, mode);
+            Check(stage.Apply(battle with {Mode="party"}) == (battle with {Tier=2}),
+                $"Per-stage {mode} did not override the default without expanding the budget.");
+            var payload = JsonSerializer.SerializeToElement(new { battle, intent=battle.FightIntent });
+            var sent = payload.GetProperty("battle");
+            Check(sent.GetProperty("mode").GetString()==expected && sent.GetProperty("reward").GetString()=="single" &&
+                payload.GetProperty("intent").GetString()=="fight_single" && !sent.GetProperty("refill").GetBoolean() &&
+                battle is { Reserve:30, Cap:90, Rounds:3 } && vm.AutoSwitch==(mode=="party"),
+                $"Saved {mode} changed the selected strategy, claim or budget.");
+        }
+        foreach (var data in new[] { "{}", """{"Selected":[],"Practice":{"refill":true}}""",
+            """{"Selected":[],"StabilizerMode":1}""", """{"Selected":[],"StabilizerMode":1,"StabilizerCount":0}""",
+            """{"Selected":[],"StabilizerMode":1,"StabilizerCount":100}""" })
+        {
+            File.WriteAllText(path, data);
+            var vm = new Workspace();
+            Check(vm.NextBattle is { Mode:"adaptive", Refill:false, FightIntent:"fight_auto" } &&
+                vm.SingleBattle is { Refill:false, Reward:"single", Cap:30, Rounds:1 } && !vm.AllowWeekly,
+                "A reset or malformed profile granted refill or weekly permission.");
+        }
+        foreach (var (mode,limit,intent) in new[] { (1,2,"fight_auto_refill_2"), (2,-1,"fight_auto_refill_all") })
+        {
+            File.WriteAllText(path, JsonSerializer.Serialize(new Settings(false,2,[],StabilizerMode:mode,StabilizerCount:2)));
+            var vm = new Workspace();
+            Check(vm.NextBattle.Refill && vm.NextBattle.RefillLimit==limit && vm.NextBattle.FightIntent==intent &&
+                vm.SingleBattle is { Refill:true, Rounds:1, Cap:30 } && vm.SingleBattle.RefillLimit==limit,
+                "An explicit refill limit changed on reload.");
+        }
+    }
+
     public static void CheckLegacyPreview()
     {
         var baseline=new Workspace();

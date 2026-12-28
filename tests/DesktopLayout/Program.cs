@@ -40,6 +40,7 @@ internal static class Program
             File.WriteAllText(Path.Combine(Worker.UserFolder,"actions.jsonl"),"");
             FarmChecks.Run(Worker.UserFolder);
             PlanningChecks.CheckLegacyPreview();
+            PlanningChecks.CheckBattleProfiles();
             Console.WriteLine("Queue checks passed.");
             return;
         }
@@ -364,9 +365,9 @@ internal static class Program
         ContextMenu RowMenu() => (ContextMenu)typeof(FarmPlanner).GetMethod("RowMenu",
             System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
             .Invoke(farmEditor, [FirstFarm<Button>("RowMore"), vm.FarmLines[0]])!;
-        void SelectRule(int column, int index)
+        void SelectTier(int index)
         {
-            var branch = (MenuItem)RowMenu().Items[column];
+            var branch = (MenuItem)RowMenu().Items[0];
             if (branch.Items.OfType<MenuItem>().Count(i => i.IsChecked) != 1 ||
                 branch.Items.OfType<MenuItem>().Any(i => i.FontFamily.Source.Contains("Icons")))
                 throw new InvalidOperationException("Missing selection or invalid submenu font.");
@@ -374,8 +375,8 @@ internal static class Program
             farmEditor.UpdateLayout();
         }
         if (vm.BattleMode!="adaptive" || vm.NextBattle.Mode!="adaptive" ||
-            !vm.RoleHint.Contains("仅短按普攻") || !vm.ShowChargeTime ||
-            vm.BattleModes.Select(m=>m.Id).ToArray() is not ["adaptive","party"] ||
+            !vm.RoleHint.Contains("仅短按普攻") || vm.AutoSwitch || vm.HasLegacyMode ||
+            planner.FindName("Charge4")!=null || planner.FindName("ChargeTime")!=null || planner.FindName("DailyModeBox")!=null ||
             DailyProfile.Modes.Select(m=>m.Id).ToArray() is not ["adaptive","party"])
             throw new InvalidOperationException("New battle plans must use character adaptation with a basic fallback.");
         foreach (var retired in new[] {"skills","burst"})
@@ -390,30 +391,36 @@ internal static class Program
                JsonSerializer.Serialize(oldSettings).Contains(retired+"\""))
                 throw new InvalidOperationException("Legacy solo tactics did not migrate safely.");
         }
-        if(((MenuItem)RowMenu().Items[1]).Items.Count!=3)
-            throw new InvalidOperationException("Each dungeon should have two strategies and an inherit option.");
-        SelectRule(0, 3);
-        SelectRule(1, 1 + Array.FindIndex(PracticeSettings.Modes, m => m.Id == "party"));
+        if (RowMenu().Items.OfType<MenuItem>().Count(item => item.HasItems)!=1)
+            throw new InvalidOperationException("Only difficulty should need a submenu.");
+        SelectTier(3);
+        // Simulate a per-stage strategy saved by an older version.
+        vm.ConfigureFarm(vm.FarmLines[0].Goal, 2, "party");
         Save("task-farm");
-        if (!vm.NextRule.Contains("二阶 · 多角色轮换") || !vm.ShowChargeTime ||
-            ((ComboBox)planner.FindName("ChargeTime")).ActualWidth < 100 || vm.BattleMode!="adaptive" || vm.BattleTier!=0)
-            throw new InvalidOperationException("Plan overrides should explain the next battle without changing the defaults.");
-        if (FirstFarm<TextBlock>("Rules").Text != "二阶 · 多角色轮换" || vm.FarmLines[0].Done != 1)
-            throw new InvalidOperationException("Failed to configure a single dungeon.");
-        vm.BattleMode="party";
-        SelectRule(1, 1 + Array.FindIndex(PracticeSettings.Modes, m => m.Id == "adaptive"));
+        if (!vm.NextRule.Contains("二阶 · 多角色轮换") || vm.AutoSwitch || vm.BattleTier!=0 ||
+            FirstFarm<TextBlock>("Rules").Text != "二阶 · 多角色轮换" || vm.FarmLines[0].Done != 1)
+            throw new InvalidOperationException("A legacy override changed the defaults or lost progress.");
+        vm.AutoSwitch=true;
+        vm.ConfigureFarm(vm.FarmLines[0].Goal, 2, "adaptive");
+        farmEditor.UpdateLayout();
         var reloadedFarm = new Workspace { DeviceAddress=vm.DeviceAddress, Online=true };
-        if (FirstFarm<TextBlock>("Rules").Text != "二阶 · 角色适配" || vm.BattleMode!="party" ||
-            !vm.ShowChargeTime || !vm.NextRoleHint.Contains("不主动换人") ||
-            reloadedFarm.FarmLines[0].Goal.Mode!="adaptive" || reloadedFarm.BattleMode!="party")
-            throw new InvalidOperationException("Adaptive dungeon override lost its hint or changed the default strategy.");
+        if (FirstFarm<TextBlock>("Rules").Text != "二阶 · 角色适配" || !vm.AutoSwitch ||
+            reloadedFarm.FarmLines[0].Goal.Mode!="adaptive" || !reloadedFarm.AutoSwitch)
+            throw new InvalidOperationException("A per-stage override must stay visible until explicitly removed.");
+        var clearOverride=RowMenu().Items.OfType<MenuItem>().Single(i=>Equals(i.Header,"清除旧战斗策略"));
+        clearOverride.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        if(vm.FarmLines[0].Goal is not { Mode:null, Tier:2 } || vm.FarmLines[0].Done!=1 ||
+            !vm.NextRule.Contains("二阶 · 多角色轮换"))
+            throw new InvalidOperationException("Removing a legacy override must retain the tier and completed runs.");
+        vm.AutoSwitch=false;
+        farmEditor.UpdateLayout();
         var menu = RowMenu();
         menu.Measure(new Size(340, 400));
         menu.Arrange(new Rect(menu.DesiredSize));
         menu.UpdateLayout();
         if (menu.FontFamily.Source != ((FontFamily)farmEditor.FindResource("UI")).Source ||
             menu.Items.OfType<MenuItem>().Any(item => item.FontFamily.Source.Contains("Icons")) ||
-            menu.Items.OfType<MenuItem>().Select(item => item.Header).ToArray() is not ["副本难度", "战斗策略", "上移", "下移", "撤销手动记录的一局", "移除副本"])
+            menu.Items.OfType<MenuItem>().Select(item => item.Header).ToArray() is not ["副本难度", "上移", "下移", "撤销手动记录的一局", "移除副本"])
             throw new InvalidOperationException("Wrong menu font or missing Chinese labels.");
         var menuImage = new RenderTargetBitmap((int)Math.Ceiling(menu.ActualWidth), (int)Math.Ceiling(menu.ActualHeight), 96, 96, PixelFormats.Pbgra32);
         menuImage.Render(menu);
@@ -464,12 +471,14 @@ internal static class Program
             throw new InvalidOperationException("Single challenge choices are clipped or disabled in compact mode.");
         ((ComboBox)planner.FindName("DailyStageBox")).SelectedItem="实战锻炼";
         ((ComboBox)planner.FindName("DailyTierBox")).SelectedIndex=1;
-        ((ComboBox)planner.FindName("DailyModeBox")).SelectedValue="party";
-        if(new Workspace().DailyMode!="party" || vm.SingleBattle.Mode!="party" || vm.Practice!=originalPractice)
-            throw new InvalidOperationException("An explicit single-stage strategy must persist independently of the queue.");
-        ((ComboBox)planner.FindName("DailyModeBox")).SelectedValue="adaptive";
+        var switchBox = (CheckBox)planner.FindName("AutoSwitch");
+        switchBox.IsChecked=true;
+        if (new Workspace() is not { AutoSwitch:true, DailyMode:"party" } ||
+            vm.SingleBattle.Mode!="party" || vm.Practice != (originalPractice with {Mode="party"}))
+            throw new InvalidOperationException("The switch must apply to the queue and single battle together.");
+        switchBox.IsChecked=false;
         if(new Workspace() is not {DailyStage:"实战锻炼",DailyTier:1, DailyMode:"adaptive", ClaimWarrant:true} ||
-            !DailyProfile.Compatible(vm.DailyStage, vm.SingleBattle) || !vm.DailyRoleHint.Contains("未适配") ||
+            !DailyProfile.Compatible(vm.DailyStage, vm.SingleBattle) || !vm.RoleHint.Contains("未适配") ||
             vm.Practice!=originalPractice || !vm.SelectedQueue.SequenceEqual(normalQueue))
             throw new InvalidOperationException("Daily settings not restored or modified original queue");
         var singlePlatform = vm.Startup;
@@ -510,7 +519,13 @@ internal static class Program
         vm.ClaimWarrant=true;
         EditTask(vm.BattleTask);
         T Charge<T>(string name) where T:DependencyObject => (T)planner.FindName(name);
-        Charge<ComboBox>("Charge4").SelectedValue="adaptive";
+        if (!vm.HasLegacyMode || !vm.RoleHint.Contains("单次挑战沿用多角色轮换") ||
+            Charge<Button>("AlignLegacy").Visibility!=Visibility.Visible ||
+            new Workspace() is not { AutoSwitch:false, DailyMode:"party" })
+            throw new InvalidOperationException("The existing single-stage choice should remain visible and intact.");
+        Charge<Button>("AlignLegacy").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        if (vm.HasLegacyMode || vm.SingleBattle.Mode!="adaptive" || Charge<Button>("AlignLegacy").Visibility!=Visibility.Collapsed)
+            throw new InvalidOperationException("Applying shared defaults did not clear the single-stage exception.");
         Charge<ComboBox>("Charge1").SelectedValue="double";
         Charge<ComboBox>("CapPicker").SelectedIndex=12;
         Charge<ComboBox>("ReservePicker").SelectedItem=30;
@@ -518,28 +533,26 @@ internal static class Program
            vm.EffectiveBattle(vm.NextBattle)!=vm.Practice || vm.Options.WithoutClaims().ClaimEstate)
             throw new InvalidOperationException("Battle or estate settings lost.");
         Save("task-battle");
-        if(!Charge<TextBlock>("RoleHintLabel").Text.Contains("不主动换人") ||
-            Charge<ComboBox>("Charge4").Items.Count!=2 || Charge<ComboBox>("DailyModeBox").Items.Count!=2)
-            throw new InvalidOperationException("Battle pickers must show only the two supported strategies.");
-        Charge<ComboBox>("Charge4").SelectedValue="party";
-        if(!Charge<TextBlock>("RoleHintLabel").Text.Contains("换人"))
-            throw new InvalidOperationException("Switching strategy did not refresh the role instructions.");
-        Charge<ComboBox>("Charge4").SelectedValue="adaptive";
-        if(new Workspace().Practice is not {Mode:"adaptive",Valid:true,Strategy:"角色适配"} || !vm.ShowChargeTime ||
+        if(!Charge<TextBlock>("RoleHintLabel").Text.Contains("不主动换人") || switchBox.IsChecked!=false)
+            throw new InvalidOperationException("Automatic switching must be off by default.");
+        switchBox.IsChecked=true;
+        if(!Charge<TextBlock>("RoleHintLabel").Text.Contains("换人") || vm.SingleBattle.Mode!="party")
+            throw new InvalidOperationException("The switch did not refresh the role instructions.");
+        switchBox.IsChecked=false;
+        if(new Workspace().Practice is not {Mode:"adaptive",Valid:true,Strategy:"角色适配"} ||
            !Charge<TextBlock>("RoleHintLabel").Text.Contains("仅短按普攻"))
             throw new InvalidOperationException("Adaptive strategy must persist and describe the unrecognized-role fallback.");
-        Charge<ComboBox>("Charge4").SelectedValue="party";
+        switchBox.IsChecked=true;
         Save("battle-compact",874,523);
-        if(Charge<ComboBox>("Charge1").ActualWidth<100)
+        if(Charge<ComboBox>("Charge1").ActualWidth<100 || switchBox.ActualWidth<40)
             throw new InvalidOperationException("Compact battle choices are clipped.");
+        vm.BurstMs=1200;
         Charge<ComboBox>("Charge0").SelectedIndex=3;
-        Charge<ComboBox>("ChargeTime").SelectedItem=1200;
-        if(new Workspace().Practice is not { Tier:3, BurstMs:1200, Rounds:2 } ||
-           !Equals(((ComboBox)planner.FindName("ChargeTime")).SelectedItem,1200))
-            throw new InvalidOperationException("Battle controls must stay in sync after reload.");
+        if(new Workspace().Practice is not { Tier:3, BurstMs:1200, Rounds:2, Mode:"party" })
+            throw new InvalidOperationException("A tier edit must retain the saved timing and budget.");
         vm.BattleTier=0;
         vm.BurstMs=650;
-        vm.BattleMode="adaptive"; vm.BattleReward="auto"; vm.BattleReserve=0; vm.BattleCapIndex=0;
+        vm.AutoSwitch=false; vm.BattleReward="auto"; vm.BattleReserve=0; vm.BattleCapIndex=0;
         if (vm.Tasks.Any(t => t.Id is "practice" or "dungeon") || vm.AllTasks.Length != 12 || vm.WarrantTask.Selected || vm.Tasks.Single(t=>t.Id=="estate").Selected || vm.BattleTask.Selected)
             throw new InvalidOperationException("Practice must be separate from daily tasks.");
         Named<RadioButton>("LogTab").IsChecked = true;
@@ -894,20 +907,20 @@ internal static class Program
            !vm.CaptureHint.Contains("PC") || vm.CaptureHint.Contains("模拟器"))
             throw new InvalidOperationException("PC calibration must use its own folder and capture hint.");
         Named<RadioButton>("AutomationTab").IsChecked=true;
-        Named<Expander>("AdvancedTiming").IsExpanded=true;
+        Named<Expander>("PracticeTools").IsExpanded=true;
         Save("settings-pc-advanced",874,523);
         if(Named<Button>("PcLessonButton") is not {Visibility:Visibility.Visible,IsEnabled:false})
             throw new InvalidOperationException("PC practice needs a connected PC.");
         if(Named<Border>("FastCaptureRow").Visibility!=Visibility.Collapsed)
             throw new InvalidOperationException("PC should not offer MuMu capture.");
-        Named<Expander>("AdvancedTiming").IsExpanded=false;
+        Named<Expander>("PracticeTools").IsExpanded=false;
         Named<RadioButton>("PlanNav").IsChecked=true;
         planner.ShowCharge();
         var beforePc=vm.Practice;
         vm.BattleMode="party";
         vm.BurstMs=1200;
         Save("charge-pc",1000,597);
-        if(!((ComboBox)planner.FindName("ChargeTime")).IsEnabled || vm.CanStartBattle || !vm.CanAddStage ||
+        if(!switchBox.IsEnabled || switchBox.IsChecked!=true || vm.CanStartBattle || !vm.CanAddStage ||
            !((Button)farmEditor.FindName("FarmAdd")).IsEnabled ||
            !vm.RoleHint.Contains("左键") || !vm.RoleHint.Contains("换人"))
             throw new InvalidOperationException("Offline PC must allow configuration without permitting a run.");
@@ -968,33 +981,16 @@ internal static class Program
         vm.AutoCheckUpdates=true;
         vm.SaveSettings();
         UpdateChecks.Reset(vm.Updates);
-        Named<Expander>("AdvancedTiming").IsExpanded = true;
+        Named<Expander>("PracticeTools").IsExpanded = true;
         Save("automation-advanced", 874, 523);
-        var delay = Named<ComboBox>("PageDelay");
-        if (!Equals(delay.SelectedItem, 12) || delay.ActualWidth < 100 || Named<Border>("FastCaptureRow").Visibility!=Visibility.Visible)
-            throw new InvalidOperationException("Automation controls did not initialize.");
-        var undo=Named<Button>("UndoTimingButton");
-        var apply=Named<Button>("SaveTimingButton");
+        if (window.FindName("PageDelay")!=null || window.FindName("TapDelay")!=null || window.FindName("BootTimeout")!=null ||
+            window.FindName("PollDelay")!=null || Named<Border>("FastCaptureRow").Visibility!=Visibility.Visible)
+            throw new InvalidOperationException("Advanced tests should not require timing controls.");
         vm.FastCapture=false;
-        delay.SelectedItem=20;
-        Save("timing-edited",874,523);
-        if(!undo.IsEnabled || !apply.IsEnabled) throw new InvalidOperationException("Draft changes were missed.");
-        undo.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        if(!Equals(delay.SelectedItem,12) || apply.IsEnabled || undo.IsEnabled)
-            throw new InvalidOperationException("Discard did not restore the previous timing.");
-        delay.SelectedItem = 20;
-        Named<ComboBox>("PollDelay").SelectedItem = 1000;
-        if (vm.Draft.PageSeconds != 20 || vm.Timing.PageSeconds != 12 || !vm.ApplyTiming())
-            throw new InvalidOperationException("Timing edit was not staged and persisted.");
-        vm.ResetDraft();
-        if (vm.Draft.PageSeconds != 12 || vm.Timing.PageSeconds != 20 || !vm.SaveSettings())
-            throw new InvalidOperationException("Unapplied reset changed active settings.");
-        var reloaded = new Workspace();
-        if (reloaded.Timing.PageSeconds != 20 || reloaded.Draft.PollMs != 1000 || reloaded.FastCapture)
-            throw new InvalidOperationException("Saved timing was lost on reload.");
-        reloaded.ResetDraft();
-        if (!reloaded.ApplyTiming() || new Workspace().FastCapture)
-            throw new InvalidOperationException("Restoring timing changed MuMu capture preference.");
+        vm.Timing.PageSeconds=20;
+        vm.Timing.PollMs=1000;
+        if (!vm.SaveSettings() || new Workspace() is not { Timing.PageSeconds:20, Timing.PollMs:1000, FastCapture:false })
+            throw new InvalidOperationException("Legacy timing and capture preferences were lost on reload.");
         if(window.FindName("ToggleClaimMail")!=null || window.FindName("SignEvents")!=null ||
            window.FindName("ToggleClaimSign")!=null || !vm.Options.ClaimEstate ||
            !vm.Options.ClaimMail || !vm.Options.ClaimSign)
@@ -1592,7 +1588,7 @@ internal static class Program
         var migrated = new Workspace();
         if (migrated.ClaimLevels || migrated.ClaimWarrant || !migrated.RestartAfterUpdate || migrated.Tasks.Where(t=>t.Selected).Select(t=>t.Id).ToArray() is not ["enter","mail"] ||
             !migrated.Options.ClaimSign || !migrated.TimerEnabled || !migrated.TimerScope.Contains("无已勾选") || migrated.TimerScope.Contains("邮件奖励") ||
-            migrated.Practice is not { Mode:"basic", Reward:"auto", Rounds:8 } || migrated.Options.Events is not ["fortnight","opening"])
+            !migrated.HasLegacyMode || migrated.AutoSwitch || migrated.Practice is not { Mode:"basic", Reward:"auto", Rounds:8 } || migrated.Options.Events is not ["fortnight","opening"])
             throw new InvalidOperationException("Legacy settings enabled combat or lost unrelated preferences.");
         migrated.Online=true;
         migrated.DeviceAddress="device";

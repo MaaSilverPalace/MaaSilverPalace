@@ -75,6 +75,11 @@ public partial class Plans : UserControl
         if (sender is Button { Tag: string action }) Requested?.Invoke(action);
     }
 
+    private void AlignLegacyClick(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is Workspace vm) vm.UseSwitchPreference(vm.AutoSwitch);
+    }
+
     private void ShowChargeClick(object sender, RoutedEventArgs e) => ShowCharge();
     private void ShowStagesClick(object sender, RoutedEventArgs e) => ShowCatalog("stages");
 

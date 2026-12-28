@@ -17,38 +17,6 @@ namespace MSA;
 
 public partial class MainWindow : Window
 {
-    private void TimingEdited(object sender, System.Windows.Data.DataTransferEventArgs e) => UpdateTimingFeedback();
-
-    private void UpdateTimingFeedback(string? message = null)
-    {
-        bool pending = vm.Draft != vm.Timing;
-        SaveTimingButton.IsEnabled = UndoTimingButton.IsEnabled = pending;
-        TimingFeedback.Text = message ?? (pending ? "有未保存的修改" : "");
-    }
-
-    private void UndoTiming(object sender, RoutedEventArgs e)
-    {
-        vm.DiscardTiming();
-        UpdateTimingFeedback();
-    }
-
-    private void ResetTiming(object sender, RoutedEventArgs e)
-    {
-        vm.ResetDraft();
-        UpdateTimingFeedback(vm.Draft != vm.Timing ? "已选默认值，保存后生效" : "已使用默认值");
-    }
-
-    private void ApplyTiming(object sender, RoutedEventArgs e)
-    {
-        if (!vm.ApplyTiming())
-        {
-            TimingFeedback.Text = "保存失败，请检查目录权限";
-            return;
-        }
-        UpdateTimingFeedback("设置已保存");
-    }
-
-
     private async void SaveAnimations(object sender, RoutedEventArgs e)
     {
         vm.Animations = AnimationSwitch.IsChecked == true;

@@ -93,7 +93,7 @@ public record Settings(bool AutoLaunch, int TimeoutIndex, string[] Selected,
                        bool SidebarCollapsed = false, AutomationTiming? Timing = null, TaskOptions? Options = null,
     PracticeSettings? Practice = null, bool? FastCapture = null, bool Animations = true, int Version = 0,
     bool RestartAfterUpdate = true, DailyProfile? Daily = null, bool ShowDebugTools = false,
-    string[]? TaskOrder = null, bool CloseAfterRun = false, bool AutoCheckUpdates = true, int StabilizerMode = 0, int StabilizerCount = 1);
+    string[]? TaskOrder = null, bool CloseAfterRun = false, bool AutoCheckUpdates = true, int StabilizerMode = 0, int StabilizerCount = 0);
 public record Record(string Date, string Device, string Outcome, string Duration,
                      StepResult[] Steps, Entry[] Logs, string Serial = "",
                      TaskOptions? Options = null, string Source = "", DailyReceipt? Daily = null,
@@ -385,7 +385,6 @@ public sealed partial class Workspace : Bindable
     }
     public static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
     public AutomationTiming Timing { get; private set; } = new();
-    public AutomationTiming Draft { get; private set; } = new();
     public bool SidebarCollapsed { get; set; }
     public bool Animations { get; set; } = true;
     public bool ShowDebugTools { get; set; }
@@ -516,7 +515,6 @@ public sealed partial class Workspace : Bindable
                 if (s.Options != null) LoadOptions(s.Options);
                 if (s.Daily is {Valid:true}) daily=s.Daily;
                 Timing = s.Timing?.Validated() ?? new();
-                Draft = Timing with { };
                 SidebarCollapsed = s.SidebarCollapsed;
                 Animations = s.Animations;
                 ShowDebugTools = s.ShowDebugTools;
@@ -526,7 +524,10 @@ public sealed partial class Workspace : Bindable
                 RestartAfterUpdate = s.RestartAfterUpdate;
                 AutoCheckUpdates = s.AutoCheckUpdates;
                 StabilizerCount = s.StabilizerCount;
-                StabilizerMode = s.StabilizerMode;
+                // The display default of one bottle is not permission to spend it.
+                if (s.StabilizerMode != 1 || StabilizerCounts.Contains(s.StabilizerCount))
+                    StabilizerMode = s.StabilizerMode;
+                else Log("稳定剂上限缺失或无效，已关闭自动补充。", "warning");
                 TimeoutIndex = Math.Clamp(s.TimeoutIndex, 0, 3);
                 foreach (var t in QueueJobs)
                     t.Selected = s.Selected.Contains(t.Id) &&
@@ -548,27 +549,11 @@ public sealed partial class Workspace : Bindable
         LoadTimer(DateTime.Now);
         UpdateTodayRows();
     }
-    public void ResetDraft() => SetDraft(new());
-    public void DiscardTiming() => SetDraft(Timing with { });
-    private void SetDraft(AutomationTiming value)
-    {
-        Draft = value;
-        Changed(nameof(Draft));
-    }
-
-    public bool ApplyTiming()
-    {
-        var next = Draft.Validated();
-        if (!SaveSettings(next)) return false;
-        Timing = next;
-        return true;
-    }
-
-    internal Task<bool> QueueSettingsWrite(AutomationTiming? timing = null)
+    internal Task<bool> QueueSettingsWrite()
     {
         // Snapshot UI state here. The background writer never reads UI properties.
         var snapshot = new Settings(AutoLaunch, TimeoutIndex,
-            QueueRows.Where(t=>t.SavedSelection).Select(t=>t.Id).ToArray(), SidebarCollapsed, timing ?? Timing, Options, Practice,
+            QueueRows.Where(t=>t.SavedSelection).Select(t=>t.Id).ToArray(), SidebarCollapsed, Timing, Options, Practice,
             FastCapture, Animations, 1, RestartAfterUpdate, daily, ShowDebugTools, TaskOrder, CloseAfterRun, AutoCheckUpdates, StabilizerMode, StabilizerCount);
         lock (SettingsGate)
         {
@@ -595,9 +580,9 @@ public sealed partial class Workspace : Bindable
         }
     }
 
-    public bool SaveSettings(AutomationTiming? timing = null)
+    public bool SaveSettings()
     {
-        if (QueueSettingsWrite(timing).GetAwaiter().GetResult()) return true;
+        if (QueueSettingsWrite().GetAwaiter().GetResult()) return true;
         Log("无法保存设置。", "warning");
         return false;
     }

@@ -68,7 +68,6 @@ public sealed record ActivityEntry(string Kind, string Id, string Serial, DateTi
             source+="\n行录经验 · "+Read(Before,"level")+" 级 "+previous+" → "+Read(After,"level")+" 级 "+current;
         if (Kind=="coffee")
         {
-            if (Receipts?.Any(order => order == null) == true) throw new JsonException();
             source += RewardClaimed==false ? " · 已跳过领奖"
                 : Read(After,"rewardCost") is {Length:>0} total
                 ? (RewardClaimed==true ? " · 领奖消耗 " : " · 领奖标价 ") + total + " 行程"
@@ -553,6 +552,7 @@ public sealed partial class Workspace
                         e=JsonSerializer.Deserialize<ActivityEntry>(line,JsonOptions);
                         if(e is not { Task: { Tab:not null,Name:not null,Progress:not null }, Id.Length:>0,
                             Serial.Length:>0,Kind.Length:>0,State.Length:>0 }) throw new JsonException();
+                        if (e.Kind=="coffee" && e.Receipts?.Any(order=>order is null)==true) throw new JsonException();
                     }
                     catch(JsonException)
                     {

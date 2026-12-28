@@ -85,16 +85,11 @@
        <TextBlock Style="{StaticResource BattleBudgetText}" DockPanel.Dock="Right"/>
        <TextBlock Text="{Binding ForecastHint}" TextTrimming="CharacterEllipsis" Style="{StaticResource Sub}" FontSize="12.5"/>
       </DockPanel>
-      <UniformGrid Columns="3" Margin="0,0,-18,0">
+      <UniformGrid Columns="2" Margin="0,0,-18,0">
        <DockPanel Style="{StaticResource BattleField}">
         <TextBlock Text="默认难度" Style="{StaticResource BattleLabel}"/>
         <ComboBox x:Name="Charge0" ItemsSource="{x:Static local:PracticeSettings.Tiers}" VerticalAlignment="Center"
                   SelectedIndex="{Binding BattleTier,Mode=TwoWay}" AutomationProperties.Name="指定副本难度" ToolTip="副本单独设置了难度时，优先使用副本的设置。"/>
-       </DockPanel>
-       <DockPanel Style="{StaticResource BattleField}">
-        <TextBlock Text="默认策略" Style="{StaticResource BattleLabel}"/>
-        <ComboBox x:Name="Charge4" ItemsSource="{Binding BattleModes}" VerticalAlignment="Center"
-                  SelectedValuePath="Id" DisplayMemberPath="Label" SelectedValue="{Binding BattleMode,Mode=TwoWay}" AutomationProperties.Name="战斗策略" ToolTip="{Binding RoleHint}"/>
        </DockPanel>
        <DockPanel Style="{StaticResource BattleField}">
         <TextBlock Text="奖励倍率" Style="{StaticResource BattleLabel}"/>
@@ -111,13 +106,16 @@
         <ComboBox x:Name="CapPicker" ItemsSource="{x:Static local:PracticeSettings.Caps}" VerticalAlignment="Center"
                   SelectedIndex="{Binding BattleCapIndex,Mode=TwoWay}" AutomationProperties.Name="本次精力消耗上限" ToolTip="一次运行最多消耗的精力。不另设上限时刷到精力不足，仍遵守预留和副本目标。"/>
        </DockPanel>
-        <DockPanel Style="{StaticResource BattleField}" Visibility="{Binding ShowChargeTime,Converter={StaticResource VisibleWhenTrue}}">
-        <TextBlock Text="蓄力时长" Style="{StaticResource BattleLabel}"/>
-        <ComboBox x:Name="ChargeTime" ItemsSource="{x:Static local:PracticeSettings.Holds}" VerticalAlignment="Center"
-                  ItemStringFormat="{}{0} 毫秒" SelectedItem="{Binding BurstMs,Mode=TwoWay}" AutomationProperties.Name="角色蓄力时长" ToolTip="所有支持蓄力的策略共用此长按时长。"/>
-       </DockPanel>
-       </UniformGrid>
-       <TextBlock x:Name="RoleHintLabel" Text="{Binding NextRoleHint}" Style="{StaticResource ChargeHelp}" Margin="0,1,0,5"/>
+      </UniformGrid>
+      <DockPanel Margin="0,0,0,5">
+       <TextBlock Text="自动换人" Style="{StaticResource BattleLabel}"/>
+       <CheckBox x:Name="AutoSwitch" Style="{StaticResource Toggle}" IsChecked="{Binding AutoSwitch,Mode=TwoWay}"
+                 AutomationProperties.Name="自动换人" ToolTip="适用于刷本计划和单次挑战。旧计划里的副本例外可在该行菜单中清除。"/>
+       <Button x:Name="AlignLegacy" DockPanel.Dock="Right" Content="统一旧设置" Click="AlignLegacyClick"
+               Visibility="{Binding HasLegacyMode,Converter={StaticResource VisibleWhenTrue}}" Style="{StaticResource InlineLink}"
+               ToolTip="刷本与单次挑战都使用角色适配，并遵循当前换人开关。副本例外保留。"/>
+       <TextBlock x:Name="RoleHintLabel" Text="{Binding RoleHint}" Style="{StaticResource ChargeHelp}" VerticalAlignment="Center" Margin="12,0,0,0"/>
+      </DockPanel>
       <CheckBox Content="手动和定时可领周奖励（每局 60 精力、1 次周奖励）" Style="{StaticResource Check}"
                 Visibility="{Binding HasWeeklyGoals, Converter={StaticResource VisibleWhenTrue}}" IsEnabled="{Binding FarmEditable}"
                 IsChecked="{Binding AllowWeekly,Mode=TwoWay}" FontSize="13" Margin="0,0,0,6"
@@ -140,7 +138,7 @@
       </Border>
       <Expander x:Name="SingleChallenge" Style="{StaticResource SectionExpander}" Header="单次挑战" FontSize="13.5" Margin="0,0,0,5">
        <StackPanel>
-        <UniformGrid Columns="3" Margin="0,4,-18,0">
+        <UniformGrid Columns="2" Margin="0,4,-18,0">
          <DockPanel Style="{StaticResource BattleField}">
           <TextBlock Text="副本" Style="{StaticResource BattleLabel}"/>
           <ComboBox x:Name="DailyStageBox" ItemsSource="{Binding SingleStages}" SelectedItem="{Binding SelectedSingleStage,Mode=TwoWay}" AutomationProperties.Name="单次挑战副本" ToolTip="{Binding SingleStageHint}"/>
@@ -149,41 +147,17 @@
           <TextBlock Text="难度" Style="{StaticResource BattleLabel}"/>
           <ComboBox x:Name="DailyTierBox" ItemsSource="{x:Static local:PracticeSettings.Tiers}" SelectedIndex="{Binding DailyTier,Mode=TwoWay}" AutomationProperties.Name="单次挑战难度"/>
          </DockPanel>
-         <DockPanel Style="{StaticResource BattleField}">
-          <TextBlock Text="策略" Style="{StaticResource BattleLabel}"/>
-          <ComboBox x:Name="DailyModeBox" ItemsSource="{x:Static local:DailyProfile.Modes}" SelectedValuePath="Id" DisplayMemberPath="Label" SelectedValue="{Binding DailyMode,Mode=TwoWay}" AutomationProperties.Name="单次挑战策略" ToolTip="{Binding DailyRoleHint}"/>
-         </DockPanel>
         </UniformGrid>
         <DockPanel Margin="0,3,0,4">
          <Button x:Name="SingleStage" DockPanel.Dock="Right" Style="{StaticResource SecondaryButton}" Content="挑战一局" Height="30" Click="ActionClick" Tag="runSingleStage" IsEnabled="{Binding CanRunStage}" ToolTip="{Binding SingleStageHint}"/>
-         <TextBlock Style="{StaticResource Sub}" FontSize="12.5" Text="单倍 30 精力，沿用预留和副本上限。单次设置不影响刷本计划。" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,8,0"/>
+         <TextBlock Style="{StaticResource Sub}" FontSize="12.5" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,8,0"><Run Text="{Binding SingleBattle.Strategy,Mode=OneWay}"/> · 单倍 30 精力，沿用预留和副本上限。</TextBlock>
         </DockPanel>
        </StackPanel>
       </Expander>
-      <Expander x:Name="AdvancedBattle" Style="{StaticResource SectionExpander}" Header="战斗时限、按键与测试" FontSize="13.5">
-       <StackPanel>
-       <UniformGrid Columns="3" Margin="0,5,-18,0">
-        <DockPanel Style="{StaticResource BattleField}">
-         <TextBlock Text="每局时限" Style="{StaticResource BattleLabel}"/>
-         <ComboBox ItemsSource="{x:Static local:PracticeSettings.Limits}" VerticalAlignment="Center"
-                   ItemStringFormat="{}{0} 秒" SelectedItem="{Binding BattleSeconds,Mode=TwoWay}" AutomationProperties.Name="每局战斗时限"
-                   ToolTip="按实际经过的时间计算，包含绝技动画。耗时较长的副本建议选择 300 秒。"/>
-        </DockPanel>
-        <DockPanel Style="{StaticResource BattleField}">
-         <TextBlock Text="普攻间隔" Style="{StaticResource BattleLabel}"/>
-         <ComboBox ItemsSource="{x:Static local:PracticeSettings.Intervals}" VerticalAlignment="Center"
-                   ItemStringFormat="{}{0} 毫秒" SelectedItem="{Binding IntervalMs,Mode=TwoWay}" AutomationProperties.Name="普攻间隔"/>
-        </DockPanel>
-        <DockPanel Style="{StaticResource BattleField}">
-         <TextBlock Text="短按时长" Style="{StaticResource BattleLabel}"/>
-         <ComboBox ItemsSource="{x:Static local:PracticeSettings.Durations}" VerticalAlignment="Center"
-                   ItemStringFormat="{}{0} 毫秒" SelectedItem="{Binding HoldMs,Mode=TwoWay}" AutomationProperties.Name="普攻按压时长"/>
-        </DockPanel>
-       </UniformGrid>
+      <Expander x:Name="AdvancedBattle" Style="{StaticResource SectionExpander}" Header="副本检查" FontSize="13.5">
        <StackPanel Orientation="Horizontal" IsEnabled="{Binding TaskIdle}" Margin="-6,4,0,0">
         <Button Content="仅定位难度页" Tag="locate" Click="ActionClick" Style="{StaticResource InlineLink}" Height="28"/>
         <Button Content="补充预览" Tag="refill" Click="ActionClick" ToolTip="从历练目录运行，查看补充方式后取消" Style="{StaticResource InlineLink}" Height="28"/>
-       </StackPanel>
        </StackPanel>
       </Expander>
      </StackPanel>

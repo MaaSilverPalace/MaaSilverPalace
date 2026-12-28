@@ -55,11 +55,11 @@ internal static class StartupSmoke
                 await Until(()=>vm.Online && vm.IsPlayer && vm.PlayerChoice?.Serial==vm.DeviceAddress);
                 var first=vm.DeviceAddress;
                 Get<RadioButton>("DeviceNav").IsChecked=true;
+                var timeout = vm.Startup.Timeout;
                 Get<ComboBox>("TriggerPicker").SelectedIndex=0;
-                Get<ComboBox>("BootTimeout").SelectedItem=120;
-                if(!vm.AutoBoot || vm.Startup.Timeout!=120 || !vm.BoundPlayer(first))
-                    throw new InvalidOperationException("Startup timing or auto-launch choice did not bind.");
-                Console.WriteLine($"Connected {vm.PlayerChoice!.Brand} and saved timeout {vm.Startup.Timeout}.");
+                if(!vm.AutoBoot || vm.Startup.Timeout!=timeout || !vm.BoundPlayer(first))
+                    throw new InvalidOperationException("Changing auto-launch must keep the saved timeout and device.");
+                Console.WriteLine($"Connected {vm.PlayerChoice!.Brand}, timeout {vm.Startup.Timeout}.");
                 var platform=Get<ComboBox>("PlatformPicker");
                 platform.SelectedIndex=1;
                 await Until(()=>vm.IsPc && !vm.AutoBoot && !vm.AndroidIdle && (!vm.Online || vm.PcReady));
