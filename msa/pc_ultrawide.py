@@ -54,8 +54,9 @@ class WideViewport(Viewport):
         sides = not locate(frame, "mail", centered=True) and (
             details(margin, end) or details(w - end, w - margin))
         split = 0
-        if sides and locate(frame, "coffee_daily"):
-            # The daily stage and its full high score share the left panel.
+        if sides and locate(frame, "coffee_header"):
+            # The same heading stays put on both tabs. Daily history ends
+            # left of the split, while Peak history starts on the right.
             split = 750
         elif sides:
             from .pc_warrant import active_tab
