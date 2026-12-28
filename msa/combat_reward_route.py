@@ -13,6 +13,7 @@ from .combat_reward_view import (
     _reward_minimap,
     _turn_background,
     field_reward_button,
+    pc_reward_glow,
 )
 from .flow import Manual
 from .probes import world_controls_absent
@@ -215,6 +216,9 @@ def follow_to_reward(runner, search):
     tilted = False
     steps = aim_turns = 0
     probe = None
+    reframe = pc and search.verified_win
+    glow = None
+    glow_frames = 0
     while runner.clock() < deadline:
         runner.wait(0.06 if pc else REWARD_POLL)
         img = runner.device.screenshot()
@@ -224,11 +228,31 @@ def follow_to_reward(runner, search):
         if (runner.clock() < recheck and world_controls_absent(runner.vision, img)
                 and (pc or all(high - low < 12 for low, high in img.getextrema()))):
             search.reset_pair()
+            glow = None
+            glow_frames = 0
             continue
         recheck = 0
         view = runner.vision.read(img)
         turns = search.turns
         goal = search.observe(runner, img, view, deadline)
+        if goal or search.last:
+            reframe = False
+        if reframe:
+            hint = pc_reward_glow(img, view)
+            glow_frames = glow_frames + 1 if glow and hint and near(glow, hint, 8) else int(bool(hint))
+            glow = hint
+            # Normal PC pins appeared within the first three world frames.
+            # If the orbit alone persists, change the view once. No walking
+            # or F until two new reads of the actual pin or control.
+            if hint and glow_frames >= 4:
+                runner.wait(0)
+                if runner.clock() >= deadline:
+                    break
+                reframe = False
+                runner.log("左侧奖励光环持续可见，原地调整视角后重新核实奖励标记")
+                runner.device.turn(-2100, 0, 400)
+                runner.wait(.18)
+                continue
         if search.turns != turns:
             turn = RewardTurn()
             walk_map = previous_step = None

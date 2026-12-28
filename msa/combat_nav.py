@@ -812,6 +812,7 @@ class RewardSearch:
 
     def __init__(self):
         self.turns = 0
+        self.verified_win = False
         self.reset_pair()
 
     def reset_pair(self):

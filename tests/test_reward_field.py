@@ -20,6 +20,64 @@ from tests.combat_replay import (
 PROMPT = ("领取奖励", 757, 379)
 
 
+def _orbit(x=208, *, center=True):
+    from PIL import Image, ImageDraw
+
+    im = Image.new("RGB", (1280, 720), (29, 41, 66))
+    draw = ImageDraw.Draw(im)
+    draw.ellipse((x-22, 283, x+22, 297), outline=(204, 218, 252), width=2)
+    if center:
+        draw.ellipse((x-4, 286, x+4, 294), fill=(246, 247, 255))
+    return im
+
+
+def test_pc_left_glow_requires_a_clear_world_and_a_distinct_center():
+    from msa.combat_reward_view import pc_reward_glow
+    from tests.test_pc_gate_arrival import world
+
+    assert pc_reward_glow(_orbit(), world()) == (208, 290)
+    assert not pc_reward_glow(_orbit().crop((0, 0, 1024, 576)), world())
+    assert not pc_reward_glow(_orbit(center=False), world())
+    assert not pc_reward_glow(_orbit(), replace(world(), transition=True))
+    for label in ("F", "领取奖励", "对话", "开启历练", "确认购买", "消耗精力：30"):
+        assert not pc_reward_glow(_orbit(), world((label, 733, 375)))
+
+
+@pytest.mark.parametrize("case", ["verified", "no_win", "missing", "flicker", "normal"])
+def test_pc_glow_allows_one_camera_move_only_then_requires_new_pin_pair(monkeypatch, case):
+    from tests.test_pc_gate_arrival import world
+
+    points = [208, 207, None, 209, 207, 208, 210] + [208] * 5
+    if case == "flicker":
+        points = [189, 230] * 6
+    frames = [_orbit(x) if x else _orbit(center=False) for x in points]
+    markers = [None] * len(frames)
+    if case == "normal":
+        markers[1] = (510, 250)
+    if case == "verified":
+        # One hit interrupted by a missing frame cannot trigger a step.
+        markers.extend([(450, 241), None, (541, 242), (548, 240)])
+        frames.extend([_orbit()] * 4)
+    end = world(("F", 633, 374), ("领取奖励", 732, 374))
+    replay = Replay(*frames, end, end)
+    replay.is_pc = True
+    replay.turn = lambda *args: replay.actions.append(("turn", *args))
+    replay.walk = lambda *args: replay.actions.append(("walk", *args))
+    replay.read = lambda im: im if im is end else world()
+    pins = iter(markers)
+    monkeypatch.setattr(combat_nav, "marker", lambda *_: next(pins))
+    runner = replay.runner()
+    runner.reward_search = combat_nav.RewardSearch()
+    runner.reward_search.verified_win = case != "no_win"
+    assert combat_nav.follow_to_reward(runner) == ("arrived", 732, 374)
+    expected = []
+    if case in ("verified", "missing"):
+        expected.append(("turn", -2100, 0, 400))
+    if case == "verified":
+        expected.append(("walk", 2, -110, 430))
+    assert replay.actions == expected
+
+
 def test_unknown_field_pin_confirms_fight_then_requires_new_pair_to_walk(monkeypatch):
     field = panel()
     assert field.scene == "unknown"

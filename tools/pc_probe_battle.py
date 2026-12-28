@@ -7,10 +7,12 @@ from unittest.mock import patch
 
 from msa import screens
 from msa.combat_modes import COMBAT_MODES, DEFAULT_COMBAT_MODE, MODE_LABELS
+from msa.dungeons import GROUP_BY_NAME, energy_cost
 from msa.ui_stability import near, stable_pair
 
 # Keep CLI choices importable before --data selects the user directory.
-TRIAL_STAGES = ("证人的裁决", "狼王的狩猎", "逃犯的计谋", "英雄的道路")
+DEFAULT_TRIAL_STAGE = "证人的裁决"
+TRIAL_STAGES = tuple(name for name in GROUP_BY_NAME if energy_cost(name) == 30)
 TRIAL_ROUNDS = (1, 2, 3)
 
 
@@ -50,7 +52,6 @@ def trial_settings(book, name, mode=None):
 def play_trials(worker, serial, name, rounds, log, *, mode=None):
     """Run isolated single challenges. Only a verified exit advances the count."""
     from msa import energy, rewards
-    from msa.dungeons import energy_cost
     from msa.flow import Manual
     from msa.ledger import Ledger
     from msa.pipeline.context import Stopped
@@ -143,6 +144,8 @@ def resume_trial(runner, book, name):
     runner.task = "battle"
     runner.battle_name = runner.single_stage = name
     runner.battle_tier = tier
+    runner.reward_search = combat_nav.RewardSearch()
+    runner.reward_search.verified_win = True
     runner.log(f"接续「{name}·{tier}」战后寻路，不开新局")
     combat_nav.follow(runner)
     if book.latest("battle") != row:

@@ -624,6 +624,8 @@ def finish_round(runner, book, row, settings):
         row, "verified", note + " · 正在定位奖励", progress=progress, inputs=counts,
         entered_at=row["at"],
     )
+    if selected != "weekly" and getattr(runner, "reward_search", None) is not None:
+        runner.reward_search.verified_win = True
     if selected != "weekly" or (
         getattr(runner, "weekly_arena", False) and not getattr(runner.device, "is_pc", False)
     ):

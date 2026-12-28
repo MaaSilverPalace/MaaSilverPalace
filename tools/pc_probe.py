@@ -19,7 +19,7 @@ def positive(value):
 def parser():
     from msa.combat_modes import COMBAT_MODES
     from msa.dungeons import GROUP_BY_NAME, GROUPS
-    from tools.pc_probe_battle import TRIAL_ROUNDS, TRIAL_STAGES
+    from tools.pc_probe_battle import DEFAULT_TRIAL_STAGE, TRIAL_ROUNDS, TRIAL_STAGES
 
     cli = argparse.ArgumentParser(description="PC 国服实测与截图回放，F10 急停")
     cli.add_argument("--log", type=Path, help="本次新建的 UTF-8 日志")
@@ -34,7 +34,7 @@ def parser():
     targets.add_argument("--stage", action="append", choices=tuple(GROUP_BY_NAME))
     targets.add_argument("--group", choices=(*GROUPS, "all"))
     trial = commands.add_parser("trial", help="最高已解锁难度，逐局放弃奖励并退出，不补充精力")
-    trial.add_argument("--stage", default=TRIAL_STAGES[0], choices=TRIAL_STAGES)
+    trial.add_argument("--stage", default=DEFAULT_TRIAL_STAGE, choices=TRIAL_STAGES)
     trial.add_argument("--rounds", type=int, choices=TRIAL_ROUNDS, default=1)
     trial.add_argument("--mode", choices=COMBAT_MODES,
                        help="仅本次覆盖战斗模式，默认沿用本机副本计划和战斗设置")
@@ -257,9 +257,9 @@ def run(args, log):
                     return
                 if args.command == "reward-preview":
                     from msa import combat_nav
-                    from tools.pc_probe_battle import TRIAL_STAGES, decline_reward
+                    from tools.pc_probe_battle import DEFAULT_TRIAL_STAGE, decline_reward
 
-                    runner.battle_name = TRIAL_STAGES[0]
+                    runner.battle_name = DEFAULT_TRIAL_STAGE
                     combat_nav.follow(runner)
                     log("已打开确认页，未提交领取")
                     decline_reward(runner)

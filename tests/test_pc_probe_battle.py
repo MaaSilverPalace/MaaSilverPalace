@@ -9,6 +9,7 @@ import pytest
 
 from msa import daily, energy, rewards, screens, vision
 from msa.combat_modes import COMBAT_MODES
+from msa.dungeons import GROUPS, energy_cost
 from msa.flow import Manual
 from msa.ledger import Ledger
 from msa.pipeline.context import Stopped
@@ -18,6 +19,7 @@ from tests.test_pc_layout import hit, page
 from tests.test_pc_settlement import pc_offer
 from tools.pc_probe import parser
 from tools.pc_probe_battle import (
+    TRIAL_STAGES,
     confirm_exit,
     decline_reward,
     play_trials,
@@ -113,6 +115,7 @@ def test_resume_verified_trial_only_closes_record_after_return(monkeypatch):
     monkeypatch.setattr("msa.combat_nav.follow", follow)
     resume_trial(runner, book, name)
     follow.assert_called_once_with(runner)
+    assert runner.reward_search.verified_win
     assert runner.battle_name == name and runner.battle_tier == "三阶"
     assert taps == [(528, 507), (756, 425)]
     assert book.save.call_args.args[:2] == (row, "cancelled")
@@ -146,6 +149,23 @@ def save_plan(root, serial, *, enabled=True, mode="burst"):
     raw = json.dumps({serial: plan})
     (root / "battle-plans.json").write_text(raw, encoding="utf-8")
     return raw
+
+
+def test_trial_allows_each_ordinary_card_and_rejects_weekly_before_running():
+    cli = parser()
+    assert cli.parse_args(["trial"]).stage == "证人的裁决"
+    normal = {stage for group in ("daily", "potential", "equipment", "technique")
+              for stage in GROUPS[group]["stages"]}
+    assert set(TRIAL_STAGES) == normal
+    for name in normal:
+        assert energy_cost(name) == 30
+        for command in ("trial", "resume-trial"):
+            assert cli.parse_args([command, "--stage", name]).stage == name
+    worker = Mock()
+    for name in (*GROUPS["cases"]["stages"], "未知历练"):
+        with pytest.raises(ValueError, match="普通本"):
+            play_trials(worker, "pc-cn-test", name, 1, Mock())
+    worker.handle.assert_not_called()
 
 
 def test_trial_mode_options_reject_invalid_mode_before_running(tmp_path, monkeypatch):

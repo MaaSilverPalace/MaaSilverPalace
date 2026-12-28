@@ -379,7 +379,11 @@ def _f_keycap(view, image, y):
         y == 375 and not intact and not view.transition
         and screens.at(view, "开启历练", 732, 375, 15, 8, .95)
         and screens.at(view, r"[1-9]\d{0,2}m", 642, 393, 6, 4, .95)
-        and key.getpixel((16, 10)) > 150
+        # The moving diamond can pass two pixels to the right of the
+        # original overlap. Require a continuous diagonal in that case.
+        and (key.getpixel((16, 10)) > 150
+             or any(sum(key.getpixel((row + dx, row)) > 150 for row in range(6, 13)) >= 6
+                    for dx in (6, 7, 8, 9)))
         and all(key.getpixel(p) > 130 for p in ((9, 5), (9, 16)))
     )
     return ((intact or covered) and all(key.getpixel(p) > 116 for p in light)

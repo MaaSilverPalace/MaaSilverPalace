@@ -162,6 +162,33 @@ def reward_field(view):
     )
 
 
+def pc_reward_glow(image, view):
+    """A camera hint only. Never substitute glow for a pin or an F prompt."""
+    if (getattr(image, "size", None) != s.BASE
+            or not view.pc or not reward_field(view) or identify(view).key != "home"
+            or not view.single("menu") or not hasattr(image, "crop")
+            or any(h.text in ("F", "领取奖励", "互动", "解锁训练") for h in view.hits)):
+        return None
+    import numpy as np
+
+    # On the left, below the quest text, the reward can remain visible
+    # for the entire wait without its usual marker above it.
+    rgb = np.asarray(image.crop((100, 238, 336, 416)).convert("RGB"), dtype=np.int16)
+    r, g, b = rgb.transpose(2, 0, 1)
+    halo = (b >= 236) & (r > 160) & (g > 170) & (b - r > 13)
+    y, x = np.nonzero(halo)
+    if not 90 <= len(x) <= 640:
+        return None
+    left, cx, right = np.percentile(x, (3, 50, 97))
+    top, cy, bottom = np.percentile(y, (3, 50, 97))
+    width, height = right - left, bottom - top
+    if not (23 <= width <= 94 and 6 <= height <= 32 and width >= 1.8 * height):
+        return None
+    yy, xx = np.nonzero((b > 245) & (r > 217) & (g > 218))
+    if np.count_nonzero((np.abs(xx - cx) <= 8) & (np.abs(yy - cy) <= 9)) >= 21:
+        return 100 + round(cx), 238 + round(cy)
+
+
 def field_reward_button(view):
     if view.pc:
         return s.reward_button(view)
