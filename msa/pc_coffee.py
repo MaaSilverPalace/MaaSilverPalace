@@ -166,13 +166,13 @@ def dismiss_failure(runner, view):
             check=lambda f: f.scene in menus or failure_exit(f),
         )
         if view.scene in menus:
-            return
+            return view
         action, point = stable(runner, step)
         if action != "exit":
             raise Manual("未确认营业失败退出按钮")
         runner.wait(0)
         runner.device.tap(*point)
-    runner.until(menus, 30, "请返回咖啡工坊关卡页")
+    return runner.until(menus, 30, "请返回咖啡工坊关卡页")
 
 
 def result_layout(view):

@@ -138,7 +138,7 @@ def prepare(runner, stage, *, peak_reserve=None):
         _, pt = stable(runner, tab, tolerance=8, blocked=_navigation_blocked)
         runner.device.tap(*pt)
         first = runner.until({destination}, 12, "未确认切换到" + label)
-    _select_stage(runner, first, stage)
+    select_stage(runner, first, stage)
 
 
 def _enter_shop(runner, first):
@@ -234,7 +234,7 @@ def _enter_shop(runner, first):
     return runner.until({"coffee_menu", "coffee_peak"}, 40, "未识别咖啡工坊营业页")
 
 
-def _select_stage(runner, first, stage):
+def select_stage(runner, first, stage):
     from .jobs import button, stable
 
     # After a first clear the game selects the next title but resets the

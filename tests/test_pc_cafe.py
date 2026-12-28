@@ -269,7 +269,7 @@ def test_cpu_cafe_story_missing_one_glyph_never_exempts_an_actual_purchase():
             coffee.info(replace(scene, hits=scene.hits + [hit(prompt, 1044, 292)]), "peak")
 
 
-def compact_daily(*extra, lit=True, unlocked=True, record="1788PT"):
+def compact_daily(*extra, lit=True, unlocked=True, record="1788PT", balance="202/300+"):
     frame = Image.new("RGB", (1280, 720))
     if unlocked:
         frame.paste((225, 203, 174), (225, 580, 290, 606))
@@ -281,7 +281,7 @@ def compact_daily(*extra, lit=True, unlocked=True, record="1788PT"):
         ("历史最高营收额", 431, 211), (record, 679, 212),
         ("需要通关前置关卡", 440, 241), ("营业目标", 407, 275),
         ("达到1,000营收", 428, 309), ("营业奖励", 407, 390),
-        ("20", 556, 170), ("开始制作", 1111, 620), ("202/300+", 1126, 39),
+        ("20", 556, 170), ("开始制作", 1111, 620), (balance, 1126, 39),
         *extra,
     )
     coffee.add_fields(v, lambda _: "20", frame)
@@ -636,9 +636,11 @@ def test_pc_failed_receipt_closes_once_without_retry():
     row = dict(state="pending", replay=True, task=coffee.REPLAY, options={"stage": "intro"},
                before=coffee.info(menu(), "intro")[0])
     book = Mock()
-    r, taps = replay(view, view, view, menu(), menu(), menu())
+    returned = compact_daily(("入门指南", 88, 153), balance="117/300+")
+    shifted = compact_daily(("入门指南", 91, 154), balance="117/300+")
+    r, taps = replay(view, view, view, returned, returned, shifted, menu(), menu())
     jobs.check_coffee(r, book, row)
-    assert taps == [(469, 658)]
+    assert taps == [(469, 658), (91, 154)]
     assert book.save.call_args.args[:2] == (row, "failed")
     assert book.save.call_args.kwargs["settlementSeen"]
     view.hits.append(hit("领取奖励", 865, 657))

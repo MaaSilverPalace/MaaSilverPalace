@@ -6,7 +6,7 @@ from contextlib import nullcontext
 
 from . import pc_coffee
 from .adb import FocusLost
-from .coffee_nav import ScheduleTooLow, exit_menu, prepare, route_to_shop
+from .coffee_nav import ScheduleTooLow, exit_menu, prepare, route_to_shop, select_stage
 from .coffee_settlement import (
     _peak_selection,
     _peak_total,
@@ -232,8 +232,8 @@ def finish_replay(runner, book, row):
     )
 
 
-def reconcile_menu(runner, book, row, *, failed=False):
-    """Read-only recovery for an interrupted independent round whose result was missed."""
+def reconcile_menu(runner, book, row, current):
+    """Review an interrupted round without starting another or claiming anything."""
     if (row.get("claimSent") or not row.get("replay")
             or row["state"] != "pending" or row["task"] != REPLAY):
         raise Manual("请在原任务核对结果")
@@ -241,7 +241,15 @@ def reconcile_menu(runner, book, row, *, failed=False):
     before = row["before"]
     if before["item"] != stage.name or before["cost"] != stage.reward:
         raise Manual("记录的关卡或标价不匹配")
+    failed = current.pc and current.scene == "coffee_failed"
+    if failed:
+        current = pc_coffee.dismiss_failure(runner, current)
+    # PC returns to the last unlocked stage, not necessarily the one just played.
+    if current.pc and current.scene == "coffee_menu" and stage.id != "peak":
+        select_stage(runner, current, stage)
     now, _ = _stable_schedule(runner, lambda f: info(f, stage.id, True))
+    if now["have"] < before["have"]:
+        raise Manual("未提交领奖但行程减少，请确认账号和关卡")
     if before["score"] is not None and (
         now["score"] is None or now["score"] < before["score"]
     ):
