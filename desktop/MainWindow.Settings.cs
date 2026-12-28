@@ -153,7 +153,7 @@ public partial class MainWindow : Window
 
     private async void CheckSchedule(object? sender, EventArgs e)
     {
-        if (closing) return;
+        if (closing || updateHandoff || closeAfterCancel) return;
         var due = vm.TakeDue(DateTime.Now);
         if(due==null) return;
         if(vm.Busy || (device?.Serial!=due.Plan.Serial && !vm.BoundPlayer(due.Plan.Serial)))

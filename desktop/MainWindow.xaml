@@ -819,8 +819,9 @@
           <DockPanel>
            <Button x:Name="CheckUpdatesButton" DockPanel.Dock="Right" Style="{StaticResource SecondaryButton}" Content="{Binding Updates.CheckButtonText}"
                    Height="32" Click="CheckUpdates" IsEnabled="{Binding Updates.CanCheck}"/>
-           <Button x:Name="ReleaseButton" DockPanel.Dock="Right" Style="{StaticResource Action}" Content="前往 GitHub 下载"
-                   Margin="0,0,8,0" Padding="12,0" Height="32" Click="OpenRelease" ToolTip="{Binding Updates.ReleaseUrl}"
+           <Button x:Name="ReleaseButton" DockPanel.Dock="Right" Style="{StaticResource Action}" Content="{Binding Updates.ReleaseAction}"
+                   Margin="0,0,8,0" Padding="12,0" Height="32" Click="ReleaseAction" ToolTip="{Binding Updates.ReleaseHint}"
+                   IsEnabled="{Binding Updates.CanActOnRelease}"
                    Visibility="{Binding Updates.Available,Converter={StaticResource VisibleWhenTrue}}"/>
            <StackPanel Margin="0,0,8,0">
             <StackPanel Orientation="Horizontal">
@@ -840,8 +841,10 @@
            <StackPanel>
             <DockPanel>
              <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,-6,0">
+              <Button Style="{StaticResource InlineLink}" Height="24" Padding="6,0" FontSize="12.5"
+                      Content="发布页" ToolTip="{Binding Updates.ReleaseUrl}" Click="OpenRelease"/>
               <Button x:Name="DirectPackageButton" Style="{StaticResource InlineLink}" Height="24" Padding="6,0" FontSize="12.5"
-                      Content="直链下载 ZIP" ToolTip="{Binding Updates.PackageUrl}" Click="OpenPackageUrl"
+                      Content="手动下载" ToolTip="{Binding Updates.PackageUrl}" Click="OpenPackageUrl"
                       Visibility="{Binding Updates.HasPackage,Converter={StaticResource VisibleWhenTrue}}"/>
               <Button x:Name="CopyShaButton" Style="{StaticResource InlineLink}" Height="24" Padding="6,0" FontSize="12.5"
                       Content="复制 SHA-256" ToolTip="{Binding Updates.PackageSha256}" Click="CopyReleaseSha"

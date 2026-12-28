@@ -104,7 +104,20 @@ public partial class MainWindow : Window
     private async Task Execute(string[] tasks, TaskOptions? options = null, string source = "",string? requiredSerial=null,bool preparePlayer=true,string intent="lesson", PracticeSettings? scheduledBattle=null,string? singleStage=null,
         bool? autoLaunch=null,bool closeAfterRun=false,bool clearCoffee=false)
     {
-        if (active != null || tasks.Length == 0) return;
+        if (active != null || tasks.Length == 0 || updateHandoff || executingQueue) return;
+        executingQueue = true;
+        try
+        {
+            await ExecuteQueue(tasks, options, source, requiredSerial, preparePlayer, intent,
+                scheduledBattle, singleStage, autoLaunch, closeAfterRun, clearCoffee);
+        }
+        finally { executingQueue = false; }
+    }
+
+    private async Task ExecuteQueue(string[] tasks, TaskOptions? options, string source, string? requiredSerial,
+        bool preparePlayer, string intent, PracticeSettings? scheduledBattle, string? singleStage,
+        bool? autoLaunch, bool closeAfterRun, bool clearCoffee)
+    {
         CancelTaskDrag();
         tasks=[..tasks];
         var battle = tasks.Contains("battle") ? scheduledBattle ?? (singleStage!=null ? vm.SingleBattle : vm.NextBattle) : null;

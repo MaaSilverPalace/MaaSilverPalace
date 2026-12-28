@@ -70,13 +70,14 @@ public partial class MainWindow : Window
     private async void OnLoaded(object sender, RoutedEventArgs e)
     {
         Loaded -= OnLoaded;
-        var checkUpdatesOnStartup = vm.AutoCheckUpdates;
+        var updated = UpdateInstaller.OnWindowLoaded();
+        var checkUpdatesOnStartup = vm.AutoCheckUpdates && !updated;
         vm.Log("MaaSilverPalace 已启动，正在检测运行平台");
         if (vm.IsPc) vm.Log(vm.PcPermission);
         // Load the large files alongside discovery. Perform awaits the result
         // before the UI becomes idle or the scheduler can submit a task.
         vm.RequestActivityRefresh(includeHistory:true);
-        await Scan(opening:true);
+        await Scan(opening:!updated);
         if (HistoryNav.IsChecked == true && RunHistory.SelectedIndex < 0) SelectRecord(vm.Records.FirstOrDefault());
         if (vm.IsPc && vm.PcReady &&
             Environment.GetCommandLineArgs().Contains("--pc-probe") && !closing)
@@ -287,7 +288,7 @@ public partial class MainWindow : Window
     private async Task<string> Perform(string stage, Func<CancellationToken, Task<string>> work, int limit = 45,
         bool foregroundGame = false, Func<string,Task>? onFinished = null)
     {
-        if (active != null) return "busy";
+        if (active != null || updateHandoff) return "busy";
         using var cancel = new CancellationTokenSource();
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(limit));
         using var combined = CancellationTokenSource.CreateLinkedTokenSource(cancel.Token, timeout.Token);
@@ -612,6 +613,15 @@ public partial class MainWindow : Window
     }
     private void OnClosing(object? sender, CancelEventArgs e)
     {
+        if (vm.Updates.IsInstalling && !updateHandoff)
+        {
+            // Allow cancellation to release the ZIP and delete the staging
+            // directory before the WPF dispatcher shuts down.
+            e.Cancel = true;
+            closeAfterCancel = true;
+            vm.Updates.CancelInstall();
+            return;
+        }
         closing = true;
         vm.Updates.Cancel();
         try { active?.Cancel(); } catch (ObjectDisposedException) { }

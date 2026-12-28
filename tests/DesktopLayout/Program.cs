@@ -16,6 +16,13 @@ internal static class Program
         string output = Path.GetFullPath(Path.Combine(".local", "layout"));
         Directory.CreateDirectory(output);
         Environment.SetEnvironmentVariable("MSA_DATA", Path.Combine(output, Guid.NewGuid().ToString("N")));
+        if (Environment.GetCommandLineArgs().Contains("--update-checks"))
+        {
+            UpdateDownloadChecks.Run().GetAwaiter().GetResult();
+            UpdateFilesChecks.Run();
+            Console.WriteLine("Download, installation and rollback checks passed.");
+            return;
+        }
         if (Environment.GetCommandLineArgs().Contains("--live-release"))
         {
             UpdateChecks.Live().GetAwaiter().GetResult();
@@ -897,6 +904,7 @@ internal static class Program
         Named<ScrollViewer>("PreferencesScroll").ScrollToTop();
         Save("update-available", 874, 523);
         if (Named<Button>("ReleaseButton").Visibility != Visibility.Visible ||
+            Named<Button>("ReleaseButton").Content?.ToString() != "立即更新" ||
             Named<Border>("UpdateNotesBox").Visibility != Visibility.Visible ||
             Named<Button>("UpdateNoticeButton").Visibility != Visibility.Visible ||
             Named<Button>("DirectPackageButton").Visibility != Visibility.Visible ||

@@ -17,7 +17,7 @@ public sealed record UpdatePackageReport(
 
 public static partial class UpdatePackageInspector
 {
-    private const long MaxArchiveBytes = 2L * 1024 * 1024 * 1024;
+    internal const long MaxArchiveBytes = 2L * 1024 * 1024 * 1024;
     private const long MaxExpandedBytes = 4L * 1024 * 1024 * 1024;
     private const int MaxEntries = 25_000;
     private const int MaxManifestBytes = 1024 * 1024;
@@ -31,6 +31,10 @@ public static partial class UpdatePackageInspector
 
     [GeneratedRegex("^[0-9a-f]{64}$", RegexOptions.CultureInvariant)]
     private static partial Regex HexSha256();
+
+    [GeneratedRegex(@"^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[0-9¹²³]) *(?:\.|$)",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex WindowsDeviceName();
 
     public static string? NormalizeSha256(string? raw)
     {
@@ -53,17 +57,18 @@ public static partial class UpdatePackageInspector
     public static string? NormalizeSafeRelativePath(string? raw, bool allowDirectory = false)
     {
         if (string.IsNullOrWhiteSpace(raw)) return null;
-        if (raw.Any(c => char.IsControl(c) || c == ':')) return null;
+        if (raw.Any(c => char.IsControl(c) || c is ':' or '<' or '>' or '"' or '|' or '?' or '*')) return null;
         var normalized = raw.Replace('\\', '/');
         if (normalized.StartsWith('/') || normalized.StartsWith("//", StringComparison.Ordinal)) return null;
         bool isDir = normalized.EndsWith('/');
         if (isDir && !allowDirectory) return null;
-        var trimmed = normalized.TrimEnd('/');
+        var trimmed = isDir ? normalized[..^1] : normalized;
         if (trimmed.Length == 0) return null;
         var parts = trimmed.Split('/');
         foreach (var part in parts)
         {
-            if (part.Length == 0 || part is "." or "..") return null;
+            // Win32 strips trailing dots and spaces and interprets DOS device names even with extensions.
+            if (part.Length == 0 || part[^1] is '.' or ' ' || WindowsDeviceName().IsMatch(part)) return null;
         }
         return string.Join('/', parts);
     }
@@ -110,7 +115,8 @@ public static partial class UpdatePackageInspector
             }
             sha256 = Convert.ToHexStringLower(hasher.GetHashAndReset());
             stream.Position = 0;
-            return InspectArchive(stream, bytes, sha256, expectedTag, expectedBytes, NormalizeSha256(expectedSha256), cancellation);
+            using var archive = new ZipArchive(stream, ZipArchiveMode.Read);
+            return InspectArchive(archive, bytes, sha256, expectedTag, expectedBytes, NormalizeSha256(expectedSha256), cancellation, out _);
         }
         catch (OperationCanceledException) { throw; }
         catch (InvalidDataException)
@@ -123,16 +129,18 @@ public static partial class UpdatePackageInspector
         }
     }
 
-    private static UpdatePackageReport InspectArchive(
-        Stream stream,
+    internal static UpdatePackageReport InspectArchive(
+        ZipArchive archive,
         long bytes,
         string sha256,
         string? expectedTag,
         long? expectedBytes,
         string? expectedSha256,
-        CancellationToken cancellation)
+        CancellationToken cancellation,
+        out string prefix,
+        bool fullOnly = false)
     {
-        using var archive = new ZipArchive(stream, ZipArchiveMode.Read, leaveOpen: true);
+        prefix = "";
         if (archive.Entries.Count == 0)
             return new(false, "empty", bytes, sha256, "压缩包内没有任何文件。");
         if (archive.Entries.Count > MaxEntries)
@@ -144,11 +152,14 @@ public static partial class UpdatePackageInspector
         {
             cancellation.ThrowIfCancellationRequested();
             var safe = NormalizeSafeRelativePath(entry.FullName, allowDirectory: true);
-            if (safe == null)
+            var unixType = (entry.ExternalAttributes >> 16) & 0xf000;
+            bool directory = entry.FullName.EndsWith('/') || entry.FullName.EndsWith('\\');
+            if (safe == null || (entry.ExternalAttributes & (int)FileAttributes.ReparsePoint) != 0 ||
+                unixType != 0 && unixType != (directory ? 0x4000 : 0x8000) ||
+                directory && entry.Length != 0)
                 return new(false, "unsafe", bytes, sha256, "压缩包包含越界或非法路径，请勿解压使用。");
 
-            if (entry.FullName.EndsWith('/') || entry.FullName.EndsWith('\\'))
-                continue;
+            if (directory) continue;
 
             if (entry.Length < 0 || totalExpanded > MaxExpandedBytes - entry.Length)
                 return new(false, "oversize", bytes, sha256, "压缩包解压体积超出安全上限，已拒绝校验。");
@@ -163,23 +174,29 @@ public static partial class UpdatePackageInspector
 
         // 1. Check MirrorChyan-compatible incremental package (changes.json at archive root).
         if (files.TryGetValue("changes.json", out var manifestEntry))
+        {
+            if (fullOnly)
+                return new(false, "incremental", bytes, sha256, "原目录更新仅支持完整发布包。");
             return InspectIncremental(manifestEntry, files, bytes, sha256, expectedTag, expectedBytes, expectedSha256);
+        }
 
         // 2. Check full release package (either root-relative or under single top-level folder MaaSilverPalace/).
-        string prefix = "";
         if (!files.ContainsKey("MaaSilverPalace.exe") && files.ContainsKey("MaaSilverPalace/MaaSilverPalace.exe"))
             prefix = "MaaSilverPalace/";
 
         foreach (var path in files.Keys)
         {
-            var rel = prefix.Length > 0 && path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
-                ? path[prefix.Length..] : path;
+            if (!path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                return new(false, "invalid-layout", bytes, sha256, "压缩包包含发布目录以外的文件。");
+            var rel = path[prefix.Length..];
+            if (rel.Equals("changes.json", StringComparison.OrdinalIgnoreCase))
+                return new(false, "invalid-layout", bytes, sha256, "完整发布包内不能包含增量更新清单。");
             if (TouchesUserData(rel))
                 return new(false, "user-data", bytes, sha256, "压缩包内包含 user 个人数据目录，已拒绝以防覆盖本机配置。");
         }
 
-        bool hasDesktop = files.ContainsKey(prefix + "MaaSilverPalace.exe");
-        bool hasEngine = files.ContainsKey(prefix + "engine/MaaSilverPalace.Engine.exe");
+        bool hasDesktop = files.TryGetValue(prefix + "MaaSilverPalace.exe", out var desktop) && desktop.Length > 0;
+        bool hasEngine = files.TryGetValue(prefix + "engine/MaaSilverPalace.Engine.exe", out var engine) && engine.Length > 0;
         if (!hasDesktop || !hasEngine)
         {
             bool looksLikeSource = files.Keys.Any(k =>

@@ -37,6 +37,39 @@ public partial class MainWindow : Window
 
     private void ShowUpdateNotice(object sender, RoutedEventArgs e) => ShowUpdates();
 
+    private bool updateHandoff;
+    private bool closeAfterCancel;
+    private bool executingQueue;
+
+    private void RequireIdleForUpdate()
+    {
+        if (closing || vm.Busy || active != null || executingQueue || exportingDiagnostics || !IsEnabled)
+            throw new InvalidOperationException("助手正忙，请在任务结束并关闭其他对话框后重试。");
+    }
+
+    private async void ReleaseAction(object sender, RoutedEventArgs e)
+    {
+        var updates = vm.Updates;
+        if (updates.IsInstalling) { updates.CancelInstall(); return; }
+        if (!updates.CanInstall) { OpenRelease(sender, e); return; }
+        if (closing || updateHandoff) return;
+        bool handedOff = await updates.InstallAsync(async (release, progress, cancel) =>
+        {
+            RequireIdleForUpdate();
+            await UpdateInstaller.PrepareAsync(release, progress, cancel, () =>
+            {
+                // Last check on the dispatcher, after the entire download. Nothing
+                // can start between granting the helper permission and closing.
+                RequireIdleForUpdate();
+                if (!vm.HistoryWrite.IsCompletedSuccessfully || !vm.HistoryWrite.Result || !vm.SaveSettings())
+                    throw new IOException("运行记录或设置尚未保存，已暂停安装。");
+                updateHandoff = true;
+            });
+        });
+        if (handedOff || closeAfterCancel) Close();
+        else updateHandoff = false;
+    }
+
     private void OpenExternalUrl(string? url, string title = "助手更新")
     {
         if (string.IsNullOrWhiteSpace(url)) return;

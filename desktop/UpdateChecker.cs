@@ -168,7 +168,7 @@ public sealed partial class UpdateChecker : Bindable
 {
     private const string CacheFile = "update-check.json";
     private const int MaxNotesLength = 1200;
-    private const string DefaultHelperText = "升级时先退出助手，复制 user 目录即可保留全部设置与校准模板。";
+    private const string DefaultHelperText = "原目录更新会保留设置、计划和记录，安装完成后自动重启助手。";
 
     private sealed record Cache(
         DateTimeOffset Attempt,
@@ -201,8 +201,8 @@ public sealed partial class UpdateChecker : Bindable
 
     public static Version Current { get; } = new(typeof(UpdateChecker).Assembly.GetName().Version!.ToString(3));
     public string VersionLabel => $"MaaSilverPalace  v{Current}";
-    public bool CanCheck => pending == null;
-    public string CheckButtonText => CanCheck ? "检查更新" : "检查中…";
+    public bool CanCheck => pending == null && !IsInstalling;
+    public string CheckButtonText => pending == null ? "检查更新" : "检查中…";
     public bool Available => ParseTag(cache.Tag) > Current;
     public string? LatestTag => Available ? cache.Tag : null;
     public bool IsIgnored => Available && cache.Tag != null && string.Equals(cache.IgnoredTag, cache.Tag, StringComparison.Ordinal);
@@ -220,12 +220,13 @@ public sealed partial class UpdateChecker : Bindable
     public bool HasNotes => Available && !string.IsNullOrWhiteSpace(cache.Notes);
     public string NotesDisplay => !Available ? "" : HasNotes
         ? cache.Notes!
-        : "本次发布未附带详细更新说明，可点击「前往 GitHub 下载」查看完整变更。";
+        : "本次发布未附带详细更新说明，可前往发布页查看完整变更。";
 
     public string BadgeText
     {
         get
         {
+            if (IsInstalling) return "更新中";
             if (!CanCheck) return "正在检查";
             if (Available) return $"新版 {cache.Tag}";
             if (error != null) return "检查失败";
@@ -262,6 +263,7 @@ public sealed partial class UpdateChecker : Bindable
     {
         get
         {
+            if (IsInstalling) return installStatus;
             var sourceLabel = sources[0].Name;
             var result = !CanCheck ? $"正在检查 {sourceLabel}…" : error ??
                 (cache.Success == cache.Attempt ? $"上次检查 {cache.Attempt.LocalDateTime:MM/dd HH:mm}" :
@@ -278,8 +280,8 @@ public sealed partial class UpdateChecker : Bindable
         }
     }
 
-    public bool CanVerify => verifying == null;
-    public string VerifyButtonText => CanVerify ? "校验本地包" : "校验中…";
+    public bool CanVerify => verifying == null && !IsInstalling;
+    public string VerifyButtonText => verifying == null ? "校验本地包" : "校验中…";
     public bool HasVerifiedSha => !string.IsNullOrEmpty(verifiedSha256);
     public string? VerifiedSha256 => verifiedSha256;
     public string HelperText => helperMessage ?? DefaultHelperText;
@@ -367,6 +369,7 @@ public sealed partial class UpdateChecker : Bindable
     {
         pending?.Cancel();
         verifying?.Cancel();
+        CancelInstall();
     }
 
     public void ToggleIgnoreCurrent()
