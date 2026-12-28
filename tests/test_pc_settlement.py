@@ -347,7 +347,8 @@ def test_receipt_checks_both_counters_without_resubmitting(
 
 
 @pytest.mark.parametrize("case", [
-    "jitter", "tick", "missing", "arc", "conflict", "motion", "extra", "changed",
+    "jitter", "tick", "missing", "arc", "conflict", "motion", "extra", "changed", "price", "row",
+    "bad_balance", "bad_price", "bad_choice",
 ])
 def test_pc_reward_confirmation_revalidates_after_gap(tmp_path, case):
     def frame(x, have=95):
@@ -358,7 +359,19 @@ def test_pc_reward_confirmation_revalidates_after_gap(tmp_path, case):
 
     have = 96 if case in ("tick", "missing", "arc") else 95
     frames = [frame(753), page(), frame(755, have), frame(758, have)]
-    if case in ("missing", "arc", "conflict"):
+    if case in ("jitter", "price"):
+        # PC OCR can lose the decorative title or merge it with the blue ornament.
+        frames[1] = frame(754)
+        frames[1].hits.pop(4)
+        del frames[2].hits[:2]
+        frames[3].hits[0] = vision.Hit("领取奖励pSUH", (314, 173, 215, 46), .8026)
+        if case == "price":
+            frames[3].hits[2] = hit("消耗x60获取奖励", 534, 318)
+            frames.extend([frames[3]] * 2)
+    elif case == "row":
+        frames[1] = frame(754)
+        frames[1].hits.pop(5)
+    elif case in ("missing", "arc", "conflict"):
         frames[1] = frame(754)
         if case == "missing":
             frames[1].hits.pop()
@@ -371,17 +384,27 @@ def test_pc_reward_confirmation_revalidates_after_gap(tmp_path, case):
     elif case == "extra":
         frames[2].hits.append(hit("消耗晶体10", 530, 367))
     elif case == "changed":
-        frames[2] = frame(755, 92)
+        frames[2:] = [frame(755, 92), frame(758, 92)]
+    elif case == "bad_balance":
+        frames[1] = frame(754, 92)
+    elif case == "bad_price":
+        frames[1] = frame(754)
+        frames[1].hits[2] = hit("消耗x80获取奖励", 534, 318)
     image = Image.new("RGB", screens.BASE)
     image.paste((240, 215, 106), (870, 312, 882, 324))
-    runner, taps = replay(*[image] * len(frames))
+    images = [image] * len(frames)
+    if case == "bad_choice":
+        frames[1] = frame(754)
+        images[1] = Image.new("RGB", screens.BASE)
+        images[1].paste((240, 215, 106), (870, 402, 882, 414))
+    runner, taps = replay(*images)
     runner.vision.read = lambda _: frames.pop(0)
     book = Ledger(runner.serial, runner.emit, tmp_path)
     row = book.save({
         "kind": "battle", "id": "pc", "task": screens.BATTLE, "progress": "1/1",
         "before": {"cost": 30, "have": "95/240"}, "options": {},
     }, "verified", "胜利")
-    if case in ("jitter", "tick", "missing", "arc"):
+    if case in ("jitter", "tick", "missing", "arc", "row", "bad_balance", "bad_price", "bad_choice"):
         result = rewards.submit(runner, book, row, Practice(reward="single"))
         assert result["before"]["have"] == f"{have}/240"
         assert taps == [(758, 507)] and not frames

@@ -151,12 +151,12 @@ def test_weekly_offer_without_quota_must_match_current_run(case, tmp_path):
     if case == "paid":
         frames[1].hits.append(hit("晶体", 580, 318))
     elif case == "changed":
-        frames[1] = offer(100)
+        frames[1:] = [offer(100), offer(100)]
     elif case == "conflict":
         frames[1].hits.append(hit("95/240+", 1150, 38))
     elif case == "no_selection":
         image = Image.new("RGB", screens.BASE)
-    runner, taps = replay(image, image)
+    runner, taps = replay(*[image] * len(frames))
     runner.vision.read = lambda _: frames.pop(0)
     runner.battle_name = "告别与焚毁" if case == "other_stage" else "永恒与瞬息"
     runner.battle_tier = "一阶"
@@ -532,12 +532,17 @@ def test_pc_plan_repeats_locally_before_switch_to_weekly(tmp_path, monkeypatch):
     before = replace(stage(100, weekly=True), unlocked_tier=3)
     after = replace(stage(40, weekly=True, left=2), unlocked_tier=3)
     reward, gate, prompt = world("领取奖励"), world("开启历练"), arena(prompt=True)
+    opened, lost, ready, latest = (offer(100) for _ in range(4))
+    opened.hits[0] = hit("领取奖励pSUH", 421, 196)
+    lost.hits.pop(4)
+    del ready.hits[:2]
+    latest.hits[4] = hit("领取奖励", 756, 507)
     frames = [
         first, first, first, reward, reward, *[normal_offer(160)] * 3, win, win,
         world(), world(), gate, gate, second, second,
         second, second, second, reward, reward, *[normal_offer(130)] * 3, win, win,
         done, done, done, done, cases, cases, cases,
-        before, before, before, prompt, prompt, *[offer(100)] * 3, win, win, after, after,
+        before, before, before, prompt, prompt, opened, ready, lost, ready, latest, win, win, after, after,
     ]
     r, dev = _make_runner(frames, is_pc=True)
     r.allow_weekly, r.farm_revision, r.farm_targets = True, str(uuid4()), [normal, normal, weekly]
@@ -568,7 +573,8 @@ def test_pc_plan_repeats_locally_before_switch_to_weekly(tmp_path, monkeypatch):
     assert r.battle_budget == 0 and session.task_results["battle"][0] == "done"
     assert "已完成 3 局 · 合计 120 精力" in session.task_results["battle"][1]
     assert dev.taps.count(("interact",)) == 4
-    assert dev.taps.count(("tap", 753, 506)) == 3
+    assert dev.taps.count(("tap", 753, 506)) == 2
+    assert dev.taps.count(("tap", 756, 507)) == 1
     assert dev.taps.count(("tap", 469, 658)) == 3
     assert dev.taps.count(("tap", 1112, 657)) == 3
     assert dev.taps.count(("back",)) == 1 and ("tap", 448, 557) in dev.taps

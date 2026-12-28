@@ -510,6 +510,13 @@ def reward_button(view):
 
 
 def claim_button(view):
+    # The PC heading shares the button's text. OCR may merge it with the
+    # ornament or omit it entirely. Only count actions outside the banner.
+    if view.pc and sum(
+        h.text == "领取奖励" and not (295 <= h.point[0] <= 520 and 155 <= h.point[1] <= 220)
+        for h in view.hits if not h.icon and h.score >= .52
+    ) != 1:
+        return None
     x, y = (754, 507) if view.pc else (782, 544)
     return at(view, "领取奖励", x, y, 18, 9, 0.95)
 
@@ -522,22 +529,43 @@ def _blocked_offer(view):
     )
 
 
+def pc_offer_layout(view, *, weekly, partial=False):
+    """Match the priced rows and actions. A partial match can only request a new frame."""
+    if not view.pc or _blocked_offer(view):
+        return False
+    lines = [h.text for h in view.hits if not h.icon]
+    if (lines.count("放弃奖励") > 1
+            or any(re.search("重试|再来|道具|次数", t) for t in lines)
+            or (weekly and any(re.search("双倍|2倍", t) for t in lines))):
+        return False
+    prices = (
+        [at(view, "消耗[x×X]60获取奖励", 534, 318, 20, 10)]
+        if weekly else [
+            at(view, "消耗[x×X]30获取奖励", 534, 318, 20, 10),
+            at(view, "消耗[x×X]60获取2倍奖励", 547, 408, 20, 10),
+        ]
+    )
+    charges = sum("消耗" in t and bool(re.search(r"\d", t)) for t in lines)
+    cancel = at(view, "放弃奖励", 525, 507)
+    claim = claim_button(view)
+    if partial:
+        # Re-read a flickering amount in place, never an extra charge or dialog.
+        return charges <= len(prices) and bool(
+            (any(prices) and (claim or cancel))
+            or (claim and cancel and at(view, "可消耗精力领取对应奖励[，,]请确认是否领取", 513, 249, 30, 11))
+        )
+    return bool(charges == len(prices) and all(prices) and cancel and claim)
+
+
 def reward_prompt(view):
+    if view.pc:
+        return pc_offer_layout(view, weekly=False)
     # Both clients offer exactly two energy charges. The explanatory line
     # also says “消耗” but carries no price.
     if (_blocked_offer(view)
             or sum("消耗" in h.text and bool(re.search(r"\d", h.text))
                    for h in view.hits if not h.icon) != 2):
         return False
-    if view.pc:
-        return bool(
-            at(view, "领取奖励", 364, 192)
-            and at(view, "可消耗精力领取对应奖励[，,]请确认是否领取", 513, 249, 30, 11)
-            and at(view, "消耗[x×X]30获取奖励", 534, 318, 20, 10, .94)
-            and at(view, "消耗[x×X]60获取2倍奖励", 547, 408, 20, 10, .94)
-            and at(view, "放弃奖励", 525, 507)
-            and claim_button(view)
-        )
     return bool(
         at(view, "领取奖励", 295, 151)
         and at(view, "可消耗精力领取对应奖励[，,]请确认是否领取", 479, 220, 30, 11)
@@ -550,18 +578,7 @@ def reward_prompt(view):
 
 def pc_weekly_layout(view):
     """Recognize the single 60-energy row before reading the separate balance."""
-    if not view.pc or _blocked_offer(view):
-        return None
-    lines = [h.text for h in view.hits if not h.icon and h.score >= .52]
-    if (lines.count("领取奖励") != 2 or lines.count("放弃奖励") != 1
-            or sum("消耗" in t and bool(re.search(r"\d", t)) for t in lines) != 1
-            or any(re.search("双倍|2倍|重试|再来|道具|次数", t) for t in lines)
-            or not at(view, "领取奖励", 364, 192, 16, 9, .95)
-            or not at(view, "可消耗精力领取对应奖励[，,]请确认是否领取", 513, 249, 28, 10, .94)
-            or not at(view, "消耗[x×X]60获取奖励", 534, 318, 16, 9, .95)
-            or not at(view, "放弃奖励", 525, 507, 16, 9, .95)):
-        return None
-    return claim_button(view)
+    return claim_button(view) if pc_offer_layout(view, weekly=True) else None
 
 
 def pc_weekly_offer(view):
@@ -573,12 +590,11 @@ def weekly_offer(view):
     # Never route the single/double dialog through the weekly button.
     if view.pc and (button := pc_weekly_offer(view)):
         return button
-    title = (364, 192) if view.pc else (295, 151)
     cancel = (525, 507) if view.pc else (496, 544)
     if (
         _blocked_offer(view)
         or not energy(view)
-        or not at(view, "领取奖励", *title)
+        or (not view.pc and not at(view, "领取奖励", 295, 151))
         or not at(view, r"本周可收取奖励次数[：:][1-3]/3", 640, 332, 275, 140, 0.94)
         or len({h.text[-3:] for h in view.hits if not h.icon and h.score >= .52
                 and re.fullmatch(r"本周可收取奖励次数[：:]\d/3", h.text)}) != 1
@@ -586,7 +602,7 @@ def weekly_offer(view):
             view, r"消耗(?:精力)?[：:x×X]60(?:获取奖励)?", 640, 332, 265, 140, 0.95
         )
         or not at(view, "放弃奖励", *cancel, 18, 9, 0.95)
-        or sum(h.text == "领取奖励" for h in view.hits if not h.icon) != 2
+        or (not view.pc and sum(h.text == "领取奖励" for h in view.hits if not h.icon) != 2)
         or sum("消耗" in h.text and re.search(r"\d", h.text) is not None
                for h in view.hits if not h.icon) != 1
         or any(re.search("双倍|2倍|重试|再来|道具", h.text) for h in view.hits)

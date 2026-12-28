@@ -56,6 +56,15 @@ def _blank(view):
     return not view.guard and not view.hits and (view.dark or view.transition or view.scene == "unknown")
 
 
+def _offer_gap(view, state, *, weekly=False):
+    if _blank(view):
+        return True
+    if state.key == "unknown" and s.pc_offer_layout(view, weekly=weekly, partial=True):
+        energy.checked_balance(view)
+        return True
+    return False
+
+
 def inspect(runner):
     for attempt in range(3):
         start = runner.clock()
@@ -65,9 +74,9 @@ def inspect(runner):
         runner.report(state)
         if view.pc != (getattr(runner.device, "is_pc", False) is True):
             raise Manual("领奖平台已变化，未提交")
-        if _blank(view):
+        if _offer_gap(view, state):
             return None
-        if state.key != "battle_claim" or not s.reward_prompt(view):
+        if state.key != "battle_claim":
             raise Manual("未核实单倍、双倍和领取按钮，未提交")
         choice = selected(image, pc=True) if view.pc else selected(image)
         have = s.energy(view)
@@ -105,18 +114,24 @@ def _stable_offer(runner, read, error, interval, row=None):
     """Keep the authorization across gaps, never the previous button position."""
     baseline = None
     ticked = False
+    # A PC OCR outlier must not become the baseline. Check the fresh pair
+    # against the ledger before allowing any selection or claim.
+    pc_entry = row is not None and getattr(runner.device, "is_pc", False) is True
 
     def observe(_):
         nonlocal baseline, ticked
         current = read()
         if current is None:
             return None
-        if row is not None:
-            _check_entry_energy(row, current.energy)
         if baseline is None:
             baseline = current
-        if (current.choice != baseline.choice
-                or (current.point is None) != (baseline.point is None)):
+        if (current.point is None) != (baseline.point is None):
+            raise Manual(error)
+        if pc_entry:
+            return current
+        if row is not None:
+            _check_entry_energy(row, current.energy)
+        if current.choice != baseline.choice:
             raise Manual(error)
         if current.energy != baseline.energy:
             if ticked or not energy.gained_one(baseline.energy, current.energy):
@@ -126,7 +141,7 @@ def _stable_offer(runner, read, error, interval, row=None):
         return current
 
     def matches(previous, current):
-        if current.after_gap or previous.energy != current.energy:
+        if current.after_gap or previous.energy != current.energy or previous.choice != current.choice:
             return False
         if current.point is None:
             return True
@@ -139,6 +154,8 @@ def _stable_offer(runner, read, error, interval, row=None):
     pair = stable_pair(runner.wait, observe, matches, interval=interval)
     if not pair:
         raise Manual(error)
+    if pc_entry:
+        _check_entry_energy(row, pair[1].energy)
     return pair[1]
 
 
@@ -193,7 +210,7 @@ def weekly_result(runner, row, settings):
         runner.report(state)
         if view.pc != (getattr(runner.device, "is_pc", False) is True):
             raise Manual("周本领奖平台已变化，未提交")
-        if _blank(view):
+        if _offer_gap(view, state, weekly=True):
             return None
         if state.key == "battle_success" and s.victory(view):
             return Offer("weekly", row["before"]["have"], None)
