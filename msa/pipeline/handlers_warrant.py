@@ -9,10 +9,10 @@ from maa.context import Context
 from maa.custom_action import CustomAction
 from maa.custom_recognition import CustomRecognition
 
-from .. import daily, game_day, roam, screens, warrant, warrant_claim, warrant_rewards
+from .. import daily, game_day, roam, screens, warrant, warrant_rewards
 from ..flow import Manual
 from ..vision import USER
-from .actions import CallbackRegistry, begin_task, finish_task, run_subgraph
+from .actions import CallbackRegistry, begin_task, finish_task
 from .context import PipelineSession
 
 
@@ -320,16 +320,6 @@ def _warrant_prepare(
         runner.return_home()
         session.cache.invalidate()
 
-    resumed = False
-    if runner.options.claim_levels:
-        if runner.level_reviewed:
-            resumed = True
-        else:
-            _detail, sub = run_subgraph(session, context, "Warrant_ResumeLevel")
-            resumed = bool(sub.get("resumed", False))
-        runner.level_reviewed = False
-    session.scratch["warrant.resumed"] = resumed
-
     claim = runner.options.claim_warrant is True
     if claim:
         tabs: list[str] | None = list(runner.options.warrant_tabs)
@@ -421,9 +411,7 @@ def _warrant_no_claim(
         found,
         claimed=0,
         bulk=False,
-        reconciled=False,
         level_done=False,
-        resumed=False,
         claim=False,
         claim_levels=False,
     )
@@ -443,14 +431,9 @@ def _warrant_init_inspect(
     session.scratch["warrant.found"] = []
     session.scratch["warrant.claimed"] = 0
     session.scratch["warrant.bulk"] = False
-    session.scratch["warrant.reconciled"] = False
     session.scratch["warrant.level_done"] = False
-    session.scratch["warrant.try_bulk"] = (
-        warrant.bulk_authorized(runner) and not warrant_claim.pending_tab(runner, session.root)
-    )
+    session.scratch["warrant.try_bulk"] = warrant.bulk_authorized(runner)
     if runner.options.claim_warrant and not session.scratch["warrant.try_bulk"]:
-        # A pending row still needs its own receipt even if the user has
-        # since expanded the selection to all tabs.
         session.cache.invalidate()
         report = warrant.inspect(
             runner, session.scratch["warrant.tabs"], claim=True, root=session.root,
@@ -459,7 +442,6 @@ def _warrant_init_inspect(
         session.scratch["warrant.info"] = report.info
         session.scratch["warrant.found"] = report.rows
         session.scratch["warrant.claimed"] = report.claimed
-        session.scratch["warrant.reconciled"] = report.reconciled
     return True
 
 
@@ -531,9 +513,7 @@ def _warrant_finalize(
         session.scratch.get("warrant.found", []),
         claimed=int(session.scratch.get("warrant.claimed", 0)),
         bulk=bool(session.scratch.get("warrant.bulk", False)),
-        reconciled=bool(session.scratch.get("warrant.reconciled", False)),
         level_done=bool(session.scratch.get("warrant.level_done", False)),
-        resumed=bool(session.scratch.get("warrant.resumed", False)),
         claim=runner.options.claim_warrant is True,
         claim_levels=runner.options.claim_levels is True,
     )
@@ -544,29 +524,6 @@ def _warrant_finalize(
 # ---------------------------------------------------------------------------
 # Reusable sub-graph CustomAction handlers
 # ---------------------------------------------------------------------------
-
-
-def _warrant_resume_level(
-    session: PipelineSession,
-    _context: Context,
-    _argv: CustomAction.RunArg,
-    _params: dict[str, Any],
-) -> bool:
-    runner = session.runner
-    previous_task = runner.task
-    session.cache.invalidate()
-    try:
-        runner.task = "warrant"
-        resumed = bool(warrant_rewards.resume(runner, _rewards_root(session)))
-    finally:
-        runner.task = previous_task
-    session.cache.invalidate()
-    session.subgraph_result.update(
-        status="done",
-        resumed=resumed,
-        message="已核对上次行录等级奖励" if resumed else "无需核对上次行录等级奖励",
-    )
-    return True
 
 
 def _warrant_scan_day_init(
@@ -614,7 +571,7 @@ def _warrant_scan_day_read(
     runner.log(
         f"{warrant.TABS['day']} · 识别 {len(rows)} 项，已领取 {sum(r.status == '已领取' for r in rows)} 项"
     )
-    inspection = warrant.Inspection(info, rows, 0, False)
+    inspection = warrant.Inspection(info, rows, 0)
     session.in_warrant = bool(
         runner.last_state is not None and runner.last_state.key == "warrant_log"
     )
@@ -664,7 +621,6 @@ def register(registry: CallbackRegistry) -> None:
     registry.register_action("Warrant_LevelRewards", _warrant_level_rewards)
     registry.register_action("Warrant_Finalize", _warrant_finalize)
 
-    registry.register_action("Warrant_ResumeLevel", _warrant_resume_level)
     registry.register_action("Warrant_ScanDayInit", _warrant_scan_day_init)
     registry.register_action("Warrant_ScanDayOpen", _warrant_scan_day_open)
     registry.register_action("Warrant_ScanDayRead", _warrant_scan_day_read)

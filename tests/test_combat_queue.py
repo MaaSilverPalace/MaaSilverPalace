@@ -194,7 +194,7 @@ def _stub_daily_result(monkeypatch, run_daily):
     monkeypatch.setattr("msa.pipeline.build_default_registry", lambda: registry)
 
 
-def test_failed_check_keeps_manual_result_but_continues_other_dailies(monkeypatch):
+def test_failed_check_stops_before_other_dailies(monkeypatch):
     menu = panel(("城中大事", 532, 522, "events"))
     replay = Replay(*([menu] * 4))
     runner = replay.runner()
@@ -210,16 +210,16 @@ def test_failed_check_keeps_manual_result_but_continues_other_dailies(monkeypatc
 
     _stub_daily_result(monkeypatch, run_daily)
     assert runner.run(["mail", "sign"]) == "manual"
-    assert ran == ["mail", "sign"] and not replay.actions
+    assert ran == ["mail"] and not replay.actions
     assert [
         (e["task"], e["status"])
         for k, e in events
         if k == "task" and e["status"] != "running"
-    ] == [("enter", "done"), ("mail", "manual"), ("sign", "done")]
+    ] == [("enter", "done"), ("mail", "manual")]
 
 
 @pytest.mark.parametrize("submitted", [False, True])
-def test_confirmed_battle_after_daily_requires_clean_handoff(monkeypatch, submitted):
+def test_failed_daily_never_starts_the_following_battle(monkeypatch, submitted):
     home = panel(("菜单", 1188, 47, "menu"))
     replay = Replay(*([home] * 4))
     runner = replay.runner()
@@ -242,7 +242,7 @@ def test_confirmed_battle_after_daily_requires_clean_handoff(monkeypatch, submit
         runner.run(["estate", "battle"], battle=settings, intent="fight_single")
         == "manual"
     )
-    assert calls == ([] if submitted else [settings])
+    assert calls == []
     assert not replay.actions
 
 
@@ -271,7 +271,7 @@ def test_daily_recovery_requires_unchanged_safe_page(monkeypatch, risk):
     assert ran == ["mail"] and not replay.actions
 
 
-def test_daily_handoff_waits_out_a_moving_menu_before_continuing(monkeypatch):
+def test_failed_daily_never_navigates_even_if_menu_recovers(monkeypatch):
     home = panel(("菜单", 1188, 47, "menu"))
     moved = panel(("菜单", 1070, 40, "menu"))
     recovered = panel(("菜单", 1191, 47, "menu"))
@@ -287,4 +287,4 @@ def test_daily_handoff_waits_out_a_moving_menu_before_continuing(monkeypatch):
 
     _stub_daily_result(monkeypatch, run_daily)
     assert runner.run(["mail", "sign"]) == "manual"
-    assert ran == ["mail", "sign"] and not replay.actions
+    assert ran == ["mail"] and not replay.actions

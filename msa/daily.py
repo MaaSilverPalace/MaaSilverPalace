@@ -136,7 +136,7 @@ def run(runner, settings, root=USER):
     runner.battle_budget = 30
     runner.round_cost = 0
     try:
-        authorize(runner, settings, Ledger(runner.serial, runner.emit, root))
+        authorize(runner, settings, Ledger.for_run(runner, root))
         runner.log(
             f"消耗任意精力 0/1 · {runner.daily_stage} · 单倍 1 局 · 预留 {settings.reserve}"
         )

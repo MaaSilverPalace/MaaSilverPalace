@@ -1,6 +1,7 @@
 import json
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -78,3 +79,36 @@ def test_corrupt_tail_blocks_all_interrupted_updates(ledger, bad_tail):
     with pytest.raises(Manual, match="操作记录读取失败"):
         book.end_interrupted({"battle", "refill"})
     assert not emitted
+
+
+@pytest.mark.parametrize("kind", ["battle", "refill", "gift", "coffee", "estate", "warrant", "level"])
+@pytest.mark.parametrize("state", ["pending", "verified", "complete"])
+def test_run_does_not_read_or_rewrite_old_actions(ledger, kind, state):
+    history, reads, events = ledger
+    task = {"tab": "day", "name": "task"}
+    history.save({"kind": kind, "id": "old", "task": task}, state, "old", claim="double")
+    runner = SimpleNamespace(serial=history.serial, emit=history.emit)
+    book = Ledger.for_run(runner, history.root)
+    assert book.latest(kind) is None
+    fresh = book.preview(kind, task, {}, "fresh", {})
+    assert fresh["id"] != "old"
+    with pytest.raises(Manual):
+        book.authorize(kind, task, "old")
+    pending = book.save(fresh, "pending", "sent")
+    assert Ledger.for_run(runner, history.root).latest(kind) == pending
+    with pytest.raises(Manual):
+        book.preview(kind, task, {}, "duplicate", {})
+    assert [(e["id"], e["state"]) for e in events] == [
+        ("old", state), (fresh["id"], "preview"), (fresh["id"], "pending")
+    ]
+    assert not reads
+
+
+def test_new_request_does_not_require_valid_history(ledger):
+    history, reads, _ = ledger
+    history.path.write_bytes(b"invalid history\n")
+    runner = SimpleNamespace(serial=history.serial, emit=history.emit)
+    book = Ledger.for_run(runner, history.root)
+    row = book.preview("gift", {"tab": "day"}, {}, "new", {})
+    assert book.authorize("gift", row["task"], row["id"]) == row
+    assert not reads

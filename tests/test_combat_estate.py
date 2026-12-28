@@ -72,13 +72,21 @@ def test_estate_waits_for_menu_text_after_closing_sign_in(tmp_path):
     assert rp.actions == [("tap", 970, 414)]
 
 
-def test_dropped_estate_tap_is_recovered_at_most_once(tmp_path, monkeypatch):
-    now = datetime.now()
-    monkeypatch.setattr(
-        estate,
-        "datetime",
-        type("Clock", (datetime,), {"now": lambda: now + timedelta(seconds=20)}),
-    )
+def test_estate_ignores_unreadable_history_but_never_submits_twice_in_a_run(tmp_path):
+    path = tmp_path / "actions.jsonl"
+    old = b'{"unreadable"\n'
+    path.write_bytes(old)
+    rp = Replay(earning(), earning(), board(False), board(False), earning(), earning())
+    runner = rp.runner()
+    assert estate.process_board(runner, earning(), tmp_path)[0] == "done"
+    after = path.read_bytes()
+    assert after.startswith(old) and after != old
+    with pytest.raises(Manual, match="本轮"):
+        estate.process_board(runner, earning(), tmp_path)
+    assert path.read_bytes() == after and rp.actions == [("tap", 301, 119)]
+
+
+def test_unconfirmed_estate_tap_is_never_repeated(tmp_path):
     rp = Replay(
         earning(),  # wait for the assistance reminder to settle
         earning(),
@@ -87,10 +95,10 @@ def test_dropped_estate_tap_is_recovered_at_most_once(tmp_path, monkeypatch):
         board(False),
         board(False),
     )
-    assert "1,082" in estate.run(rp.runner(), tmp_path)[1]
-    assert rp.actions == [("tap", 301, 119)] * 2
-    latest = Ledger("test", None, tmp_path).latest("estate")
-    assert latest["state"] == "complete" and latest["attempt"] == 2
+    with pytest.raises(Manual, match="冷却"):
+        estate.run(rp.runner(), tmp_path)
+    assert rp.actions == [("tap", 301, 119)]
+    assert Ledger("test", None, tmp_path).latest("estate")["state"] == "pending"
 
 
 @pytest.mark.parametrize(
@@ -160,7 +168,7 @@ def test_yesterdays_interruption_does_not_lock_today(tmp_path):
     rp = Replay(earning(), earning(1), earning(2), earning(4), board(False), board(False))
     assert "32,453" in estate.run(rp.runner(), tmp_path)[1]
     assert rp.actions == [("tap", 301, 119)]
-    assert any(
+    assert not any(
         e["state"] == "expired" and e["id"] == old["id"]
         for e in map(json.loads, book.path.read_text("utf-8").splitlines())
     )
@@ -168,12 +176,12 @@ def test_yesterdays_interruption_does_not_lock_today(tmp_path):
     assert current["state"] == "complete" and current["id"] != old["id"]
 
 
-def test_aged_estate_interruption_still_needs_new_harvest_proof(tmp_path):
+def test_old_claim_does_not_change_live_label_target(tmp_path):
     book, row = old_harvest(tmp_path, timedelta(days=1))
-    rp = Replay(*([board()] * 9))
-    with pytest.raises(Manual, match="收益冷却"):
-        estate.run(rp.runner(), tmp_path)
-    assert not rp.actions and book.latest("estate") == row
+    rp = Replay(board(), board(), board(), board(False), board(False))
+    assert estate.run(rp.runner(), tmp_path)[0] == "done"
+    assert rp.actions == [("tap", 324, 85)]
+    assert book.latest("estate")["id"] != row["id"]
 
 
 def test_estate_handoff_to_combat_goes_straight_to_guide(monkeypatch, tmp_path):

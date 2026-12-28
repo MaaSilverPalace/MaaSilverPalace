@@ -12,6 +12,40 @@ from . import pc_ui, screens
 from .vision_view import Hit
 
 
+def recover_refill_stock(view, screen, read_lines):
+    """Recover one isolated digit missed by the full-frame PC text detector."""
+    if (not view.pc or view.size != screens.BASE or screen.size != screens.BASE
+            or view.scene != "energy_refill" or not screens.refill_cancel(view)):
+        return
+    x, y = screens.refill_layout(view).item
+    existing = [h for h in view.hits if not h.icon
+                and abs(h.point[0] - x) <= 39 and abs(h.point[1] - y) <= 10]
+    if len(existing) > 1 or (existing and existing[0].score >= .87):
+        return
+    # The narrow crops must not truncate a longer count. The bright card
+    # outline is outside these strips, and its top glow ends above them.
+    for left, right in ((x - 38, x - 6), (x + 6, x + 38)):
+        if screen.crop((left, y - 3, right, y + 8)).convert("L").getextrema()[1] >= 175:
+            return
+    boxes = ((x - 15, y - 6, 30, 17), (x - 12, y - 7, 24, 18))
+    digit = existing[0].text if existing else None
+    score = 1.0
+    for box in boxes:
+        lines = read_lines(box, .97)
+        if len(lines) != 1 or lines[0].score < .97:
+            return
+        text = lines[0].text.strip()
+        if not re.fullmatch(r"[0-9]", text) or (digit is not None and digit != text):
+            return
+        digit = text
+        score = min(score, lines[0].score)
+    hit = Hit(digit, boxes[0], score)
+    if existing:
+        view.hits[view.hits.index(existing[0])] = hit
+    else:
+        view.hits.append(hit)
+
+
 def recover_scene_cues(view, screen, read_lines):
     """Check reward energy and tutorial arrows before template selection."""
     hits = view.hits

@@ -456,6 +456,13 @@ def test_refill_stops_if_stock_did_not_decrease_or_confirmation_is_pending(tmp_p
         energy.restore(runner, book, "20/240", settings)
     assert clicks == [(1097, 41)]
 
+    old = book.latest("refill")
+    runner, clicks = mock_runner(*refill_frames(2))
+    runner.emit = book.emit
+    assert energy.restore(runner, Ledger.for_run(runner, tmp_path), "20/240", settings) == "80/240"
+    assert clicks == [(1097, 41), (782, 544)]
+    assert book.latest("refill")["id"] != old["id"]
+
 
 def test_empty_inventory_cancels_without_confirming(tmp_path):
     book = Ledger("offline", lambda *a, **kw: None, tmp_path)

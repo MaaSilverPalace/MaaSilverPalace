@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from contextlib import contextmanager
+from copy import deepcopy
 from datetime import datetime
 from uuid import uuid4
 
@@ -80,6 +81,19 @@ class Ledger:
         self.emit = emit
         self.root = root
         self.path = root / "actions.jsonl"
+        self._run_rows = None
+        self.run_battles = None
+
+    @classmethod
+    def for_run(cls, runner, root=USER):
+        """Keep one request's action state across pipeline callbacks and device locks."""
+        book = getattr(runner, "_run_ledger", None)
+        if not isinstance(book, cls) or book.serial != runner.serial or book.root != root:
+            book = cls(runner.serial, runner.emit, root)
+            book._run_rows = {}
+            book.run_battles = {}
+            runner._run_ledger = book
+        return book
 
     def latest(self, kind):
         return self.latest_many((kind,))[kind]
@@ -132,6 +146,8 @@ class Ledger:
 
     def latest_many(self, kinds):
         """Read one snapshot for this device, keeping only the requested kinds."""
+        if self._run_rows is not None:
+            return {kind: deepcopy(self._run_rows.get(kind)) for kind in kinds}
         latest = dict.fromkeys(kinds)
         if not latest or not self.path.exists():
             return latest
@@ -180,22 +196,20 @@ class Ledger:
             stream.write((json.dumps(event, ensure_ascii=False) + "\n").encode("utf-8"))
             stream.flush()
             os.fsync(stream.fileno())
+        if self._run_rows is not None:
+            recorded = deepcopy(event)
+            self._run_rows[event["kind"]] = recorded
+            if event["kind"] == "battle":
+                self.run_battles[event["id"]] = recorded
         self.emit("action", item=event)
         return event
 
     def end_interrupted(self, kinds):
-        """Retire only a proven result or a battle that never sent a claim.
-
-        A request ending says nothing about an input the game may have accepted.
-        Keep the original id, timestamp and values for the normal review path.
-        """
+        """A new task uses live state. Never reuse an interrupted submission."""
         for kind, row in self.latest_many(sorted(kinds)).items():
             if not row or not needs_review(row):
                 continue
-            if kind != "battle":
-                continue
-            # Energy is charged on claiming, not on entering a battle.
-            if not row.get("claim") and not row.get("receipt"):
+            if kind == "battle" and not row.get("claim") and not row.get("receipt"):
                 self.save(row, "cancelled", "历练已中断，未提交领奖")
             elif self._confirmed_result(row):
                 self._finish_result(row)

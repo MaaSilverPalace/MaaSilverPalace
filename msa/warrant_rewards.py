@@ -313,7 +313,7 @@ def record_receipt(book, row, first, second):
         or row["state"] != "pending"
         or row != book.latest("level")
     ):
-        raise Manual("行录物品回执不匹配，请核对原记录")
+        raise Manual("行录物品回执不匹配，已停止")
     text = "、".join(f"×{n}" for n in proof["drops"])
     return book.save(
         row,
@@ -390,6 +390,13 @@ def _popup_control(runner, view, origin, expected):
     if view.scene == expected and runner.last_state.mode == "ready":
         return level_popup(view)
     return None
+
+
+def _retire_empty(book, row, current):
+    # A stable empty rail rules out another claim, but cannot prove the old drops.
+    book.save(row, "expired", "当前已无可领取等级奖励，领取结果未核实，不计入收益",
+              observed=current.balances())
+    raise Manual("当前已无可领取等级奖励，领取结果未核实，已停止")
 
 
 def finish(runner, book, row, *, popup=False):
@@ -518,7 +525,7 @@ def review(runner, book, row):
     if now.scene in ("reward", "item_detail", "item_received"):
         age = (datetime.now() - datetime.fromisoformat(row["at"])).total_seconds()
         if not 0 <= age <= 180:
-            raise Manual("物品回执已超时或不符，请手动回到行录核对")
+            raise Manual("当前物品回执已超时或不符，未点击")
         if now.scene == "item_detail":
             from .warrant_items import resume_detail
 
@@ -526,38 +533,20 @@ def review(runner, book, row):
             if now.scene == "warrant_book":
                 return finish(runner, book, row)
         if not level_popup(now):
-            raise Manual("物品回执不符，请手动回到行录核对")
+            raise Manual("当前物品回执不符，未点击")
         if row["state"] == "pending":
             return verify_popup(runner, book, row)
         return finish(runner, book, row, popup=True)
     if now.scene not in {"home", *warrant.PAGES}:
-        raise Manual("请回到侦探行令核对等级奖励")
+        raise Manual("未确认行录等级奖励页面，已停止")
     if now.scene != "warrant_book":
         warrant.open_warrant(runner, [], scope="核对上次行录")
     if row["state"] == "verified":
         return finish(runner, book, row)
     state = stable(runner)
     if state.ready or state.balances() != row["before"]:
-        raise Manual("上次行录领取尚未核实，不会重复点击")
-    book.save(row, "expired", "已无可领取等级奖励，但未记录到原回执，物品待人工核对")
-    raise Manual("原回执缺失，未计入物品收支。当前已无可领取等级奖励")
-
-
-def resume(runner, root=None):
-    """Review before claiming any new XP, while the original header can still match."""
-    if (
-        not runner.serial
-        or runner.task != "warrant"
-        or runner.options.claim_levels is not True
-    ):
-        raise Manual("未授权此设备核对行录等级奖励")
-    root = USER if root is None else root
-    with exclusive(root):
-        book = Ledger(runner.serial, runner.emit, root)
-        previous = book.latest("level")
-        if previous and previous["state"] in ("pending", "verified"):
-            return review(runner, book, previous)
-    return False
+        raise Manual("未确认等级奖励领取结果，不会重复点击")
+    _retire_empty(book, row, state)
 
 
 def _reserve_click(runner, name):
@@ -632,10 +621,7 @@ def run(runner, *, root=None):
         raise Manual("未授权此设备领取行录等级奖励")
     root = USER if root is None else root
     with exclusive(root):
-        book = Ledger(runner.serial, runner.emit, root)
-        previous = book.latest("level")
-        if previous and previous["state"] in ("pending", "verified"):
-            return review(runner, book, previous)
+        book = Ledger.for_run(runner, root)
         view, _ = warrant.open_warrant(runner, [], quick=True)
         state = inspect(view, require_stats=False)
         if _unsafe(view):

@@ -11,7 +11,7 @@ public sealed record BattleSelection(PracticeSettings? Settings, string Status="
 }
 
 // The local plan is a ceiling. It can never authorize more runs than the
-// confirmed battle settings. Automatic credits are derived from the action log.
+// confirmed battle settings. Only explicit manual marks reduce the next run.
 public sealed record FarmGoal(string Category, string Name, int Limit, DateTime[] Marks,
     [property: JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] int? Tier=null,
     [property: JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] string? Mode=null)
@@ -26,7 +26,7 @@ public sealed record FarmGoal(string Category, string Name, int Limit, DateTime[
 public sealed record FarmPlan(Guid Revision, [property: JsonRequired] bool Enabled,
     [property: JsonRequired] bool Daily, DateTime Since, FarmGoal[] Goals, bool AllowWeekly=false);
 
-public sealed class FarmLine(FarmGoal goal, int verified, int marked, int index, int count,
+public sealed class FarmLine(FarmGoal goal, int marked, int index, int count,
     Action<int> changeLimit, bool isPc = false)
 {
     // A successful map lookup alone does not verify combat and settlement.
@@ -44,15 +44,15 @@ public sealed class FarmLine(FarmGoal goal, int verified, int marked, int index,
         goal.Tier is int t ? PracticeSettings.Tiers[t] : null,
         PracticeSettings.Modes.FirstOrDefault(m=>m.Id==goal.Mode)?.Label
     }.Where(s=>s!=null));
-    public int Done => verified+marked;
+    public int Done => marked;
     public int Left => Math.Max(0,goal.Limit-Done);
     public string Counter => $"{Done} / {goal.Limit}";
     public double Percent => Math.Min(100,100.0*Done/goal.Limit);
-    public string Status => Left==0 ? "已达标" : Weekly ? "周本" : verified>0 ? "已结算" :
+    public string Status => Left==0 ? "已达标" : Weekly ? "周本" :
         VerifiedRoute(goal.Name, isPc) ? "自动" : "试跑";
     public string Color => Left==0 ? "#167557" : Weekly ? "#885700" : "#285781";
     public string Fill => Left==0 ? "#E3F5EE" : Weekly ? "#FFF0CD" : "#E6F0FB";
-    public string Hint => $"{goal.Category} · {goal.Name}\n自动结算 {verified} 局，手动记录 {marked} 局，剩余 {Left} 局。"+
+    public string Hint => $"{goal.Category} · {goal.Name}\n手动记录 {marked} 局，本次最多 {Left} 局。"+
         (Custom ? "\n本副本单独设置了"+Options+"。" : "\n难度和策略跟随战斗设置。")+
         (Status=="试跑" ? "\n自动尝试进本和战斗。整条路线尚未验证，建议先用「仅定位难度页」。" : "")+
         (Weekly ? "\n领取一次消耗 60 精力和 1 次周奖励。开启周奖励后才会挑战，战败不重试。" :
@@ -69,7 +69,7 @@ public sealed partial class Workspace
     private const string FarmFile="battle-plans.json";
     private Dictionary<string,FarmPlan> farmPlans=[];
     private string farmError="";
-    private (string Serial,bool Pc,FarmPlan? Plan,DateTime Day) farmCache;
+    private (bool Pc,FarmPlan? Plan,DateTime Day) farmCache;
     private FarmLine[] farmLines=[];
     private FarmPlan? CurrentFarm => LocalPlan(farmPlans);
     public string[] LegacyFarmKeys => LegacyKeys(farmPlans);
@@ -82,7 +82,7 @@ public sealed partial class Workspace
     private bool NeedsFarmChoice => NeedsChoice(farmPlans);
     public static string[] FarmPeriods { get; }=["每日","累计"];
     public StageInfo[] FarmStages => ReferenceStages;
-    public bool FarmEditable => Idle && farmError=="" && ledgerError=="";
+    public bool FarmEditable => Idle && farmError=="";
     public string? FarmRevision => CurrentFarm?.Revision.ToString("D");
     public bool FarmEnabled
     {
@@ -118,15 +118,11 @@ public sealed partial class Workspace
     {
         get
         {
-            // Goals and manual adjustments are local. Receipts only count on
-            // the device which actually earned them.
-            var serial=IsPc && !PcReady ? "" : HistorySerial;
-            var snapshot=(serial,IsPc,CurrentFarm,day);
+            var snapshot=(IsPc,CurrentFarm,day);
             if(snapshot==farmCache) return farmLines;
             var goals=CurrentFarm?.Goals ?? [];
             var since=FarmFrom;
             farmLines=goals.Select((g,i)=>new FarmLine(g,
-                activities.Cleared.GetValueOrDefault((serial,g.Name))?.Count(at=>at>=since) ?? 0,
                 g.Marks.Count(at=>at>=since),i,goals.Length,
                 n=>ChangeFarm(g,"limit",n),IsPc)).ToArray();
             farmCache=snapshot;
@@ -142,10 +138,10 @@ public sealed partial class Workspace
         FarmStages.Any(s=>s.Category==g.Category && s.Name==g.Name) &&
         !FarmLines.Any(l=>l.Goal.Category==g.Category && l.Goal.Name==g.Name));
     private FarmLine? NextFarm => FarmLines.FirstOrDefault(l=>l.Left>0);
-    public bool FarmInEffect => FarmEnabled || NeedsFarmChoice || farmError!="" || ledgerError!="";
+    public bool FarmInEffect => FarmEnabled || NeedsFarmChoice || farmError!="";
     public string FarmProgress => HasFarmGoals ?
-        $"已刷 {FarmLines.Sum(l=>l.Done)} 局 · 还差 {FarmLines.Sum(l=>l.Left)} 局" : "未添加副本";
-    private string FarmBlock => farmError!="" ? farmError : ledgerError!="" ? ledgerError :
+        $"手动记录 {FarmLines.Sum(l=>l.Done)} 局 · 本次计划 {FarmLines.Sum(l=>l.Left)} 局" : "未添加副本";
+    private string FarmBlock => farmError!="" ? farmError :
         NeedsFarmChoice ? "请在体力计划中选择旧计划或添加副本新建计划" :
         !FarmEnabled ? "" : !HasFarmGoals ? "计划为空，已暂停自动战斗" :
         NextFarm==null ? "刷本计划已完成" :
@@ -186,8 +182,8 @@ public sealed partial class Workspace
         !FarmEnabled ? "计划已停用，按战斗设置运行实战锻炼" :
         $"{BattleName}剩 {NextFarm!.Left} 局 · "+(NextBattle.AutoEnergy ? "按可用精力刷本" :
             $"本次共 ≤ {EffectiveBattle(NextBattle)?.RoundLimit ?? 0} 局");
-    public string FarmHint => "按顺序执行，结算后计数，达标后切换下一个副本。双倍奖励算一局。\n"+
-        (FarmPeriod==0 ? "国服每天 04:00 刷新。" : $"累计从 {FarmFrom:MM/dd HH:mm} 起的进度。")+
+    public string FarmHint => "每次运行按计划局数减去手动记录，依次挑战各副本。双倍奖励算一局。\n"+
+        (FarmPeriod==0 ? "手动记录每天 04:00 重置。" : $"累计 {FarmFrom:MM/dd HH:mm} 起的手动记录。")+
         "点副本右侧的「…」可单独设置难度和策略。所有副本共用预留精力和消耗上限。";
     public string FarmMessage(PracticeSettings battle) => $"刷本计划 · {FarmProgress}"+
         (battle.AutoEnergy ? "" : $" · 本次共 ≤ {battle.RoundLimit} 局");
@@ -196,7 +192,6 @@ public sealed partial class Workspace
 
     public BattleSelection SelectBattle(PracticeSettings original, RunBinding binding, bool single=false)
     {
-        if(ledgerError!="") return new(null,"failed",ledgerError);
         if(farmError!="" || NeedsFarmChoice) return new(null,"failed",FarmBlock);
         if(binding.FarmRevision!=FarmRevision || FarmEnabled && AllowWeekly && !binding.AllowWeekly)
             return new(null,"failed","刷本计划已变化，请重新核对目标和授权");
@@ -264,8 +259,6 @@ public sealed partial class Workspace
             (BattleStages.Weekly.Contains(e.Task.Name.Split('·')[0]) ? e.Claim=="weekly" : e.Claim is "single" or "double");
         var settled=claims.Where(Verified).ToArray();
         snapshot.Settled=settled.GroupBy(e=>e.Serial).ToDictionary(g=>g.Key,g=>g.ToArray());
-        snapshot.Cleared=settled
-            .GroupBy(e=>(e.Serial,e.Task.Name.Split('·')[0])).ToDictionary(g=>g.Key,g=>g.Select(e=>e.ClaimAt ?? e.At).ToArray());
         try { snapshot.Plans=ReadFarms(); }
         catch(Exception ex) when(LocalStore.StorageError(ex)) { snapshot.Plans=null; }
     }

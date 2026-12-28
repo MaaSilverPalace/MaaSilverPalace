@@ -113,7 +113,6 @@ class Runner(EnterTasks, RewardTasks):
         self.sent = Counter()
         self.confirmed_signs = []
         self.recovered = False
-        self.level_reviewed = False
         self.claim_started = False
         self.battle_pending = False
         self.monthly_unconfirmed = False
@@ -250,11 +249,7 @@ class Runner(EnterTasks, RewardTasks):
                 from .warrant_rewards import receipt_button
 
                 if receipt_button(current):
-                    if "reward" in scenes:
-                        return current
-                    raise Manual(
-                        "检测到行录奖励弹窗，已停止"
-                    )
+                    raise Manual("检测到行录奖励弹窗，已停止")
             if (
                 self.last_state.mode == "ready"
                 and current.scene in scenes

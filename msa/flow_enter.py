@@ -214,10 +214,10 @@ class EnterTasks:
             message += "（月卡已点击领取，未看到奖励回执）"
         return message
 
-    def enter(self, next_task, *, recovering=False, before_warrant=False):
+    def enter(self, next_task, *, recovering=False):
         budget = self.prepare_entry(recovering=recovering)
         valid = entry.entrances(
-            next_task, self.options.claim_levels, before_warrant,
+            next_task,
             pc=getattr(self.device, "is_pc", False) is True,
         )
         monthly_scenes = {"monthly_card", "monthly_card_reward"}
@@ -259,48 +259,12 @@ class EnterTasks:
             self.wait_for_restart(self.clock() + self.timeout)
             budget = LaunchBudget(self.clock() + self.timeout)
         screen = self.settle_monthly(screen)
-        if screen.scene == "item_received" and self.options.claim_levels and (
-            next_task == "warrant" or before_warrant
-        ):
-            from . import warrant_rewards
-
-            previous = self.task
-            try:
-                self.task = "warrant"
-                if warrant_rewards.resume(self):
-                    self.level_reviewed = True
-                    screen = self.until(
-                        {"warrant_book"}, self.timing.page_seconds, "未确认返回行录"
-                    )
-            finally:
-                self.task = previous
         if screen.scene == "item_received":
             self.dismiss_award(screen, "已有物品结果", "previous")
             screen = self.until(
                 valid - {"item_received"},
                 self.timing.page_seconds,
                 "关闭物品结果后未确认页面",
-            )
-        if screen.scene in ("reward", "item_detail"):
-            from . import warrant_rewards
-
-            if screen.scene == "reward" and not warrant_rewards.receipt_button(screen):
-                raise Manual("当前弹窗不是可核对的行录回执，未点击")
-            if not before_warrant:
-                return "done", "已确认物品画面，准备核对上次行录记录"
-            # A previous run can have stopped on the final receipt. Verify it
-            # before the first daily, without moving a new claim ahead of XP.
-            previous = self.task
-            try:
-                self.task = "warrant"
-                if not warrant_rewards.resume(self):
-                    raise Manual("当前物品画面没有对应的行录提交记录，未操作")
-                self.level_reviewed = True
-            finally:
-                self.task = previous
-            self.log("已核对上次行录奖励，继续本次队列")
-            screen = self.until(
-                {"warrant_book"}, self.timing.page_seconds, "核对后未确认行录"
             )
         if next_task:
             screen = entry.unwind(self, screen, TASK_PAGES[next_task])

@@ -16,7 +16,7 @@ RETURN_PAGES = LAYERS | {
 }
 
 
-def entrances(task, levels, before_warrant, *, pc=False):
+def entrances(task, *, pc=False):
     from .flow import TASK_PAGES
 
     pages = RETURN_PAGES | TASK_PAGES.get(task, set())
@@ -26,8 +26,6 @@ def entrances(task, levels, before_warrant, *, pc=False):
             pages.add("battle_map")
     if task in ("mail", "sign"):
         pages.add("item_received")
-    if levels and (task == "warrant" or before_warrant):
-        pages.update(("reward", "item_detail", "item_received"))
     return pages
 
 

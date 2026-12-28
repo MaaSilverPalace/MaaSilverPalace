@@ -172,7 +172,7 @@ def test_estate_paid_assistance_above_income_is_not_a_board(pc):
     assert not dev.inputs
 
 
-def test_estate_android_missed_retry_and_stale_archive(tmp_path, monkeypatch):
+def test_estate_android_no_retry_no_archive_on_unconfirmed_tap(tmp_path):
     pdir = _prepare_daily_pipeline_dir(tmp_path)
     root2 = tmp_path / "retry_root"
     root2.mkdir(parents=True, exist_ok=True)
@@ -184,27 +184,15 @@ def test_estate_android_missed_retry_and_stale_archive(tmp_path, monkeypatch):
     with book.path.open("a", encoding="utf-8") as f:
         f.write(json.dumps(old_row) + "\n")
 
-    now_base = datetime.now()
-    monkeypatch.setattr(
-        estate_mod,
-        "datetime",
-        type("Clock", (datetime,), {"now": lambda: now_base + timedelta(seconds=20)}),
-    )
-    taps = [0]
-
-    def on_retry(action, dev):
-        if action == ("tap", 301, 119):
-            taps[0] += 1
-            if taps[0] == 1:
-                dev.frames = [estate_earning(i) for i in range(6)]
-            else:
-                dev.frames = [estate_board(ready=False)]
+    def on_submit(action, dev):
+        assert action == ("tap", 301, 119)
+        dev.frames = [estate_earning(i) for i in range(6)]
 
     runner_r, dev_r, _, _ = _make_runner(
         [estate_earning(0)],
         serial="emu-retry",
         options=TaskOptions(claim_estate=True),
-        on_input=on_retry,
+        on_input=on_submit,
     )
     assert (
         run_pipeline(
@@ -214,13 +202,13 @@ def test_estate_android_missed_retry_and_stale_archive(tmp_path, monkeypatch):
             registry=_daily_registry(),
             pipeline_dir=pdir,
         )
-        == "done"
+        == "manual"
     )
-    assert dev_r.inputs == [(301, 119), (301, 119)]
+    assert dev_r.inputs == [(301, 119)]
     history = [json.loads(line) for line in book.path.read_text("utf-8").splitlines()]
-    assert any(r["id"] == old_row["id"] and r["state"] == "expired" for r in history)
+    assert [r for r in history if r["id"] == old_row["id"]][-1] == old_row
     latest = book.latest("estate")
-    assert latest["state"] == "complete" and latest["attempt"] == 2
+    assert latest["state"] == "pending" and latest["id"] != old_row["id"]
 
 
 @pytest.mark.parametrize("blocked", [False, True])

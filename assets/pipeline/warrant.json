@@ -187,15 +187,6 @@
     "pre_delay": 0,
     "post_delay": 0
   },
-  "Warrant_ResumeLevel": {
-    "recognition": { "type": "DirectHit" },
-    "action": {
-      "type": "Custom",
-      "param": { "custom_action": "Warrant_ResumeLevel" }
-    },
-    "pre_delay": 0,
-    "post_delay": 0
-  },
   "Warrant_ScanDay": {
     "recognition": { "type": "DirectHit" },
     "action": {

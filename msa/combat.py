@@ -51,7 +51,7 @@ from .combat_settlement import (
 from .combat_stage import check_stage_labels, stage
 from .dungeons import energy_cost
 from .flow import Manual
-from .ledger import Ledger, exclusive, needs_review
+from .ledger import Ledger, exclusive
 from .party import Party
 from .practice import local_view
 from .rotation import WAIT, Rotation
@@ -510,18 +510,8 @@ def once(runner, settings, root):
     ):
         raise Manual("请先校准场内退出、普攻和奖励标记")
     with exclusive(root):
-        book = Ledger(runner.serial, runner.emit, root)
-        previous = book.latest("battle")
-        if previous and needs_review(previous):
-            book.end_interrupted({"battle"})
-            if needs_review(book.latest("battle")):
-                runner.battle_pending = True
-                raise Manual("上次已提交领奖，待核对，未重复执行")
-        old = book.latest("refill")
-        if old and old["state"] in ("pending", "verified"):
-            runner.battle_pending = True
-            raise Manual("本次已提交稳定剂使用请求，不重复使用")
-        # A second window may have settled a fight since the start of this queue.
+        book = Ledger.for_run(runner, root)
+        # Recheck the saved plan and rounds settled in this request under the lock.
         daily_stage = getattr(runner, "daily_stage", None)
         if daily_stage is not None:
             from . import daily
@@ -678,7 +668,7 @@ def validate(settings, intent):
 def run_battles(runner, settings, root=USER):
     single = getattr(runner, "single_stage", None)
     try:
-        book = Ledger(runner.serial, runner.emit, root)
+        book = Ledger.for_run(runner, root)
         if single is not None:
             farming.stage_allowance(book, runner.farm_revision, single)
             targets = None

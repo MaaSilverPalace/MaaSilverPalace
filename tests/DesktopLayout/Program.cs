@@ -1358,89 +1358,31 @@ internal static class Program
         }
         var beforePending=File.ReadAllBytes(ledger);
         var blank=JsonSerializer.SerializeToElement<object?>(null);
-        if((payout with {Matched=null}).NeedsReview)
-            throw new InvalidOperationException("Legacy receipts without a matched flag cannot be reviewed as explicit mismatches.");
-        WriteEvent(payout with {Matched=false,ClaimAt=when});
-        WriteEvent(income with {State="pending",After=blank});
-        var dueReview=vm.PendingReviews.Single(e=>e.Kind=="estate");
-        var battleReview=vm.PendingReviews.Single(e=>e.Kind=="battle");
-        vm.Busy=true;
-        if(vm.ShowReviews || vm.ReviewRequest(dueReview)!=null || vm.ReviewRequest(battleReview,archive:true)!=null)
-            throw new InvalidOperationException("A running worker permitted an overlapping review.");
-        vm.Busy=false;
-        var checkRequest=JsonSerializer.SerializeToElement(vm.ReviewRequest(dueReview));
-        Save("pending-review",874,523);
-        if(!OnPage(Named<Button>("ReviewPending")))
-            throw new InvalidOperationException("A pending action has no visible recovery control.");
-        if(!vm.ShowReviews || vm.PendingReviews.Length!=2 ||
-           checkRequest.GetProperty("mode").GetString()!="check" ||
-           checkRequest.GetProperty("token").GetString()!="bonds" ||
-           checkRequest.GetProperty("serial").GetString()!=vm.DeviceAddress ||
-           checkRequest.GetProperty("mission").GetProperty("tab").GetString()!="estate" ||
-           vm.ReviewRequest(dueReview with {Serial="other"})!=null ||
-           vm.ReviewRequest(dueReview with {Id="old"})!=null)
-            throw new InvalidOperationException("A review lost its original device, operation or mission.");
-        var archiveRequest=JsonSerializer.SerializeToElement(vm.ReviewRequest(battleReview,archive:true));
-        if(!battleReview.CanArchiveUnverified || dueReview.CanArchiveUnverified ||
-           JsonSerializer.SerializeToElement(vm.ReviewRequest(battleReview)).GetProperty("mode").GetString()!="check" ||
-           archiveRequest.GetProperty("mode").GetString()!="archive" ||
-           archiveRequest.GetProperty("serial").GetString()!=vm.DeviceAddress ||
-           archiveRequest.GetProperty("token").GetString()!=battleReview.Id ||
-           archiveRequest.GetProperty("mission").GetProperty("name").GetString()!=battleReview.Task.Name ||
-           vm.ReviewRequest(dueReview,archive:true)!=null ||
-           vm.ReviewRequest(battleReview with {Serial="other"},archive:true)!=null ||
-           vm.ReviewRequest(battleReview with {Id="outdated"},archive:true)!=null ||
-           vm.ReviewRequest(battleReview with {Claim="double"},archive:true)!=null ||
-           vm.ReviewRequest(battleReview with {Matched=null},archive:true)!=null ||
-           (battleReview with {State="verified",Matched=null}).CanArchiveUnverified)
-            throw new InvalidOperationException("Archive must be explicit and bound to a matching unresolved operation.");
-        if(warrantPage.FindName("ReviewResource")!=null || warrantPage.FindName("ArchiveResource")!=null ||
-           vm.ResourceRows.Any(row=>row.ActionId is "bonds" or "burn"))
+        var oldClaim=payout with {State="pending",Claim="double",Matched=null,Receipt=false,After=blank};
+        var oldRefill=oldClaim with {Kind="refill",Id="stabilizer",Task=new("refill","稳定剂",""),Claim=null};
+        var oldIncome=income with {State="pending",After=blank};
+        foreach(var attempt in new[] {oldClaim,oldRefill,oldClaim with {State="verified"},
+            oldRefill with {State="verified"},payout with {Matched=null},payout with {Matched=false},
+            oldIncome,oldIncome with {Kind="gift",Id="old-gift"},oldIncome with {Kind="coffee",Id="old-coffee"},
+            oldIncome with {Kind="level",Id="old-level"},oldIncome with {Kind="warrant",Id="old-warrant"}})
+        {
+            WriteEvent(attempt);
+            if(attempt.Completed || attempt.CanArchiveUnverified || vm.ShowReviews ||
+               vm.ReviewRequest(attempt)!=null || vm.ReviewRequest(attempt,archive:true)!=null)
+                throw new InvalidOperationException("Interrupted tasks must not become receipts or review actions.");
+        }
+        vm.RefreshActivities();
+        if(vm.PendingReviews.Length!=0 || OnPage(Named<Button>("ReviewPending")) ||
+           warrantPage.FindName("ReviewResource")!=null || warrantPage.FindName("ArchiveResource")!=null ||
+           vm.ResourceRows.Any(row=>row.ActionId is "bonds" or "burn" or "stabilizer" || row.ActionId.StartsWith("old-")))
             throw new InvalidOperationException("An unfinished action exposed a receipt or a review prompt.");
         WriteEvent(payout with {Matched=false,Settlement="result",After=blank});
-        if(vm.PendingReviews.Any(e=>e.Kind=="battle") || vm.ResourceRows.Any(r=>r.ActionId=="burn"))
+        if(vm.ResourceRows.Any(r=>r.ActionId=="burn"))
             throw new InvalidOperationException("Live events should update IDs without reloading disk history.");
-        if(vm.ReviewRequest(battleReview,archive:true)!=null)
-            throw new InvalidOperationException("A settled battle still allowed archiving from a stale menu.");
         vm.RefreshActivities();
         if(vm.ResourceRows.Single(r=>r.ActionId=="burn" && r.Name.StartsWith("精力")) is not {After:"—",Delta:"-30"} ||
            vm.BriefBattles!="1 局" || vm.BriefSpent!="30 点")
             throw new InvalidOperationException("Result screen should count once without inventing a balance.");
-        WriteEvent(dueReview with {State="expired",Message="原记录已过期"});
-        vm.RefreshActivities();
-        if(vm.ShowReviews || !vm.ReviewResult(dueReview,"manual","过期").Contains("未核实") ||
-           vm.ResourceRows.Any(r=>r.ActionId==dueReview.Id))
-            throw new InvalidOperationException("Expired actions must be shown as unverified and excluded from income.");
-        var levelReview=income with {Kind="level",Id="old-level",State="pending",Task=new("level","行录等级奖励",""),After=blank};
-        WriteEvent(levelReview);
-        if(!levelReview.CanArchiveUnverified ||
-           JsonSerializer.SerializeToElement(vm.ReviewRequest(levelReview)).GetProperty("mode").GetString()!="check" ||
-           JsonSerializer.SerializeToElement(vm.ReviewRequest(levelReview,archive:true)).GetProperty("mode").GetString()!="archive" ||
-           vm.ReviewRequest(levelReview with {Task=new("level","其他奖励","")},archive:true)!=null)
-            throw new InvalidOperationException("A level review was archived by default or lost its mission.");
-        WriteEvent(levelReview with {State="expired",Message="手动归档"});
-        if(vm.ReviewRequest(levelReview,archive:true)!=null || vm.ShowReviews ||
-           !vm.ReviewResult(levelReview,"done","",archive:true).Contains("已归档为未核实") ||
-           vm.ResourceRows.Any(r=>r.ActionId==levelReview.Id))
-            throw new InvalidOperationException("A manually archived record reported income or remained actionable.");
-        var resetAt=Workspace.GameDayStart(DateTime.Now);
-        var oldSeason=levelReview with {Kind="warrant",Id="old-season",At=resetAt.AddSeconds(-1),
-            Task=new("warrant","本期纪事","1/1"),Before=JsonSerializer.SerializeToElement(new {tab="season",window="season"})};
-        WriteEvent(oldSeason);
-        if(!oldSeason.CanArchiveUnverified || (oldSeason with {At=resetAt}).CanArchiveUnverified ||
-           (oldSeason with {SubmittedAt=resetAt}).CanArchiveUnverified ||
-           !(oldSeason with {At=resetAt,SubmittedAt=oldSeason.At}).CanArchiveUnverified ||
-           (oldSeason with {State="verified"}).CanArchiveUnverified ||
-           (oldSeason with {Before=JsonSerializer.SerializeToElement(new {tab="season"})}).CanArchiveUnverified ||
-           (oldSeason with {Before=JsonSerializer.SerializeToElement(new {tab="week"})}).CanArchiveUnverified ||
-           (oldSeason with {Before=JsonSerializer.SerializeToElement(new {tab="day"})}).CanArchiveUnverified ||
-           (oldSeason with {Before=blank}).CanArchiveUnverified ||
-           JsonSerializer.SerializeToElement(vm.ReviewRequest(oldSeason)).GetProperty("mode").GetString()!="check" ||
-           JsonSerializer.SerializeToElement(vm.ReviewRequest(oldSeason,archive:true)).GetProperty("mode").GetString()!="archive")
-            throw new InvalidOperationException("Only an explicitly selected pending season warrant from an earlier game day can be archived.");
-        WriteEvent(oldSeason with {Before=JsonSerializer.SerializeToElement(new {tab="week"})});
-        if(vm.ReviewRequest(oldSeason,archive:true)!=null)
-            throw new InvalidOperationException("A stale season menu archived a different warrant.");
         File.WriteAllBytes(ledger,beforePending);
         vm.RefreshActivities();
         WriteEvent(payout with {Id="another",Loot=new(){["盎司"]=1600}});
@@ -1453,7 +1395,7 @@ internal static class Program
         WriteEvent(payout with {State="pending"});
         WriteEvent(payout);
         vm.RefreshActivities();
-        if(vm.ShowReviews || vm.ReviewRequest(dueReview)!=null)
+        if(vm.ShowReviews || vm.ReviewRequest(oldIncome)!=null)
             throw new InvalidOperationException("A settled action was offered for review.");
         vm.AllTasks.Single(t=>t.Id=="estate").Set("done","地产收益已核对 · 证券 +3,220 · 古董币 +73");
         vm.BattleTask.Set("done","单倍 1 局 · 消耗 30 精力 · 燃烧实验·二阶 · 击败 7/7");

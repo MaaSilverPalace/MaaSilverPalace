@@ -220,7 +220,7 @@ def test_resource_failures_are_saved_before_the_other_page_opens(tmp_path, monke
     assert all(r["task"] == "resources" and len(r["frames"]) == 1 for r in reports)
 
 
-def test_queue_saves_failing_page_before_handoff_and_resets_next_task(tmp_path, monkeypatch):
+def test_queue_saves_failing_page_then_stops_until_a_new_request(tmp_path, monkeypatch):
     from msa.pipeline.actions import begin_task
 
     runner, device, _ = _make_runner(
@@ -229,7 +229,7 @@ def test_queue_saves_failing_page_before_handoff_and_resets_next_task(tmp_path, 
     )
 
     def execute(session, entry, *args, **kwargs):
-        if entry == "Estate_Start":
+        if "mail" not in session.queue:
             begin_task(session, "estate")
             runner.observe()
             session.capture_error(DeviceError("读取地产页面失败"))
@@ -239,19 +239,16 @@ def test_queue_saves_failing_page_before_handoff_and_resets_next_task(tmp_path, 
             session.capture_error(Manual("未能确认附件状态"))
         return False, session
 
-    def handoff():
-        (report,) = evidence(tmp_path)
-        assert report["task"] == "mail" and report["frames"][0]["scene"] == "mailbox"
-        runner.observe()  # Navigation must not overwrite the failure or leak to the next task.
-        return True
-
     monkeypatch.setattr("msa.pipeline.runtime.execute_graph", execute)
-    monkeypatch.setattr(runner, "_daily_handoff", handoff)
-    request = {"op": "run", "tasks": ["mail", "estate"]}
-    assert run_pipeline(runner, request, root=tmp_path) == "failed"
+    monkeypatch.setattr(runner, "_daily_handoff", lambda: pytest.fail("unexpected handoff"))
+    assert run_pipeline(runner, {"op": "run", "tasks": ["mail", "estate"]}, root=tmp_path) == "manual"
+    (report,) = evidence(tmp_path)
+    assert report["task"] == "mail" and report["frames"][0]["scene"] == "mailbox"
+    assert device.captures == 1 and not device.taps
+    assert run_pipeline(runner, {"op": "run", "tasks": ["estate"]}, root=tmp_path) == "failed"
     reports = evidence(tmp_path)
     assert {(r["task"], r["status"]) for r in reports} == {
         ("mail", "manual"), ("estate", "failed")
     }
     assert len(reports) == 2 and all(len(r["frames"]) == 1 for r in reports)
-    assert device.captures == 3 and not device.taps
+    assert device.captures == 2 and not device.taps

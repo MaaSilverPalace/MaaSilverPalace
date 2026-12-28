@@ -337,10 +337,22 @@ def single_loot(vision, image, view, task):
     return {material: int(qty), "盎司": amount, "声望": 150}
 
 
+_PC_BONUS_COLUMNS = (417, 514, 612, 711, 809)
+
+
 def _bonus_slots(view):
-    """Only badges attached to a drop in the first row identify a double payout."""
-    xs, y = ((417, 514, 612, 711, 809), 300) if view.pc else ((360, 483, 606, 728), 289)
-    return frozenset(x for x in xs if s.at(view, "双倍", x, y, 12, 9, .93))
+    """Match first-row badges by layout and column across consecutive frames."""
+    def row(columns, y, tolerance=9):
+        return frozenset((x, y) for x in columns if s.at(view, "双倍", x, y, 12, tolerance, .93))
+
+    if not view.pc:
+        return row((360, 483, 606, 728), 289)
+    # A scrolling grid raises the first row by 12 px and can fill all six
+    # columns. Require alignment across columns, not an isolated label.
+    raised = row((*_PC_BONUS_COLUMNS, 908), 288, 6)
+    if len(raised) >= 2:
+        return raised
+    return row(_PC_BONUS_COLUMNS, 300)
 
 
 def pc_double_grid(view):
@@ -349,7 +361,7 @@ def pc_double_grid(view):
         view.pc
         and s.victory(view)
         and len([h for h in view.hits if not h.icon and h.text == "双倍"]) == 5
-        and len(_bonus_slots(view)) == 5
+        and _bonus_slots(view) == frozenset((x, 300) for x in _PC_BONUS_COLUMNS)
         and s.at(view, "消耗[：:]30", 809, 627, 17, 9, .92)
         and s.at(view, "150", 781, 387, 14, 9, .93)
         and s.at(view, "150", 683, 497, 14, 9, .93)
@@ -360,7 +372,7 @@ def pc_double_grid(view):
 class _Receipt:
     loot: dict[str, int]
     button: Hit | None = None
-    slots: frozenset[int] = frozenset()
+    slots: frozenset[tuple[int, int]] = frozenset()
     counters: tuple[str, int] | None = None
 
 

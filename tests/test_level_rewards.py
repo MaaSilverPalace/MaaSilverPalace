@@ -394,10 +394,10 @@ def test_unitemized_plain_popup_checks_rail_without_crediting_items(tmp_path):
 def test_uncertain_submission_stays_pending_and_review_never_collects(tmp_path):
     d = RailDevice(tmp_path)
     r = runner(d)
-    p = rail.submit(r, d.book, rail.stable(r))
+    p = rail.submit(r, Ledger.for_run(r, tmp_path), rail.stable(r))
     d.frames = [book_view(True)]
     with pytest.raises(Manual):
-        warrant.run_warrant(runner(d), tmp_path)
+        warrant.run_warrant(r, tmp_path)
     req = {"mode": "check", "serial": "test", "mission": rail.TASK, "token": "other"}
     with pytest.raises(Manual):
         jobs.run(r, req, tmp_path)
@@ -426,19 +426,31 @@ def test_missing_popup_or_changed_header_cannot_invent_credit(tmp_path):
     assert d.inputs == [rail.CLAIM]
 
 
-def test_restart_at_receipt_recovers_previous_submission_without_resending(tmp_path):
+@pytest.mark.parametrize("verified", [False, True])
+def test_fresh_run_ignores_an_old_level_record_even_after_header_changes(tmp_path, verified):
+    d = RailDevice(tmp_path)
+    r = runner(d)
+    row = rail.submit(r, d.book, rail.stable(r))
+    if verified:
+        row = rail.record_receipt(d.book, row, reward(), reward())
+    changed = book_view(False)
+    changed.hits[2] = hit("6", 192, 125)
+    d.frames = [changed]
+    assert warrant.run_warrant(runner(d), tmp_path)[0] == "empty"
+    assert d.book.latest("level") == row
+    assert d.inputs == [rail.CLAIM]
+
+
+def test_restart_at_receipt_stops_without_reusing_previous_confirmation(tmp_path):
     d = RailDevice(tmp_path)
     r = runner(d)
     pending = rail.submit(r, d.book, rail.stable(r))
-    resumed = runner(d)
-    resumed.task = "enter"
-    assert resumed.enter("warrant")[0] == "done"
+    fresh = runner(d)
+    fresh.task = "enter"
+    with pytest.raises(Manual, match="检测到行录奖励弹窗"):
+        fresh.enter("warrant")
     assert d.inputs == [rail.CLAIM]
-    resumed.task = "warrant"
-    assert warrant.run_warrant(resumed, tmp_path)[0] == "reconciled"
-    assert d.inputs == [rail.CLAIM, (779, 654)]
-    assert d.book.latest("level")["id"] == pending["id"]
-    assert d.book.latest("level")["state"] == "complete"
+    assert d.book.latest("level") == pending
 
 
 def test_chronicle_level_up_is_claimed_in_the_same_pass(tmp_path):
@@ -491,43 +503,19 @@ def test_chronicle_level_up_is_claimed_in_the_same_pass(tmp_path):
 @pytest.mark.parametrize(
     "interrupted", ["pending", "receipt", "first_detail", "second_detail"]
 )
-def test_free_daily_can_resume_its_own_level_receipt_before_mail(
-    tmp_path, monkeypatch, interrupted
-):
-    from tests.msa_replay import mail_menu, page
-
-    class Daily(RailDevice):
-        def tap(self, x, y):
-            if (x, y) == (1185, 42):
-                assert self.book.latest("level")["state"] == "complete"
-                self.frames = [
-                    mail_menu(icon("mail", 1019, 187), icon("warrant", 1060, 314))
-                ]
-            elif (x, y) == (1019, 187):
-                inbox = page("删除已读", "暂无可领取附件")
-                inbox.hits.append(icon("close", 1185, 42))
-                self.frames = [inbox]
-            elif (x, y) == (1060, 314):
-                self.frames = [book_view(False)]
-            else:
-                return super().tap(x, y)
-            self.inputs.append((x, y))
-
+def test_daily_never_reuses_a_level_receipt_before_mail(tmp_path, monkeypatch, interrupted):
     monkeypatch.setattr(rail, "USER", tmp_path)
-    d = Daily(tmp_path, True)
+    d = RailDevice(tmp_path, True)
     r = runner(d)
     row = rail.submit(r, d.book, rail.stable(r))
     if interrupted != "pending":
-        rail.record_receipt(d.book, row, reward(True), reward(True))
+        row = rail.record_receipt(d.book, row, reward(True), reward(True))
     if interrupted.endswith("detail"):
         d.frames = [detail(int(interrupted == "second_detail"))]
     r = runner(d)
-    assert r.run(["mail", "warrant"]) == "done", d.events[-1]
-    assert d.events[-1][1]["status"] == "reconciled"
-    assert d.inputs == [rail.CLAIM] + (
-        [(1047, 117)] if interrupted.endswith("detail") else []
-    ) + [(779, 654), (1185, 42), (1019, 187), (1185, 42), (1060, 314)]
-    assert d.book.latest("level")["id"] == row["id"]
+    assert r.run(["mail", "warrant"]) == "manual"
+    assert d.inputs == [rail.CLAIM]
+    assert d.book.latest("level") == row
 
 
 @pytest.mark.parametrize(

@@ -46,7 +46,7 @@ internal static class FarmChecks
         var manual=state.FarmStages.Single(s=>s.Name=="资金筹集");
         var verifiedPc=new FarmGoal("手法积累","凶手的执意",1,[]);
         var gravity=new FarmGoal("潜质探索","重力实验",1,[]);
-        static FarmLine Line(FarmGoal goal,bool pc) => new(goal,0,0,0,1,_=>{},pc);
+        static FarmLine Line(FarmGoal goal,bool pc) => new(goal,0,0,1,_=>{},pc);
         Check(Line(verifiedPc,true).Status=="自动" && Line(verifiedPc,false).Status=="试跑" &&
               Line(gravity,true).Status=="自动" && Line(gravity,false).Status=="试跑" &&
               Line(new("日常筹备","资金筹集",1,[]),true).Status=="试跑" &&
@@ -68,7 +68,7 @@ internal static class FarmChecks
         smart.ChangeFarm(smart.FarmLines[0].Goal,"mark");
         var auto=smart.EffectiveBattle(smart.NextBattle)!;
         var run=smart.BattleRunSummary(auto);
-        Check(smart.FarmMessage(auto)=="刷本计划 · 已刷 1 局 · 还差 9 局" &&
+        Check(smart.FarmMessage(auto)=="刷本计划 · 手动记录 1 局 · 本次计划 9 局" &&
             smart.ForecastCount=="按精力" && !smart.FarmSummary.Contains("≤") &&
             run.Contains("智能清体力") && !run.Contains("局以内") && !run.Contains("×") &&
             !smart.TimerBattleHint.Contains("局以内"), "Auto mode advertised a fixed run count. "+run);
@@ -163,28 +163,28 @@ internal static class FarmChecks
             Append("lost",serial,false);
             Append("different","another",true);
             state=Fresh();
-            Check(state.SelectBattle(timer,beforeRun).Settings?.Rounds==2,
-                "Remaining quota did not refresh after startup.");
+            Check(state.SelectBattle(timer,beforeRun).Settings?.Rounds==4,
+                "Past victories reduced the next scheduled run.");
             Check(state.SelectBattle(timer with {Reserve=240},beforeRun) is {Status:"skip",BlocksClose:true},
                 "An invalid budget was reported as full quota.");
-            Check(state.FarmLines[0] is { Done:2, Left:2, CanUndo:false },"Wrong accounting of wins, retries or defeats.");
+            Check(state.FarmLines[0] is { Done:0, Left:4, CanUndo:false },"Run history changed the local plan.");
             Check(state.ResourceHint.Contains("2 局 · 消耗 90 精力") &&
                 state.DailyLoot?.Contains(4600.ToString("N0"))==true,"Daily spending must count each verified payout once.");
-            Check(state.EffectiveBattle(timer) is {Rounds:2,Maximum:120,Tier:2},"Saved plan lost across restart.");
+            Check(state.EffectiveBattle(timer) is {Rounds:4,Maximum:240,Tier:2},"Saved plan lost across restart.");
             Check(state.EffectiveBattle(timer with {Rounds=1})?.Rounds==1,"Plan expanded per-run cap.");
             state.ChangeFarm(state.FarmLines[0].Goal,"mark");
-            Check(state.EffectiveBattle(timer)?.Rounds==1 && Fresh().FarmLines[0].Done==3,"Lost manual record after restart.");
+            Check(state.EffectiveBattle(timer)?.Rounds==3 && Fresh().FarmLines[0].Done==1,"Lost manual record after restart.");
             state.DeviceAddress="another";
-            Check(state.FarmLines is [{Limit:4,Done:2,CanUndo:true}],
+            Check(state.FarmLines is [{Limit:4,Done:1,Left:3,CanUndo:true}],
                 "A shared manual mark was lost or automatic wins crossed devices.");
             state.DeviceAddress=serial;
             state.CheckCalendar(DateTime.Now.AddDays(1));
             Check(state.DailyLoot==null,"Daily loot shown on another day.");
             Check(state.FarmLines[0].Done==0 && state.EffectiveBattle(timer)?.Rounds==4,"Daily reset failed.");
             state.FarmPeriod=1;
-            Check(state.FarmLines[0].Done==3 && Fresh().FarmPeriod==1,"Cumulative mode lost progress.");
+            Check(state.FarmLines[0].Done==1 && Fresh().FarmPeriod==1,"Cumulative mode lost progress.");
             state.CheckCalendar(DateTime.Now);
-            state.ChangeFarm(state.FarmLines[0].Goal,"mark");
+            for(int i=0;i<3;i++) state.ChangeFarm(state.FarmLines[0].Goal,"mark");
             Check(state.EffectiveBattle(timer)==null && !state.CanStartBattle,"Exceeded quota.");
             var satisfied=state.SelectBattle(timer,state.CaptureRun(queue));
             Check(satisfied is {Settings:null,Status:"quota",BlocksClose:false} && satisfied.Outcome("done")=="done",
@@ -200,18 +200,19 @@ internal static class FarmChecks
             File.AppendAllText(log,JsonSerializer.Serialize(resultSettled)+Environment.NewLine);
             File.AppendAllText(log,JsonSerializer.Serialize(failedAttempt)+Environment.NewLine);
             var afterResult=Fresh();
-            Check(resultSettled.Completed && afterResult.FarmLines[0].Done==1 && afterResult.EffectiveBattle(timer)!=null,
+            Check(resultSettled.Completed && afterResult.ResourceRows.Any(row=>row.ActionId=="result-only") &&
+                afterResult.FarmLines[0].Done==0 && afterResult.EffectiveBattle(timer)?.Rounds==4,
                 "Result-settled battle should count as verified and failed attempts must not block farming.");
             var pending=new ActivityEntry("battle","uncertain",serial,DateTime.Now.AddSeconds(2),"complete",
                 new("battle","实战锻炼·一阶",""),"结算未知",JsonSerializer.SerializeToElement(new {cost=30}),
                 JsonSerializer.SerializeToElement(new {have="39/240"}),null,null,Claim:"single");
             File.AppendAllText(log,JsonSerializer.Serialize(pending)+Environment.NewLine);
             var withoutReceipt=Fresh();
-            Check(withoutReceipt.EffectiveBattle(timer)!=null && withoutReceipt.FarmLines[0].Done==1,
+            Check(withoutReceipt.EffectiveBattle(timer)!=null && withoutReceipt.FarmLines[0].Done==0,
                 "A missing receipt must neither block the plan nor grant a win.");
             state.DeviceAddress="unrelated";
             Check(state.FarmEnabled && state.FarmLines is [{Limit:4,Done:0}],
-                "Changing devices should preserve goals but exclude other devices' settlements.");
+                "Changing devices should preserve the same plan.");
             File.WriteAllText(path,"{");
             Check(Fresh().EffectiveBattle(timer)==null,"Broken file granted permission to spend.");
             var broken=Fresh().SelectBattle(timer,beforeRun);
@@ -219,9 +220,21 @@ internal static class FarmChecks
                 broken.Outcome("stopped")=="stopped" && broken.Message.Contains("读取失败"),
                 "A broken plan enabled shutdown after only mail completed.");
             File.WriteAllBytes(path,saved);
+            File.WriteAllBytes(log,backup);
+            File.AppendAllText(log,"{"+Environment.NewLine+"{}"+Environment.NewLine);
+            Append("valid-after-damage",serial,true);
             File.AppendAllText(log,"{");
-            Check(Fresh().SelectBattle(timer,beforeRun) is {Settings:null,Status:"failed",BlocksClose:true},
-                "An unreadable action log fell back to an ordinary drill.");
+            var partial=Fresh();
+            Check(partial.FarmEditable && partial.CanStartBattle && partial.FarmLines[0].Done==0 &&
+                partial.ResourceRows.Any(row=>row.ActionId=="valid-after-damage") &&
+                partial.SelectBattle(timer,beforeRun).Settings?.Rounds==4 &&
+                partial.SelectBattle(timer,beforeRun,single:true).Settings!=null,
+                "Broken history blocked a run or dropped a valid receipt.");
+            File.WriteAllText(path,"{}");
+            var noPlan=Fresh();
+            Check(!noPlan.FarmInEffect && noPlan.FarmEditable && noPlan.CanStartBattle &&
+                noPlan.SelectBattle(timer,noPlan.CaptureRun(queue)).Settings==timer,
+                "A truncated history entry blocked a standalone drill.");
         }
         finally
         {

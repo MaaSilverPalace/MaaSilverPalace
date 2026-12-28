@@ -219,8 +219,14 @@ def test_revision_and_damaged_plan_fail_closed(route):
             route.left()
 
 
+def _settle_round(runner, root, stage, claim="single"):
+    book = Ledger.for_run(runner, root)
+    row = book.preview("battle", screens.battle_task("二阶", stage), {}, "new", {})
+    book.save(row, "complete", "成功", claim=claim, matched=True, receipt=True)
+
+
 @pytest.mark.parametrize("mode", ["party", "adaptive"])
-def test_named_credits_and_confirmed_route(route, monkeypatch, mode):
+def test_confirmed_route_only_credits_current_run(route, monkeypatch, mode):
     route.plan["Goals"] = [
         dict(goal("资金筹集", 2), Tier=2, Mode=mode),
         dict(goal("动机分析", 1), Tier=0),
@@ -243,13 +249,13 @@ def test_named_credits_and_confirmed_route(route, monkeypatch, mode):
     )
     with pytest.raises(Manual, match="进度已变更"):
         combat.run_battles(runner, settings, route.book.root)
-    runner.farm_targets = ["资金筹集", "动机分析", "实战锻炼"]
+    runner.farm_targets = ["资金筹集", "资金筹集", "动机分析"]
     seen = []
     applied = []
 
     def run(current, cfg, root):
         current.battle_name = next(
-            iter(farming.pending(route.book, current.farm_revision))
+            iter(farming.pending(Ledger.for_run(current, root), current.farm_revision))
         )
         assert current.battle_name == current.expected_name
         current.round_cost = 30
@@ -262,19 +268,21 @@ def test_named_credits_and_confirmed_route(route, monkeypatch, mode):
             30,
             False,
         )
-        route.credit("win" + str(len(seen)), mode="single", stage=current.battle_name)
+        _settle_round(current, root, current.battle_name)
         return "已核账", "100/240"
 
     monkeypatch.setattr(combat, "once", run)
     assert combat.run_battles(runner, settings, route.book.root)[0] == "done"
-    assert seen == runner.farm_targets and route.left() == 2
-    assert applied == [(2, mode), (0, "skills"), (1, "skills")]
+    assert seen == runner.farm_targets
+    current = Ledger.for_run(runner, route.book.root)
+    assert farming.allowance(current, runner.farm_revision) == 3
+    assert applied == [(2, mode), (2, mode), (0, "skills")]
 
 
-def test_locate_uses_first_unfinished_stage_override(route, monkeypatch):
+def test_locate_uses_first_stage_override_even_after_old_win(route, monkeypatch):
     from msa import combat_nav
 
-    route.plan["Goals"] = [goal("资金筹集", 1), dict(goal(), Tier=2)]
+    route.plan["Goals"] = [dict(goal("资金筹集", 1), Tier=2), goal()]
     route.save()
     route.credit("done", stage="资金筹集")
     runner = SimpleNamespace(
@@ -283,7 +291,7 @@ def test_locate_uses_first_unfinished_stage_override(route, monkeypatch):
     monkeypatch.setattr(combat_nav, "locate", lambda r, t: (r.battle_name, t))
     assert combat.operate(
         runner, Practice(mode="basic", tier=1), "locate", route.book.root
-    ) == ("done", ("实战锻炼", 2))
+    ) == ("done", ("资金筹集", 2))
 
 
 def test_weekly_requires_explicit_foreground_consent(route):
@@ -346,19 +354,20 @@ def test_budget_and_timer_cannot_expand_limit(route, monkeypatch):
     def once(runner, settings, root):
         inputs.append((settings.rounds, runner.battle_budget))
         runner.round_cost = 60
-        route.credit("three")
+        runner.battle_name = runner.expected_name
+        _settle_round(runner, root, runner.battle_name, "double")
         return "核对通过", "180/240"
 
     monkeypatch.setattr(combat, "once", once)
     battle = Practice(mode="skills", rounds=8, reward="auto")
     assert combat.run_battles(runner, battle, route.book.root)[0] == "done"
-    assert inputs == [(1, 60)]
-    # A separate launch with enough stamina cannot issue another fight.
+    assert inputs == [(3, 180), (3, 120), (3, 60)]
+    # Re-entering within this request cannot expand its round limit.
     assert combat.run_battles(runner, battle, route.book.root)[0] == "quota"
-    assert len(inputs) == 1
+    assert len(inputs) == 3
 
 
-def test_second_window_consumes_last_round_before_lock(route):
+def test_last_round_of_this_run_is_checked_again_inside_lock(route):
     runner = SimpleNamespace(
         serial="S",
         farm_revision=route.plan["Revision"],
@@ -370,6 +379,23 @@ def test_second_window_consumes_last_round_before_lock(route):
     route.plan["Goals"] = [goal("实战锻炼", 1)]
     route.save()
     assert route.left() == 1
-    route.credit("concurrent")
+    _settle_round(runner, route.book.root, "实战锻炼")
     with pytest.raises(farming.LimitReached):
         combat.once(runner, Practice(mode="skills"), route.book.root)
+
+
+def test_fresh_queue_only_counts_its_own_rounds(route):
+    route.credit("earlier")
+    route.credit("not-verified", verified=False)
+    with route.book.path.open("ab") as stream:
+        stream.write(b"bad old row\n")
+    runner = SimpleNamespace(serial="S", emit=route.book.emit)
+    current = Ledger.for_run(runner, route.book.root)
+    revision = route.plan["Revision"]
+    assert farming.allowance(current, revision) == 3
+    for idx in range(2):
+        row = current.preview("battle", screens.battle_task("二阶"), {}, "new", {})
+        current.save(row, "complete", "done", receipt=True, matched=True, claim="single")
+        assert farming.allowance(Ledger.for_run(runner, route.book.root), revision) == 2 - idx
+    other = SimpleNamespace(serial="S", emit=route.book.emit)
+    assert farming.allowance(Ledger.for_run(other, route.book.root), revision) == 3

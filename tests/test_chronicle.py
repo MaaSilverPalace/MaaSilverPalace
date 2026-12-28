@@ -167,7 +167,24 @@ def test_small_screen_tab_and_last_meter_require_corroboration(label, detail):
         assert not warrant.missions(view)
 
 
-def test_readable_late_receipt_is_closed_even_when_nothing_remains(tmp_path):
+@pytest.mark.parametrize("tab", ["day", "week", "season"])
+def test_new_run_checks_current_rows_without_reading_old_chronicle(tmp_path, tab):
+    device = MovingList()
+    r = runner(device)
+    book = Ledger("test", r.emit, tmp_path)
+    old = book.save({
+        "kind": "warrant", "id": "old", "before": {"tab": tab, "window": "old"},
+    }, "pending", "领取纪事")
+    rows, _, count = warrant_claim.collect(
+        r, warrant.missions(device.frames[0]), warrant.metadata(device.frames[0]), root=tmp_path
+    )
+    assert count == 2 and len(device.clicks) == 2
+    assert book.latest("warrant")["state"] == "complete"
+    assert json.loads(book.path.read_text(encoding="utf8").splitlines()[0]) == old
+    assert not any(row.status == "可领取" for row in rows)
+
+
+def test_current_empty_page_does_not_reconcile_a_late_receipt(tmp_path):
     device = MovingList(False)
     r = runner(device)
     with pytest.raises(Manual, match="不重复"):
@@ -182,7 +199,7 @@ def test_readable_late_receipt_is_closed_even_when_nothing_remains(tmp_path):
     warrant_claim.collect(
         runner(device), warrant.missions(device.frames[0]), warrant.metadata(device.frames[0]), root=tmp_path
     )
-    assert book.latest("warrant")["state"] == "complete"
+    assert book.latest("warrant")["state"] == "pending"
     assert len(device.clicks) == 1
 
 
@@ -213,7 +230,7 @@ def test_no_credit_prevents_retry_and_allows_read_only_review(tmp_path):
     assert pending["state"] == "pending"
     with pytest.raises(Manual):
         warrant_claim.collect(
-            runner(device), warrant.missions(device.frames[0]), warrant.metadata(device.frames[0]), root=tmp_path
+            r, warrant.missions(device.frames[0]), warrant.metadata(device.frames[0]), root=tmp_path
         )
     assert len(device.clicks) == 1
     device.frames = [log_page([0], [1, 2, 3, 0])]
