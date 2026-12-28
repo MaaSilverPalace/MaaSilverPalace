@@ -59,8 +59,10 @@ class FightInputs:
         pc = self.progress.pc
         hud = frame.hud
         elapsed = frame.now - self.active_since
-        if settings.mode != "basic" and controls.role == self.rotation.previous.role:
-            label = controls.role or "未匹配手法，保留普攻"
+        if settings.mode != "basic" and controls.role == self.rotation.previous_role:
+            label = controls.role or "未识别角色，仅短按普攻"
+            if controls.role and settings.mode == "adaptive" and roles.tactics_for(controls, settings.mode) is None:
+                label += "未适配，仅短按普攻"
             if label != self.last_role:
                 self.last_role = label
                 runner.log("战斗角色 · " + label)

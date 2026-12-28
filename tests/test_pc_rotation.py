@@ -191,6 +191,40 @@ def test_adaptive_fight_uses_current_character_and_configured_durations(monkeypa
     ]
 
 
+def test_adaptive_fight_lost_role_rechecks_then_uses_only_left_click_until_recovered(monkeypatch):
+    # Run real icon matching and PC key dispatch. Only the arena HUD and the
+    # device channel are simulated. A bright effect is not a ready E glyph.
+    now = [0.]
+    runner = Mock(battle_name="逃犯的计谋", battle_tier="三阶")
+    runner.clock = lambda: now[0]
+    runner.wait = lambda seconds=0: now.__setitem__(0, now[0] + seconds)
+    runner.device.is_pc = True
+    device = pc.PCDevice.__new__(pc.PCDevice)
+    device.channel = Mock()
+    received = []
+    device.channel.attack.side_effect = lambda ms: received.append((current[0], "left", ms))
+    device.channel.hold.side_effect = lambda keys, ms: received.append((current[0], keys, ms))
+    runner.device.combat_action.side_effect = device.combat_action
+    active = combat.Hud(0, 174, (640, 360), "8200/9028", 1)
+    finished = replace(active, kills=1)
+    dark = np.zeros((720, 1280, 3), dtype=np.uint8)
+    flash = dark.copy()
+    flash[570:602, 1188:1260] = 255
+    # Isolated ready icons cannot bridge a lost reading. Two consecutive
+    # observations in different supported HUD layouts can restore a skill.
+    frames = [dark, flash, frame(CYNTHIA), dark, flash, dark, frame(CYNTHIA), frame(CYNTHIA, 40)]
+    current = [-1]
+
+    def capture(**kwargs):
+        current[0] += 1
+        return Image.fromarray(frames[current[0]] if current[0] < len(frames) else dark)
+
+    runner.device.screenshot.side_effect = capture
+    monkeypatch.setattr(combat, "scan", Mock(side_effect=[active] * len(frames) + [finished, finished]))
+    combat.fight(runner, Practice(mode="adaptive", hold_ms=65, burst_ms=650))
+    assert received == [(1, "left", 65), (4, "left", 65), (5, "left", 65), (7, [ord("E")], 65)]
+
+
 def test_pc_wheel_recognizes_lead_and_rotates_past_unknown_roles(monkeypatch):
     a = np.zeros((720, 1280, 3), dtype=np.uint8)
     a[521:551, 117:147] = [220, 128, 50]

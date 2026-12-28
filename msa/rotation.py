@@ -36,8 +36,14 @@ class Rotation:
         self.ultimate_role = ""
         self.interrupt()
 
+    @property
+    def previous_role(self) -> str | None:
+        # No frame since interruption is different from a verified HUD whose
+        # character is unknown (""). Only the latter can confirm a fallback.
+        return self.previous.role if self.previous is not None else None
+
     def interrupt(self):
-        self.previous = Controls()
+        self.previous: Controls | None = None
         self.chain = 0
         self.ammo_before = None
         self.feedback = None
@@ -118,12 +124,12 @@ class Rotation:
             if urgent:
                 return swap
         prev = self.previous
-        if strategy is None or c.role != prev.role:
+        if strategy is None or prev is None or c.role != prev.role:
             self.interrupt()
             self.previous = c
-            if self.mode == "adaptive" and prev.role and not c.role:
-                return self.wait("角色图标暂时消失，重新确认")
-            if switch and not c.role and not prev.role:
+            if self.mode == "adaptive" and strategy is None and (prev is None or prev.role != c.role):
+                return self.wait("角色未匹配，复核后仅短按普攻")
+            if switch and not c.role and not (prev and prev.role):
                 return swap
             if strategy is not None:
                 h = self.history[c.role]

@@ -195,8 +195,9 @@ def test_adaptive_unknown_or_recognition_only_uses_short_attacks(monkeypatch, ro
     low = replace(ready, rounds=1, gravity_full=False, reload_attack=True, heat_full=False)
     for i, c in enumerate((ready, ready, low, low, ready, ready)):
         move = rot.choose(c, i * .5, 180, switch=2, urgent=True)
-        assert move == BASIC
-        rot.sent(move, c, i * .5, 180)
+        assert move == (WAIT if i == 0 else BASIC)
+        if move != WAIT:
+            rot.sent(move, c, i * .5, 180)
 
 
 def test_skills_mode_never_holds_for_reload_or_beam():

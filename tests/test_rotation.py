@@ -30,6 +30,25 @@ def act(r, c, t, seconds=None, **kwargs):
     return move
 
 
+@pytest.mark.parametrize("pc", [False, True])
+def test_adaptive_fallback_requires_fresh_evidence_and_discards_previous_combo(pc):
+    r = Rotation("adaptive")
+    missing = Controls(pc=pc, skill=True, ultimate=True, heat_full=True, attack_prompt=True)
+    known = Controls(DETECTIVE, pc=pc, skill=True, rounds=4)
+    assert act(r, known, 0) == WAIT
+    assert act(r, known, .5).name == "技能"
+    assert act(r, missing, 1) == WAIT
+    assert not r.chain and not r.feedback and not r.follow_up
+    assert act(r, missing, 1.2, switch=2, urgent=True) == BASIC
+    r.interrupt()
+    assert act(r, missing, 2) == WAIT
+    other = replace(missing, role="未适配角色")
+    assert act(r, other, 2.1) == WAIT
+    assert act(r, other, 2.3, switch=2, urgent=True) == BASIC
+    assert act(r, known, 3) == WAIT
+    assert act(r, known, 3.5).name == "技能"
+
+
 def test_detective_ammo_short_combo_and_basic_followup():
     r = Rotation("burst")
     d = Controls(DETECTIVE, skill=True, rounds=6)

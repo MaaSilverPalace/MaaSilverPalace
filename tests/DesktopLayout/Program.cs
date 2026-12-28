@@ -373,8 +373,13 @@ internal static class Program
             ((MenuItem)branch.Items[index]).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
             farmEditor.UpdateLayout();
         }
+        if (vm.BattleMode!="adaptive" || vm.NextBattle.Mode!="adaptive" ||
+            !vm.RoleHint.Contains("仅短按普攻") || !vm.ShowChargeTime ||
+            PracticeSettings.Modes[0].Id!="adaptive" || DailyProfile.Modes[0].Id!="adaptive")
+            throw new InvalidOperationException("New battle plans must use character adaptation with a basic fallback.");
+        vm.BattleMode="skills"; // Preserve an explicit choice when a dungeon overrides it.
         SelectRule(0, 3);
-        SelectRule(1, 4);
+        SelectRule(1, 1 + Array.FindIndex(PracticeSettings.Modes, m => m.Id == "party"));
         Save("task-farm");
         if (!vm.NextRule.Contains("二阶 · 多角色轮换") || !vm.ShowChargeTime ||
             ((ComboBox)planner.FindName("ChargeTime")).ActualWidth < 100 || vm.BattleMode!="skills" || vm.BattleTier!=0)
@@ -426,8 +431,8 @@ internal static class Program
             ((RadioButton)planner.FindName("ChargeTab")).IsChecked!=true)
             throw new InvalidOperationException("Battle settings should redirect to the charge tab.");
         planner.ShowSingleStage();
-        if(!vm.ClaimWarrant || !vm.ClaimLevels || vm.DailyStage!="燃烧实验" || vm.DailyTier!=2 || vm.DailyMode!="party" ||
-           vm.SingleBattle is not {Reward:"single",Cap:30, Rounds:1, Refill:false} ||
+        if(!vm.ClaimWarrant || !vm.ClaimLevels || vm.DailyStage!="燃烧实验" || vm.DailyTier!=2 || vm.DailyMode!="adaptive" ||
+           vm.SingleBattle is not {Mode:"adaptive",Reward:"single",Cap:30, Rounds:1, Refill:false} ||
            vm.DailyBattleQueue is not ["enter","mail","sign","battle"])
             throw new InvalidOperationException("Daily drill defaults or scope incorrect.");
         if(vm.RoamTask.Selected || vm.DailyQueue.Contains("roam") || vm.QueueTasks.Contains("roam") ||
@@ -444,6 +449,9 @@ internal static class Program
             throw new InvalidOperationException("Single challenge choices are clipped or disabled in compact mode.");
         ((ComboBox)planner.FindName("DailyStageBox")).SelectedItem="实战锻炼";
         ((ComboBox)planner.FindName("DailyTierBox")).SelectedIndex=1;
+        ((ComboBox)planner.FindName("DailyModeBox")).SelectedValue="party";
+        if(new Workspace().DailyMode!="party" || vm.SingleBattle.Mode!="party" || vm.Practice!=originalPractice)
+            throw new InvalidOperationException("An explicit single-stage strategy must persist independently of the queue.");
         ((ComboBox)planner.FindName("DailyModeBox")).SelectedValue="adaptive";
         if(new Workspace() is not {DailyStage:"实战锻炼",DailyTier:1, DailyMode:"adaptive", ClaimWarrant:true} ||
             !DailyProfile.Compatible(vm.DailyStage, vm.SingleBattle) || !vm.DailyRoleHint.Contains("未适配") ||
@@ -515,7 +523,7 @@ internal static class Program
             throw new InvalidOperationException("Battle controls must stay in sync after reload.");
         vm.BattleTier=0;
         vm.BurstMs=650;
-        vm.BattleMode="skills"; vm.BattleReward="auto"; vm.BattleReserve=0; vm.BattleCapIndex=0;
+        vm.BattleMode="adaptive"; vm.BattleReward="auto"; vm.BattleReserve=0; vm.BattleCapIndex=0;
         if (vm.Tasks.Any(t => t.Id is "practice" or "dungeon") || vm.AllTasks.Length != 12 || vm.WarrantTask.Selected || vm.Tasks.Single(t=>t.Id=="estate").Selected || vm.BattleTask.Selected)
             throw new InvalidOperationException("Practice must be separate from daily tasks.");
         Named<RadioButton>("LogTab").IsChecked = true;

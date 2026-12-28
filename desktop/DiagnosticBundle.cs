@@ -61,7 +61,7 @@ public sealed class DiagnosticPreferences
     public int Presses { get; init; } = 8;
     public int HoldMs { get; init; } = 65;
     public int IntervalMs { get; init; } = 500;
-    public string PracticeMode { get; init; } = "skills";
+    public string PracticeMode { get; init; } = PracticeSettings.DefaultMode;
     public int PracticeSeconds { get; init; } = 120;
     public string Reward { get; init; } = "auto";
     public int Reserve { get; init; }

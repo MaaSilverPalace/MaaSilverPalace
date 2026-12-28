@@ -26,7 +26,7 @@ public sealed record DailyReceipt(int Met, int Claimed, int Energy)
         (Energy==0 ? "无需战斗" : $"消耗 {Energy} 精力");
 }
 
-public sealed record DailyProfile(string Stage="燃烧实验", int Tier=2, string Mode="party")
+public sealed record DailyProfile(string Stage="燃烧实验", int Tier=2, string Mode=PracticeSettings.DefaultMode)
 {
     public static string[] Stages { get; } = ["燃烧实验","实战锻炼","英雄的道路","重力实验"];
     public static BattleStrategy[] Modes { get; } = PracticeSettings.Modes.Where(m=>m.Id!="basic").ToArray();

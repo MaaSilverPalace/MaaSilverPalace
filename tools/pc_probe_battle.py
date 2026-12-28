@@ -6,7 +6,7 @@ from dataclasses import asdict
 from unittest.mock import patch
 
 from msa import screens
-from msa.combat_modes import MODE_LABELS, SINGLE_MODES
+from msa.combat_modes import DEFAULT_COMBAT_MODE, MODE_LABELS, SINGLE_MODES
 from msa.ui_stability import near, stable_pair
 
 # Keep CLI choices importable before --data selects the user directory.
@@ -21,10 +21,13 @@ def trial_settings(book, name, mode=None):
     from msa.practice import Practice
 
     path = book.root / "settings.json"
-    saved = Practice(mode="skills")
+    saved = Practice(mode=DEFAULT_COMBAT_MODE)
     if path.exists():
         try:
-            saved = Practice.parse(json.loads(path.read_text(encoding="utf-8-sig"))["Practice"])
+            data = json.loads(path.read_text(encoding="utf-8-sig"))["Practice"]
+            # Practice.parse also handles teaching requests. Only a combat
+            # settings file should default to an actual battle strategy.
+            saved = Practice.parse({"mode": DEFAULT_COMBAT_MODE, **data})
         except (KeyError, TypeError, ValueError) as exc:
             raise ValueError("settings.json 中的战斗设置无法核实，未开始实测") from exc
 

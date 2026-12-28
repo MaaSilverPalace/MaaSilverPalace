@@ -152,7 +152,7 @@ def _capture_battle_frame(runner, progress, inputs):
     rotation = inputs.rotation
     local_hud = (
         progress.pc and inputs.settings.mode == "adaptive"
-        and not progress.weekly and rotation.previous.role in roles.PC_ADAPTIVE
+        and not progress.weekly and rotation.previous_role in roles.PC_ADAPTIVE
     )
     image = runner.device.screenshot(pc_crops=True) if local_hud else runner.device.screenshot()
     feedback = rotation.feedback if local_hud else None

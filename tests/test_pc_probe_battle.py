@@ -166,7 +166,7 @@ def test_trial_mode_options_reject_invalid_mode_before_running(tmp_path, monkeyp
 def test_trial_inherits_only_combat_inputs_and_resolves_matching_stage(tmp_path):
     book = Ledger("local", Mock(), tmp_path)
     target = "狼王的狩猎"
-    assert trial_settings(book, target) == (Practice(mode="skills", cap=30), None)
+    assert trial_settings(book, target) == (Practice(mode="adaptive", cap=30), None)
     saved = Practice(mode="adaptive", seconds=300, hold_ms=80, interval_ms=400, burst_ms=900,
                      presses=5, reward="double", refill=True, refill_limit=-1,
                      reserve=90, tier=4, rounds=4, cap=240)
@@ -189,6 +189,20 @@ def test_trial_inherits_only_combat_inputs_and_resolves_matching_stage(tmp_path)
         trial_settings(book, target)
 
 
+def test_trial_defaults_only_missing_mode_and_preserves_existing_choice(tmp_path):
+    book = Ledger("local", Mock(), tmp_path)
+    saved = asdict(Practice(hold_ms=80))
+    del saved["mode"]
+    for fields, expected in [(saved, "adaptive"), ({**saved, "mode": "skills"}, "skills")]:
+        raw = json.dumps({"Practice": fields})
+        path = tmp_path / "settings.json"
+        path.write_text(raw, encoding="utf-8")
+        trial, _ = trial_settings(book, "逃犯的计谋")
+        assert trial == Practice(mode=expected, hold_ms=80, cap=30)
+        assert path.read_text(encoding="utf-8") == raw
+    assert Practice.parse(saved).mode == "lesson"
+
+
 def test_trial_uses_shared_plan_and_blocks_ambiguous_legacy_plans(tmp_path):
     book = Ledger("pc-cn-test", Mock(), tmp_path)
     target = "狼王的狩猎"
@@ -200,7 +214,7 @@ def test_trial_uses_shared_plan_and_blocks_ambiguous_legacy_plans(tmp_path):
         trial_settings(book, target)
     plans["$local"] = plans["old"]
     path.write_text(json.dumps(plans), encoding="utf-8")
-    assert trial_settings(book, target) == (Practice(mode="skills", cap=30), REVISION)
+    assert trial_settings(book, target) == (Practice(mode="adaptive", cap=30), REVISION)
 
 
 @pytest.mark.parametrize("raw", [
@@ -217,7 +231,7 @@ def test_trial_rejects_broken_or_unsupported_settings(tmp_path, monkeypatch, raw
     worker.handle.assert_not_called()
 
 
-@pytest.mark.parametrize("mode", [None, "burst", "party", "adaptive"])
+@pytest.mark.parametrize("mode", [None, "skills", "burst", "party", "adaptive"])
 @pytest.mark.parametrize("failure", [
     None, "wrong_stage", "refill", "already_claimed", "revision", "changed_mode", "stop", "late_manual",
 ])
@@ -236,7 +250,7 @@ def test_trial_handoff_requires_cancelled_exit_and_preserves_plan(tmp_path, monk
         returned.append(getattr(runner, "pc_returned_stage", ""))
         if failure == "stop":
             raise Stopped()
-        assert request["battle"] == Practice(mode=mode or "skills", tier=0, cap=30, refill=False)
+        assert request["battle"] == Practice(mode=mode or "adaptive", tier=0, cap=30, refill=False)
         if failure == "refill":
             energy.restore(runner, book, "10/240", request["battle"])
             pytest.fail("trial accepted a refill")
@@ -260,7 +274,7 @@ def test_trial_handoff_requires_cancelled_exit_and_preserves_plan(tmp_path, monk
         runner.farm_revision = "changed" if failure == "revision" and len(inputs) == 2 else REVISION
         runner.battle_tier = "三阶"
         if failure == "changed_mode":
-            data["battle"]["mode"] = "skills" if mode else "party"
+            data["battle"]["mode"] = "skills" if mode == "party" else "party"
         try:
             status = worker._run_request(runner, dict(data, battle=Practice.parse(data["battle"])))
             assert status == "done"

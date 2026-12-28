@@ -8,7 +8,7 @@ public sealed record PracticeSettings(
     [property: JsonPropertyName("presses")] int Presses = 8,
     [property: JsonPropertyName("hold_ms")] int HoldMs = 65,
     [property: JsonPropertyName("interval_ms")] int IntervalMs = 500,
-    [property: JsonPropertyName("mode")] string Mode = "skills",
+    [property: JsonPropertyName("mode")] string Mode = PracticeSettings.DefaultMode,
     [property: JsonPropertyName("seconds")] int Seconds = 120,
     [property: JsonPropertyName("reward")] string Reward = "auto",
     [property: JsonPropertyName("reserve")] int Reserve = 0,
@@ -68,10 +68,11 @@ public sealed record PracticeSettings(
     [JsonIgnore] public string Strategy => Modes.FirstOrDefault(m => m.Id == Mode)?.Label ?? "未知策略";
     public static int[] Holds { get; } = [400,650,900,1200];
     public static int[] Limits { get; } = [60,90,120,150,300,600];
+    public const string DefaultMode = "adaptive";
     public static BattleStrategy[] Modes { get; } = [
-        new("basic","实战普攻"), new("skills","技能轮换"),
-        new("burst","角色蓄力", CanCharge:true), new("party","多角色轮换", CanCharge:true),
-        new("adaptive","角色适配", CanCharge:true)
+        new(DefaultMode,"角色适配", CanCharge:true), new("skills","技能轮换"),
+        new("party","多角色轮换", CanCharge:true), new("burst","角色蓄力", CanCharge:true),
+        new("basic","实战普攻")
     ];
     public static bool UsesCharge(string? mode) => Modes.Any(m=>m.Id==mode && m.CanCharge);
     public static int[] Counts { get; } = [1, 3, 5, 8];
@@ -170,7 +171,7 @@ public sealed partial class Workspace
         "skills" => IsPc ? "短按左键、E 和 Q，不蓄力、不换人。" : "短按普攻、技能和绝技，不蓄力、不换人。",
         "burst" => IsPc ? "侦探可长按左键或 E，灰姑娘和馨西亚二世长按左键。" : "侦探长按技能，灰姑娘和馨西亚二世长按普攻。",
         "party" => IsPc ? "按角色长按左键或 E，用 1–4 换人。" : "按角色蓄力，低生命或反应釜高亮时优先换人。",
-        "adaptive" => "按当前角色选择技能、绝技、蓄力和连招，不主动换人。未适配的角色仅短按普攻。",
+        "adaptive" => "按当前角色和资源选择连招，不主动换人。未适配的角色仅短按普攻。",
         _ => IsPc ? "仅短按鼠标左键。需要长按时可选「角色蓄力」。" : "仅短按普攻。需要长按时可选「角色蓄力」。"
     };
     public string BattleReward
