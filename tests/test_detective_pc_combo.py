@@ -172,14 +172,40 @@ def test_only_party_can_interrupt_for_an_emergency_swap():
     assert play(party, .5, 2, switch=2, urgent=True) == "切换角色"
 
 
-@pytest.mark.parametrize("mode", ["basic", "skills", "burst", "party"])
-def test_original_modes_keep_their_existing_openers(mode):
+@pytest.mark.parametrize("mode", ["adaptive", "party"])
+def test_repeating_ammo_loop_yields_to_a_verified_reserve_only_between_combos(mode):
     rot = Rotation(mode)
-    moves = [play(rot, i * .5, n) for i, n in enumerate((6, 6, 5, 4, 3))]
-    if mode == "basic":
-        assert moves == ["普攻"] * 5
+    rounds = 6
+    moves = []
+    for i in range(50):
+        # By 11 s the reserve portrait has been confirmed. E stays available
+        # throughout, and each linked attack returns the two spent rounds.
+        t = i * .5
+        before = rot.chain
+        move = play(rot, t, rounds, switch=2 if t >= 11 else None)
+        if move == "技能":
+            rounds -= 1
+        elif move == "普攻":
+            rounds = min(6, rounds + 2)
+        if move != "等待":
+            moves.append(move)
+        if move == "切换角色":
+            assert not before and rot.previous_role is None and rot.feedback is None
+            break
+    assert moves[:4] == ["技能", "技能", "普攻", "技能"]
+    if mode == "party":
+        assert moves[-1] == "切换角色"
     else:
-        assert moves == ["等待", "技能", "技能", "技能", "普攻"]
+        assert "切换角色" not in moves
+        assert moves.count("技能") >= 10
+
+
+@pytest.mark.parametrize("mode", ["adaptive", "party", "skills", "burst"])
+def test_both_strategies_and_migrated_solo_settings_use_the_same_verified_combo(mode):
+    rot = Rotation(mode)
+    assert rot.mode == ("party" if mode == "party" else "adaptive")
+    through_link(rot, 6)
+    assert confirmed(rot, 1.5, 6) == "技能"
 
 
 @pytest.mark.parametrize("role", ["", "未知角色", DETECTIVE, CINDER])
@@ -200,8 +226,7 @@ def test_adaptive_unknown_or_recognition_only_uses_short_attacks(monkeypatch, ro
             rot.sent(move, c, i * .5, 180)
 
 
-def test_skills_mode_never_holds_for_reload_or_beam():
-    rot = Rotation("skills")
-    for i, full in enumerate((False, False, True, True, True)):
-        assert play(rot, i * .5, 0, full=full) in ("普攻", "等待")
-    assert play(rot, 2.5, 4, full=True) == "技能"
+def test_old_attack_only_settings_never_upgrade_to_a_skill_or_hold():
+    rot = Rotation("basic")
+    for i, n in enumerate((0, 0, 4, 4, 5, 5)):
+        assert play(rot, i * .5, n, full=True, q=True, switch=2, urgent=True) == "普攻"

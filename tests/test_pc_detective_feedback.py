@@ -248,11 +248,17 @@ def test_early_pair_is_discarded_if_fight_ends_before_next_input(monkeypatch):
 
 
 @pytest.mark.parametrize(("mode", "weekly"), [
-    ("basic", False), ("skills", False), ("burst", False), ("party", False),
-    ("adaptive", True),
+    ("basic", False), ("party", True), ("adaptive", True),
 ])
-def test_other_modes_and_weekly_fights_keep_a_scan_per_capture(monkeypatch, mode, weekly):
+def test_attack_only_and_weekly_fights_keep_a_scan_per_capture(monkeypatch, mode, weekly):
     actions, scans, captures = replay(monkeypatch, [5, 5, 4, 4], mode=mode, weekly=weekly)
     assert actions
     assert len(scans) == len(captures)
     assert not any(scans.values())
+
+
+@pytest.mark.parametrize("mode", ["adaptive", "party"])
+def test_both_strategies_require_full_verification_after_ammo_preview(monkeypatch, mode):
+    actions, scans, captures = replay(monkeypatch, [5, 5, 4, 4], mode=mode)
+    assert len(captures) == 6 and 2 not in scans and 3 in scans
+    assert [(i, name) for i, name, _ in actions] == [(1, "技能"), (3, "技能")]

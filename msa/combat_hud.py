@@ -482,7 +482,7 @@ def _pc_dim_skill_shift(image, template):
     return None
 
 
-def pc_controls(image, *, adaptive=False):
+def pc_controls(image):
     """Decode the PC skill layout and character-specific resources."""
     if image.size != BASE:
         return Controls()
@@ -493,8 +493,6 @@ def pc_controls(image, *, adaptive=False):
         if role:
             break
     else:
-        if not adaptive:
-            return Controls()
         smoke = _pc_smoke(bar)
         if smoke is not None:
             role = CINDER
@@ -524,7 +522,7 @@ def pc_controls(image, *, adaptive=False):
         )
     if role == DETECTIVE:
         rounds = _pc_rounds(bar)
-        if adaptive and rounds == 0 and not _pc_ammo_pattern(bar):
+        if rounds == 0 and not _pc_ammo_pattern(bar):
             # A black mask behind a stationary E is not an empty magazine.
             rounds = None
         full = _pc_gravity_full(bar)
@@ -534,7 +532,7 @@ def pc_controls(image, *, adaptive=False):
             ready,
             rounds=rounds,
             gravity_full=full,
-            gravity=_pc_gravity(bar) if adaptive else None,
+            gravity=_pc_gravity(bar),
             reload_attack=rounds in (0, 1) and not full,
             pc=True,
         )

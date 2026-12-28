@@ -154,7 +154,7 @@ def test_cinder_quench_protection_survives_paused_clock_and_unclear_frames():
     assert act(r, ult, 0, seconds=180) == WAIT
     assert act(r, ult, 1, seconds=179).point == ULTIMATE
     # Unclear frame does not drop the protection or re-authorize the ultimate.
-    assert act(r, Controls(), 2, seconds=178) == BASIC
+    assert act(r, Controls(), 2, seconds=178) == WAIT
     assert act(r, ult, 3, seconds=177) == BASIC
     assert act(r, ult, 4, seconds=176) == BASIC
     # Release the lit latch with two dark frames, still well inside 12 seconds.
@@ -365,7 +365,7 @@ def test_same_health_role_change_cannot_inherit_a_combo():
     assert act(r, d, 0.5).point == SKILL
     c = Controls(CINDER, skill=True, heat_full=True, attack_prompt=True)
     assert act(r, c, 0.9) == BASIC
-    assert act(r, Controls(), 1.4) == BASIC
+    assert act(r, Controls(), 1.4) == WAIT
     assert act(r, c, 1.9) == BASIC
     assert act(r, c, 2.4).name == "普攻长按"
 
@@ -374,9 +374,7 @@ def test_modes_never_increase_authority():
     c = Controls(DETECTIVE, skill=True, gravity_full=True, rounds=2, ultimate=True)
     r = Rotation("basic")
     assert all(act(r, c, t, switch=157, urgent=True) == BASIC for t in range(7))
-    r = Rotation("skills")
-    assert all(not act(r, c, t, switch=157, urgent=True).hold for t in range(7))
-    r = Rotation("burst")
+    r = Rotation("adaptive")
     assert act(r, c, 0) == WAIT
     assert act(r, c, 1, switch=157, urgent=True).point == SKILL
     assert act(r, c, 1.5).point == ULTIMATE
@@ -384,13 +382,13 @@ def test_modes_never_increase_authority():
 
 @pytest.mark.parametrize("pc", [True, False])
 @pytest.mark.parametrize("role", [DETECTIVE, CINDER, CYNTHIA])
-@pytest.mark.parametrize("mode", ["skills", "burst", "party"])
+@pytest.mark.parametrize("mode", ["adaptive", "party"])
 def test_ready_skill_then_ultimate_preempt_routine_switch(pc, role, mode):
     r = Rotation(mode)
     dim = Controls(role, ultimate=False, pc=pc)
     ready = replace(
         dim, skill=True, ultimate=True, rounds=3, gravity_full=True,
-        fuel_ready=True, heat_full=True, attack_prompt=True, fluff=2,
+        fuel_ready=True, heat_full=False, attack_prompt=True, fluff=2,
     )
     assert act(r, dim, 0) == BASIC
     assert act(r, ready, 1, switch=2 if pc else 157) == WAIT
@@ -424,12 +422,14 @@ def test_android_party_rotates_past_unknown_role_with_stable_reserve(monkeypatch
     hp = "9200/10000"
     party.observe(hp, 0)
     assert party.candidate(None, hp, 10.5) is None
-    assert act(rotation, Controls(), 10.5) == BASIC
+    assert act(rotation, Controls(), 10.5) == WAIT
     target = party.candidate(None, hp, 11)
     assert target == 237
     move = act(rotation, Controls(), 11, switch=target)
     assert move.name == "切换角色" and move.point == (1143, 237)
-    assert act(Rotation("skills"), Controls(), 11, switch=target) == BASIC
+    solo = Rotation("adaptive")
+    assert act(solo, Controls(), 11, switch=target) == WAIT
+    assert act(solo, Controls(), 11.2, switch=target) == BASIC
 
 
 def test_reactor_needs_two_frames_and_living_portrait(monkeypatch):

@@ -2,13 +2,16 @@ using System.Text.Json.Serialization;
 
 namespace MSA;
 
-public sealed record BattleStrategy(string Id, string Label, bool CanCharge = false);
+public sealed record BattleStrategy(string Id, string Label)
+{
+    public static string Upgrade(string id) => id is "skills" or "burst" ? PracticeSettings.DefaultMode : id;
+}
 
 public sealed record PracticeSettings(
     [property: JsonPropertyName("presses")] int Presses = 8,
     [property: JsonPropertyName("hold_ms")] int HoldMs = 65,
     [property: JsonPropertyName("interval_ms")] int IntervalMs = 500,
-    [property: JsonPropertyName("mode")] string Mode = PracticeSettings.DefaultMode,
+    string Mode = PracticeSettings.DefaultMode,
     [property: JsonPropertyName("seconds")] int Seconds = 120,
     [property: JsonPropertyName("reward")] string Reward = "auto",
     [property: JsonPropertyName("reserve")] int Reserve = 0,
@@ -19,6 +22,7 @@ public sealed record PracticeSettings(
     [property: JsonPropertyName("refill")] bool Refill = false,
     [property: JsonPropertyName("refill_limit")] int RefillLimit = 1)
 {
+    [JsonPropertyName("mode")] public string Mode { get; init; } = BattleStrategy.Upgrade(Mode);
     public static int[] Reserves { get; } = Enumerable.Range(0,25).Select(n => n*10).ToArray();
     public static string[] Caps { get; } = ["不另设上限", .. Reserves.Skip(1).Select(n => $"{n} 点")];
     public const int MaxRounds = 240 / 30;
@@ -52,7 +56,7 @@ public sealed record PracticeSettings(
     [JsonIgnore] public string Multiplier => WeeklyRounds==Rounds ? "周奖励" : Reward switch { "auto"=>"智能", "single"=>"单倍", "double"=>"双倍", _=>"未知" };
     [JsonIgnore] public bool AutoEnergy => Reward=="auto" && WeeklyRounds<Rounds;
     [JsonIgnore] public string Summary => $"{TierLabel} · {Multiplier} · 清体力";
-    [JsonIgnore] public bool Valid => Modes.Any(m => m.Id==Mode) && Rewards.Any(m => m.Id==Reward)
+    [JsonIgnore] public bool Valid => SavedStrategy(Mode)!=null && Rewards.Any(m => m.Id==Reward)
         && (Refill ? RefillLimit is -1 or >=1 and <=99 : RefillLimit==1)
         && Rounds >= 1 && Rounds <= MaxRounds+2*RefillAllowance && Reserves.Contains(Reserve) && Reserves.Contains(Cap) && Maximum>=Cost
         && Tier >= 0 && Tier < Tiers.Length && Durations.Contains(HoldMs) && Intervals.Contains(IntervalMs)
@@ -65,16 +69,16 @@ public sealed record PracticeSettings(
         (StockLimited ? "" : $"最多 {Maximum} 精力 · ") +
         $"预留 {Reserve}" + (Refill ? " · " + RefillSummary : "");
     [JsonIgnore] public string Budget => $"{TierLabel} · {LimitsSummary}";
-    [JsonIgnore] public string Strategy => Modes.FirstOrDefault(m => m.Id == Mode)?.Label ?? "未知策略";
+    [JsonIgnore] public string Strategy => SavedStrategy(Mode)?.Label ?? "未知策略";
     public static int[] Holds { get; } = [400,650,900,1200];
     public static int[] Limits { get; } = [60,90,120,150,300,600];
     public const string DefaultMode = "adaptive";
-    public static BattleStrategy[] Modes { get; } = [
-        new(DefaultMode,"角色适配", CanCharge:true), new("skills","技能轮换"),
-        new("party","多角色轮换", CanCharge:true), new("burst","角色蓄力", CanCharge:true),
-        new("basic","实战普攻")
-    ];
-    public static bool UsesCharge(string? mode) => Modes.Any(m=>m.Id==mode && m.CanCharge);
+    public static BattleStrategy[] Modes { get; } = [new(DefaultMode,"角色适配"), new("party","多角色轮换")];
+    // Only a saved, explicitly attack-only queue may retain this restriction.
+    internal static readonly BattleStrategy LegacyBasic = new("basic","仅普攻（旧设置）");
+    internal static readonly BattleStrategy[] LegacyChoices = [.. Modes, LegacyBasic];
+    public static BattleStrategy? SavedStrategy(string? mode) =>
+        mode == LegacyBasic.Id ? LegacyBasic : Modes.FirstOrDefault(m=>m.Id==mode);
     public static int[] Counts { get; } = [1, 3, 5, 8];
     public static int[] Durations { get; } = [50, 65, 80, 100];
     public static int[] Intervals { get; } = [300, 400, 500, 600];
@@ -146,12 +150,14 @@ public sealed partial class Workspace
         battle.StockLimited ? "按可用精力和稳定剂库存刷本" :
         battle.Valid ? $"自动清体力 · 上限 {battle.Maximum} 精力" :
         battle.Cap > 0 && battle.Cap < battle.Cost ? $"上限至少 {battle.Cost} 点" : $"最多预留 {240-battle.Cost} 点";
+    public BattleStrategy[] BattleModes => Practice.Mode==PracticeSettings.LegacyBasic.Id
+        ? PracticeSettings.LegacyChoices : PracticeSettings.Modes;
     public string BattleMode
     {
         get=>Practice.Mode;
         set
         {
-            if(!PracticeSettings.Modes.Any(m=>m.Id==value) || value==BattleMode) return;
+            if(PracticeSettings.SavedStrategy(value)==null || value==BattleMode) return;
             Practice=Practice with { Mode=value };
             OptionChanged();
         }
@@ -161,18 +167,17 @@ public sealed partial class Workspace
         get=>Practice.Seconds;
         set { if(PracticeSettings.Limits.Contains(value) && value!=BattleSeconds) { Practice=Practice with { Seconds=value }; OptionChanged(); } }
     }
-    public bool ShowChargeTime => PracticeSettings.UsesCharge(BattleMode) ||
-        FarmEnabled && FarmLines.Any(line => line.Left>0 && PracticeSettings.UsesCharge(line.Goal.Mode));
+    public bool ShowChargeTime => BattleMode!="basic" ||
+        FarmEnabled && FarmLines.Any(line => line.Left>0 && line.Goal.Mode is not (null or "basic"));
     public string RoleHint => DescribeRole(BattleMode);
     public string NextRoleHint => DescribeRole(NextSettings.Mode);
     public string DailyRoleHint => DescribeRole(DailyMode);
     private string DescribeRole(string mode) => mode switch
     {
-        "skills" => IsPc ? "短按左键、E 和 Q，不蓄力、不换人。" : "短按普攻、技能和绝技，不蓄力、不换人。",
-        "burst" => IsPc ? "侦探可长按左键或 E，灰姑娘和馨西亚二世长按左键。" : "侦探长按技能，灰姑娘和馨西亚二世长按普攻。",
-        "party" => IsPc ? "按角色长按左键或 E，用 1–4 换人。" : "按角色蓄力，低生命或反应釜高亮时优先换人。",
+        "party" => IsPc ? "沿用角色适配的连招和左键普攻，用 1–4 换人。" : "沿用角色适配的连招，低生命或反应釜高亮时优先换人。",
         "adaptive" => "按当前角色和资源选择连招，不主动换人。未适配的角色仅短按普攻。",
-        _ => IsPc ? "仅短按鼠标左键。需要长按时可选「角色蓄力」。" : "仅短按普攻。需要长按时可选「角色蓄力」。"
+        "basic" => "沿用旧设置，仅短按普攻。选择角色适配后会启用技能和蓄力。",
+        _ => "请重新选择战斗策略。"
     };
     public string BattleReward
     {

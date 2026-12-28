@@ -115,10 +115,8 @@ def test_pc_cinder_allows_lit_heavy_but_never_repeats_q_in_quench():
     assert play(r, hot, 3, 138) == WAIT
     assert play(r, hot, 3.5, 137, switch=2).name == "普攻长按"
     assert play(r, hot, 6, 135, switch=2) == BASIC
-    for mode in ("basic", "skills"):
-        r = Rotation(mode)
-        play(r, hot, 0)
-        assert not play(r, hot, 1).hold
+    basic = Rotation("basic")
+    assert play(basic, hot, 0) == play(basic, hot, 1) == BASIC
 
 
 def test_adaptive_pc_cinder_sweep_rechecks_fuel_and_skill_after_animation():
@@ -137,17 +135,13 @@ def test_adaptive_pc_cinder_sweep_rechecks_fuel_and_skill_after_animation():
     assert not any(move.hold for move in moves)
 
 
-def test_adaptive_pc_cinder_full_heat_skips_sweep_and_rearms_only_after_heat_spent():
-    r = Rotation("adaptive")
+@pytest.mark.parametrize("mode", ["adaptive", "party"])
+def test_adaptive_pc_cinder_full_heat_skips_sweep_and_rearms_only_after_heat_spent(mode):
+    r = Rotation(mode)
     a = frame(CINDER)
     a[613:655, 545:737] = [246, 149, 52]
     full = replace(read(a), ultimate=True)
     assert full.fuel_ready and full.heat_full and not full.attack_prompt
-    # Existing skill modes still open with a sweep when the fuel bar is lit.
-    for mode in ("skills", "burst", "party"):
-        original = Rotation(mode)
-        assert play(original, full, 0) == WAIT
-        assert play(original, full, .5).name == "技能"
     assert play(r, full, 0) == WAIT
     assert play(r, full, .5).name == "绝技"
     a[555:565, 1072:1083] = 245
@@ -166,7 +160,11 @@ def test_adaptive_pc_cinder_full_heat_skips_sweep_and_rearms_only_after_heat_spe
     assert play(r, cold, 7, 135) == play(r, cold, 7.5, 135) == BASIC
     assert play(r, lit, 8, 134) == WAIT
     assert play(r, moved, 8.5, 134).name == "普攻长按"
-    assert play(r, moved, 10, 133, switch=2, urgent=True) == BASIC
+    emergency = play(r, moved, 10, 133, switch=2, urgent=True)
+    if mode == "party":
+        assert emergency.name == "切换角色" and emergency.slot == 2
+    else:
+        assert emergency == BASIC
 
 
 def test_adaptive_fight_uses_current_character_and_configured_durations(monkeypatch):

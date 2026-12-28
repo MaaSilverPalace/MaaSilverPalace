@@ -8,7 +8,7 @@ from unittest.mock import Mock
 import pytest
 
 from msa import daily, energy, rewards, screens, vision
-from msa.combat_modes import SINGLE_MODES
+from msa.combat_modes import COMBAT_MODES
 from msa.flow import Manual
 from msa.ledger import Ledger
 from msa.pipeline.context import Stopped
@@ -152,13 +152,15 @@ def test_trial_mode_options_reject_invalid_mode_before_running(tmp_path, monkeyp
     monkeypatch.setattr(vision, "USER", tmp_path)
     cli = parser()
     assert cli.parse_args(["trial"]).mode is None
-    for mode in SINGLE_MODES:
+    assert COMBAT_MODES == ("adaptive", "party")
+    for mode in COMBAT_MODES:
         assert cli.parse_args(["trial", "--mode", mode]).mode == mode
-    with pytest.raises(SystemExit) as error:
-        cli.parse_args(["trial", "--mode", "basic"])
-    assert error.value.code == 2
+    for mode in ("basic", "skills", "burst"):
+        with pytest.raises(SystemExit) as error:
+            cli.parse_args(["trial", "--mode", mode])
+        assert error.value.code == 2
     worker = Mock()
-    with pytest.raises(ValueError, match="实测仅支持技能轮换"):
+    with pytest.raises(ValueError, match="实测仅支持角色适配、多角色轮换"):
         play_trials(worker, "pc-cn-test", "狼王的狩猎", 1, Mock(), mode="basic")
     worker.handle.assert_not_called()
 
@@ -175,25 +177,37 @@ def test_trial_inherits_only_combat_inputs_and_resolves_matching_stage(tmp_path)
     path.write_text(raw, encoding="utf-8-sig")
     expected = Practice(mode="adaptive", seconds=300, hold_ms=80, interval_ms=400, burst_ms=900, cap=30)
     assert trial_settings(book, target) == (expected, None)
-    save_plan(tmp_path, "another")
-    assert trial_settings(book, target) == (replace(expected, mode="burst"), REVISION)
+    save_plan(tmp_path, "another", mode="party")
+    assert trial_settings(book, target) == (replace(expected, mode="party"), REVISION)
     save_plan(tmp_path, book.serial, enabled=False)
     assert trial_settings(book, target) == (expected, REVISION)
     save_plan(tmp_path, book.serial)
     assert trial_settings(book, "逃犯的计谋") == (expected, REVISION)
-    assert trial_settings(book, target) == (replace(expected, mode="burst"), REVISION)
-    assert trial_settings(book, target, "skills") == (replace(expected, mode="skills"), REVISION)
+    assert trial_settings(book, target) == (expected, REVISION)  # Retired burst override.
+    assert trial_settings(book, target, "party") == (replace(expected, mode="party"), REVISION)
     assert path.read_text(encoding="utf-8-sig") == raw
     save_plan(tmp_path, book.serial, mode="basic")
     with pytest.raises(ValueError, match="实测仅支持"):
         trial_settings(book, target)
 
 
+@pytest.mark.parametrize("retired", ["skills", "burst"])
+def test_legacy_solo_stage_does_not_inherit_party_swaps(tmp_path, retired):
+    book = Ledger("local", Mock(), tmp_path)
+    settings = {"Practice": asdict(Practice(mode="party"))}
+    (tmp_path / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
+    raw = save_plan(tmp_path, book.serial, mode=retired)
+    assert trial_settings(book, "狼王的狩猎") == (Practice(mode="adaptive", cap=30), REVISION)
+    assert trial_settings(book, "逃犯的计谋") == (Practice(mode="party", cap=30), REVISION)
+    assert (tmp_path / "battle-plans.json").read_text(encoding="utf-8") == raw
+
+
 def test_trial_defaults_only_missing_mode_and_preserves_existing_choice(tmp_path):
     book = Ledger("local", Mock(), tmp_path)
     saved = asdict(Practice(hold_ms=80))
     del saved["mode"]
-    for fields, expected in [(saved, "adaptive"), ({**saved, "mode": "skills"}, "skills")]:
+    for fields, expected in [(saved, "adaptive"), ({**saved, "mode": "skills"}, "adaptive"),
+                             ({**saved, "mode": "burst"}, "adaptive"), ({**saved, "mode": "party"}, "party")]:
         raw = json.dumps({"Practice": fields})
         path = tmp_path / "settings.json"
         path.write_text(raw, encoding="utf-8")
@@ -231,7 +245,7 @@ def test_trial_rejects_broken_or_unsupported_settings(tmp_path, monkeypatch, raw
     worker.handle.assert_not_called()
 
 
-@pytest.mark.parametrize("mode", [None, "skills", "burst", "party", "adaptive"])
+@pytest.mark.parametrize("mode", [None, "party", "adaptive"])
 @pytest.mark.parametrize("failure", [
     None, "wrong_stage", "refill", "already_claimed", "revision", "changed_mode", "stop", "late_manual",
 ])
@@ -274,7 +288,7 @@ def test_trial_handoff_requires_cancelled_exit_and_preserves_plan(tmp_path, monk
         runner.farm_revision = "changed" if failure == "revision" and len(inputs) == 2 else REVISION
         runner.battle_tier = "三阶"
         if failure == "changed_mode":
-            data["battle"]["mode"] = "skills" if mode == "party" else "party"
+            data["battle"]["mode"] = "adaptive" if mode == "party" else "party"
         try:
             status = worker._run_request(runner, dict(data, battle=Practice.parse(data["battle"])))
             assert status == "done"

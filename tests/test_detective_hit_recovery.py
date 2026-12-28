@@ -177,10 +177,13 @@ def test_unknown_opening_resources_cannot_establish_a_missed_shot(snapshot, kill
     assert play(rot, HIT, 28.672, 150, kills=kills).name in ("等待", "普攻")
 
 
-@pytest.mark.parametrize(("mode", "pc"), [
-    ("skills", True), ("burst", True), ("party", True), ("adaptive", False),
-])
-def test_recovery_does_not_extend_to_other_modes_or_android(mode, pc):
+@pytest.mark.parametrize("mode", ["adaptive", "party"])
+@pytest.mark.parametrize("pc", [False, True])
+def test_both_strategies_recover_after_verified_damage_only_on_pc(mode, pc):
     rot = opener(replace(READY, pc=pc), mode=mode)
-    play(rot, replace(HIT, pc=pc), 28.063, 150)
-    assert play(rot, replace(HIT, pc=pc), 28.672, 150).name in ("等待", "普攻")
+    assert play(rot, replace(HIT, pc=pc), 28.063, 150).name in ("等待", "普攻")
+    follow = play(rot, replace(HIT, pc=pc), 28.672, 150)
+    if pc:
+        assert_restart(follow)
+    else:
+        assert follow.name in ("等待", "普攻")

@@ -157,17 +157,6 @@ class DetectiveTactics(Tactics):
         return Move("技能长按", "重力势能已满", SKILL, True)
 
     def tactic(self, rot, c, prev, h, now, seconds, quenching):
-        if (
-            c.pc
-            and rot.mode in ("party", "burst")
-            and not rot.chain
-            and self.enabled(c, CHARGE)
-            and c.reload_attack
-            and prev.reload_attack
-            and now - h.last_reload >= 3
-            and now - h.last_skill >= 0.8
-        ):
-            return Move("普攻长按", "余弹不足，重击补充子弹与重力势能", hold=True)
         if rot.chain:
             # A single remaining round cannot fuel another short skill even
             # after consumption; do not stall waiting for a follow-up shot.

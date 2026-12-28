@@ -7,7 +7,7 @@ from datetime import datetime
 from uuid import UUID
 
 from . import game_day, screens
-from .combat_modes import COMBAT_MODES
+from .combat_modes import SAVED_MODES, saved_mode
 from .dungeons import GROUPS, energy_cost
 from .farm_plan import PlanError, load_plan
 from .flow import Manual
@@ -110,7 +110,7 @@ def read_plan(book, revision, now=None, *, include_complete=False):
             key = (goal["Category"], goal["Name"])
             cap = goal["Limit"]
             tier = goal.get("Tier")
-            mode = goal.get("Mode")
+            mode = saved_mode(goal.get("Mode"))
             if (
                 key not in STAGES
                 or key in outstanding
@@ -120,7 +120,7 @@ def read_plan(book, revision, now=None, *, include_complete=False):
                     tier is not None
                     and (type(tier) is not int or not 0 <= tier < len(screens.TIERS))
                 )
-                or (mode is not None and mode not in COMBAT_MODES)
+                or (mode is not None and mode not in SAVED_MODES)
                 or not isinstance(goal["Marks"], list)
             ):
                 raise ValueError

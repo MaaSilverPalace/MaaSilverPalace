@@ -6,7 +6,7 @@ from dataclasses import asdict
 from unittest.mock import patch
 
 from msa import screens
-from msa.combat_modes import DEFAULT_COMBAT_MODE, MODE_LABELS, SINGLE_MODES
+from msa.combat_modes import COMBAT_MODES, DEFAULT_COMBAT_MODE, MODE_LABELS
 from msa.ui_stability import near, stable_pair
 
 # Keep CLI choices importable before --data selects the user directory.
@@ -36,8 +36,8 @@ def trial_settings(book, name, mode=None):
     plan = farming.read_plan(book, revision, include_complete=True)
     if mode is None:
         mode = plan[name].apply(saved).mode if plan and name in plan else saved.mode
-    if mode not in SINGLE_MODES:
-        choices = "、".join(MODE_LABELS[key] for key in SINGLE_MODES)
+    if mode not in COMBAT_MODES:
+        choices = "、".join(MODE_LABELS.values())
         raise ValueError(f"实测仅支持{choices}，请核对已选模式")
     settings = Practice(
         mode=mode, seconds=saved.seconds, interval_ms=saved.interval_ms,

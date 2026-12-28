@@ -14,12 +14,14 @@ public sealed record BattleSelection(PracticeSettings? Settings, string Status="
 // confirmed battle settings. Only explicit manual marks reduce the next run.
 public sealed record FarmGoal(string Category, string Name, int Limit, DateTime[] Marks,
     [property: JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] int? Tier=null,
-    [property: JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] string? Mode=null)
+    string? Mode=null)
 {
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public string? Mode { get; init; } = Mode is null ? null : BattleStrategy.Upgrade(Mode);
     public bool Matches(StageInfo stage) => Category==stage.Category && Name==stage.Name;
     [JsonIgnore] public bool ValidOptions =>
         (Tier is null || Tier>=0 && Tier<PracticeSettings.Tiers.Length) &&
-        (Mode is null || PracticeSettings.Modes.Any(m=>m.Id==Mode));
+        (Mode is null || PracticeSettings.SavedStrategy(Mode)!=null);
     public PracticeSettings Apply(PracticeSettings settings) =>
         settings with {Tier=Tier ?? settings.Tier,Mode=Mode ?? settings.Mode};
 }
@@ -42,7 +44,7 @@ public sealed class FarmLine(FarmGoal goal, int marked, int index, int count,
     public bool Custom => goal.Tier!=null || goal.Mode!=null;
     public string Options => string.Join(" · ",new[]{
         goal.Tier is int t ? PracticeSettings.Tiers[t] : null,
-        PracticeSettings.Modes.FirstOrDefault(m=>m.Id==goal.Mode)?.Label
+        PracticeSettings.SavedStrategy(goal.Mode)?.Label
     }.Where(s=>s!=null));
     public int Done => marked;
     public int Left => Math.Max(0,goal.Limit-Done);

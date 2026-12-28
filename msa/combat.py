@@ -18,7 +18,7 @@ from . import (
 from . import screens as s
 from .combat_hud import Controls, read_controls
 from .combat_inputs import FightInputs
-from .combat_modes import COMBAT_MODES
+from .combat_modes import MODE_LABELS, SAVED_MODES
 from .combat_progress import FightProgress, HudUpdate
 from .combat_read import (
     BUTTONS,
@@ -130,18 +130,10 @@ class _CombatFrame:
 
 def _log_strategy(runner, settings, pc):
     if settings.mode == "basic":
-        runner.log("实战普攻 · 仅短按普攻。自动蓄力可选「角色蓄力」「多角色轮换」或「角色适配」")
-    else:
-        guidance = (
-            "仅短按"
-            if settings.mode == "skills"
-            else f"按角色蓄力 {settings.burst_ms} 毫秒"
-        )
-        runner.log("角色识别 · " + "、".join(roles.supported_names(pc)) + " · " + guidance)
-        if settings.mode == "adaptive":
-            runner.log("角色适配 · 按当前角色和资源选择连招，未匹配时仅短按普攻")
-        else:
-            runner.log("战斗优先级 · 技能 → 绝技 → 技能 → 普攻，资源不足时跳过")
+        runner.log("沿用旧设置 · 仅短按普攻")
+        return
+    runner.log("角色识别 · " + "、".join(roles.supported_names(pc)) + f" · 蓄力 {settings.burst_ms} 毫秒")
+    runner.log(f"{MODE_LABELS[settings.mode]} · 按当前角色和资源选择连招，未匹配时仅短按普攻")
 
 
 def _capture_battle_frame(runner, progress, inputs):
@@ -151,8 +143,7 @@ def _capture_battle_frame(runner, progress, inputs):
     # A supported PC role can use crops until a scan is inconclusive.
     rotation = inputs.rotation
     local_hud = (
-        progress.pc and inputs.settings.mode == "adaptive"
-        and not progress.weekly and rotation.previous_role in roles.PC_ADAPTIVE
+        progress.pc and not progress.weekly and rotation.previous_role in roles.PC_ADAPTIVE
     )
     image = runner.device.screenshot(pc_crops=True) if local_hud else runner.device.screenshot()
     feedback = rotation.feedback if local_hud else None
@@ -163,7 +154,7 @@ def _capture_battle_frame(runner, progress, inputs):
         # A matching meter can request a new capture, never authorize a shot.
         seen = runner.clock()
         if seen - tick <= 0.8 and pc_hud.visible_timer(image):
-            sampled = pc_controls(image, adaptive=True)
+            sampled = pc_controls(image)
             if progress.finish_total is None and feedback.preview(sampled, seen - inputs.active_since):
                 inputs.next_frame = seen + 0.04
                 return None
@@ -211,10 +202,10 @@ def _battle_controls(frame, mode, pc):
     elif pc:
         from .combat_hud import pc_controls
 
-        controls = pc_controls(frame.image, adaptive=True) if mode == "adaptive" else pc_controls(frame.image)
+        controls = pc_controls(frame.image)
     else:
         controls = read_controls(frame.image)
-    if pc and mode == "adaptive":
+    if pc:
         controls = replace(controls, health=s.health(frame.hud.hp))
     return controls
 
@@ -656,7 +647,7 @@ def finish_round(runner, book, row, settings):
 def validate(settings, intent):
     from .practice import Practice
 
-    if not isinstance(settings, Practice) or settings.mode not in COMBAT_MODES:
+    if not isinstance(settings, Practice) or settings.mode not in SAVED_MODES:
         raise ValueError("自动战斗需要实战策略")
     Practice.parse(asdict(settings))
     if energy.budget(settings) < energy.minimum(settings):
@@ -762,7 +753,7 @@ def run_battles(runner, settings, root=USER):
 
 
 def operate(runner, settings, intent, root=USER):
-    if settings.mode not in COMBAT_MODES:
+    if settings.mode not in SAVED_MODES:
         raise Manual("请先选择实战策略")
     if intent in ("locate", "refill"):
         from .combat_nav import locate, refill

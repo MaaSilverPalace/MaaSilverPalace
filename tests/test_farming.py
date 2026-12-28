@@ -276,7 +276,7 @@ def test_confirmed_route_only_credits_current_run(route, monkeypatch, mode):
     assert seen == runner.farm_targets
     current = Ledger.for_run(runner, route.book.root)
     assert farming.allowance(current, runner.farm_revision) == 3
-    assert applied == [(2, mode), (2, mode), (0, "skills")]
+    assert applied == [(2, mode), (2, mode), (0, "adaptive")]
 
 
 def test_locate_uses_first_stage_override_even_after_old_win(route, monkeypatch):

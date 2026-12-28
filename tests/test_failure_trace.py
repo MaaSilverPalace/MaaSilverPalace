@@ -150,7 +150,8 @@ def test_sensitive_page_omits_image_and_ocr_even_in_direct_vision_read(tmp_path)
 
 
 @pytest.mark.parametrize("pc", [False, True])
-def test_battle_hud_keeps_counts_without_forcing_a_full_read(tmp_path, monkeypatch, pc):
+@pytest.mark.parametrize("mode", ["adaptive", "party"])
+def test_battle_hud_keeps_counts_without_forcing_a_full_read(tmp_path, monkeypatch, pc, mode):
     from msa import combat, roles
     from msa.viewport import PCFrame
 
@@ -159,10 +160,9 @@ def test_battle_hud_keeps_counts_without_forcing_a_full_read(tmp_path, monkeypat
     runner.battle_total = 10
     trace = failure_trace.FailureTrace(runner, tmp_path, "run")
     progress = SimpleNamespace(pc=pc, weekly=False, kills=2)
-    rotation = SimpleNamespace(
-        previous=SimpleNamespace(role=next(iter(roles.PC_ADAPTIVE))), feedback=None,
-    )
-    inputs = SimpleNamespace(next_frame=0, rotation=rotation, settings=SimpleNamespace(mode="adaptive"))
+    rotation = combat.Rotation(mode)
+    rotation.choose(combat.Controls(roles.DETECTIVE, pc=pc), 0, 42)
+    inputs = SimpleNamespace(next_frame=0, rotation=rotation)
     monkeypatch.setattr(combat, "scan", lambda *_a, **_k: combat.Hud(3, seconds=41))
     with failure_trace.recording(trace):
         frame = combat._capture_battle_frame(runner, progress, inputs)

@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from PIL import Image, ImageFilter
 
-from msa.combat_hud import CINDER, CYNTHIA, DETECTIVE, Controls, pc_controls
+from msa.combat_hud import CINDER, CYNTHIA, DETECTIVE, Controls
 from tests.test_pc_detective_hud import detective, read
 from tests.test_pc_rotation import frame
 
@@ -28,12 +28,11 @@ def empty(layout=40, dx=0, coverage=FRAMES[1]):
 
 
 @pytest.mark.parametrize("layout", [0, 40])
-def test_empty_magazine_retains_identity_only_in_adaptive_mode(layout, monkeypatch):
+def test_empty_magazine_retains_identity_without_authorizing_skills(layout, monkeypatch):
     # Even a lit Q must not be inferred from a disabled pistol.
     monkeypatch.setattr("msa.combat_hud._ultimate", lambda *_: True)
     for dx, coverage in zip((0, 0, -3), FRAMES):
         a = empty(layout, dx, coverage)
-        assert pc_controls(Image.fromarray(a)) == Controls()
         assert read(a) == Controls(DETECTIVE, pc=True, rounds=0, reload_attack=True)
 
 

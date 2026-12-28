@@ -61,8 +61,8 @@ def scenarios():
 
     # Detective: three-shot combo, reload, gravity hold and cooldown.
     out.append((
-        "detective_android_burst",
-        "burst",
+        "detective_android_adaptive",
+        "adaptive",
         [
             S(d(skill=True, rounds=6), 0),
             S(d(skill=True, rounds=5), .5),
@@ -144,8 +144,8 @@ def scenarios():
 
     # Cynthia: sugar prompt, quench-free charge and PC bounce follow-ups.
     out.append((
-        "cynthia_android_burst",
-        "burst",
+        "cynthia_android_adaptive",
+        "adaptive",
         [
             S(y(skill=True), 0),
             S(y(skill=True), .5),
@@ -190,7 +190,7 @@ def scenarios():
         for pc in (False, True):
             out.append((
                 f"ultimate_{role}_{'pc' if pc else 'android'}",
-                "skills",
+                "adaptive",
                 [
                     S(Controls(role, ultimate=False, pc=pc), 0),
                     S(Controls(role, ultimate=True, skill=True, rounds=3,
@@ -256,7 +256,7 @@ def scenarios():
             S(Controls(pc=True), 4, switch=1, urgent=True),
         ],
     ))
-    for mode in ("basic", "skills", "burst", "party"):
+    for mode in ("basic", "adaptive", "party"):
         out.append((
             f"modes_{mode}",
             mode,
@@ -278,7 +278,7 @@ def scenarios():
     # Same role across an occlusion must not inherit a combo.
     out.append((
         "occlusion_same_role_reset",
-        "burst",
+        "adaptive",
         [
             S(d(skill=True, rounds=5), 0),
             S(d(skill=True, rounds=4), .5),

@@ -375,22 +375,37 @@ internal static class Program
         }
         if (vm.BattleMode!="adaptive" || vm.NextBattle.Mode!="adaptive" ||
             !vm.RoleHint.Contains("仅短按普攻") || !vm.ShowChargeTime ||
-            PracticeSettings.Modes[0].Id!="adaptive" || DailyProfile.Modes[0].Id!="adaptive")
+            vm.BattleModes.Select(m=>m.Id).ToArray() is not ["adaptive","party"] ||
+            DailyProfile.Modes.Select(m=>m.Id).ToArray() is not ["adaptive","party"])
             throw new InvalidOperationException("New battle plans must use character adaptation with a basic fallback.");
-        vm.BattleMode="skills"; // Preserve an explicit choice when a dungeon overrides it.
+        foreach (var retired in new[] {"skills","burst"})
+        {
+            var json="{\"mode\":\""+retired+"\",\"reward\":\"double\",\"reserve\":30}";
+            var oldSettings=JsonSerializer.Deserialize<PracticeSettings>(json)!;
+            var oldStage=JsonSerializer.Deserialize<DailyProfile>("{\"Mode\":\""+retired+"\"}")!;
+            var oldGoal=JsonSerializer.Deserialize<FarmGoal>("{\"Mode\":\""+retired+"\",\"Tier\":1}")!;
+            if(oldSettings is not { Mode:"adaptive", Reward:"double", Reserve:30, Valid:true } ||
+               oldStage is not { Mode:"adaptive", Valid:true } || oldGoal is not { Mode:"adaptive", Tier:1, ValidOptions:true } ||
+               oldGoal.Apply(oldSettings with {Mode="party"}).Mode!="adaptive" ||
+               JsonSerializer.Serialize(oldSettings).Contains(retired+"\""))
+                throw new InvalidOperationException("Legacy solo tactics did not migrate safely.");
+        }
+        if(((MenuItem)RowMenu().Items[1]).Items.Count!=3)
+            throw new InvalidOperationException("Each dungeon should have two strategies and an inherit option.");
         SelectRule(0, 3);
         SelectRule(1, 1 + Array.FindIndex(PracticeSettings.Modes, m => m.Id == "party"));
         Save("task-farm");
         if (!vm.NextRule.Contains("二阶 · 多角色轮换") || !vm.ShowChargeTime ||
-            ((ComboBox)planner.FindName("ChargeTime")).ActualWidth < 100 || vm.BattleMode!="skills" || vm.BattleTier!=0)
+            ((ComboBox)planner.FindName("ChargeTime")).ActualWidth < 100 || vm.BattleMode!="adaptive" || vm.BattleTier!=0)
             throw new InvalidOperationException("Plan overrides should explain the next battle without changing the defaults.");
         if (FirstFarm<TextBlock>("Rules").Text != "二阶 · 多角色轮换" || vm.FarmLines[0].Done != 1)
             throw new InvalidOperationException("Failed to configure a single dungeon.");
+        vm.BattleMode="party";
         SelectRule(1, 1 + Array.FindIndex(PracticeSettings.Modes, m => m.Id == "adaptive"));
         var reloadedFarm = new Workspace { DeviceAddress=vm.DeviceAddress, Online=true };
-        if (FirstFarm<TextBlock>("Rules").Text != "二阶 · 角色适配" || vm.BattleMode!="skills" ||
+        if (FirstFarm<TextBlock>("Rules").Text != "二阶 · 角色适配" || vm.BattleMode!="party" ||
             !vm.ShowChargeTime || !vm.NextRoleHint.Contains("不主动换人") ||
-            reloadedFarm.FarmLines[0].Goal.Mode!="adaptive" || reloadedFarm.BattleMode!="skills")
+            reloadedFarm.FarmLines[0].Goal.Mode!="adaptive" || reloadedFarm.BattleMode!="party")
             throw new InvalidOperationException("Adaptive dungeon override lost its hint or changed the default strategy.");
         var menu = RowMenu();
         menu.Measure(new Size(340, 400));
@@ -495,16 +510,17 @@ internal static class Program
         vm.ClaimWarrant=true;
         EditTask(vm.BattleTask);
         T Charge<T>(string name) where T:DependencyObject => (T)planner.FindName(name);
-        Charge<ComboBox>("Charge4").SelectedValue="burst";
+        Charge<ComboBox>("Charge4").SelectedValue="adaptive";
         Charge<ComboBox>("Charge1").SelectedValue="double";
         Charge<ComboBox>("CapPicker").SelectedIndex=12;
         Charge<ComboBox>("ReservePicker").SelectedItem=30;
-        if(vm.Practice is not { Mode:"burst",Reward:"double",Reserve:30,Rounds:2,Maximum:120 } ||
+        if(vm.Practice is not { Mode:"adaptive",Reward:"double",Reserve:30,Rounds:2,Maximum:120 } ||
            vm.EffectiveBattle(vm.NextBattle)!=vm.Practice || vm.Options.WithoutClaims().ClaimEstate)
             throw new InvalidOperationException("Battle or estate settings lost.");
         Save("task-battle");
-        if(!Charge<TextBlock>("RoleHintLabel").Text.Contains("侦探"))
-            throw new InvalidOperationException("Missing charge instructions.");
+        if(!Charge<TextBlock>("RoleHintLabel").Text.Contains("不主动换人") ||
+            Charge<ComboBox>("Charge4").Items.Count!=2 || Charge<ComboBox>("DailyModeBox").Items.Count!=2)
+            throw new InvalidOperationException("Battle pickers must show only the two supported strategies.");
         Charge<ComboBox>("Charge4").SelectedValue="party";
         if(!Charge<TextBlock>("RoleHintLabel").Text.Contains("换人"))
             throw new InvalidOperationException("Switching strategy did not refresh the role instructions.");
@@ -512,7 +528,7 @@ internal static class Program
         if(new Workspace().Practice is not {Mode:"adaptive",Valid:true,Strategy:"角色适配"} || !vm.ShowChargeTime ||
            !Charge<TextBlock>("RoleHintLabel").Text.Contains("仅短按普攻"))
             throw new InvalidOperationException("Adaptive strategy must persist and describe the unrecognized-role fallback.");
-        Charge<ComboBox>("Charge4").SelectedValue="burst";
+        Charge<ComboBox>("Charge4").SelectedValue="party";
         Save("battle-compact",874,523);
         if(Charge<ComboBox>("Charge1").ActualWidth<100)
             throw new InvalidOperationException("Compact battle choices are clipped.");

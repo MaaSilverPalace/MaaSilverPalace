@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 from . import roles
 from .combat_hud import Controls
+from .combat_modes import SAVED_MODES, saved_mode
 from .roles import BASIC, SKILL, ULTIMATE, WAIT, Move
 
 __all__ = ["BASIC", "SKILL", "ULTIMATE", "WAIT", "History", "Move", "Rotation"]
@@ -28,7 +29,9 @@ class Rotation:
     """Never transfer a combo across characters or assume a tap actually landed."""
 
     def __init__(self, mode, trace: list | None = None):
-        self.mode = mode
+        self.mode = saved_mode(mode)
+        if self.mode not in SAVED_MODES:
+            raise ValueError("未知战斗策略")
         self.trace = trace
         self.history = {role: History() for role in roles.history_names()}
         self.last_wait = ""
@@ -111,7 +114,7 @@ class Rotation:
     def _choose(self, c, now, seconds, switch=None, urgent=False):
         if self.mode == "basic":
             return BASIC
-        strategy = roles.tactics_for(c, self.mode)
+        strategy = roles.tactics_for(c)
         if self.mode != "party":
             switch = None
         if switch:
@@ -127,10 +130,11 @@ class Rotation:
         if strategy is None or prev is None or c.role != prev.role:
             self.interrupt()
             self.previous = c
-            if self.mode == "adaptive" and strategy is None and (prev is None or prev.role != c.role):
-                return self.wait("角色未匹配，复核后仅短按普攻")
-            if switch and not c.role and not (prev and prev.role):
+            # A swap candidate already has two independent portrait readings.
+            if switch and not c.role and (prev is None or not prev.role):
                 return swap
+            if strategy is None and (prev is None or prev.role != c.role):
+                return self.wait("角色未匹配，复核后仅短按普攻")
             if strategy is not None:
                 h = self.history[c.role]
                 if strategy.entry_ready(self, c, h, now, seconds):
@@ -199,8 +203,7 @@ class Rotation:
             return move
 
         if (
-            self.mode in ("party", "burst", "adaptive")
-            and (not quenching or c.pc)
+            (not quenching or c.pc)
             and strategy.charge(c)
             and not h.spent
             and now - h.last_hold >= 2
@@ -213,10 +216,13 @@ class Rotation:
         if move is not None:
             return move
 
-        if skill and not quenching:
-            return skill
-        if switch and not quenching:
-            return swap
+        # Let a new role open once. At a combo boundary a stable reserve
+        # must not be starved by a continuously available skill.
+        if not quenching:
+            if switch and (not skill or h.last_skill >= 0):
+                return swap
+            if skill:
+                return skill
         return BASIC
 
     def sent(self, move, c, now, seconds):
@@ -226,7 +232,7 @@ class Rotation:
         if move.name == "切换角色":
             self.interrupt()
             return
-        strategy = roles.tactics_for(c, self.mode)
+        strategy = roles.tactics_for(c)
         if strategy is None or c.role not in self.history:
             return
         h = self.history[c.role]

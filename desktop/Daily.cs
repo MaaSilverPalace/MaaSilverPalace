@@ -29,7 +29,8 @@ public sealed record DailyReceipt(int Met, int Claimed, int Energy)
 public sealed record DailyProfile(string Stage="燃烧实验", int Tier=2, string Mode=PracticeSettings.DefaultMode)
 {
     public static string[] Stages { get; } = ["燃烧实验","实战锻炼","英雄的道路","重力实验"];
-    public static BattleStrategy[] Modes { get; } = PracticeSettings.Modes.Where(m=>m.Id!="basic").ToArray();
+    public string Mode { get; init; } = BattleStrategy.Upgrade(Mode);
+    public static BattleStrategy[] Modes => PracticeSettings.Modes;
 
     // Keep the saved selection when switching platforms. Execution always
     // checks the active platform separately, without substituting a stage.

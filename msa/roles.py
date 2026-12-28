@@ -86,16 +86,12 @@ TACTICS = {
 PC_ADAPTIVE = {DETECTIVE: AdaptiveDetective, CINDER: AdaptiveCinder}
 
 
-def tactics_for(c, mode=None):
+def tactics_for(c):
     """Return this platform's strategy, or None when the role is unknown there."""
     role = spec(c.role)
     if role is None or not role.supports(platform(c.pc), RECOGNIZE):
         return None
-    factory = TACTICS.get(role.name)
-    if mode == "adaptive":
-        if not factory or not any(role.supports(platform(c.pc), action)
-                                  for action in (SKILL_ACTION, ULTIMATE_ACTION, CHARGE)):
-            return None
-        if c.pc:
-            factory = PC_ADAPTIVE.get(role.name, factory)
-    return factory(role) if factory else Tactics(role)
+    if not any(role.supports(platform(c.pc), action) for action in (SKILL_ACTION, ULTIMATE_ACTION, CHARGE)):
+        return None
+    factory = (PC_ADAPTIVE.get(role.name) if c.pc else None) or TACTICS.get(role.name)
+    return factory(role) if factory else None

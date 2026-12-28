@@ -138,11 +138,12 @@ def test_feedback_does_not_survive_a_role_interruption():
         assert play(rot, HIT, t, 138) != "技能长按"
 
 
-@pytest.mark.parametrize(("mode", "pc"), [("burst", True), ("party", True), ("adaptive", False)])
-def test_beam_recovery_is_exclusive_to_pc_adaptive(mode, pc):
+@pytest.mark.parametrize("mode", ["adaptive", "party"])
+@pytest.mark.parametrize("pc", [True, False])
+def test_both_strategies_recover_interrupted_beams_only_on_pc(mode, pc):
     rot = beam(mode, replace(FULL, pc=pc))
-    for t, seconds in [(39.703, 139), (40.328, 138)]:
-        assert play(rot, replace(HIT, pc=pc), t, seconds) != "技能长按"
+    assert play(rot, replace(HIT, pc=pc), 39.703, 139) != "技能长按"
+    assert (play(rot, replace(HIT, pc=pc), 40.328, 138) == "技能长按") is pc
 
 
 @pytest.mark.parametrize(("after", "expected"), [("4656/9085", [45, 47]), ("5899/9085", [45])])

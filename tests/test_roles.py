@@ -39,14 +39,15 @@ def test_unverified_role_never_uses_another_roles_resources():
         fluff=2,
     )
     for pc in (False, True):
-        for mode in ("basic", "skills", "burst", "party"):
+        for mode in ("basic", "adaptive", "party"):
             rotation = Rotation(mode)
             frame = replace(ready, pc=pc)
             for t in (0, .5, 1, 1.5, 2.5, 4, 6, 6.5):
-                assert act(rotation, frame, t, switch=2 if pc else 157) == BASIC
+                expected = WAIT if t == 0 and mode != "basic" else BASIC
+                assert act(rotation, frame, t, switch=2 if pc else 157) == expected
     # Switching characters still works as the generic party rule.
     rotation = Rotation("party")
-    assert act(rotation, Controls(TINSLEY, pc=True), 0, switch=2) == BASIC
+    assert act(rotation, Controls(TINSLEY, pc=True), 0, switch=2) == WAIT
     assert act(rotation, Controls(TINSLEY, pc=True), 1, switch=2) == BASIC
     rotation = Rotation("party")
     assert act(rotation, Controls(pc=True), 1, switch=2).name == "切换角色"
@@ -72,8 +73,8 @@ def test_registry_capabilities_can_close_exclusive_actions():
 def test_pc_recognition_alone_cannot_trigger_reload_or_enhanced_skill(monkeypatch, frame):
     spec = replace(roles.spec(frame.role), capabilities=((roles.PC, frozenset({roles.RECOGNIZE})),))
     monkeypatch.setitem(roles.BY_NAME, frame.role, spec)
-    rotation = Rotation("burst")
-    assert act(rotation, frame, 0) == BASIC
+    rotation = Rotation("adaptive")
+    assert act(rotation, frame, 0) == WAIT
     assert act(rotation, frame, .3) == BASIC
 
 
@@ -91,7 +92,7 @@ def test_trace_records_resources_action_wait_reason_and_sent():
     assert trace[1]["sent"] is True
     assert trace[1]["role"] == DETECTIVE
     assert trace[1]["platform"] == roles.ANDROID
-    assert trace[1]["mode"] == "burst"
+    assert trace[1]["mode"] == "adaptive"  # Old burst settings migrate before dispatch.
     assert trace[1]["seconds"] == 170
     assert trace[1]["resources"]["rounds"] == 5
     # The third frame continues the chain (or waits for ammo evidence after

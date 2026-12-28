@@ -132,6 +132,9 @@ public partial class FarmPlanner : UserControl
             Choice(tiers,name,goal.Tier==tier,()=>Model.ConfigureFarm(goal,tier,goal.Mode));
         var modes=new MenuItem {Header="战斗策略",FontFamily=menu.FontFamily};
         Choice(modes,"跟随战斗设置",goal.Mode==null,()=>Model.ConfigureFarm(goal,goal.Tier,null));
+        if(goal.Mode==PracticeSettings.LegacyBasic.Id)
+            modes.Items.Add(new MenuItem { Header=PracticeSettings.LegacyBasic.Label,
+                IsChecked=true, IsEnabled=false, FontFamily=menu.FontFamily });
         foreach(var mode in PracticeSettings.Modes)
             Choice(modes,mode.Label,goal.Mode==mode.Id,()=>Model.ConfigureFarm(goal,goal.Tier,mode.Id));
         menu.Items.Add(tiers);

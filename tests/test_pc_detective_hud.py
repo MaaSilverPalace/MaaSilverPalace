@@ -22,14 +22,13 @@ def detective(dx, rounds, layout=40):
 
 
 def read(a):
-    return pc_controls(Image.fromarray(a), adaptive=True)
+    return pc_controls(Image.fromarray(a))
 
 
 @pytest.mark.parametrize("layout", [0, 40])
 @pytest.mark.parametrize(("dx", "rounds"), [(-3, 0), (2, 1), (-2, 4), (3, 6)])
-def test_shifted_e_needs_adaptive_mode_and_six_visible_slots(layout, dx, rounds):
+def test_shifted_e_needs_six_visible_slots(layout, dx, rounds):
     a = detective(dx, rounds, layout)
-    assert not pc_controls(Image.fromarray(a)).role
     c = read(a)
     assert c.role == DETECTIVE and c.rounds == rounds
     assert c.reload_attack == (rounds <= 1)
@@ -48,7 +47,6 @@ def test_stationary_pistol_with_missing_magazine_does_not_reload():
     assert c.role == DETECTIVE and c.rounds is None and not c.reload_attack
     rot = Rotation("adaptive")
     assert all(play(rot, c, t) in (WAIT, BASIC) for t in (0, .55, 1.25))
-    assert pc_controls(Image.fromarray(a)).rounds == 0
 
 
 def test_grass_shading_the_outer_rows_still_needs_six_visible_diagonals():
@@ -155,7 +153,6 @@ def test_detective_gravity_readback_tracks_the_lit_head(width, points):
     c = read(a)
     assert c.gravity == points
     assert c.gravity_full == (points == 100)
-    assert pc_controls(Image.fromarray(a)).gravity is None
 
 
 @pytest.mark.parametrize("background", [0, 18, 48])

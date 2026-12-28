@@ -2,13 +2,16 @@
 
 DEFAULT_COMBAT_MODE = "adaptive"
 
-# Daily and single-stage requests need a skill-capable strategy.
-_SINGLE_LABELS = {
-    "skills": "技能轮换",
-    "burst": "角色蓄力",
-    "party": "多角色轮换",
+MODE_LABELS = {
     DEFAULT_COMBAT_MODE: "角色适配",
+    "party": "多角色轮换",
 }
-MODE_LABELS = {"basic": "实战普攻", **_SINGLE_LABELS}
 COMBAT_MODES = tuple(MODE_LABELS)
-SINGLE_MODES = tuple(_SINGLE_LABELS)
+# An older queue explicitly limited to basic attacks must not gain skill inputs.
+# This is a read-only compatibility value, never offered in the picker or CLI.
+SAVED_MODES = (*COMBAT_MODES, "basic")
+
+
+def saved_mode(value):
+    """Migrate old solo tactics without enabling swaps or changing spending."""
+    return DEFAULT_COMBAT_MODE if value in ("skills", "burst") else value

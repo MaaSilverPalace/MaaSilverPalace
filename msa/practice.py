@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from . import screens
 from .capabilities import PC_LESSON_HINT
-from .combat_modes import COMBAT_MODES
+from .combat_modes import SAVED_MODES, saved_mode
 from .states import State, identify
 from .ui_stability import near, stable_pair
 from .vision import Hit, View, as_bgr
@@ -35,6 +35,9 @@ class Practice:
     cap: int = 0
     refill: bool = False
     refill_limit: int = 1
+
+    def __post_init__(self):
+        object.__setattr__(self, "mode", saved_mode(self.mode))
 
     @property
     def refill_allowance(self):
@@ -82,7 +85,7 @@ class Practice:
             or any(
                 type(data[k]) is not int or data[k] not in choices[k] for k in choices
             )
-            or data.get("mode", "lesson") not in ("lesson", *COMBAT_MODES)
+            or saved_mode(data.get("mode", "lesson")) not in ("lesson", *SAVED_MODES)
             or data.get("reward", "single") not in ("single", "double", "auto")
             or type(data.get("tier", 0)) is not int
             or data.get("tier", 0) not in range(7)

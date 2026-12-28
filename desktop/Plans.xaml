@@ -93,7 +93,7 @@
        </DockPanel>
        <DockPanel Style="{StaticResource BattleField}">
         <TextBlock Text="默认策略" Style="{StaticResource BattleLabel}"/>
-        <ComboBox x:Name="Charge4" ItemsSource="{x:Static local:PracticeSettings.Modes}" VerticalAlignment="Center"
+        <ComboBox x:Name="Charge4" ItemsSource="{Binding BattleModes}" VerticalAlignment="Center"
                   SelectedValuePath="Id" DisplayMemberPath="Label" SelectedValue="{Binding BattleMode,Mode=TwoWay}" AutomationProperties.Name="战斗策略" ToolTip="{Binding RoleHint}"/>
        </DockPanel>
        <DockPanel Style="{StaticResource BattleField}">

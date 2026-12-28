@@ -20,7 +20,7 @@ from .. import (
     warrant,
 )
 from .. import screens as s
-from ..combat_modes import COMBAT_MODES
+from ..combat_modes import SAVED_MODES
 from ..dungeons import energy_cost
 from ..flow import Manual
 from ..ledger import Ledger
@@ -397,7 +397,7 @@ def _practice_locate_start(
     runner.emit("task", task="practice", status="running", message="正在核对战斗画面")
 
     settings = session.request.get("practice")
-    if getattr(settings, "mode", None) not in COMBAT_MODES:
+    if getattr(settings, "mode", None) not in SAVED_MODES:
         raise Manual("请先选择实战策略")
 
     session.scratch["practice.locate_tier"] = combat.location_tier(runner, settings, session.root)
@@ -429,7 +429,7 @@ def _practice_refill_start(
     runner.emit("task", task="practice", status="running", message="正在核对战斗画面")
 
     settings = session.request.get("practice")
-    if getattr(settings, "mode", None) not in COMBAT_MODES:
+    if getattr(settings, "mode", None) not in SAVED_MODES:
         raise Manual("请先选择实战策略")
     session.scratch["practice.refill_info"] = []
     return True

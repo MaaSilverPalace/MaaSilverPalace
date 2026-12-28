@@ -113,14 +113,13 @@ def test_leaving_the_field_cancels_the_previous_quench():
         assert play(rot, t, True) != "技能"
 
 
-@pytest.mark.parametrize(("mode", "pc"), [
-    ("skills", True), ("burst", True), ("party", True), ("adaptive", False),
-])
-def test_other_modes_and_android_keep_their_quench_protection(mode, pc):
+@pytest.mark.parametrize("mode", ["adaptive", "party"])
+@pytest.mark.parametrize("pc", [False, True])
+def test_both_strategies_only_use_the_verified_pc_smoke_meter(mode, pc):
     c = replace(PC, pc=pc)
     rot = quench(mode, c)
-    for t in (2, 2.5, 3):
-        assert play(rot, t, True, c=c) != "技能"
+    moves = [play(rot, t, True, c=c) for t in (2, 2.5, 3)]
+    assert [i for i, move in enumerate(moves) if move == "技能"] == ([1] if pc else [])
 
 
 def test_permission_to_cast_q_does_not_authorize_enhanced_e(monkeypatch):

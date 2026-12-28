@@ -3,7 +3,7 @@
 import pytest
 from PIL import Image
 
-from msa.combat_hud import CINDER, DETECTIVE, Controls, pc_controls
+from msa.combat_hud import CINDER, DETECTIVE, Controls
 from tests.test_pc_rotation import frame, play, read
 
 
@@ -39,11 +39,10 @@ def test_adaptive_recovers_moving_e_glyph_only_with_a_verified_quench_bar(dx, dy
     icon = a[570:602, 1228:1260].copy()
     a[570:602, 1228:1260] = 0
     a[570+dy:602+dy, 1228+dx:1260+dx] = icon
-    assert not read(a).role
-    c = pc_controls(Image.fromarray(a), adaptive=True)
+    c = read(a)
     assert c.role == CINDER and c.smoke_ready
     a[647:656, 515:551] = 0
-    assert not pc_controls(Image.fromarray(a), adaptive=True).role
+    assert not read(a).role
 
 
 @pytest.mark.parametrize("case", ["fuel", "one_guard", "gap", "partial", "glare", "stroke", "role"])
@@ -91,10 +90,7 @@ def test_spent_sweep_recovers_only_identity_and_consumption(layout, monkeypatch)
     monkeypatch.setattr("msa.combat_hud._ultimate", lambda *_: True)
     for index, dx in ((0, -3), (1, 3)):
         a = spent_sweep(index, dx, layout)
-        assert read(a) == Controls()
-        assert pc_controls(Image.fromarray(a), adaptive=True) == Controls(
-            CINDER, pc=True, smoke_ready=False
-        )
+        assert read(a) == Controls(CINDER, pc=True, smoke_ready=False)
 
 
 @pytest.mark.parametrize("case", [
@@ -121,7 +117,7 @@ def test_dim_sweep_needs_both_guards_spent_bar_and_matching_icon(case):
         icon[:] = 65 + (frame(DETECTIVE, 40)[570:602, 1225:1263] > 200) * 35
     elif case == "hot":
         a[610:640, 545:739] = (246, 185, 52)
-    assert pc_controls(Image.fromarray(a), adaptive=True) == Controls()
+    assert read(a) == Controls()
 
 
 def test_wolf_sweep_rearms_after_two_disabled_frames_then_two_full_frames():
@@ -133,8 +129,7 @@ def test_wolf_sweep_rearms_after_two_disabled_frames_then_two_full_frames():
     obscured[650:655, 728:747] = (234, 211, 72)
     frames = (quench(), quench(dx=1), quench(), obscured,
               spent_sweep(), spent_sweep(1, 0), quench(), quench(dx=-1))
-    moves = [play(rot, pc_controls(Image.fromarray(a), adaptive=True),
-                  2 + i * .625, seconds=178 - i // 2)
+    moves = [play(rot, read(a), 2 + i * .625, seconds=178 - i // 2)
              for i, a in enumerate(frames)]
     assert [i for i, move in enumerate(moves) if move.name == "技能"] == [1, 7]
     assert all(move.name in ("等待", "普攻", "技能") and not move.hold for move in moves)
