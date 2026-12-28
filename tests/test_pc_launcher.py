@@ -349,8 +349,44 @@ def test_same_resolution_fullscreen_change_during_loading_rebinds_before_input(
     assert not device.foreground()
 
 
+@pytest.mark.parametrize("check_focus", [True, False])
+def test_cold_splash_switch_to_ultrawide_discards_the_old_viewport(monkeypatch, check_focus):
+    from PIL import Image
+
+    from msa.ui_stability import observation_epoch
+    from msa.viewport import ScreenDevice
+
+    device, _, taps = setup_launcher(monkeypatch)
+    splash = replace(WINDOW, size=(1920, 1080), framed=True)
+    full = replace(splash, origin=(0, 0), size=(3440, 1440), framed=False)
+    device.startup_deadline = device._startup_until = float("inf")
+    device.desktop.guard = Mock()
+    device.desktop.locate = lambda path: device.desktop.window
+    device.channel = Mock(window=splash)
+    device.channel.image.side_effect = [Image.new("RGB", splash.size), FocusLost("启动切换")]
+    screen = ScreenDevice(device)
+    screen.screenshot()
+    assert screen.point(640, 360) == (960, 540)
+    before = observation_epoch()
+    device.desktop.window = full
+    fresh = Mock(window=full)
+    fresh.image.side_effect = [Image.new("RGB", full.size), Image.new("RGB", splash.size)]
+    monkeypatch.setattr(pc, "Channel", Mock(return_value=fresh))
+    if check_focus:
+        assert screen.foreground()
+        with pytest.raises(FocusLost, match="尚未重新观察"):
+            screen.tap(640, 360)
+    screen.screenshot()
+    assert observation_epoch() != before and device._startup_until == 0
+    assert screen.point(640, 360) == (1720, 720)
+    with pytest.raises(DeviceError, match="分辨率发生变化"):
+        screen.screenshot()
+    fresh.click.assert_not_called()
+    assert not taps
+
+
 @pytest.mark.parametrize(
-    "reason", ["pid", "focus", "size", "moved", "after_click", "timeout"]
+    "reason", ["pid", "focus", "size", "replaced", "moved", "after_click", "timeout"]
 )
 def test_client_never_rebinds_on_unrelated_changes(monkeypatch, reason):
     original = replace(WINDOW, size=(1920, 1080), framed=True)
@@ -362,6 +398,9 @@ def test_client_never_rebinds_on_unrelated_changes(monkeypatch, reason):
         device.desktop.active = False
     if reason == "size":
         target = replace(target, size=(2560, 1440))
+    if reason == "replaced":
+        device.startup_deadline = float("inf")
+        target = replace(target, hwnd=43, size=(3440, 1440))
     if reason == "moved":
         target = replace(target, framed=True)
     device.channel = Mock(window=original)

@@ -186,6 +186,7 @@ def launcher_config_error(view):
 class PCDevice:
     is_pc = True
     _needs_frame = False
+    _startup_resize_from = None
     display_plan = DisplayPlan()
     startup_timeout = 90
     startup_deadline = None
@@ -506,6 +507,7 @@ class PCDevice:
 
     def prepare(self, vision, auto_launch):
         self.startup_deadline = None
+        self._startup_resize_from = None
         window = self.desktop.locate(self.game)
         if window and auto_launch and self.display_plan.start != "keep":
             self.emit("log", message="PC 客户端已在运行，跳过启动前设置，直接核对实际分辨率")
@@ -552,16 +554,24 @@ class PCDevice:
         if not current or current.pid != old.pid:
             return False
         require_resolution(current)
-        if (time.monotonic() >= getattr(self, "_startup_until", 0)
-                or current.size != old.size):
+        if time.monotonic() >= getattr(self, "_startup_until", 0):
             return False
         if current.framed == old.framed or not self.desktop.focused(current):
+            return False
+        # A cold launch can replace a windowed splash with the monitor's
+        # native fullscreen size. Never carry input across that switch.
+        resized = current.size != old.size
+        if resized and (self.startup_deadline is None or current.hwnd != old.hwnd
+                        or not pc_aspect(current.size)):
             return False
         self.wait(.35)
         self.desktop.guard(current)
         require_input(self.desktop, current, "PC 国服")
         self._startup_until = 0
         self.channel = Channel(self.desktop, current, self.wait)
+        self._needs_frame = True
+        if resized:
+            self._startup_resize_from = old.size
         reset_observations()
         self.emit("log", message=f"游戏启动后切换到{status(current)[0]}，已重新核对 {current.size[0]} × {current.size[1]}")
         self.emit("info", **self.info())
@@ -705,6 +715,9 @@ class PCDevice:
             if not self._startup_frame_changed():
                 raise
             frame = self.channel.image()
+        if self._startup_resize_from:
+            frame.info["msa_startup_from"] = self._startup_resize_from
+            self._startup_resize_from = None
         self._needs_frame = False
         return frame
 

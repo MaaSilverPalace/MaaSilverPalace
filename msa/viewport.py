@@ -253,6 +253,8 @@ class ScreenDevice:
             )
         normalizing = perf_counter() if profiled else 0.0
         self.current = Viewport.detect(image, pc=platform == "PC")
+        if platform == "PC" and self.bound and image.info.get("msa_startup_from") == self.bound.frame:
+            self.bound = None
         if (self.current and self.bound and self.current.wide and self.bound.wide
                 and self.current.frame == self.bound.frame and self.current != self.bound):
             from .ui_stability import reset_observations
