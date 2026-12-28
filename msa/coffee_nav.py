@@ -11,6 +11,10 @@ from .warrant import inside
 
 # Match screens.at on ordinary PC navigation. Stage and cost checks are separate.
 _PC_NAV_SCORE = .90
+_SHOP = "咖啡工坊"
+# Full-frame OCR can drop one glyph while both tight crops read the whole name.
+# A fragment alone never qualifies as a counter.
+_SHOP_FRAGMENTS = {_SHOP[:i] + _SHOP[i + 1:] for i in range(len(_SHOP))}
 
 
 class ScheduleTooLow(Manual):
@@ -204,7 +208,8 @@ def _enter_shop(runner, first):
         if f.scene != "home":
             return None
         for h in f.hits:
-            if (h.icon or h.score < (PROMPT_SCORE if f.pc else .92) or h.text in "咖啡工坊"
+            if (h.icon or h.score < (PROMPT_SCORE if f.pc else .92) or h.text in _SHOP
+                    or h.text in _SHOP_FRAGMENTS
                     or not re.fullmatch(r"[\u4e00-\u9fff]{2,}", h.text)):
                 continue
             other = prompt(f, h.text) if f.pc else inside(h, (759, 380), 64, 25)

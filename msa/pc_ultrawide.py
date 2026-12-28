@@ -25,13 +25,13 @@ def field_image(image):
 
 
 @cache
-def _menu_anchor():
-    """Reuse the packaged Esc envelope, independent of the user's calibrated controls."""
+def _anchor(key):
+    """Use built-in layout anchors independently of any user calibration."""
     import numpy as np
 
     from .capabilities import resolve_template
 
-    resolved = resolve_template("mail", pc=True)
+    resolved = resolve_template(key, pc=True)
     if not resolved:
         return None
     path, (x, y, *_), _ = resolved
@@ -39,22 +39,23 @@ def _menu_anchor():
         return x, y, np.asarray(icon.convert("L"))
 
 
-def _centered_menu(frame):
-    """A decorative backdrop can be sharp even though both tile banks are centred."""
+def _matches(frame, key, *, centered=False):
     import cv2
     import numpy as np
 
-    anchor = _menu_anchor()
+    anchor = _anchor(key)
     if not anchor:
         return False
     x, y, icon = anchor
     scale = frame.height / BASE[1]
-    left = frame.width / 2 + (x - BASE[0] / 2 - 8) * scale
+    left = (x - 8) * scale
+    if centered:
+        left += (frame.width - BASE[0] * scale) / 2
     top = (y - 6) * scale
     w, h = icon.shape[1] + 16, icon.shape[0] + 12
     box = (left, top, left + w * scale, top + h * scale)
     patch = frame.resize((w, h), Image.Resampling.BOX, box=box).convert("L")
-    # This only selects a layout. pc_ui.menu and target still verify each action.
+    # This only selects a layout. Each action still verifies its own target.
     score = cv2.matchTemplate(np.asarray(patch), icon, cv2.TM_CCOEFF_NORMED).max()
     return bool(score >= .85)
 
@@ -65,7 +66,7 @@ class WideViewport(Viewport):
 
     wide = True
     sides: bool
-    split: bool = False
+    split: int = 0
 
     @property
     def extra(self):
@@ -86,9 +87,13 @@ class WideViewport(Viewport):
             gray = np.asarray(strip.resize((190, 490), Image.Resampling.BOX))
             return cv2.countNonZero(cv2.Canny(gray, 110, 220)) > 130
 
-        sides = not _centered_menu(frame) and (details(margin, end) or details(w - end, w - margin))
-        split = False
-        if sides:
+        sides = not _matches(frame, "mail", centered=True) and (
+            details(margin, end) or details(w - end, w - margin))
+        split = 0
+        if sides and _matches(frame, "coffee_daily"):
+            # The daily stage and its full high score share the left panel.
+            split = 750
+        elif sides:
             from .pc_warrant import active_tab
 
             # The Warrant's top tabs stay centred. Its counters and mission
@@ -97,7 +102,8 @@ class WideViewport(Viewport):
             icons = frame.resize((169, 49), Image.Resampling.BOX,
                                  box=(left, 18 * scale, left + 169 * scale, 67 * scale))
             # Bright scenery can mimic a ring. The bar itself has a dark backplate.
-            split = np.asarray(icons).mean() < 85 and bool(active_tab(icons))
+            if np.asarray(icons).mean() < 85 and active_tab(icons):
+                split = 680
         return cls(frame.size, 0, 0, w, h, sides, split)
 
     def _bands(self):
@@ -106,7 +112,7 @@ class WideViewport(Viewport):
         height = BASE[1] if self.sides and not self.split else 100
         bands = ((0, 324, 0, height, 0), (852, BASE[0], 0, height, self.extra))
         if self.split:
-            bands += ((0, 680, height, BASE[1], 0), (680, BASE[0], height, BASE[1], self.extra))
+            bands += ((0, self.split, height, BASE[1], 0), (self.split, BASE[0], height, BASE[1], self.extra))
         return bands
 
     def image(self, frame, *, fast_resize=False):

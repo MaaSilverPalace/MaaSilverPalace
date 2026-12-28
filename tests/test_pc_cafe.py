@@ -89,6 +89,23 @@ def test_pc_shop_uses_the_paired_crop_only_after_a_fresh_pair(other):
         assert actions == [(5, "F")]
 
 
+def test_pc_counter_recovers_only_with_the_full_label_after_a_dropped_glyph():
+    from tests.test_pc_gate_arrival import arrival, world
+
+    def prompt(dx):
+        return world(("F", 630, 375), ("咖工坊", 733 + dx, 376))
+
+    full = prompt(0)
+    crops = {(705, 365), (706, 367)}
+    pc_ui.enrich(full, Image.new("RGB", full.size),
+                 lambda rect, *_: "咖啡工坊" if rect[:2] in crops else "")
+    partial = prompt(1)
+    assert not coffee.counter(partial)
+    runner, actions = arrival(full, full, partial, full, full, menu())
+    coffee.prepare(runner, coffee.STAGES["intro"])
+    assert actions == [(5, "F")]
+
+
 def test_pc_shop_navigation_accepts_the_same_score_as_the_menu():
     from tests.test_pc_adaptation import cafe_pages
     from tests.test_pc_adaptation import menu as game_menu

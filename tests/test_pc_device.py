@@ -177,6 +177,25 @@ def test_wide_warrant_keeps_tabs_centred_and_content_on_both_edges(width):
         assert viewport.rect((actual, y, 12, 12)) == [x, y, 12, 12]
 
 
+@pytest.mark.parametrize("size", [(2520, 1080), (3440, 1440)])
+def test_wide_cafe_daily_keeps_history_with_the_stage_and_start_at_the_right(size):
+    path, (x, y, *_), _ = resolve_template("coffee_daily", pc=True)
+    scale = size[1] / 720
+    width = round(size[0] / scale)
+    frame = Image.new("RGB", (width, 720), "#14141a")
+    frame.paste("#eeddbc", (35, 136, 300, 200))
+    frame.paste("#ffffff", (654, 204, 707, 218))
+    with Image.open(path) as icon:
+        frame.paste(icon, (x + 1, y))
+    raw = frame.resize(size)
+    viewport = Viewport.detect(raw, pc=True)
+    assert viewport.image(raw).getpixel((701, 211)) == (255, 255, 255)
+    for px, py, actual in [(407, 275, 407), (679, 211, 679), (1110, 620, width - 170)]:
+        point = viewport.point(px, py)
+        assert near(point, (round(actual * scale), round(py * scale)), 1)
+        assert viewport.rect((*point, 12, 12))[:2] == [px, py]
+
+
 @pytest.mark.parametrize("resized", [(1920, 1080), (2560, 1080)])
 def test_wide_layout_switch_discards_previous_observation(resized):
     panel = Image.new("RGB", (3440, 1440), "gray")
