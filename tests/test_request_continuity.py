@@ -83,7 +83,8 @@ def test_interrupted_gift_cannot_repeat_but_its_original_receipt_can_finish(tmp_
 
     runner, device, events = _make_runner([before], serial=serial, is_pc=pc)
     assert worker._run_request(runner, request) == "manual", events[-3:]
-    assert not device.taps and book.latest("gift") == pending
+    # A new request may select a gift. No fresh selection was verified, so no send.
+    assert device.taps == [choose] and book.latest("gift") == pending
 
     # An independent, free check is not an acknowledgement of the earlier gift.
     runner, device, events = _make_runner([mail_view(empty=True, pc=pc)], serial=serial, is_pc=pc)
@@ -123,7 +124,9 @@ def test_refill_input_persists_through_worker_failure_and_read_only_recovery(tmp
     assert pending["state"] == "pending" and dev.taps == [(1097, 41), (782, 544)]
     runner, dev = battle_runner([low])
     assert worker._run_request(runner, battle_request()) == "manual"
-    assert book.latest("refill") == pending and not dev.taps
+    # The plus opens a new preview; the missing selector cannot authorize a second use.
+    assert book.latest("refill") == pending and dev.taps == [("tap", 1097, 41)]
+    runner, dev = battle_runner([low])
     assert worker._run_request(runner, review(pending)) == "manual"
     assert book.latest("refill") == pending and not dev.taps
     runner, dev = battle_runner([
@@ -135,7 +138,9 @@ def test_refill_input_persists_through_worker_failure_and_read_only_recovery(tmp
     assert saved["after"]["have"] == "81/240" and not dev.taps
 
 
-def test_level_award_recovers_a_real_pending_submission_at_the_next_worker_start(tmp_path):
+def test_level_award_fresh_worker_ignores_pending_and_never_reuses_popup(tmp_path):
+    from tests.test_level_rewards import book_view
+
     class LostReceipt(RailDevice):
         def tap(self, x, y):
             super().tap(x, y)
@@ -147,10 +152,11 @@ def test_level_award_recovers_a_real_pending_submission_at_the_next_worker_start
     assert worker._run_request(level_runner(device), request) == "failed", device.events[-3:]
     pending = device.book.latest("level")
     assert pending["state"] == "pending" and device.inputs == [rail.CLAIM]
+    assert worker._run_request(level_runner(device), request) == "manual", device.events[-3:]
+    assert device.book.latest("level") == pending and device.inputs == [rail.CLAIM]
+    device.frames = [book_view(False)]
     assert worker._run_request(level_runner(device), request) == "done", device.events[-3:]
-    saved = device.book.latest("level")
-    assert (saved["id"], saved["state"]) == (pending["id"], "complete")
-    assert device.inputs == [rail.CLAIM, (779, 654)]
+    assert device.book.latest("level") == pending and device.inputs == [rail.CLAIM]
 
 
 def peak_page(balance):
@@ -186,8 +192,11 @@ def test_peak_claim_cannot_be_replayed_by_a_new_worker(tmp_path, monkeypatch):
     assert (pending["state"], pending["claimCost"]) == ("pending", 6)
     assert len(device.taps) == 2 and device.taps[-1] == (922, 663)
 
-    runner, device, _ = _make_runner([peak_page(26)])
+    # A result screen left open by the interrupted request cannot authorize a new round.
+    runner, device, _ = _make_runner([peak_result("3/3", 6, 26)])
     assert worker._run_request(runner, request) == "manual"
+    assert not device.taps and book.latest("coffee") == pending
+    runner, device, _ = _make_runner([peak_page(26)])
     assert worker._run_request(runner, review(pending)) == "manual"
     assert book.latest("coffee") == pending and not device.taps
     runner, device, _ = _make_runner([peak_page(21)])
@@ -362,7 +371,7 @@ def test_a_verified_gift_keeps_its_receipt_past_the_day_boundary(tmp_path):
 
 
 @pytest.mark.parametrize("pc", [False, True])
-def test_bulk_authorization_cannot_bypass_an_interrupted_daily_row(tmp_path, pc):
+def test_bulk_authorization_uses_the_current_buttons_after_an_interrupted_daily_row(tmp_path, pc):
     serial = "pc-cn-test" if pc else "emu-1"
     frame = _pc_warrant_log() if pc else log_page(claimed=(1,))
     receipt = _pc_warrant_log(claimed=(0,)) if pc else log_page(claimed=(0, 1))
@@ -387,9 +396,15 @@ def test_bulk_authorization_cannot_bypass_an_interrupted_daily_row(tmp_path, pc)
 
     runner, device, events = _make_runner([frame], serial=serial, is_pc=pc)
     runner.options = TaskOptions.parse({"claim_warrant": True, "warrant_tabs": list(warrant.TABS)})
+    def bulk(*point):
+        device.taps.append(point)
+        device.frames = [receipt]
+
+    device.tap = bulk
     result = worker._run_request(runner, request)
-    assert not device.taps and book.latest("warrant") == pending
-    assert result == "manual", events[-3:]
+    assert result == "done", events[-3:]
+    assert device.taps == [(937, 658) if pc else (818, 664)]
+    assert book.latest("warrant") == pending
     runner, device, events = _make_runner([receipt], serial=serial, is_pc=pc)
     assert worker._run_request(runner, review(pending)) == "done", events[-3:]
     saved = book.latest("warrant")

@@ -101,7 +101,7 @@ def _battle_plan(
         runner.round_cost = 0
         try:
             daily.authorize(
-                runner, settings, Ledger(runner.serial, runner.emit, session.root)
+                runner, settings, Ledger.for_run(runner, session.root)
             )
         except farming.LimitReached as exc:
             session.scratch["battle.result"] = ("quota", str(exc))
@@ -134,7 +134,7 @@ def _battle_plan(
 
     single = getattr(runner, "single_stage", None)
     try:
-        book = Ledger(runner.serial, runner.emit, session.root)
+        book = Ledger.for_run(runner, session.root)
         if single is not None:
             farming.stage_allowance(book, runner.farm_revision, single)
             targets = None

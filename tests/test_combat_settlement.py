@@ -163,9 +163,23 @@ def test_claim_only_once_even_on_interruption(tmp_path, monkeypatch):
             rewards.submit(replay.runner(), book, row, settings)
         with pytest.raises(Manual):
             rewards.submit(replay.runner(), book, row, settings)
-    with pytest.raises(Manual, match="未重复执行"):
-        combat.once(replay.runner(), settings, tmp_path)
     assert not replay.actions
+    previous = book.latest("battle")
+    live = stage()
+    live.unlocked_tier = 2
+    live.hits[-1] = hit("61/240+", 1055, 40)
+    fresh = Replay(live, live, live, live)
+    runner = fresh.runner()
+    runner.battle_budget = 60
+
+    def started(_, ledger, attempt, settings):
+        assert attempt["id"] != previous["id"] and not attempt.get("claim")
+        assert attempt["before"]["have"] == "61/240"
+        return "started", ""
+
+    monkeypatch.setattr(combat, "finish_round", started)
+    assert combat.once(runner, replace(settings, tier=1), tmp_path) == ("started", "")
+    assert fresh.actions == [("tap", 1038, 663)]
 
 
 def test_drops_are_two_independent_rows(monkeypatch):

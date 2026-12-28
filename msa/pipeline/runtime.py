@@ -267,6 +267,8 @@ def run_pipeline(
     if entry not in graph:
         raise RuntimeError(f"任务图缺少入口节点：{entry}")
 
+    # A pipeline request may reuse a Runner. Graph retries share this request only.
+    runner._run_ledger = None
     session.trace = failure_trace.FailureTrace(runner, session.root, session.op)
     with failure_trace.recording(session.trace):
         try:
@@ -294,7 +296,6 @@ def _run_session(session, entry, override, active_registry, target_dir):
 
     # For `run`, execute the full compiled queue in a single top-level task,
     # resuming on eligible single-shot crash recovery or after a failed task.
-    runner.level_reviewed = False
     current_entry = entry
     while True:
         session.reached_end = False
@@ -373,37 +374,7 @@ def _run_session(session, entry, override, active_registry, target_dir):
             current_entry = TASK_ENTRY_NODES[task]
             continue
 
-        # Safe handoff to the next task on Manual error when no claim has started.
-        next_index = (
-            session.queue.index(task) + 1
-            if task in session.queue
-            else session.current_index + 1
-        )
-        if (
-            isinstance(exc, Manual)
-            and task != "enter"
-            and not session.scratch.pop(f"{task}.handoff_failed", False)
-            and next_index < len(session.queue)
-        ):
-            runner.task = task
-            failure_trace.fail("manual", str(exc), task=task)
-            runner.emit("task", task=task, status="manual", message=str(exc))
-            if runner._daily_handoff():
-                session.record_task(task, "manual", str(exc))
-                if session.overall_result == "done":
-                    session.overall_result = "manual"
-                session.in_warrant = False
-                session.cache.invalidate()
-                next_task = session.queue[next_index]
-                runner.log(
-                    f"{NAMES[task]}失败 · 已返回，继续{NAMES[next_task]}"
-                )
-                session.clear_error()
-                current_entry = TASK_ENTRY_NODES[next_task]
-                continue
-            session.record_task(task, "manual", str(exc))
-            return "manual"
-
+        # A recognition failure ends this run. A fresh request starts from live state.
         return _finalize_outcome(session)
 
 

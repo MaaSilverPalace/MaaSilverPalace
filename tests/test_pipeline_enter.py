@@ -434,7 +434,7 @@ def test_enter_respects_recovering_and_override_next_task(tmp_path):
     assert dev2.launches == 0
 
 
-def test_enter_reward_receipt_blocking_and_claim_levels_handoff(tmp_path):
+def test_enter_never_confirms_a_preexisting_level_receipt(tmp_path):
     pdir = _pipeline_dir(tmp_path)
     reg = _registry()
 
@@ -461,7 +461,7 @@ def test_enter_reward_receipt_blocking_and_claim_levels_handoff(tmp_path):
     assert "检测到行录奖励弹窗" in str(session.error)
     assert dev.taps == []
 
-    # With claim_levels=True and next_task="warrant" (not before_warrant) -> hands off cleanly.
+    # Selecting level claims does not authorize a preexisting receipt popup.
     runner2, dev2, _ = _make_runner(
         [reward_view], options=TaskOptions(claim_levels=True)
     )
@@ -470,11 +470,8 @@ def test_enter_reward_receipt_blocking_and_claim_levels_handoff(tmp_path):
     )
     session2.queue = ["enter", "warrant"]
     ok, session2 = execute_graph(session2, "Enter_Start", {}, reg, pipeline_dir=pdir)
-    assert ok and session2.error is None
-    assert session2.task_results["enter"] == (
-        "done",
-        "已确认物品画面，准备核对上次行录记录",
-    )
+    assert not ok and isinstance(session2.error, Manual)
+    assert "检测到行录奖励弹窗" in str(session2.error)
     assert dev2.taps == []
 
 

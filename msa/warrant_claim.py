@@ -111,15 +111,17 @@ def _verify(book, entry, rows, info):
 
 
 def pending_tab(runner, root=None):
+    """Read an explicitly inspected historical record without altering it."""
     if not runner.serial or runner.options.claim_warrant is not True:
         raise Manual("未确认设备或纪事领取范围")
     root = USER if root is None else root
     with exclusive(root):
-        last = Ledger(runner.serial, runner.emit, root).latest("warrant")
+        book = Ledger(runner.serial, runner.emit, root)
+        last = book.latest("warrant")
         if last and last["state"] == "pending":
             tab = last["before"]["tab"]
             if tab not in warrant.TABS:
-                raise Manual("上次纪事领取范围不明确，未操作")
+                raise Manual("纪事领取范围不明确，未操作")
             return tab
     return None
 
@@ -282,12 +284,7 @@ def collect(runner, rows, info, *, root=None):
     window = _window(tab)
     collected = 0
     with exclusive(root):
-        book = Ledger(runner.serial, runner.emit, root)
-        last = book.latest("warrant")
-        if last and last["state"] == "pending":
-            if last["before"]["tab"] != tab:
-                raise Manual("本次已提交纪事领取，不重复点击")
-            _verify(book, last, rows, info)
+        book = Ledger.for_run(runner, root)
         for row in ready:
             if row not in rows:
                 if any(

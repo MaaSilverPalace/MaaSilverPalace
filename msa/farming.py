@@ -32,8 +32,10 @@ def _local_time(value):
 def _settled(book, since):
     # The ledger appends multiple states for one run. Only the final, successful
     # transaction counts, regardless of tier and single/double payout.
-    final = {}
-    if book.path.exists():
+    # The executor counts only completed rounds from this click, including
+    # earlier stages of the same queue. Explicit history views may read disk.
+    final = book.run_battles if book.run_battles is not None else {}
+    if book.run_battles is None and book.path.exists():
         with book.path.open(encoding="utf-8") as stream:
             for line in stream:
                 row = json.loads(line)

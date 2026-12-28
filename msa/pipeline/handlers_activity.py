@@ -251,28 +251,14 @@ def _queue_activity(session, _context, _argv, params):
     try:
         message = _run_selection(session, kind, _STANDALONE[kind], session.request["activities"][kind])
     except ActivityLocked as exc:
+        # A confirmed story lock is a known outcome, not a recognition failure.
         status, message = "failed", str(exc)
         if session.trace:
             session.trace.save(status, message)
         runner.emit("notice", message=message)
-    except Manual as exc:
-        from .context import is_stopped
-
+    except Manual:
         runner.task = kind
-        if (is_stopped(exc) or runner.claim_started
-                or session.current_index + 1 >= len(session.queue)):
-            session.scratch[f"{kind}.handoff_failed"] = True
-            raise
-        if session.trace:
-            session.trace.save("manual", str(exc))
-        if not runner._daily_handoff():
-            session.scratch[f"{kind}.handoff_failed"] = True
-            raise
-        runner.log(f"{_STANDALONE[kind]['name']} · {exc}，已安全返回，继续下一项")
-        session.in_warrant = False
-        session.cache.invalidate()
-        finish_task(session, kind, "manual", str(exc))
-        return True
+        raise
     if session.scratch.pop("activity.skipped", False) or session.scratch.pop("coffee.skipped", False):
         status = "skip"
     if session.current_index + 1 < len(session.queue):
@@ -319,11 +305,9 @@ def _execute_once(session, kind, task, options):
     execute = {"gift": gifting.run, "coffee": coffee.run}[kind]
     session.cache.invalidate()
     with exclusive(session.root):
-        book = Ledger(runner.serial, runner.emit, session.root)
-        prior = book.latest(kind)
-        if prior and needs_review(prior):
-            runner.claim_started = kind == "gift" or bool(prior.get("claimSent"))
-            raise Manual(f"上次{_STANDALONE[kind]['name']}结果待核对，请先复核记录，不重复执行")
+        book = Ledger.for_run(runner, session.root)
+        if (prior := book.latest(kind)) and needs_review(prior):
+            raise Manual("本轮操作未完成，已停止")
         try:
             if kind != "gift" and task != _STANDALONE[kind] and runner.observe().scene in {"home", *warrant.PAGES}:
                 mission.locate(runner, task)
@@ -358,10 +342,7 @@ def _activity_gift_preview(
     options = data.get("activityOptions", {})
     session.cache.invalidate()
     with exclusive(session.root):
-        book = Ledger(_serial(session), runner.emit, session.root)
-        previous = book.latest("gift")
-        if previous and previous["state"] in ("pending", "verified"):
-            raise Manual("上次操作须先核对，不会重复执行")
+        book = Ledger.for_run(runner, session.root)
         gifting.config(options)
         gifting.run(runner, book, task, "preview", options, None)
     session.cache.invalidate()
@@ -419,10 +400,7 @@ def _activity_coffee_preview(
     options = data.get("activityOptions", {})
     session.cache.invalidate()
     with exclusive(session.root):
-        book = Ledger(_serial(session), runner.emit, session.root)
-        previous = book.latest("coffee")
-        if previous and previous["state"] in ("pending", "verified"):
-            raise Manual("上次操作须先核对，不会重复执行")
+        book = Ledger.for_run(runner, session.root)
         coffee.config(options)
         if task != coffee.REPLAY and runner.observe().scene in {"home", *warrant.PAGES}:
             mission.locate(runner, task)

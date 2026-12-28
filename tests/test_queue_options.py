@@ -702,8 +702,13 @@ def test_peak_queue_stops_with_one_point_above_reserve(tmp_path, monkeypatch):
     assert "3 局" in message and "200,000" in message and "剩余 21" in message
 
 
-def test_clear_pass_skips_completed_stages_without_claims(tmp_path, monkeypatch):
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_clear_pass_skips_completed_stages_without_claims(tmp_path, monkeypatch, interrupted):
     runner, device, events = _make_runner([menu(coffee.STAGES["intro"])])
+    if interrupted:
+        book = Ledger(runner.serial, runner.emit, tmp_path)
+        old = book.preview("coffee", coffee.REPLAY, {"have": 26}, "preview", PEAK, replay=True)
+        pending = book.save(old, "pending", "营业中断", claimSent=True)
     seen = []
 
     def prepare(runner, stage):
@@ -719,3 +724,5 @@ def test_clear_pass_skips_completed_stages_without_claims(tmp_path, monkeypatch)
     assert any("完成 0 关" in e.get("message", "") for k, e in events)
     assert seen == [key for key in coffee.STAGES if key != "peak"]
     assert not device.taps
+    if interrupted:
+        assert book.latest("coffee") == pending

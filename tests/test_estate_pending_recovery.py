@@ -1,4 +1,4 @@
-"""Recover after an interrupted estate claim without collecting the same income twice."""
+"""Use the live estate board without reconciling any earlier run."""
 
 import json
 from dataclasses import replace
@@ -44,8 +44,8 @@ def interrupted_collection(tmp_path, monkeypatch, age, pc):
 
 
 @pytest.mark.parametrize("pc", [False, True])
-@pytest.mark.parametrize("age", [300, 25 * 60, 75 * 60 + 46])
-def test_new_harvest_after_cooldown_never_credits_the_interrupted_claim(tmp_path, monkeypatch, age, pc):
+@pytest.mark.parametrize("age", [-1, 1, 299, 300, 75 * 60 + 46])
+def test_live_income_is_independent_of_previous_submission_time(tmp_path, monkeypatch, age, pc):
     book, pending = interrupted_collection(tmp_path, monkeypatch, age, pc)
     frames = [pc_estate_board() if pc else estate_earning(i) for i in range(10)]
     point = (156, 105) if pc else (301, 119)
@@ -62,8 +62,8 @@ def test_new_harvest_after_cooldown_never_credits_the_interrupted_claim(tmp_path
     assert status == "done" and device.inputs == [point]
     events = [json.loads(line) for line in book.path.read_text("utf-8").splitlines()]
     old = [e for e in events if e["id"] == pending["id"]]
-    assert [e["state"] for e in old] == ["preview", "pending", "expired"]
-    assert "after" not in old[-1] and "未核实" in old[-1]["message"]
+    assert [e["state"] for e in old] == ["preview", "pending"]
+    assert old[-1] == pending
     current = book.latest("estate")
     assert current["id"] != pending["id"] and current["state"] == "complete"
     assert [e["state"] for e in events if e["id"] == current["id"]] == [
@@ -72,10 +72,12 @@ def test_new_harvest_after_cooldown_never_credits_the_interrupted_claim(tmp_path
 
 
 @pytest.mark.parametrize("age", [299, 300, 4546])
-def test_elapsed_time_and_wallet_changes_alone_do_not_authorize_a_new_claim(tmp_path, monkeypatch, age):
+def test_missing_live_claim_target_cannot_be_replaced_by_wallet_changes(tmp_path, monkeypatch, age):
     book, pending = interrupted_collection(tmp_path, monkeypatch, age, pc=False)
     before = book.path.read_bytes()
     frames = [estate_board(bonds=431_216 + i, coins=209_604) for i in range(12)]
+    for view in frames:
+        view.hits = [h for h in view.hits if h.text != "当前可领取"]
     runner, device, _, _ = _make_runner(
         frames, serial=book.serial, options=TaskOptions(claim_estate=True),
     )
@@ -116,10 +118,9 @@ def test_recovery_waits_for_a_fresh_pair_after_missing_production(tmp_path, monk
     assert device.inputs == [(301, 119)]
 
 
-@pytest.mark.parametrize("risk", ["early", "future", "wallet", "reset", "paid", "inspection"])
+@pytest.mark.parametrize("risk", ["wallet", "reset", "paid", "inspection"])
 def test_incomplete_or_conflicting_new_harvest_never_retires_the_old_record(tmp_path, monkeypatch, risk):
-    age = {"early": 299, "future": -1}.get(risk, 1500)
-    book, pending = interrupted_collection(tmp_path, monkeypatch, age, pc=False)
+    book, pending = interrupted_collection(tmp_path, monkeypatch, 1500, pc=False)
     before = book.path.read_bytes()
     changed = estate_earning(2)
     if risk == "wallet":
@@ -148,20 +149,14 @@ def test_later_cooldown_cannot_verify_an_earlier_estate_tap(tmp_path, monkeypatc
     status = run_pipeline(runner, {"op": "run", "tasks": ["estate"]}, root=tmp_path)
     latest = book.latest("estate")
     assert not device.inputs
-    if age == 1:
-        assert status == "done" and latest["id"] == pending["id"] and latest["state"] == "complete"
-        assert latest["after"] == screens.income(estate_board(ready=False)).balances()
-    else:
-        assert status == "manual" and latest == pending
+    assert status == "done" and latest == pending
 
 
 @pytest.mark.parametrize("pc", [False, True])
-def test_unresolved_old_estate_can_return_safely_and_check_mail(tmp_path, monkeypatch, pc):
+def test_estate_cooldown_allows_mail_without_touching_prior_claim(tmp_path, monkeypatch, pc):
     book, pending = interrupted_collection(tmp_path, monkeypatch, 25 * 60, pc)
     before = book.path.read_bytes()
-    # A cooldown from a later harvest, or a ready label without both
-    # production counters, is insufficient to release the old record.
-    board = pc_estate_board(ready=False) if pc else estate_board()
+    board = pc_estate_board(ready=False) if pc else estate_board(ready=False)
     if not pc:
         board.hits.append(hit("关闭", 1188, 43, icon="close"))
     menu = pc_esc_menu_view() if pc else mail_menu(hit("邮箱", 942, 218, icon="mail"))
@@ -179,10 +174,10 @@ def test_unresolved_old_estate_can_return_safely_and_check_mail(tmp_path, monkey
         options=TaskOptions(claim_estate=True, claim_mail=False),
     )
     status = run_pipeline(runner, {"op": "run", "tasks": ["estate", "mail"]}, root=tmp_path)
-    assert status == "manual"
-    assert device.inputs == ["back" if pc else (1188, 43), mail]
+    assert status == "done"
+    assert device.inputs == (["back", mail] if pc else [(1188, 43), mail])
     assert book.latest("estate") == pending and book.path.read_bytes() == before
     assert [
         (row["task"], row["status"]) for kind, row in events
         if kind == "task" and row["task"] in {"estate", "mail"} and row["status"] != "running"
-    ] == [("estate", "manual"), ("mail", "empty")]
+    ] == [("estate", "empty"), ("mail", "empty")]

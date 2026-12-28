@@ -548,6 +548,7 @@ class Vision:
             verify_stage_energy(result, read_field, screen)
         if result.scene == "energy_refill":
             result.stabilizer_selected = screens.stabilizer_selected(screen, pc=result.pc)
+            vision_fields.recover_refill_stock(result, screen, read_lines)
         if result.scene == "training" and screen.size == (1280, 720):
 
             def read_control(rect):

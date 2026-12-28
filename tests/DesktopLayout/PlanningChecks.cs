@@ -322,21 +322,26 @@ internal static class PlanningChecks
                 return Task.FromResult("done");
             }
             cold.Records.Insert(0,new("","","","",[],[],address,Instance:"ld/fixture/other"));
-            string[][] selections=[tasks, ["enter","mail"], [], tasks];
+            cold.Records.Insert(0,new("","","","",[],[],"stale-address",Instance:player.Key));
+            string[][] selections=[tasks, ["enter","mail"], []];
             foreach(var selection in selections)
             {
                 var retry=cold.CaptureRun(selection);
-                try
-                {
-                    cold.CompletePlayerConnection(player,address,retry,ReadDevice).GetAwaiter().GetResult();
-                    throw new InvalidOperationException("Another instance's prior binding was ignored.");
-                }
-                catch(InvalidDataException ex) when(ex.Message.Contains("其他实例")) { }
-                Check(reads==0 && !cold.Online && cold.Startup.LastSerial=="" && retry.Serial==null &&
-                    cold.CoffeeReserve==40 && cold.GiftCount==2 && cold.GiftRecipient=="红蔷薇",
-                    "A conflicting boot consumed drafts or authorized the next attempt.");
+                Check(retry.Serial==null && cold.CheckRunBinding(retry,address)==null,
+                    "Old run records pinned the selected instance or blocked a recycled port.");
             }
-            cold.Records.RemoveAt(0);
+            Check(cold.CheckRunBinding(cold.CaptureRun(tasks,"scheduled-address"),address)!=null,
+                "A scheduled run ignored its explicit device.");
+            cold.SetPlayers([player,player with {Key="ld/fixture/other",Running=true,Serial=address}]);
+            try
+            {
+                cold.CompletePlayerConnection(player,address,draft,ReadDevice).GetAwaiter().GetResult();
+                throw new InvalidOperationException("A live port conflict was ignored.");
+            }
+            catch(InvalidDataException ex) when(ex.Message.Contains("其他实例")) { }
+            Check(reads==0 && !cold.Online && cold.Startup.LastSerial=="" && cold.CoffeeReserve==40 &&
+                cold.GiftCount==2 && cold.GiftRecipient=="红蔷薇","A conflicting boot consumed offline drafts.");
+            cold.SetPlayers([player]);
             Check(cold.CompletePlayerConnection(player,address,draft,ReadDevice).GetAwaiter().GetResult()=="done" &&
                 reads==1 && cold.Startup.LastSerial==address,"First authorized boot did not bind exactly once.");
             Check(cold.CheckRunBinding(draft,address)==null && cold.CoffeeReserve==40 &&
@@ -354,8 +359,9 @@ internal static class PlanningChecks
             cold.Records.Insert(0,new("","","","",[],[],address,Instance:"ld/fixture/other"));
             cold.SaveStartup(cold.Startup with {LastSerial=""});
             cold.Online=false;
-            Check(cold.CheckRunBinding(cold.CaptureRun(["enter","mail"]),address)!=null,
-                "An unconfirmed port hint bypassed the earlier owner's history.");
+            Check(cold.CheckRunBinding(cold.CaptureRun(["enter","mail"]),address)==null &&
+                cold.CaptureRun(tasks).Serial==null,
+                "Clearing the live binding restored an address from run history.");
             Check(cold.CompletePlayerConnection(player,address,null,ReadDevice).GetAwaiter().GetResult()=="done" &&
                 cold.CheckRunBinding(cold.CaptureRun(["enter","mail"]),address)==null &&
                 cold.CheckRunBinding(cold.CaptureRun([]),address)==null,

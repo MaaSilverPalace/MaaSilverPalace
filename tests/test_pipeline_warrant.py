@@ -57,11 +57,10 @@ def test_static_validation_and_platform_isolation(tmp_path):
         "Warrant_LevelRewards",
         "Warrant_Finalize",
         "Warrant_Done",
-        "Warrant_ResumeLevel",
         "Warrant_ScanDay",
     ):
         assert entry in graph
-    for removed in ("Warrant_CheckOnly", "Warrant_TabLoop", "Warrant_ProcessTab"):
+    for removed in ("Warrant_CheckOnly", "Warrant_TabLoop", "Warrant_ProcessTab", "Warrant_ResumeLevel"):
         assert removed not in graph
 
 
@@ -99,7 +98,6 @@ def test_check_only_mode_prunes_all_commit_nodes(tmp_path, is_pc, serial):
         "Warrant_EmitReport",
         "Warrant_LevelRewards",
         "Warrant_Finalize",
-        "Warrant_ResumeLevel",
         "Roam_Start",
         "Roam_ClaimStep",
     ):

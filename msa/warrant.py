@@ -553,7 +553,6 @@ class Inspection:
     info: dict[str, str | bool]
     rows: list[Mission]
     claimed: int
-    reconciled: bool
     bulk: bool = False
 
 
@@ -603,7 +602,7 @@ def collect_all(runner, view) -> Inspection:
         warrant_rewards.click_once(runner, "纪事", other.point)
     else:
         runner.log("纪事 · 未显示一键收取")
-    return Inspection(metadata(fresh), rows, int(bool(other)), False, bulk=True)
+    return Inspection(metadata(fresh), rows, int(bool(other)), bulk=True)
 
 
 def inspect(runner, tabs, *, claim=False, root=None, opened=None) -> Inspection:
@@ -611,27 +610,15 @@ def inspect(runner, tabs, *, claim=False, root=None, opened=None) -> Inspection:
     from .flow import Manual
 
     day = game_day.start()
-    pending = None
-    order = list(tabs)
-    if claim:
-        from .warrant_claim import pending_tab
-
-        if not order or not set(order).issubset(runner.options.warrant_tabs):
-            raise Manual("本次未授权所选纪事范围，未领取")
-        pending = pending_tab(runner, root)
-        if pending and pending not in order:
-            raise Manual("上次待核对的纪事不在本次授权范围，未领取")
-        if pending in order:
-            # Verify a late receipt before considering any new claims.
-            order.remove(pending)
-            order.insert(0, pending)
-    bulk = claim and not pending and set(tabs) == set(TABS)
+    if claim and (not tabs or not set(tabs).issubset(runner.options.warrant_tabs)):
+        raise Manual("本次未授权所选纪事范围，未领取")
+    bulk = claim and set(tabs) == set(TABS)
     view, info = opened or open_warrant(runner, tabs, quick=bulk or (not tabs and runner.options.claim_levels))
     found = []
     claimed = 0
     if bulk:
         return collect_all(runner, view)
-    for tab in order:
+    for tab in tabs:
         view = open_tab(runner, view, tab)
         current = metadata(view)
         info["remaining"] = current["remaining"] or info["remaining"]
@@ -643,7 +630,7 @@ def inspect(runner, tabs, *, claim=False, root=None, opened=None) -> Inspection:
         rows = scan_tab(runner, view, tab)
         if "day" in tabs and day != game_day.start():
             raise Manual("行令在检查期间换日，旧进度不计入今天，请重新检查")
-        if claim and (tab == pending or any(row.status == "可领取" for row in rows)):
+        if claim and any(row.status == "可领取" for row in rows):
             from .warrant_claim import collect
 
             rows, info, count = collect(runner, rows, info, root=root)
@@ -653,7 +640,7 @@ def inspect(runner, tabs, *, claim=False, root=None, opened=None) -> Inspection:
         runner.log(
             f"{TABS[tab]} · 识别 {len(rows)} 项，已领取 {sum(r.status == '已领取' for r in rows)} 项"
         )
-        if tab != order[-1]:
+        if tab != tabs[-1]:
             for attempt in range(5):
                 if attempt:
                     runner.wait(.3)
@@ -664,9 +651,7 @@ def inspect(runner, tabs, *, claim=False, root=None, opened=None) -> Inspection:
                 raise Manual("行令页签已变化，请重新检查")
     if "day" in tabs and day != game_day.start():
         raise Manual("行令在检查期间换日，旧进度不计入今天，请重新检查")
-    if order != list(tabs):
-        found.sort(key=lambda r: tabs.index(r.tab))
-    return Inspection(info, found, claimed, pending is not None and pending in order)
+    return Inspection(info, found, claimed)
 
 
 def outcome(
@@ -676,25 +661,15 @@ def outcome(
     *,
     claimed: int,
     bulk: bool,
-    reconciled: bool,
     level_done: bool,
-    resumed: bool,
     claim: bool,
     claim_levels: bool,
 ) -> tuple[str, str]:
     tail = f" · 已核对领取 {claimed} 项" if claimed else ""
     if bulk:
         tail = " · 已点击纪事一键收取" if claimed else " · 纪事未显示一键收取"
-    if reconciled:
-        tail += " · 已核对上次纪事领取"
     if claim_levels:
-        tail += (
-            " · 已点击等级奖励一键收取"
-            if level_done
-            else " · 已核对上次等级奖励"
-            if resumed
-            else " · 暂无等级奖励"
-        )
+        tail += " · 已点击等级奖励一键收取" if level_done else " · 暂无等级奖励"
     if bulk or (not found and claim_levels):
         summary = "侦探行令"
     else:
@@ -715,8 +690,6 @@ def outcome(
         status, msg = "clicked", summary + tail
     elif claimed:
         status, msg = "claimed", summary + tail
-    elif resumed or reconciled:
-        status, msg = "reconciled", summary + tail
     elif claim or claim_levels:
         status, msg = (
             "empty",
@@ -729,12 +702,9 @@ def outcome(
 
 def run_warrant(runner, root=None):
     claim = runner.options.claim_warrant is True
-    resumed = False
     if runner.options.claim_levels:
         from . import warrant_rewards
 
-        resumed = warrant_rewards.resume(runner, root) or runner.level_reviewed
-        runner.level_reviewed = False
     if claim:
         tabs = list(runner.options.warrant_tabs)
     elif runner.options.claim_levels:
@@ -759,6 +729,6 @@ def run_warrant(runner, root=None):
     level_done = warrant_rewards.run(runner, root=root) if runner.options.claim_levels else False
     return outcome(
         runner, info, found, claimed=claimed, bulk=bulk,
-        reconciled=claim and report.reconciled, level_done=level_done, resumed=resumed,
+        level_done=level_done,
         claim=claim, claim_levels=runner.options.claim_levels,
     )

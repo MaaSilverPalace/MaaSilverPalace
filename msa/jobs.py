@@ -316,7 +316,7 @@ def run(runner, data, root=USER):
     if not kind or mode not in ("preview", "execute", "check"):
         raise ValueError("不支持的任务或操作")
     runner.task = "activity"
-    book = Ledger(data["serial"], runner.emit, root)
+    book = Ledger.for_run(runner, root) if mode == "preview" else Ledger(data["serial"], runner.emit, root)
     if not runner.device.foreground():
         raise Manual("请先将游戏置于前台")
     with exclusive(root):
@@ -327,9 +327,6 @@ def run(runner, data, root=USER):
             book.authorize(kind, task, data.get("token")) if mode == "execute" else None
         )
         if mode == "preview":
-            previous = book.latest(kind)
-            if previous and previous["state"] in ("pending", "verified"):
-                raise Manual("上次操作须先核对，不会重复执行")
             if kind == "coffee":
                 from .coffee import config
 

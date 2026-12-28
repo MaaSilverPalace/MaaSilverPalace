@@ -208,6 +208,53 @@ def test_fading_world_hud_between_claim_and_success_never_repeats_claim(tmp_path
     assert taps == [(469, 658)]
 
 
+def _scrolling_receipt(columns=(416, 514, 612, 711, 809, 909), dx=0):
+    # PC capture: six first-row badges and a seventh on the next row.
+    return page(
+        ("历练成功", 639, 159), ("获得", 639, 189),
+        ("退出历练", 470 + dx, 658), ("再来一次", 809, 657),
+        ("消耗：", 791, 624), ("30", 832, 623),
+        ("500", 485, 375), ("150", 882, 374), ("500", 584, 485),
+        ("双倍", 415, 398), *(("双倍", x + dx, 287 + dx) for x in columns),
+    )
+
+
+def _double_pending(book):
+    return book.save({
+        "kind": "battle", "id": "result", "task": screens.battle_task("三阶", "逃犯的计谋"),
+        "before": {"cost": 60, "have": "87/240"},
+    }, "pending", "双倍领奖", claim="double")
+
+
+def test_pc_scrolling_double_waits_for_same_row_and_exits_once(tmp_path):
+    receipt = _scrolling_receipt()
+    missing = _scrolling_receipt(())
+    old = _scrolling_receipt(())
+    old.hits.append(hit("双倍", 809, 300))
+    fresh = _scrolling_receipt((416, 909), dx=2)
+    r, taps = replay(receipt, missing, replace(receipt, transition=True), old, receipt, fresh)
+    book = Ledger(r.serial, r.emit, tmp_path)
+    result = rewards.finish(r, book, _double_pending(book))
+    assert result["receipt"] and result["loot"] == {}
+    assert taps == [(472, 658)]
+
+
+@pytest.mark.parametrize("case", ["isolated", "disjoint", "charge"])
+def test_pc_scrolling_double_rejects_unstable_or_unsafe_receipts(tmp_path, case):
+    a, b = _scrolling_receipt((416, 514)), _scrolling_receipt((809, 909))
+    if case == "isolated":
+        a = b = _scrolling_receipt((416,))
+    if case == "charge":
+        b = _scrolling_receipt()
+        b.hits.append(hit("购买60晶体", 640, 450))
+    r, taps = replay(*([a, b] * 24))
+    book = Ledger(r.serial, r.emit, tmp_path)
+    pending = _double_pending(book)
+    with pytest.raises(Manual, match="额外消耗" if case == "charge" else "等待结算超时"):
+        rewards.finish(r, book, pending)
+    assert not taps and book.latest("battle") == pending
+
+
 def test_weekly_requires_budget_two_consistent_frames_and_no_paid_revival():
     v = page(
         ("领取奖励", 364, 192),

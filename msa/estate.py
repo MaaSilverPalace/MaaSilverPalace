@@ -1,7 +1,6 @@
 """Inspect the city estate. Its milestone is an unrelated purchase target."""
 
 from datetime import datetime
-from itertools import pairwise
 
 from . import screens
 from .flow import Manual
@@ -88,23 +87,6 @@ def leave(runner, screen):
     )
 
 
-def _missed(row, samples):
-    # A tap can miss while the page settles. Retry only while
-    # a successful collection would still be inside its five-minute cooldown.
-    age = (datetime.now() - datetime.fromisoformat(row["at"])).total_seconds()
-    return (
-        row.get("attempt", 1) == 1
-        and 8 <= age < 240
-        and len(samples) == 6
-        and all(
-            info and info.ready and info.balances() == row["before"] and info.production
-            for info in samples
-        )
-        and all(_same_production(a, b) for a, b in pairwise(samples))
-        and samples[-1].production[0] > samples[0].production[0]
-    )
-
-
 def _archive_stale(book, row, first, second):
     # Harvests can recur within a game day. A fresh board after cooldown
     # can authorize a new collection without proving the old deposit.
@@ -129,14 +111,13 @@ def reconcile(runner, book, row, *, collect=False):
     # A stable cooldown is enough to finish collection. Only report amounts
     # actually seen on the screen, never amounts from production estimates.
     before = row["before"]
-    submitted = datetime.fromisoformat(row["at"])
-    samples = []
+    # Only explicit manual review may use a submission timestamp. Automatic
+    # collection confirms the action just taken from the live cooldown alone.
+    submitted = None if collect else datetime.fromisoformat(row["at"])
 
     def read_receipt(_):
         view = runner.observe()
-        result = None if view.dark or view.transition else income(view)
-        samples.append(result)
-        return result
+        return None if view.dark or view.transition else income(view)
 
     def credited(first, result):
         delta = (result.bonds - before["bonds"], result.coins - before["coins"])
@@ -146,9 +127,9 @@ def reconcile(runner, book, row, *, collect=False):
             return delta
 
     def receipt(first, result):
-        if (datetime.now() - submitted).total_seconds() >= COOLDOWN_SECONDS:
+        if submitted is not None and (datetime.now() - submitted).total_seconds() >= COOLDOWN_SECONDS:
             # A later cooldown cannot verify the previous harvest.
-            return not collect and _same_production(first, result)
+            return _same_production(first, result)
         return bool(first.wait and result.wait and (collect or credited(first, result)))
 
     runner.wait(.55)
@@ -169,20 +150,6 @@ def reconcile(runner, book, row, *, collect=False):
         message = "已收取地产收益 · 已进入冷却，到账金额未核实"
         book.save(row, "complete", message, cooldown=result.wait)
         return message
-    if collect and _missed(row, samples) and book.latest("estate") == row:
-        point = (301, 119)
-        if getattr(runner.device, "is_pc", False) is True:
-            if not all(near(sample.ready, (156, 105), 6) for sample in samples):
-                raise Manual("PC 收益区发生变化，未重试")
-            point = samples[-1].ready
-        runner.wait(0)
-        runner.claim_started = True
-        row = book.save(
-            row, "pending", "余额未变且产出持续增加，重试收益区一次", attempt=2
-        )
-        runner.device.tap(*point)
-        # Attempt 2 cannot pass _missed again, even if the wallet keeps ticking.
-        return reconcile(runner, book, row, collect=True)
     raise Manual("未识别到稳定的收益冷却，已停止收取")
 
 
@@ -347,24 +314,12 @@ def process_board(runner, scene, root):
     if not runner.serial:
         raise Manual("未确认设备，未收取收益")
     with exclusive(root):
-        book = Ledger(runner.serial, runner.emit, root)
-        last = book.latest("estate")
-        stale = None
-        if last and last["state"] == "pending":
-            try:
-                age = (datetime.now() - datetime.fromisoformat(last["at"])).total_seconds()
-            except (KeyError, ValueError, TypeError) as exc:
-                raise Manual("上次地产收取时间无效，未收取收益") from exc
-            if age < 0:
-                raise Manual("上次地产收取时间异常，未收取收益")
-            if age < COOLDOWN_SECONDS:
-                return "done", reconcile(runner, book, last, collect=True)
-            if not info.ready:
-                raise Manual("当前冷却无法核实上次收取，请在「待核对」中核实地产记录")
-            stale = last
+        book = Ledger.for_run(runner, root)
         if info.wait:
             return "empty", "收益冷却中 · " + info.wait + " 后可领取"
 
+        if book.latest("estate"):
+            raise Manual("本轮已处理地产收益，未重复收取")
         last_read = info
 
         def read_income(index):
@@ -381,7 +336,7 @@ def process_board(runner, scene, root):
                 return None
             if not current.ready:
                 raise Manual("地产已进入冷却，未收取收益")
-            if stale and not current.production:
+            if last_read.production and not current.production:
                 return None
             if not _wallet_continuous(last_read, current):
                 raise Manual("地产余额读数跳变，未收取收益")
@@ -393,15 +348,8 @@ def process_board(runner, scene, root):
 
         pair = stable_pair(runner.wait, read_income, lambda a, b: near(a.ready, b.ready, 8))
         if not pair:
-            if stale:
-                raise Manual("上次收取已过收益冷却，未连续确认新产出，请在「待核对」中核实地产记录")
             raise Manual("未连续确认地产余额和领取入口，未收取收益")
         previous, again = pair
-        if stale:
-            note = _archive_stale(book, stale, previous, again)
-            if not note:
-                raise Manual("上次地产记录或本轮产出已变化，未收取收益")
-            runner.log("地产 · " + note)
         if again.balances() != info.balances():
             runner.log("地产 · 余额小幅变动，使用本次收取前的最新读数")
         row = book.preview(

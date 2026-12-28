@@ -14,7 +14,7 @@ from ..entry import entrances, unwind
 from ..flow import TASK_PAGES, Manual
 from ..flow_enter import LaunchBudget
 from ..states import State
-from ..vision import USER, View
+from ..vision import View
 from .actions import CallbackRegistry, begin_task, finish_task, run_subgraph
 from .context import PipelineSession
 from .nav_android import (
@@ -116,10 +116,8 @@ def return_home(
 # ---------------------------------------------------------------------------
 
 
-def _enter_valid_scenes(
-    session: PipelineSession, next_task: str | None, before_warrant: bool
-) -> set[str]:
-    valid = entrances(next_task, session.runner.options.claim_levels, before_warrant, pc=session.is_pc)
+def _enter_valid_scenes(session: PipelineSession, next_task: str | None) -> set[str]:
+    valid = entrances(next_task, pc=session.is_pc)
     if not next_task and session.request.get("reportSchedule") is True:
         valid.add("battle_stage")
     return valid
@@ -147,7 +145,6 @@ def _enter_start(
 ) -> bool:
     begin_task(session, "enter")
     runner = session.runner
-    recovering = bool(session.scratch.get("enter.recovering", False))
     override_next = session.scratch.get("enter.override_next_task")
     if override_next is not None:
         next_task = override_next
@@ -155,11 +152,9 @@ def _enter_start(
         next_task = session.queue[1] if len(session.queue) > 1 else None
         if runner.daily_stage and next_task == "battle":
             next_task = "warrant"
-    before_warrant = (not recovering) and ("warrant" in session.queue[2:])
-    valid = _enter_valid_scenes(session, next_task, before_warrant)
+    valid = _enter_valid_scenes(session, next_task)
 
     session.scratch["enter.next_task"] = next_task
-    session.scratch["enter.before_warrant"] = before_warrant
     session.scratch["enter.valid"] = valid
     session.scratch["enter.attempt"] = 0
     session.scratch["enter.accept_title"] = True
@@ -226,11 +221,6 @@ def _enter_state(
         return True if state.mode == "ready" and runner.monthly_action(view.scene) else None
 
     if branch == "landed":
-        if view.scene == "reward":
-            from ..warrant_rewards import receipt_button
-
-            if receipt_button(view) and "reward" in valid:
-                return True
         if state.mode == "ready" and view.scene in valid:
             return True
         return None
@@ -418,29 +408,7 @@ def _enter_cleanup(
     screen: View = session.scratch["enter.landed_view"]
     valid: set[str] = session.scratch["enter.valid"]
     next_task: str | None = session.scratch.get("enter.next_task")
-    before_warrant: bool = bool(session.scratch.get("enter.before_warrant", False))
     attempt: int = int(session.scratch.get("enter.attempt", 0))
-    ledger_root = None if session.root == USER else session.root
-
-    if (
-        screen.scene == "item_received"
-        and runner.options.claim_levels
-        and (next_task == "warrant" or before_warrant)
-    ):
-        from .. import warrant_rewards
-
-        previous = runner.task
-        try:
-            runner.task = "warrant"
-            if warrant_rewards.resume(runner, root=ledger_root):
-                runner.level_reviewed = True
-                session.cache.invalidate()
-                screen = runner.until(
-                    {"warrant_book"}, runner.timing.page_seconds, "未确认返回行录"
-                )
-        finally:
-            runner.task = previous
-            session.cache.invalidate()
 
     if screen.scene == "item_received":
         runner.dismiss_award(screen, "已有物品结果", "previous")
@@ -449,32 +417,6 @@ def _enter_cleanup(
             valid - {"item_received"},
             runner.timing.page_seconds,
             "关闭物品结果后未确认页面",
-        )
-        session.cache.invalidate()
-
-    if screen.scene in ("reward", "item_detail"):
-        from .. import warrant_rewards
-
-        if screen.scene == "reward" and not warrant_rewards.receipt_button(screen):
-            raise Manual("当前弹窗不是可核对的行录回执，未点击")
-        if not before_warrant:
-            session.scratch["enter.result"] = (
-                "done",
-                "已确认物品画面，准备核对上次行录记录",
-            )
-            return True
-        previous = runner.task
-        try:
-            runner.task = "warrant"
-            if not warrant_rewards.resume(runner, root=ledger_root):
-                raise Manual("当前物品画面没有对应的行录提交记录，未操作")
-            runner.level_reviewed = True
-        finally:
-            runner.task = previous
-            session.cache.invalidate()
-        runner.log("已核对上次行录奖励，继续本次队列")
-        screen = runner.until(
-            {"warrant_book"}, runner.timing.page_seconds, "核对后未确认行录"
         )
         session.cache.invalidate()
 

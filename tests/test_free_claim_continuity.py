@@ -105,8 +105,6 @@ def test_manual_result_is_independent_of_queue_position(
     terminal = [(data["task"], data["status"]) for event, data in events
                 if event == "task" and data["status"] != "running"]
     expected = [("enter", "done"), (kind, "manual")]
-    if followed_by_mail:
-        expected.append(("mail", "empty"))
     assert terminal == expected
     assert result == "manual"
-    assert device.inputs == ([mail] if followed_by_mail else [])
+    assert device.inputs == []

@@ -257,7 +257,7 @@ def test_pc_roam_switches_from_training_tab_to_city_roam_and_returns_home(tmp_pa
     assert session.task_results["roam"][1] == "城中漫游 · 活跃度 80"
 
 
-# Reusable subgraphs: Warrant_ScanDay & Warrant_ResumeLevel
+# Reusable day scan subgraph
 
 
 def test_warrant_scan_day_subgraph_returns_inspection_and_sets_in_warrant(tmp_path):
@@ -322,41 +322,9 @@ def test_warrant_scan_day_subgraph_returns_inspection_and_sets_in_warrant(tmp_pa
     assert session.task_results["warrant"][0] == "done"
 
 
-def test_warrant_resume_level_subgraph_for_enter_hook_and_skip_duplicate(tmp_path):
+def test_warrant_ignores_a_previous_verified_receipt_on_an_empty_rail(tmp_path):
     pdir = _pipeline_dir(tmp_path)
     registry = _build_registry()
-    captured = {}
-
-    def enter_resume_hook(session, ctx, _argv, _params):
-        session.runner.task = "enter"
-        _detail, sub = run_subgraph(session, ctx, "Warrant_ResumeLevel")
-        captured.update(sub)
-        assert session.runner.task == "enter"
-        if sub.get("resumed"):
-            session.runner.level_reviewed = True
-        return True
-
-    registry.register_action("Test_EnterResumeHook", enter_resume_hook)
-    (pdir / "test_resume.json").write_text(
-        json.dumps(
-            {
-                "Test_EnterWithResume": {
-                    "recognition": {"type": "DirectHit"},
-                    "action": {
-                        "type": "Custom",
-                        "param": {"custom_action": "Test_EnterResumeHook"},
-                    },
-                    "next": ["Warrant_Start"],
-                    "pre_delay": 0,
-                    "post_delay": 0,
-                }
-            }
-        ),
-        encoding="utf-8",
-    )
-
-    # Seed a verified level receipt so Warrant_ResumeLevel closes the reward popup
-    # and finishes the ledger entry.
     device = RailDevice(tmp_path, pair=False)
     before = rail.inspect(book_view()).balances()
     preview = device.book.preview(
@@ -368,8 +336,8 @@ def test_warrant_resume_level_subgraph_for_enter_hook_and_skip_duplicate(tmp_pat
         replay=True,
     )
     pending = device.book.save(preview, "pending", "已提交")
-    rail.record_receipt(device.book, pending, reward(False), reward(False))
-    device.frames = [reward(False)]
+    previous = rail.record_receipt(device.book, pending, reward(False), reward(False))
+    device.frames = [book_view(False)]
 
     runner, _ = _make_runner(
         device,
@@ -385,17 +353,13 @@ def test_warrant_resume_level_subgraph_for_enter_hook_and_skip_duplicate(tmp_pat
     session.queue = ["enter", "warrant"]
 
     ok, session = execute_graph(
-        session, "Test_EnterWithResume", {}, registry, pipeline_dir=pdir
+        session, "Warrant_Start", {}, registry, pipeline_dir=pdir
     )
     assert ok
     assert session.error is None
-    assert captured["resumed"] is True
-    assert runner.level_reviewed is False
-    assert device.book.latest("level")["state"] == "complete"
-    assert device.inputs == [(779, 654)]
-    status, message = session.task_results["warrant"]
-    assert status == "reconciled"
-    assert "已核对上次等级奖励" in message
+    assert device.book.latest("level") == previous
+    assert device.inputs == []
+    assert session.task_results["warrant"][0] == "empty"
 
 
 def test_roam_error_is_attributed_to_roam_only(tmp_path):
@@ -490,7 +454,7 @@ def test_warrant_daily_stage_verdict_in_check_only_mode(tmp_path):
     assert session.overall_result == "manual"
 
 
-def test_warrant_failure_returns_home_and_continues_to_roam(tmp_path):
+def test_warrant_recognition_failure_stops_before_roam(tmp_path):
     from msa.pipeline.runtime import run_pipeline
 
     unstable_a = log_page()
@@ -498,7 +462,7 @@ def test_warrant_failure_returns_home_and_continues_to_roam(tmp_path):
     unstable_b = log_page()
     unstable_b.hits.extend([icon("warrant_close", 1185, 42), hit("一键收取", 848, 664)])
 
-    class WarrantFailThenRoamDevice(Replay):
+    class WarrantFailDevice(Replay):
         def __init__(self):
             super().__init__(_android_home(in_menu=True))
             self.is_pc = False
@@ -506,17 +470,12 @@ def test_warrant_failure_returns_home_and_continues_to_roam(tmp_path):
         def tap(self, x, y):
             super().tap(x, y)
             if (x, y) == (1060, 314):
-                # Moving bulk button causes collect_all to raise Manual without clicking;
-                # subsequent _daily_handoff observes stable warrant_close and exits home.
+                # A moving reward control must stop this run before any further input.
                 self.frames = [unstable_a, unstable_b, unstable_b, unstable_b]
-            elif (x, y) == (1185, 42):
-                self.frames = [_android_home(in_menu=True)]
-            elif (x, y) == (300, 310):
-                self.frames = [_android_roam_view(has_row=False, has_chest=False, score="100")]
             else:
                 raise AssertionError(f"unexpected tap: {(x, y)}")
 
-    device = WarrantFailThenRoamDevice()
+    device = WarrantFailDevice()
     runner, events = _make_runner(
         device,
         serial="127.0.0.1:5555",
@@ -534,18 +493,17 @@ def test_warrant_failure_returns_home_and_continues_to_roam(tmp_path):
         for kind, e in events
         if kind == "task" and e["status"] != "running"
     ]
-    assert outcomes == [("enter", "done"), ("warrant", "manual"), ("roam", "done")]
+    assert outcomes == [("enter", "done"), ("warrant", "manual")]
+    assert device.inputs == [(1060, 314)]
 
 
-def test_roam_failure_before_claim_returns_home_and_continues_to_warrant(tmp_path):
+def test_roam_recognition_failure_stops_before_warrant(tmp_path):
     from msa.pipeline.runtime import run_pipeline
 
     unstable_roam_a = _android_roam_view(has_row=True, score="60")
     unstable_roam_b = _android_roam_view(has_row=False, score="60")
-    empty_warrant = log_page(claimed=(0, 1))
-    empty_warrant.hits.append(icon("warrant_close", 1185, 42))
 
-    class RoamFailThenWarrantDevice(Replay):
+    class RoamFailDevice(Replay):
         def __init__(self):
             super().__init__(_android_home(in_menu=True))
             self.is_pc = False
@@ -562,14 +520,10 @@ def test_roam_failure_before_claim_returns_home_and_continues_to_warrant(tmp_pat
                     unstable_roam_b,
                     unstable_roam_b,
                 ]
-            elif (x, y) == (1185, 42):
-                self.frames = [_android_home(in_menu=True)]
-            elif (x, y) == (1060, 314):
-                self.frames = [empty_warrant]
             else:
                 raise AssertionError(f"unexpected tap: {(x, y)}")
 
-    device = RoamFailThenWarrantDevice()
+    device = RoamFailDevice()
     runner, events = _make_runner(
         device,
         serial="127.0.0.1:5555",
@@ -587,4 +541,5 @@ def test_roam_failure_before_claim_returns_home_and_continues_to_warrant(tmp_pat
         for kind, e in events
         if kind == "task" and e["status"] != "running"
     ]
-    assert outcomes == [("enter", "done"), ("roam", "manual"), ("warrant", "empty")]
+    assert outcomes == [("enter", "done"), ("roam", "manual")]
+    assert device.inputs == [(300, 310)]
