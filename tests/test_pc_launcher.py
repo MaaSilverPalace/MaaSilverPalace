@@ -395,7 +395,7 @@ def test_splash_resolution_change_never_resizes_or_rebinds(monkeypatch, case):
         device.back()
     if case == "background":
         device.desktop.active = False
-    with pytest.raises(DeviceError, match="1920 × 1080"):
+    with pytest.raises(DeviceError, match="启动切换" if case == "other_size" else "1920 × 1080"):
         device.screenshot()
     assert device.desktop.window == reset
     assert not bindings and not taps and not device.desktop.activate.called

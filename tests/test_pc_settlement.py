@@ -123,7 +123,7 @@ def test_pc_offer_recovers_current_balance_without_the_icon_or_plus(hint, weekly
     assert bool(screens.weekly_offer(view)) == weekly
     assert bool(screens.reward_prompt(view)) != weekly
     assert [c.args for c in read.call_args_list] == [
-        ((1163, 29, 61, 24), .96), ((1165, 30, 58, 22), .96)
+        ((1163, 29, 61, 24), .96), ((1164, 28, 60, 26), .96)
     ]
 
 
@@ -150,6 +150,17 @@ def test_pc_reward_energy_fails_closed_on_other_or_inconsistent_frames(case):
     read = Mock(side_effect=[first, "44/240" if case == "changed" else first])
     vision.verify_pc_reward_energy(view, read)
     assert not screens.energy(view)
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("062/240+", "62/240"), ("162/240+", ""), ("063/240+", ""), ("062/200+", ""),
+])
+def test_pc_offer_merged_icon_requires_both_digit_crops(text, expected):
+    view = pc_offer()
+    view.hits.append(vision.Hit(text, (1141, 25, 108, 27), .846))
+    read = Mock(side_effect=["62/240", "62/240"])
+    vision.verify_pc_reward_energy(view, read)
+    assert read.call_count == 2 and screens.energy(view) == expected
 
 
 def test_pc_payout_still_requires_selection_and_two_matching_live_frames():

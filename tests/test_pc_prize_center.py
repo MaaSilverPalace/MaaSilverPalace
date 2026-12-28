@@ -8,6 +8,7 @@ import pytest
 from PIL import Image
 
 from msa import combat_nav, screens, vision
+from msa.viewport import Viewport
 from tests.test_pc_adaptation import replay
 from tests.test_pc_layout import page
 
@@ -38,6 +39,18 @@ def detector(*responses):
         resource=SimpleNamespace(override_image=Mock(return_value=True)),
         recognize=Mock(side_effect=responses),
     )
+
+
+@pytest.mark.parametrize("x", [337, 444, 1190, 1430])
+def test_wide_field_keeps_pin_outside_the_menu_bands(pin, x):
+    field = Image.new("RGB", (1720, 720), "gray")
+    field.paste("white", (60, 210, 135, 425))
+    field.paste(pin, (x - 14, 201))
+    raw = field.resize((3440, 1440), Image.Resampling.NEAREST)
+    frame = Viewport.detect(raw, pc=True).image(raw)
+    reader = detector([], [candidate(x, 212)])
+    assert combat_nav.marker(reader, frame) == (x - 220, 212)
+    assert reader.recognize.call_args.args[1].roi == (95, 65, 1530, 525)
 
 
 def test_bright_pin_keeps_original_coordinates_and_registers_the_center_only_once(pin):

@@ -34,7 +34,8 @@ public sealed partial class Workspace
     public DisplayChoice[] StartDisplays { get; } = [
         new("keep", "保持游戏设置"),
         new("1080-window", "1920 × 1080 · 窗口"),
-        new("1080-full", "1920 × 1080 · 全屏")
+        new("1080-full", "1920 × 1080 · 全屏"),
+        new("wide-full", "3440 × 1440 · 全屏")
     ];
     public DisplayChoice[] ExitDisplays { get; } = [
         new("keep", "保持退出时的设置"),
@@ -96,7 +97,7 @@ public sealed partial class Workspace
     public string StopLabel => IsPc ? "停止  F10" : "停止  Esc";
     public string PlatformLabel => IsPc ? "PC 国服" : "安卓国服";
     public string TemplateDirectory => Path.Combine(Worker.UserFolder, IsPc ? "templates-pc" : "templates");
-    public string CaptureHint => IsPc ? "截图时会切到 PC 游戏，请保持 1920 × 1080" : "截图时请将游戏切到模拟器前台";
+    public string CaptureHint => IsPc ? "截图时会切到 PC 游戏，支持 16:9 和 21:9 画面" : "截图时请将游戏切到模拟器前台";
     public bool AndroidIdle => IsAndroid && Idle;
     public bool PcReady => IsPc && Online && IsPcSerial(DeviceAddress);
     public static bool IsPcSerial(string serial) => serial.StartsWith("pc-cn-", StringComparison.Ordinal);

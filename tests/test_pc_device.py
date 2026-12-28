@@ -13,7 +13,8 @@ from msa.adb import DeviceError, FocusLost
 from msa.combat_nav import world_motion
 from msa.pc_window import Channel, Desktop, Window
 from msa.rotation import BASIC, Move
-from msa.viewport import ScreenDevice, StaleFrame
+from msa.ui_stability import near, stable_pair
+from msa.viewport import BASE, ScreenDevice, StaleFrame, Viewport
 from msa.vision import Hit, View
 
 READY = Window(12, 50, (200, 100), (1920, 1080), True)
@@ -101,7 +102,7 @@ class FakeDesktop:
 
 
 @pytest.mark.parametrize("framed", [True, False])
-@pytest.mark.parametrize("size", [(1600, 1000), (1280, 720), (2560, 1440), (1920, 1040)])
+@pytest.mark.parametrize("size", [(1600, 1000), (1280, 960), (5120, 1440), (1920, 1040)])
 def test_wrong_size_is_reported_before_activation_or_input(monkeypatch, framed, size):
     desktop = FakeDesktop(replace(READY, size=size, framed=framed))
     channel = Mock()
@@ -112,13 +113,63 @@ def test_wrong_size_is_reported_before_activation_or_input(monkeypatch, framed, 
 
 
 @pytest.mark.parametrize("framed", [True, False])
-def test_accepts_1080p_without_switching_mode(monkeypatch, framed):
-    desktop = FakeDesktop(replace(READY, framed=framed))
+@pytest.mark.parametrize("size", [
+    BASE, (1366, 768), (1920, 1080), (2560, 1440), (3840, 2160),
+    (2520, 1080), (2560, 1080), (3440, 1440), (3840, 1600), (5120, 2160),
+])
+def test_accepts_pc_aspect_without_switching_mode(monkeypatch, framed, size):
+    desktop = FakeDesktop(replace(READY, framed=framed, size=size))
     channel = Mock()
     monkeypatch.setattr(pc, "Channel", channel)
     assert pc.prepare_window(desktop, desktop.window, lambda t: None) == desktop.window
     assert desktop.window.framed == framed and desktop.actions == ["activate"]
     channel.assert_not_called()
+
+
+@pytest.mark.parametrize("size", [(2520, 1080), (2560, 1080), (3440, 1440), (3840, 1600)])
+def test_wide_controls_and_calibration_follow_height_and_anchor(size):
+    width, height = size
+    scale = height / 720
+    frame = Image.new("RGB", size, "gray")
+    assert Viewport.detect(frame) is None  # Android has its own layout.
+    raw = Mock(is_pc=True)
+    raw.screenshot.return_value = frame
+    screen = ScreenDevice(raw)
+    for x, y, native in [
+        (96, 40, 96 * scale), (1190, 40, width - 90 * scale),
+        (640, 310, width / 2), (160, 325, width / 2 - 480 * scale),
+    ]:
+        a, b = round(native), round(y * scale)
+        frame.paste("red", (a - 6, b - 6, a + 6, b + 6))
+        normalized = screen.screenshot()
+        assert normalized.size == BASE and normalized.getpixel((x, y)) == (255, 0, 0)
+        screen.tap(x, y)
+        assert near(raw.tap.call_args.args, (a, b), 1)
+        rect = screen.current.rect([a, b, round(24 * scale), round(18 * scale)])
+        assert near(rect, [x, y, 24, 18], 1)
+    with pytest.raises(ValueError):
+        screen.current.rect([round(320 * scale), 15, 64, 32])
+
+
+@pytest.mark.parametrize("resized", [(1920, 1080), (2560, 1080)])
+def test_wide_layout_switch_discards_previous_observation(resized):
+    panel = Image.new("RGB", (3440, 1440), "gray")
+    field = panel.copy()
+    field.paste("white", (120, 320, 240, 880))
+    raw = Mock(is_pc=True)
+    raw.screenshot.side_effect = [panel, field, field, Image.new("RGB", resized)]
+    device = ScreenDevice(raw)
+
+    def observe(i):
+        device.screenshot()
+        return 94 + i, 252
+
+    pair = stable_pair(Mock(), observe, lambda a, b: near(a, b, 5))
+    assert pair == ((95, 252), (96, 252))
+    device.tap(*pair[1])
+    raw.tap.assert_called_once_with(192, 504)
+    with pytest.raises(DeviceError):
+        device.screenshot()
 
 
 def test_window_pid_change_and_privilege_mismatch_cancel_before_activation():

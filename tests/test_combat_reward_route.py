@@ -310,6 +310,30 @@ def test_pc_turn_tracks_pin_around_the_top_arc_then_slows_down(monkeypatch):
     assert [a[0] for a in replay.actions[12:]] == ["walk", "walk", "F"]
 
 
+def test_wide_rear_pin_allows_progress_beyond_twelve_turns(monkeypatch):
+    import numpy as np
+
+    # A full-screen 21:9 trace continued moving after the twelfth pan.
+    points = [(627, 118), (689, 119), (753, 122), (807, 126), (848, 130),
+              (884, 135), (916, 140), (944, 145), (968, 150), (987, 154),
+              (1050, 171), (1040, 168), (967, 150), (852, 137), (691, 155), (602, 158)]
+    pins = iter(p for p in points for _ in range(2))
+    monkeypatch.setattr(combat_nav, "marker", lambda *_: next(pins))
+    scene = Image.new("RGB", (1280, 720))
+    scene.info["msa_field_bgr"] = np.zeros((720, 1720, 3), dtype=np.uint8)
+    home = replace(panel(("菜单", 1188, 47, "menu")), pc=True)
+    end = replace(panel(("菜单", 1188, 47, "menu"), ("F", 682, 374), ("领取奖励", 733, 374)), pc=True)
+    replay = Replay(*([scene] * (2 * len(points))), end, end)
+    replay.read = lambda frame: end if frame is end else home
+    replay.is_pc = True
+    replay.turn = lambda *args: replay.actions.append(("turn", *args))
+    replay.walk = lambda *args: replay.actions.append(("walk", *args))
+    assert combat_nav.follow_to_reward(replay.runner()) == ("arrived", 733, 374)
+    assert [action[0] for action in replay.actions] == ["turn"] * 15 + ["walk"]
+    assert replay.actions[0][1] < 3200 and replay.actions[1][1] == 4200
+    assert replay.actions[-2][1] < 3200
+
+
 def test_reward_marker_never_steers_through_menu_gate_or_popup(monkeypatch):
     monkeypatch.setattr(combat_nav, "marker", lambda *a: (279, 194))
     for other in [

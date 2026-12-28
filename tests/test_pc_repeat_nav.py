@@ -9,7 +9,6 @@ from msa import combat, combat_cards, combat_nav, pc_hud, screens, training_grid
 from msa.flow import Manual
 from msa.ledger import Ledger
 from msa.practice import Practice
-from msa.vision_helpers import split_training_buttons
 from msa.vision_view import Hit
 from tests.test_pc_adaptation import replay, stage
 from tests.test_pc_layout import city, hit, page, training
@@ -178,17 +177,20 @@ def test_pc_grid_local_read_cannot_replace_a_conflict(extra):
     assert not taps
 
 
-@pytest.mark.parametrize("box", [(480, 434, 121, 22), (468, 434, 133, 22), (453, 434, 148, 22)])
+@pytest.mark.parametrize("box", [
+    (480, 434, 121, 22), (468, 434, 133, 22), (453, 434, 148, 22), (434, 431, 168, 26),
+    (426, 431, 176, 26),
+])
 def test_grid_splits_merged_price_and_button_from_the_same_title(box):
     view = training((GRID, 558, 353), ("英雄的道路", 557, 216))
-    joined = Hit("30前往", box, .998)
+    joined = Hit("30前往", box, .9289)
     view.hits.append(joined)
     crops = {
         (501, 433, 29, 23): "30", (499, 432, 33, 25): "30",
         (553, 432, 49, 25): "前往", (551, 431, 53, 27): "前往",
     }
     read = Mock(side_effect=lambda rect: Hit(crops[rect], rect))
-    split_training_buttons(view, read)
+    training_grid.recover(view, read)
     assert joined not in view.hits and read.call_count == 4
     assert combat_nav.card(view, GRID).point == (577, 444)
     assert not combat_nav.card(view, "英雄的道路")
@@ -200,15 +202,15 @@ def test_grid_conflicting_crop_never_supplies_a_tap(values):
     joined = Hit("30前往", (453, 434, 148, 22))
     view.hits.append(joined)
     readings = iter(values)
-    split_training_buttons(view, lambda rect: Hit(next(readings), rect))
+    training_grid.recover(view, lambda rect: Hit(next(readings), rect))
     assert joined in view.hits and not combat_nav.card(view, GRID)
 
 
 def test_wide_merged_grid_row_rechecks_after_gap_and_uses_latest_button():
     def merged(dx):
         view = training((GRID, 558 + dx, 353))
-        view.hits.append(Hit("30前往", (453 + dx, 434, 148, 22), .9982))
-        split_training_buttons(view, lambda box: Hit("30" if box[2] < 40 else "前往", box))
+        view.hits.append(Hit("30前往", (434 + dx, 431, 168, 26), .9982))
+        training_grid.recover(view, lambda box: Hit("30" if box[2] < 40 else "前往", box))
         return view
 
     runner, taps = replay(page(), merged(-2), merged(2))

@@ -25,6 +25,7 @@ def _preset(width, height, mode):
 START = {
     "1080-window": config.WINDOWED_1080P,
     "1080-full": _preset(1920, 1080, 0),
+    "wide-full": _preset(3440, 1440, 0),
 }
 EXIT = {
     **START,
@@ -32,7 +33,6 @@ EXIT = {
     "900-window": _preset(1600, 900, 2),
     "1440-window": _preset(2560, 1440, 2),
     "1440-full": _preset(2560, 1440, 0),
-    "wide-full": _preset(3440, 1440, 0),
     "2160-full": _preset(3840, 2160, 0),
 }
 
@@ -55,14 +55,15 @@ def _load(path):
 
 def _save(path, original, applied):
     path.parent.mkdir(parents=True, exist_ok=True)
-    temp = NamedTemporaryFile("w", dir=path.parent, delete=False, encoding="utf-8")
-    pending = Path(temp.name)
+    pending = None
     try:
-        with temp:
+        with NamedTemporaryFile("w", dir=path.parent, delete=False, encoding="utf-8") as temp:
+            pending = Path(temp.name)
             json.dump({"original": original, "applied": applied}, temp)
         pending.replace(path)
     finally:
-        pending.unlink(missing_ok=True)
+        if pending is not None:
+            pending.unlink(missing_ok=True)
 
 
 def _label(values):

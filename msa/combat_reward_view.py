@@ -9,6 +9,18 @@ from .states import identify
 from .vision import as_bgr
 
 
+def field_image(image):
+    """Use the uninterrupted scene for steering, keeping the HUD for interaction."""
+    from PIL import Image
+
+    wide = getattr(image, "info", {}).get("msa_field_bgr")
+    if wide is None:
+        return image
+    field = Image.frombytes("RGB", (wide.shape[1], wide.shape[0]), wide, "raw", "BGR")
+    field.info["msa_bgr"] = wide
+    return field
+
+
 def prize_edges(vision, image, x, y, w, h, *, threshold=.84):
     import numpy as np
     from PIL import Image, ImageFilter
@@ -113,7 +125,9 @@ def _pc_pin_on_bright_background(vision, image, params):
         except OSError:
             return None
         vision._prize_center_loaded = True
-    query = replace(params, template=[key], threshold=[.76])
+    # Against a bright sky the inner mark scored .74 while the full outline
+    # still exceeded .82. The crop only supplies candidates for the edge test.
+    query = replace(params, template=[key], threshold=[.70])
     matches = vision.recognize(JRecognitionType.TemplateMatch, query, as_bgr(image))
     pins = []
     for match in matches:
@@ -182,7 +196,8 @@ def pc_reward_glow(image, view):
     # multiple scattered lights must not turn into separate steering targets.
     # On approach the centre rises from y=275 to y=200 and the orbit
     # grows from about 55 to 230 pixels. Keep the same shape at both scales.
-    rgb = np.asarray(image.crop((100, 140, 1168, 416)).convert("RGB"), dtype=np.int16)
+    image = field_image(image)
+    rgb = np.asarray(image.crop((100, 140, image.width - 112, 416)).convert("RGB"), dtype=np.int16)
     r, g, b = rgb.transpose(2, 0, 1)
     halo = (b >= 236) & (r > 160) & (g > 170) & (b - r > 13)
     y, x = np.nonzero(halo)
@@ -202,7 +217,7 @@ def pc_reward_glow(image, view):
         return None
     yy, xx = np.nonzero((b > 245) & (r > 217) & (g > 218))
     if np.count_nonzero((np.abs(xx - cx) <= 8) & (np.abs(yy - cy) <= 9)) >= 21:
-        return 100 + round(cx), 140 + round(cy)
+        return 100 + round(cx) - (image.width - s.BASE[0]) // 2, 140 + round(cy)
 
 
 def field_reward_button(view):

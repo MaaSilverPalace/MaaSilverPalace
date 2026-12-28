@@ -42,7 +42,7 @@ def emit(kind, **data):
 
 
 def preview(image: Image.Image, *, pc=False):
-    viewport = Viewport.detect(image)
+    viewport = Viewport.detect(image, pc=pc)
     if viewport:
         image = viewport.image(image)
     result = (Vision(pc=True) if pc else Vision()).read(image)
@@ -287,10 +287,10 @@ def handle(data):
         image = Image.open(
             io.BytesIO(base64.b64decode(data["png"], validate=True))
         ).convert("RGB")
-        viewport = Viewport.detect(image)
-        if not viewport:
-            raise ValueError("请在横屏 16:9 游戏画面中标定图标")
         pc = data.get("pc") is True
+        viewport = Viewport.detect(image, pc=pc)
+        if not viewport:
+            raise ValueError("请在 16:9 或 21:9 游戏画面中标定图标" if pc else "请在横屏 16:9 游戏画面中标定图标")
         save_icon(viewport.image(image), key, viewport.rect(data["box"]), pc=pc)
         if pc:
             emit("pc_capabilities", **pc_status(USER))

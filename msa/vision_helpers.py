@@ -8,8 +8,6 @@ from itertools import pairwise
 from PIL import Image
 
 from . import screens
-from .dungeons import GROUP_BY_NAME, GROUPS, card_controls, energy_cost
-from .training_grid import pc_control_boxes
 from .vision_data import EVENT_NAMES, RULES
 from .vision_view import Hit
 
@@ -183,16 +181,17 @@ def _verify_pc_energy(view, read, *, left):
     # Read only the current frame. Never carry a balance over from the gate
     # or a previous frame, and never override a contradictory numeric hint.
     box = (left, 29, 61, 24)
+    check = (left + 1, 28, 60, 26) if left == 1163 else (left + 2, 30, 58, 22)
     value = read(box, .96)
     if (not re.fullmatch(r"(?:0|[1-9]\d{0,2})/240", value)
             or int(value.split("/")[0]) > 240
-            or read((left + 2, 30, 58, 22), .96) != value):
+            or read(check, .96) != value):
         return
     if hints:
         hint = hints[0]
-        # On the tier screen a glint on the energy icon can be read as
-        # a leading dot. Both numeric crops must still agree digit for digit.
-        prefix = r"\.?" if left == 1090 else ""
+        # A merged energy icon can add a dot at the gate or a leading zero
+        # on the offer. Never drop a significant digit from the balance.
+        prefix = r"\.?" if left == 1090 else "0?" if hint.box[0] <= left - 12 else ""
         if not left - 3 <= hint.point[0] <= left + 57 or not re.fullmatch(
             prefix + re.escape(value) + r"[+＋(（]?", hint.text
         ):
@@ -268,45 +267,10 @@ def verify_stage_energy(view, read, image=None):
         view.refill_plus = _touch_refill_plus(image, x)
 
 
-def _pc_grid_controls(view, joined, read):
-    # The energy icon changes the left edge of "30前往". The title stays
-    # centred on the same card even when the detector merges both controls.
-    x, y = joined.point
-    titles = []
-    for t in view.hits:
-        group = GROUP_BY_NAME.get(t.text)
-        if t.icon or t.score < .87 or not group or GROUPS[group]["layout"] != "grid":
-            continue
-        if not (294 < t.point[0] < 1160 and 155 < t.point[1] < 575):
-            continue
-        cx, cy, bx, _ = card_controls(view, "grid", *t.point)
-        if abs((cx + bx) / 2 - x) <= 16 and abs(cy - y) <= 12:
-            titles.append(t)
-    if len(titles) != 1:
-        return None
-    title = titles[0]
-    x, y = title.point
-    price = str(energy_cost(title.text))
-    if joined.text != price + "前往":
-        return None
-
-    controls = []
-    for expected, rect in zip((price, "前往"), pc_control_boxes(x, y), strict=True):
-        left, top, w, h = rect
-        hit = read(rect)
-        if not hit or hit.text != expected:
-            return None
-        check = read((left - 2, top - 1, w + 4, h + 2))
-        if not check or check.text != expected:
-            return None
-        controls.append(hit)
-    return controls
-
-
 def split_training_buttons(view, read):
-    """At small sizes a price and its adjacent button may form one OCR box."""
+    """Fallback for Android catalogues outside the training grid."""
     if (
-        view.size != screens.BASE
+        view.pc or view.size != screens.BASE
         or view.scene != "training"
         or view.guard
         or screens.overlay(view)
@@ -317,10 +281,7 @@ def split_training_buttons(view, read):
             continue
         x, y = joined.point
         _, _, w, h = joined.box
-        # Standard PC OCR can include the energy icon (148 px vs 121–133).
-        # Both crops must still agree with the title on this card.
-        width_ok = (113 if view.pc else 125) <= w <= 165
-        if not (width_ok and 18 <= h <= 42 and 350 < x < 1205 and 170 < y < 600):
+        if not (125 <= w <= 165 and 18 <= h <= 42 and 350 < x < 1205 and 170 < y < 600):
             continue
         if any(
             other is not joined
@@ -330,17 +291,11 @@ def split_training_buttons(view, read):
             for other in view.hits
         ):
             continue
-        if view.pc:
-            controls = _pc_grid_controls(view, joined, read)
-        else:
-            cost = read((x - 49, y - 12, 36, 25))
-            button = read((x + 16, y - 14, 55, 28))
-            if not (cost and button and cost.text == "30" and button.text == "前往"):
-                continue
-            controls = cost, button
-        if controls:
+        cost = read((x - 49, y - 12, 36, 25))
+        button = read((x + 16, y - 14, 55, 28))
+        if cost and button and cost.text == "30" and button.text == "前往":
             view.hits.remove(joined)
-            view.hits.extend(controls)
+            view.hits.extend((cost, button))
 
 
 def pc_sign_sidebar(view, read):

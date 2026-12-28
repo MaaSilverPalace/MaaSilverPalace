@@ -102,9 +102,9 @@ def replay(files, log):
         # 1080p client with the Windows border and title bar, for offline captures only.
         if frame.size == (1922, 1112):
             frame = frame.crop((1, 31, 1921, 1111))
-        area = Viewport.detect(frame)
+        area = Viewport.detect(frame, pc=True)
         if not area:
-            raise ValueError(f"第 {index} 张截图未确认 16:9 游戏区域")
+            raise ValueError(f"第 {index} 张截图未确认 16:9 或 21:9 游戏区域")
         log(f"#{index} {describe(vision.read(area.image(frame)))}")
 
 
@@ -257,7 +257,10 @@ def run(args, log):
                     return
                 if args.command == "reward-preview":
                     from msa import combat_nav
-                    from tools.pc_probe_battle import DEFAULT_TRIAL_STAGE, decline_reward
+                    from tools.pc_probe_battle import (
+                        DEFAULT_TRIAL_STAGE,
+                        decline_reward,
+                    )
 
                     runner.battle_name = DEFAULT_TRIAL_STAGE
                     combat_nav.follow(runner)

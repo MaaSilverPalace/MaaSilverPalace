@@ -740,7 +740,7 @@
          <DockPanel Margin="15,0,15,4">
           <Button DockPanel.Dock="Right" Style="{StaticResource InlineLink}" Content="以管理员身份重启" Click="ElevatePc" Height="28"
                   Visibility="{Binding CanElevatePc,Converter={StaticResource VisibleWhenTrue}}" Margin="8,0,0,0"/>
-          <TextBlock Style="{StaticResource Sub}" FontSize="12.5" Text="运行时需 1920 × 1080 画面。按 F10 停止，已打开的游戏不会重启。" TextWrapping="Wrap"/>
+          <TextBlock Style="{StaticResource Sub}" FontSize="12.5" Text="自动适配 16:9 和 21:9 画面。按 F10 停止，已打开的游戏不会重启。" TextWrapping="Wrap"/>
          </DockPanel>
         </StackPanel>
         <StackPanel Visibility="{Binding IsAdb,Converter={StaticResource VisibleWhenTrue}}" IsEnabled="{Binding Idle}">

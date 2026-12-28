@@ -92,8 +92,6 @@ def _recover_controls(view, title, read):
     if ((costs and costs[0].text != price) or (buttons and buttons[0].text != "前往")
             or (joined and joined[0].text != price + "前往")):
         return
-    # A merged box tracks the row more closely than a jittering title above
-    # it. Only use its centre when the box spans both controls on this card.
     if layout == "vertical":
         # PC strip cards place the digits beside the title. Full-frame
         # detection can merge them with the animated crest (e.g. 我30).
@@ -103,8 +101,12 @@ def _recover_controls(view, title, read):
         price_box = (x + 95, y - 11, 29, 23)
         button_box = buttons[0].box
     elif view.pc:
-        if joined:  # split_training_buttons already handles merged PC rows.
-            return
+        if joined:
+            # The energy crest widens the OCR box and lowers its confidence.
+            # Use it only to locate a row. Verify price and action separately.
+            left, _, width, _ = joined[0].box
+            if not left <= cx < bx < left + width:
+                return
         price_box, button_box = pc_control_boxes(x, y)
     elif joined:
         _, _, w, h = joined[0].box
@@ -151,7 +153,7 @@ def recover(view, read):
     group = catalogue(view).group
     if not group or (not view.pc and group != "technique"):
         return False
-    if view.dark or view.transition or screens.overlay(view) or screens.free_claim_blocked(view):
+    if view.dark or view.guard or view.transition or screens.overlay(view) or screens.free_claim_blocked(view):
         return True
     if not view.pc:
         _recover_titles(view, group, read)

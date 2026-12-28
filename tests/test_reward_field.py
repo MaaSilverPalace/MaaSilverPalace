@@ -136,6 +136,15 @@ def test_pc_orbit_only_steers_on_verified_pan_feedback(monkeypatch, x, turn, fee
     assert actions == expected
 
 
+def test_pc_pin_lost_in_glare_needs_new_orbit_evidence(monkeypatch):
+    marker = [(535, 211)] * 2
+    steps = [("walk", 0, -110, 430)]
+    for visible, count in ((False, 5), (True, 3), (True, 4)):
+        frames = [_orbit(535)] * 2 + [_orbit(535, center=visible)] * count
+        expected = steps + ([("walk", 0, -110, 230)] if visible and count == 4 else [])
+        assert _glow_route(monkeypatch, frames, marker + [None] * count) == expected
+
+
 def test_pc_centered_orbit_requires_progress_for_each_extra_step(monkeypatch):
     from PIL import ImageChops
 

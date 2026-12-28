@@ -15,7 +15,6 @@ from .adb import DeviceError, FocusLost
 from .ledger import control
 from .pc_display import DisplayPlan
 from .pc_window import (
-    TARGET,
     Channel,
     Desktop,
     WindowPaused,
@@ -23,7 +22,7 @@ from .pc_window import (
     resolution_message,
 )
 from .ui_stability import reset_observations
-from .viewport import StaleFrame
+from .viewport import StaleFrame, pc_aspect
 from .vision import USER
 
 PREFIX = "pc-cn-"
@@ -97,7 +96,7 @@ def scan(emit, wait):
             note = (
                 "游戏进程仍在运行，窗口已最小化。开始任务时会先恢复窗口"
                 if window.size == (0, 0)
-                else "已核实 1920 × 1080 游戏画面" if window.size == TARGET
+                else f"已核实 {aspect} 游戏画面" if (aspect := pc_aspect(window.size))
                 else resolution_message(window.size)
             )
         mode, size = status(window)
@@ -135,12 +134,12 @@ def activate_window(desktop, window, wait, label, emit=None):
 
 def require_resolution(window):
     # A minimized window has no measurable client area until restored.
-    if window.size not in (TARGET, (0, 0)):
+    if window.size != (0, 0) and not pc_aspect(window.size):
         raise DeviceError(resolution_message(window.size))
 
 
 def prepare_window(desktop, window, wait, emit=None):
-    """Accept an existing 1080p client without changing size or display mode."""
+    """Attach to a supported client without changing its display mode."""
     require_resolution(window)
     current = activate_window(desktop, window, wait, "PC 国服", emit)
     if current.size == (0, 0):
@@ -542,7 +541,7 @@ class PCDevice:
         self._client = self.desktop.watch_client(window)
         self._startup_until = time.monotonic() + 120
         self.emit("info", **self.info())
-        self.emit("log", message=f"PC 国服 · 已核对 1920 × 1080 {status(window)[0]}，F10 停止输入")
+        self.emit("log", message=f"PC 国服 · 已核对 {window.size[0]} × {window.size[1]} {status(window)[0]}，F10 停止输入")
 
     def _startup_frame_changed(self):
         """Rebind once before the first input, only for a verified frame switch."""
@@ -554,7 +553,7 @@ class PCDevice:
             return False
         require_resolution(current)
         if (time.monotonic() >= getattr(self, "_startup_until", 0)
-                or current.size != old.size or current.size != TARGET):
+                or current.size != old.size):
             return False
         if current.framed == old.framed or not self.desktop.focused(current):
             return False
@@ -564,7 +563,7 @@ class PCDevice:
         self._startup_until = 0
         self.channel = Channel(self.desktop, current, self.wait)
         reset_observations()
-        self.emit("log", message=f"游戏启动后切换到{status(current)[0]}，已重新核对 1920 × 1080")
+        self.emit("log", message=f"游戏启动后切换到{status(current)[0]}，已重新核对 {current.size[0]} × {current.size[1]}")
         self.emit("info", **self.info())
         return True
 
@@ -589,8 +588,9 @@ class PCDevice:
             except WindowPaused:
                 previous = None
                 continue
-            if current.size != TARGET:
-                raise DeviceError(resolution_message(current.size))
+            if current.size != old.size:
+                require_resolution(current)
+                raise DeviceError("运行中分辨率发生变化，已停止输入。请重新运行。")
             if current != previous:
                 previous = current
                 continue

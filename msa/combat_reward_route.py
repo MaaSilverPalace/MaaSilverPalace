@@ -25,9 +25,12 @@ REWARD_POLL = 0.4
 PC_AIM = 535
 
 
-def _on_reward_arc(x, y):
-    """The HUD projects off-screen pins onto an ellipse in the 1280×720 viewport."""
-    radius_squared = ((x - 640) / 468) ** 2 + ((y - 320) / 202) ** 2
+def _on_reward_arc(x, y, image=None):
+    """The HUD ellipse widens with the field. Its vertical extent stays fixed."""
+    wide = getattr(image, "info", {}).get("msa_field_bgr")
+    # Measured horizontal radius at 720px height: 468 on standard, 608 on 1720-wide.
+    radius = 468 if wide is None else wide.shape[1] * .354
+    radius_squared = ((x - 640) / radius) ** 2 + ((y - 320) / 202) ** 2
     return .94 <= radius_squared <= 1.06
 
 
@@ -44,6 +47,7 @@ class RewardTurn:
         self.rechecking = False
         self.recovered = False
         self.side_pans = 0
+        self.rear_arc = False
 
     def adjust(self, x, y, *, aim=640, tolerance=9, image=None, max_turns=8):
         """None requests another stable pair without moving. Zero stops steering."""
@@ -51,8 +55,14 @@ class RewardTurn:
         background = _turn_background(image)
         compass = _pc_compass(image) if aim == PC_AIM else None
         recovery = False
+        self.rear_arc = False
         if self.previous:
             old, old_y, shift = self.previous
+            on_arc = _on_reward_arc(old + aim, old_y, image) and _on_reward_arc(x, y, image)
+            # A rear pin moves with the camera turn, a visible prize against
+            # it. Require two distinct, confirmed positions on the wide arc.
+            self.rear_arc = (aim == PC_AIM and "msa_field_bgr" in getattr(image, "info", {})
+                             and on_arc and abs(error - old) > 9 and (error - old) * shift > 0)
             if near((old, old_y), (error, y), tolerance):
                 if not self.rechecking:
                     self.rechecking = True
@@ -60,7 +70,6 @@ class RewardTurn:
                 # A pin can linger at any point on the arc as the camera
                 # passes the far side. Compare scenery across the swipe,
                 # not between the two stationary verification frames.
-                on_arc = _on_reward_arc(old + aim, old_y) and _on_reward_arc(x, y)
                 drift = abs(old) - abs(error) >= 2 and old_y - y >= 2
                 pan = _pc_pan_direction(self.compass, compass) if aim == PC_AIM else 0
                 if pan * shift < 0:
@@ -114,7 +123,7 @@ class RewardTurn:
         # Use the side-pin step until the marker leaves that arc. Keep small
         # corrections after a reversal or a nearly stationary pair.
         side = abs(x - 640) > 330 or (y > 160 and abs(x - 640) >= 150 and _on_reward_arc(x, y))
-        if (not self.recovered or self.side_pans) and not self.reversals and side:
+        if (not self.recovered or self.side_pans) and not self.reversals and (side or self.rear_arc):
             # A marker below the horizontal midpoint is still behind us.
             # Across the first two 4200-unit turns it moved only 39 px.
             if y >= 290 and abs(x - 640) >= 360:
@@ -214,7 +223,7 @@ class _GlowGuide:
         self.empty = self.sweeps = 0
         self.scenery = None
 
-    def direction(self, image, view):
+    def direction(self, image, view, *, searching):
         """None waits, zero requests one short step, otherwise pan by this amount."""
         if self.moves >= 14:
             return None
@@ -223,7 +232,7 @@ class _GlowGuide:
         self.last = hint
         # The reward can spawn behind the shoulder camera, with no edge pin.
         # Only search in place before the first approach, on a clear field.
-        if not hint and not self.moves and self.sweeps < 8 and clear_pc_field(view):
+        if searching and not hint and not self.moves and self.sweeps < 8 and clear_pc_field(view):
             self.empty += 1
             if self.empty >= (2 if self.sweeps else 4):
                 scenery = _turn_background(image)
@@ -275,6 +284,7 @@ def follow_to_reward(runner, search):
     stalls = backwards = 0
     tilted = False
     steps = aim_turns = 0
+    turn_limit = 16 if pc else 8
     probe = None
     first_heading = True
     glow = _GlowGuide() if pc and search.verified_win else None
@@ -304,13 +314,16 @@ def follow_to_reward(runner, search):
         view = runner.vision.read(img)
         turns = search.turns
         goal = search.observe(runner, img, view, deadline)
-        if goal:
-            glow = None
+        if goal and glow:
+            # A bright background can hide the pin again during the approach.
+            # Require new orbit evidence and never resume a blind camera sweep.
+            glow.last = glow.pan = glow.terrain = None
+            glow.frames = glow.empty = 0
         elif glow and search.last:
             # One flickering pin takes priority for this frame only.
             glow.last = None
             glow.empty = 0
-        elif glow and (angle := glow.direction(img, view)) is not None:
+        elif glow and (angle := glow.direction(img, view, searching=not (steps or aim_turns))) is not None:
             runner.wait(0)
             if runner.clock() >= deadline:
                 break
@@ -363,7 +376,7 @@ def follow_to_reward(runner, search):
         # arc. Turn in place before the *first* step. On a left pan a
         # front pin moves right, whereas a rear pin follows the pan left.
         if pc and kind == "pin" and (first_heading or probe is not None):
-            top = y <= 138 and _on_reward_arc(x, y) and abs(x - aim) <= 88
+            top = y <= 138 and _on_reward_arc(x, y, img) and abs(x - aim) <= 88
             if top and (probe is None or x - probe < 12):
                 if aim_turns >= 2 or (probe is not None and abs(x - probe) < 12):
                     _stop_follow("顶部奖励标记方向未核实")
@@ -379,7 +392,7 @@ def follow_to_reward(runner, search):
         if kind == "pin" and abs(x - aim) > (88 if pc else 180):
             # Turning is not a walking step. A PC approach with a rear
             # pin took five pans and fifteen verified steps in one arena.
-            if aim_turns >= (12 if pc else 8):
+            if aim_turns >= turn_limit:
                 _stop_follow("奖励寻路达到转向上限")
             previous_step = None
             walk_map = None
@@ -387,7 +400,7 @@ def follow_to_reward(runner, search):
             recovered, pans = turn.recovered, turn.side_pans
             shift = turn.adjust(
                 x, y, aim=aim, tolerance=3 if pc else 9, image=img,
-                max_turns=12 if pc else 8,
+                max_turns=turn_limit,
             )
             if shift is None:
                 runner.log(f"奖励标记 ({x}, {y}) · 位置变化较小，停步复核两帧")

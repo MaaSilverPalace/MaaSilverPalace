@@ -115,16 +115,16 @@ def test_queue_keeps_game_settings_by_default(ini, tmp_path, monkeypatch):
 def test_queue_restore_keeps_original_through_restart_and_other_changes(ini, tmp_path, monkeypatch):
     monkeypatch.setattr(pc, "check_stopped", lambda: None)
     folder = tmp_path / "queue"
-    for start in ("1080-window", "1080-window", "1080-full"):
+    for start in ("1080-window", "1080-window", "1080-full", "wide-full"):
         plan = DisplayPlan.parse({"start": start, "exit": "restore"})
         plan.apply(ini, folder, closing=False)
     settings, _ = pc.display_settings(ini.read_bytes())
-    assert settings["ResolutionSizeX"] == 1920 and settings["FullscreenMode"] == 0
+    assert (settings["ResolutionSizeX"], settings["ResolutionSizeY"], settings["FullscreenMode"]) == (3440, 1440, 0)
     ini.write_bytes(ini.read_bytes().replace(b"1280", b"1600"))
     DisplayPlan(exit="restore").apply(ini, folder, closing=True)
     assert ini.read_bytes() == ORIGINAL.replace(b"1280", b"1600")
     assert not (folder / "restore.json").exists()
-    assert len(list((folder / "backups").glob("*.ini"))) == 3
+    assert len(list((folder / "backups").glob("*.ini"))) == 4
 
 
 def test_close_preset_requires_stopped_process(ini, tmp_path, monkeypatch):

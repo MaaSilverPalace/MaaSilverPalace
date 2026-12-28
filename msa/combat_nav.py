@@ -31,6 +31,7 @@ from .combat_reward_view import (
     _pc_prize_core,
     _reward_minimap,
     _turn_background,
+    field_image,
     field_reward_button,
     prize_edges,
     reward_field,
@@ -746,16 +747,22 @@ def refill(runner):
 
 
 def marker(vision, image):
-    from maa.pipeline import JRecognitionType, JTemplateMatch
-    from PIL import ImageChops, ImageFilter
-
     if (image.size != s.BASE or "battle_prize" not in vision.templates
             or not hasattr(image, "crop")):
         return None
+    field = field_image(image)
+    if center := _field_marker(vision, field):
+        return center[0] - (field.width - s.BASE[0]) // 2, center[1]
+
+
+def _field_marker(vision, image):
+    from maa.pipeline import JRecognitionType, JTemplateMatch
+    from PIL import ImageChops, ImageFilter
+
     params = JTemplateMatch(
         template=["battle_prize.png"],
         threshold=[0.46],
-        roi=(95, 65, 1090, 525),
+        roi=(95, 65, image.width - 190, 525),
         order_by="Score",
     )
     matches = vision.recognize(JRecognitionType.TemplateMatch, params, as_bgr(image))

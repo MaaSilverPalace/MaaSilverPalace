@@ -13,7 +13,7 @@ from time import perf_counter
 from PIL import Image
 
 from .adb import DeviceError, FocusLost
-from .viewport import check_combat_frame
+from .viewport import check_combat_frame, pc_aspect
 
 TARGET = (1920, 1080)
 CAPTION = 0x00C00000
@@ -34,7 +34,7 @@ class _MouseEvent(ct.Structure):
 def resolution_message(size):
     return (
         f"PC 游戏画面为 {size[0]} × {size[1]}，"
-        "请在游戏设置中将分辨率改为 1920 × 1080（1080p）后重试"
+        "请在游戏设置中选择 16:9 或 21:9 画面（如 1920 × 1080 或 3440 × 1440）后重试"
     )
 
 
@@ -270,7 +270,7 @@ class Desktop:
             if current and current.pid == window.pid and self.u.IsIconic(current.hwnd):
                 raise WindowPaused("游戏已最小化，已停止输入")
             if current and current.pid == window.pid and current.size != window.size:
-                if window.size == TARGET:
+                if pc_aspect(window.size) and not pc_aspect(current.size):
                     raise DeviceError(resolution_message(current.size))
                 before, after = window.size, current.size
                 raise FocusLost(
