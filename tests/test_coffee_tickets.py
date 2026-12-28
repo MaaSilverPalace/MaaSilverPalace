@@ -253,3 +253,26 @@ def test_faded_vanilla_does_not_hide_caramel_on_a_moving_ticket():
     assert orders.syrup(source, 368, 241) == 5
     source[229:251, 362:374] = (143, 186, 223)
     assert orders.syrup(source, 368, 241) is None
+
+
+@pytest.mark.parametrize("direction", [-1, 1])
+def test_moving_bottle_does_not_switch_to_a_similar_syrup(direction):
+    frame = Image.new("RGB", BASE, (31, 31, 31))
+    for x, color in zip(orders.COLUMNS, [(50, 133, 215), (230, 189, 39), (205, 85, 14)]):
+        # The neighbouring bottle's silhouette aligns before its colour does.
+        if x == orders.COLUMNS[2]:
+            x += 5 * direction
+        frame.paste((180, 180, 180), (x - 17, 381, x + 17, 441))
+        frame.paste(color, (x - 8, 392, x + 8, 430))
+    x = orders.COLUMNS[1]
+    ref = (x - 32, 375, x + 32, 447)
+    bottle = frame.crop(ref).resize((48, 54))
+    for offset in (6, 4, 2, 0):
+        frame.paste(bottle, (260 + offset * direction, 194))
+        assert orders.ticket_extras(frame, 221, None) == [4]
+
+    # Colour alone must not authorize a different or obscured bottle.
+    frame.paste(bottle, (260 + 6 * direction, 194))
+    frame.paste((31, 31, 31), ref)
+    frame.paste((230, 189, 39), (x - 8, 392, x + 8, 430))
+    assert orders.ticket_extras(frame, 221, None) is None

@@ -81,12 +81,12 @@ def ticket(im, reference=None):
 
 
 def syrup(source, x, y):
-    def color(cx, cy):
-        pixels = source[cy - 12 : cy + 10, cx - 6 : cx + 6]
+    def color(cx, cy, radius=6):
+        pixels = source[cy - 12 : cy + 10, cx - radius : cx + radius]
         colored = pixels[pixels.max(2) - pixels.min(2) > 70]
         return np.median(colored, axis=0) if len(colored) > 56 else None
 
-    sample = color(x, y)
+    sample = color(x, y, 6 + RAIL_DRIFT)
     if sample is None:
         return None
     # A faded vanilla tile can briefly lose its blue pixels. The two other
@@ -134,11 +134,18 @@ def ingredients(im, y, is_mix, slots=(284, 368, 452), reference=None):
             centers = range(x - RAIL_DRIFT, x + RAIL_DRIFT + 1)
             d = find_icons(source, centers, templates, y - 5, y + 5).min(axis=0)
             first, second = np.argsort(d)[:2]
-        if is_mix and d[3:].min() < 32:
-            flavor = syrup(source, x, y)
-            if flavor is not None and d[flavor] < 32:
+        if is_mix and d[3:].min() < 32 and (flavor := syrup(source, x, y)) is not None:
+            # The bottle can sit two pixels off the slot centre before the
+            # rail moves. Recheck only the colour-matched bottle. Never
+            # substitute a lookalike when its silhouette fails to match.
+            if d[flavor] >= 32:
+                radius = RAIL_DRIFT + 2
+                centers = range(x - radius, x + radius + 1)
+                match = templates[flavor:flavor + 1]
+                d[flavor] = find_icons(source, centers, match, y - 5, y + 5).min()
+            if d[flavor] < 32:
                 result.append(flavor)
-                continue
+            continue
         if d[first] < 32 and d[second] - d[first] > 6:
             result.append(int(first))
     return result
