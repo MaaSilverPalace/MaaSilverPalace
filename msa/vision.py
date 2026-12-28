@@ -241,7 +241,8 @@ class Vision:
         """Locate a single bright centre, then verify the full cross at that location."""
         from maa.pipeline import JRecognitionType
 
-        if view.scene == "estate":
+        estate = view.scene == "estate"
+        if estate:
             if not screens.income(view):
                 return None
         elif view.scene == "gift_bag":
@@ -256,8 +257,12 @@ class Vision:
         name = "estate_close_core.png"
         if name not in self._patterns or "close" not in self.edges:
             return None
-        matches = self.recognize(JRecognitionType.TemplateMatch, replace(params, template=[name]), data)
-        if len(matches) != 1 or matches[0].score < RULES["template_score"]:
+        # Sunlit rooftops show through the estate cross. Its centre remains
+        # distinct, but the surrounding outline can fall to .788.
+        threshold = .90 if estate else RULES["template_score"]
+        core = replace(params, template=[name], threshold=[threshold])
+        matches = self.recognize(JRecognitionType.TemplateMatch, core, data)
+        if len(matches) != 1 or matches[0].score < threshold:
             return None
         x, y, w, h = matches[0].box
         center = (x + w // 2, y + h // 2)
@@ -270,7 +275,7 @@ class Vision:
         if edge.size != 2 * width * height:
             return None
         outline = icon_edges(screen.crop((x, y, x + width, y + height)))
-        if float(edge @ outline) < .80:
+        if float(edge @ outline) < (.74 if estate else .80):
             return None
         return Hit.template("close", (x, y, width, height), matches[0].score)
 

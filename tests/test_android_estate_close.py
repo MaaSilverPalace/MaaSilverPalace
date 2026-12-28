@@ -3,7 +3,7 @@
 from types import SimpleNamespace
 
 import pytest
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from msa import entry, estate, screens
 from msa.flow import Manual
@@ -36,6 +36,14 @@ def read_board(x=1185, *, score=.953, problem="", gift=False):
     if problem == "centre_only":
         frame.paste(core, (x - 10, 31))
     else:
+        if problem in {"daylight", "obscured"}:
+            # Diagonal roof edges behind the translucent button give a
+            # .784 outline on this template (.788 on MuMu in daylight).
+            roof = Image.new("RGB", icon.size, "#704339")
+            lines = ImageDraw.Draw(roof)
+            for start in range(-45, 46, 8):
+                lines.line((start, 45, start + 45, 0), fill="#dec4ba", width=3)
+            icon = Image.blend(roof, icon, .75 if problem == "daylight" else .65)
         frame.paste(icon, (x - 22, 19))
     calls = []
 
@@ -92,6 +100,20 @@ def test_estate_exit_rechecks_the_recovered_cross_after_animation_and_uses_lates
 ])
 def test_estate_close_requires_the_board_and_a_unique_full_outline(problem):
     assert not read_board(problem=problem).find("close")
+
+
+def test_daylight_estate_rechecks_outline_without_relaxing_the_gift_bag():
+    first = read_board(problem="daylight", score=.934)
+    assert not read_board(problem="daylight", gift=True).find("close")
+    assert not read_board(problem="obscured").find("close")
+    home = View(screens.BASE, [hit("菜单", 1188, 47, icon="menu")])
+    runner, device, _, _ = _make_runner([
+        read_board(problem="obscured"), read_board(problem="daylight", score=.912),
+        read_board(1187, problem="daylight", score=.935), home,
+    ])
+    runner.task = "estate"
+    estate.leave(runner, first)
+    assert device.inputs == [(1187, 42)]
 
 
 def test_weak_misplaced_or_moving_close_never_triggers_a_tap():
