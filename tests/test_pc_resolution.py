@@ -92,6 +92,24 @@ def test_do_not_overwrite_concurrent_changes(ini, monkeypatch):
     assert list(ini.parent.iterdir()) == [ini]
 
 
+def test_protected_game_directory_fails_once_and_keeps_original(ini, monkeypatch):
+    monkeypatch.setattr(pc, "check_stopped", lambda: None)
+    original_open = pc.Path.open
+    attempts = []
+
+    def guarded_open(path, mode="r", *args, **kwargs):
+        if path.parent == ini.parent and mode == "xb":
+            attempts.append(path)
+            raise PermissionError("protected")
+        return original_open(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(pc.Path, "open", guarded_open)
+    with pytest.raises(PermissionError, match="protected"):
+        pc.update(ini, pc.WINDOWED_1080P)
+    assert len(attempts) == 1
+    assert ini.read_bytes() == ORIGINAL and list(ini.parent.iterdir()) == [ini]
+
+
 @pytest.mark.skipif(pc.os.name != "nt", reason="Windows process inventory")
 @pytest.mark.parametrize(
     "client", [b"SilverPalaceClient.exe", b"SilverPalaceClient-Win64-Shipping.exe"]

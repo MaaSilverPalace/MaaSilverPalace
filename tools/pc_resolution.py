@@ -8,6 +8,7 @@ import re
 import subprocess
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from uuid import uuid4
 
 BACKUPS = Path(__file__).resolve().parents[1] / ".local" / "pc-resolution"
 INI = Path("SilverPalace/Saved/Config/WindowsClient/GameUserSettings.ini")
@@ -122,8 +123,10 @@ def update(path, changes, *, backups=None, expected=None):
         dir=backups, prefix="GameUserSettings-", suffix=".ini", delete=False
     ) as backup:
         backup.write(original)
-    tmp = NamedTemporaryFile(dir=path.parent, delete=False)
-    temp = Path(tmp.name)
+    # On Windows tempfile can treat a denied create as a name collision
+    # and retry indefinitely in a protected game directory.
+    temp = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
+    tmp = temp.open("xb")
     try:
         with tmp:
             tmp.write(updated)
