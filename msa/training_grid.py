@@ -7,6 +7,8 @@ from .dungeons import GROUP_BY_NAME, GROUPS, card_controls, catalogue, energy_co
 from .ui_stability import near
 
 TITLE_TOLERANCE = 32
+# Rightmost title centre with the entire price crop inside the PC strip.
+PC_STRIP_LAST_X = 1120 - 125
 LOCKED = ("未解锁", "暂未开放", "未开放")
 
 
@@ -96,7 +98,7 @@ def _recover_controls(view, title, read):
         # PC strip cards place the digits beside the title. Full-frame
         # detection can merge them with the animated crest (e.g. 我30).
         # Only a fully visible price and its own travel button qualify.
-        if not view.pc or not buttons or buttons[0].score < .92 or x + 125 > 1120:
+        if not view.pc or not buttons or buttons[0].score < .92 or x > PC_STRIP_LAST_X:
             return
         price_box = (x + 95, y - 11, 29, 23)
         button_box = buttons[0].box

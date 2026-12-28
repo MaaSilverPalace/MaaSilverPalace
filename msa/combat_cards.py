@@ -94,10 +94,12 @@ def _scroll_direction(page, name):
         return -1
     if index == visible[-1]:
         # A clipped card can show the title before its price or button.
+        if page.pc and axis == "x":
+            return int(titles[-1][1][0] > training_grid.PC_STRIP_LAST_X)
         cx, _, _, by = card_controls(page, group["layout"], *titles[-1][1])
         # PC cards use the smaller centred panel (90 vs 114 px to grid controls).
-        right, bottom = (1100, 576) if page.pc else (1210, 630)
-        if (axis == "x" and cx > right) or (axis == "y" and by > bottom):
+        bottom = 576 if page.pc else 630
+        if (axis == "x" and cx > 1210) or (axis == "y" and by > bottom):
             return 1
     return 0
 
@@ -251,7 +253,7 @@ def _find_pc_horizontal_card(runner, page, name, order):
             raise Manual("目录卡片间距异常，已停止移动")
         # Eight native detents moved the strip 48–51 px. Project only to
         # choose a gesture. Selection always needs the actual card and cost.
-        boundary = 996 if direction > 0 else 398
+        boundary = training_grid.PC_STRIP_LAST_X if direction > 0 else 398
         remaining = gap * pitch + direction * (current[edge][0] - boundary)
         fine = gap == 0 or (gap == 1 and 0 < remaining <= 58)
         if mode == "wheel" or (mode == "auto" and fine):

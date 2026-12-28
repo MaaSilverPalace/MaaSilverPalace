@@ -47,21 +47,24 @@ def test_potential_scroll_rechecks_the_exposed_row(pc, reverse):
     assert replay.actions == [action]
 
 
-@pytest.mark.parametrize("pc", [False, True])
-def test_equipment_clipped_price_requires_scroll_and_fresh_controls(pc):
+@pytest.mark.parametrize("pc,edge_x", [(False, 1120), (True, 1030), (True, 1000)])
+def test_equipment_clipped_price_requires_scroll_and_fresh_controls(pc, edge_x):
     name = "逃犯的计谋"
     if pc:
-        edge = pc_training((name, 1030, 214), ("前往", 1069, 557))
+        edge = pc_training((name, edge_x, 214), ("前往", edge_x + 39, 557))
+        if edge_x == 1000:
+            # The final 30 was clipped on the 3440x1440 client.
+            edge.hits.append(replace(hit("30", 1095, 213), score=.80))
         last = pc_training((name, 970, 214), ("30", 1067, 214), ("前往", 1009, 557))
     else:
         edge = equipment_cards(2)
-        edge.hits.extend([hit(name, 1120, 183), hit("前往", 1170, 613)])
+        edge.hits.extend([hit(name, edge_x, 183), hit("前往", 1170, 613)])
         last = equipment_cards(4)
     assert not combat_nav.card(edge, name)
     replay = CatalogueReplay(edge, last)
     found = combat_nav._find_card(replay.runner(), edge, name)
     assert combat_nav.card(found, name)
-    expected = ("wheel_pc_cards", 1069, 357, 1) if pc else ("gesture", 1000, 355, 508, 355, 600)
+    expected = ("wheel_pc_cards", edge_x + 39, 357, 1) if pc else ("gesture", 1000, 355, 508, 355, 600)
     assert replay.actions == [expected]
 
 
