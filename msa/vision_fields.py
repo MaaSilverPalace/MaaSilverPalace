@@ -15,7 +15,10 @@ from .vision_view import Hit
 
 def recover_event_sidebar(view, screen, read):
     """Recheck Android labels only on an aligned strip of event cards."""
-    if view.pc or view.transition or screens.overlay(view):
+    if view.pc or view.transition:
+        return
+    header = screens.at(view, r"[^\u4e00-\u9fff]?城中大事[^\u4e00-\u9fff]?", 167, 46, 36, 16, .78)
+    if not header or screens.overlay(view):
         return
     import numpy as np
 
@@ -36,6 +39,12 @@ def recover_event_sidebar(view, screen, read):
         view.event_clip = "top"
     else:
         return
+    # A particle next to the compass sometimes joins the title as punctuation.
+    if header.text != "城中大事" or header.score < .90:
+        box = (119, 30, 85, 28)
+        if read(box, .94) != "城中大事":
+            return
+        view.hits[view.hits.index(header)] = Hit("城中大事", box, .94)
     for y in centers:
         labels = [h for h in view.hits if not h.icon and 45 < h.point[0] < 290
                   and abs(h.point[1] - y) <= 9]

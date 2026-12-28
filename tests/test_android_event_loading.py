@@ -16,7 +16,8 @@ from tests.pipeline_daily_replay import (
 )
 
 
-def _clipped(edge="bottom", *, dy=0, last="私人委托", partial="搭档演", title="拾星入夜"):
+def _clipped(edge="bottom", *, dy=0, last="私人委托", partial="搭档演", title="拾星入夜",
+             header="城中大事", cropped="城中大事"):
     # MuMu shows either the top or the bottom of a seven-card sidebar.
     frame = Image.new("RGB", screens.BASE)
     draw = ImageDraw.Draw(frame)
@@ -25,13 +26,15 @@ def _clipped(edge="bottom", *, dy=0, last="私人委托", partial="搭档演", t
         draw.line((93, y + dy, 282, y + dy), fill="#ebd6aa", width=2)
     labels = (partial if top else "搭档首演", "假想实验", "悬赏令", "私人委托", "重案追踪")
     ys = (254, 343, 431, 520, 609) if top else (184, 273, 361, 450, 539)
-    hits = [hit("城中大事", 162, 44), hit("关闭", 1185, 42, icon="close"), hit(title, 1158, 139)]
+    hits = [hit(header, 162, 44), hit("关闭", 1185, 42, icon="close"), hit(title, 1158, 139)]
     hits += [hit(text, 132, y + dy) for text, y in zip(labels, ys)]
     if not top:
         hits.append(hit(last, 134, 627 + dy))
     page = View(screens.BASE, hits)
 
     def read(box, threshold):
+        if box[:2] == (119, 30):
+            return cropped
         return {(96, 155): "拾星入夜", (96, 243): "搭档首演", (95, 244): "搭档首演"}.get(box[:2], "")
 
     vision_fields.recover_event_sidebar(page, frame, read)
@@ -45,14 +48,20 @@ def test_android_clipped_events_restore_only_corroborated_labels():
     assert not _clipped(title="其他活动").event_rows
     assert not _clipped(partial="开幕签").event_rows
     assert _clipped(partial="新活动").event_rows[1].text == "新活动"
+    assert _clipped("top", header="城中大事。").scene == "event_list"
+    assert not _clipped("top", header="城中大事。", cropped="其他活动").event_rows
+    assert not _clipped("top", header="城中大事录").event_rows
 
 
 @pytest.mark.parametrize("reverse", [False, True])
 def test_android_clipped_events_check_one_scroll_after_recovery(reverse):
     first, second = ("top", "bottom") if reverse else ("bottom", "top")
     gap = View(screens.BASE, [], transition=True)
+    slide = View(screens.BASE, [hit("返回", 1123, 41, icon="inner_home")])
+    assert slide.scene == "inner_page"
     frames = [_clipped(first), gap, _clipped(first, dy=1), _clipped(first), _clipped(first, dy=-1),
-              gap, _clipped(first), _clipped(second), _clipped(second, dy=2), _clipped(second)]
+              slide, _clipped(first), _clipped(second, header="城中大事。"),
+              _clipped(second, dy=2), _clipped(second)]
     runner, dev, _, _ = _make_runner(frames[1:])
     assert runner.next_sign(frames[0], ["opening", "fortnight"], []) == (None, frames[-1])
     assert dev.inputs == [("gesture", 213, 375 if reverse else 540, 213, 540 if reverse else 375, 530)]

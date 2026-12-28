@@ -343,10 +343,12 @@ class RewardTasks:
         remaining = 6 if checking_list else 4
         while remaining:
             remaining -= 1
-            if checking_list and (page.pc != original_pc or page.scene not in (
+            # Android can retain only the home glyph for a frame during a
+            # slide. Like a blank frame this resets evidence and permits no input.
+            unreadable = not page.pc and page.scene == "inner_page"
+            if checking_list and (page.pc != original_pc or not unreadable and page.scene not in (
                 "signin", "event_list", "unknown", "black", "world_loading"
-            ) and not (not page.pc and page.scene == "inner_page"
-                       and screens.at(page, "城中大事", 167, 46, 36, 16))):
+            )):
                 raise Manual("活动列表已变化，未执行签到")
             ready = page.scene in ("signin", "event_list") and not screens.overlay(page)
             edge = page.event_clip if not page.pc and page.scene == "event_list" else ""
