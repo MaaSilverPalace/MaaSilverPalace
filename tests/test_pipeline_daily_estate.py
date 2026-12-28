@@ -211,6 +211,30 @@ def test_estate_android_no_retry_no_archive_on_unconfirmed_tap(tmp_path):
     assert latest["state"] == "pending" and latest["id"] != old_row["id"]
 
 
+def test_pc_estate_wide_wallet_shifts_left_without_merging_or_reusing_readings():
+    def board(x, amount):
+        view = pc_estate_board(coins=244_548)
+        view.hits[3] = hit(f"{amount:,}", x, 39)
+        return view
+
+    first = board(995, 1_046_322)
+    missing = board(955, 1_046_322)
+    recovered = board(981, 1_046_316)
+    latest = board(982, 1_046_236)
+    runner, dev, _, _ = _make_runner([missing, recovered, latest], is_pc=True)
+    status, note = estate_mod.inspect_board(runner, first)
+    assert status == "available" and "1,046,236" in note and "244,548" in note
+    assert not dev.inputs
+
+    ambiguous = board(981, 1_046_316)
+    ambiguous.hits.append(hit("1,046,236", 1008, 40))
+    assert not screens.income(ambiguous)
+    runner, dev, _, _ = _make_runner([board(982, 46_316)], is_pc=True)
+    with pytest.raises(Manual, match="余额读数跳变"):
+        estate_mod.inspect_board(runner, recovered)
+    assert not dev.inputs
+
+
 @pytest.mark.parametrize("blocked", [False, True])
 def test_estate_exit_waits_for_balance_without_leaving_a_changed_page(blocked):
     board = estate_board(ready=False)

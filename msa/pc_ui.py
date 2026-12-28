@@ -618,6 +618,11 @@ def _estate_assistance_fields(view, read):
     view.hits.append(Hit(text, box))
 
 
+# Seven-digit totals can shift the OCR centre left to x=981. Keep the
+# original right edge (1031), well clear of the neighbouring coin balance.
+_ESTATE_BONDS = (1002, 40, 29)
+
+
 def estate_fields(view, read, image=None):
     """A separator can be misread as a decimal point, the small badge can be missed."""
     from .vision import Hit
@@ -643,7 +648,7 @@ def estate_fields(view, read, image=None):
         (122, 103, 26, (57, 89, 93, 28)), (265, 103, 19, (222, 89, 65, 28)),
         # Six-digit balances start just right of the currency icons. Both
         # crops must include the leading digit without clipping its left edge.
-        (1008, 40, 23, (966, 28, 68, 25)), (1105, 40, 23, (1071, 28, 69, 25)),
+        (*_ESTATE_BONDS, (966, 28, 68, 25)), (1105, 40, 23, (1071, 28, 69, 25)),
     ):
         old = screens.at(view, r"[1-9]\d{0,2}(?:[.，]\d{3})+", x, y, dx, 9, .87)
         if old and screens.amount(view, x, y, dx) is None:
@@ -656,7 +661,7 @@ def estate_fields(view, read, image=None):
 def income(view):
     if not estate_header(view):
         return None
-    bonds = screens.amount(view, 1008, 40, 23)
+    bonds = screens.amount(view, *_ESTATE_BONDS)
     coins = screens.amount(view, 1105, 40, 23)
     ready = screens.at(view, r"当前可领取[*★]?", 242, 75, 20, 8, 0.92)
     cooldown = screens.value(
