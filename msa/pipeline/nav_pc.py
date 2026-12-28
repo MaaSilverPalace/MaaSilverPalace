@@ -169,11 +169,7 @@ def _pc_return_home_act(
         {"mailbox", "event_list", "signin"} | GUIDE_PAGES | set(warrant.PAGES)
     ):
         session.cache.invalidate()
-        runner.confirm_control(
-            screen, pc_ui.exit_anchor, "PC 页面已变化，未按 Esc", interval=.25, sliding=True
-        )
-        runner.device.back()
-        runner.log("已按 Esc 返回上一级")
+        runner.close_pc_page(screen)
         if nav_common._early_home_after_close(session) is not None:
             set_next(context, argv.node_name, ["PC_ReturnHome_Done"])
             return True

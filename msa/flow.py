@@ -626,6 +626,26 @@ class Runner(EnterTasks, RewardTasks):
             )
 
 
+    def close_pc_page(self, screen):
+        """Send one verified exit. The PC mailbox can ignore Escape."""
+        def target(page):
+            anchor = pc_ui.exit_anchor(page)
+            if anchor and page.scene == "mailbox":
+                close = page.single("close")
+                if close and close.icon == "close" and near(close.point, (1230, 40), 14):
+                    return close
+            return anchor
+
+        _, _, hit = self.confirm_control(
+            screen, target, "PC 页面已变化，未执行返回", interval=.25, sliding=True
+        )
+        if hit.icon == "close":
+            self.device.tap(*hit.point)
+            self.log("已点击关闭邮箱")
+        else:
+            self.device.back()
+            self.log("已按 Esc 返回上一级")
+
     def return_home(self, screen=None):
         if self.pipeline_navigation is not None:
             from .pipeline.handlers_enter import return_home
@@ -648,11 +668,7 @@ class Runner(EnterTasks, RewardTasks):
         elif screen.pc and screen.scene in (
             {"mailbox", "event_list", "signin"} | GUIDE_PAGES | set(warrant.PAGES)
         ):
-            self.confirm_control(
-                screen, pc_ui.exit_anchor, "PC 页面已变化，未按 Esc", interval=.25, sliding=True
-            )
-            self.device.back()
-            self.log("已按 Esc 返回上一级")
+            self.close_pc_page(screen)
             self._wait_closed("PC 页面", "未确认已返回 PC 主界面或菜单")
         elif screen.scene in {"mailbox", "event_list", "signin"} | GUIDE_PAGES | set(warrant.PAGES):
             from .android_navigation import close_page

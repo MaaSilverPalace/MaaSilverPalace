@@ -158,6 +158,32 @@ def test_pc_return_home_waits_for_stable_exit_anchor_and_rejects_changed_page(tm
     assert dev2.backs == 0
 
 
+@pytest.mark.parametrize("case", ["shift", "gap", "missing", "wrong", "changed", "stalled"])
+def test_pc_mail_return_uses_one_verified_exit(tmp_path, case):
+    def mail(x=None):
+        view = _pc_mailbox()
+        if x:
+            view.hits.append(_icon("close", x, 40))
+        return view
+
+    frames = {
+        "shift": [mail(1228), mail(1232), _pc_city()],
+        "gap": [mail(1228), mail(), mail(1231), mail(1229), _pc_city()],
+        "missing": [mail(), mail(), _pc_city()],
+        "wrong": [mail(935), mail(935), _pc_city()],
+        "changed": [mail(1230), _pc_city()],
+        "stalled": [mail(1230)] * 3,
+    }[case]
+    runner, dev, _ = _make_runner(frames, is_pc=True)
+    session = PipelineSession(runner=runner, request={"op": "run", "tasks": ["enter"]})
+    ok, session = execute_graph(session, "PC_ReturnHome", {}, _registry(), pipeline_dir=_pipeline_dir(tmp_path))
+    assert bool(ok and not session.error) == (case not in ("changed", "stalled"))
+    assert dev.taps == {
+        "shift": [(1232, 40)], "gap": [(1229, 40)], "missing": ["back"],
+        "wrong": ["back"], "changed": [], "stalled": [(1230, 40)],
+    }[case]
+
+
 def test_pc_return_from_fortnight_when_header_ocr_includes_the_icon(tmp_path):
     def event(header):
         return View(
