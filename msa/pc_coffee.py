@@ -265,7 +265,7 @@ def _result_cost(view, read, claim):
 
 
 def _balance(view, read):
-    """The ticket icon may be read as a minus in the compact PC header."""
+    """The compact ticket icon can look like a minus or a leading zero."""
     from .vision import Hit
 
     if view.size != screens.BASE or view.dark or view.guard:
@@ -278,10 +278,12 @@ def _balance(view, read):
     ]
     if len(labels) != 1:
         return None
-    label, value = labels[0]
-    if int(value.split("/")[0]) > 300:
+    label, raw = labels[0]
+    amount = int(raw.split("/")[0])
+    if amount > 300:
         return None
-    if label.score >= .93 and not label.text.startswith("-"):
+    value = f"{amount}/300"
+    if raw == value and label.score >= .93 and not label.text.startswith("-"):
         return Hit(value, label.box, label.score)
     if view.scene not in {"coffee_menu", "coffee_peak", "coffee_result", "coffee_clear"}:
         return None
@@ -403,10 +405,14 @@ def info(view, stage, allow_first):
         or not re.fullmatch(r"\d{1,3}/300", balance)
         or int(balance.split("/")[0]) > 300
         or field("coffee_cost") != str(stage.reward)
-        or not re.fullmatch(r"\d{1,6}PT|暂无记录", best)
         or screens.overlay(view)
     ):
         raise Manual("未核实 PC 营业按钮、历史营收、行程或标价")
+    if not re.fullmatch(r"\d{1,6}PT|暂无记录", best):
+        # Peak history can fade in after the tab, price and start button.
+        if stage.id == "peak" and not any(h.icon == "coffee_best" for h in view.hits):
+            return None
+        raise Manual("未唯一核实 PC 历史营收")
     score = None if best == "暂无记录" else int(best[:-2])
     if stage.id != "peak":
         goal = f"达到(?:{stage.goal}|{stage.goal:,})营收"

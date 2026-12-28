@@ -223,6 +223,18 @@ def test_post_receipt_balance_must_be_consecutive_after_missing_frame():
         assert not taps
 
 
+@pytest.mark.parametrize("score", [.85, .99])
+def test_peak_ticket_leading_zero_still_requires_two_matching_crops(score):
+    label = replace(hit("090/300+", 1119, 39), score=score)
+    view = menu(peak=True)
+    view.hits[:] = [h for h in view.hits if "/300" not in h.text] + [label]
+    read = {(1086, 30, 62, 21): "90/300", (1084, 29, 64, 23): "90/300"}
+    assert pc_coffee._balance(view, read.get).text == "90/300"
+    for bad in ("190/300", "9/300", "", "90/300+"):
+        read[(1084, 29, 64, 23)] = bad
+        assert pc_coffee._balance(view, read.get) is None
+
+
 def test_pc_result_uses_independent_price_and_buttons():
     result = page(
         ("营业完成", 640, 139),
@@ -273,6 +285,27 @@ def test_pc_compact_peak_reads_balance_and_distinguishes_story_from_prompt():
     for message in ("购买饮品", "兑换茶具", "支付", "消耗晶体"):
         with pytest.raises(Manual):
             coffee.info(compact_peak((message, 640, 360)), "peak")
+
+
+def test_peak_history_fade_drops_stale_start_but_keeps_the_price_guard():
+    ready = compact_peak()
+    missing = replace(ready, hits=[h for h in ready.hits if h.icon != "coffee_best"])
+    moved = replace(ready, hits=[hit(h.text, 1110, 635, h.icon) if h.icon == "coffee_start"
+                                else h for h in ready.hits])
+
+    def read(view):
+        return coffee.info(view, "peak")
+
+    runner, taps = replay(ready, missing, ready, moved)
+    assert coffee._stable_schedule(runner, read)[1] == (1110, 635)
+    assert not taps
+    price = replace(missing, hits=[*missing.hits, hit("4", 1198, 209, "coffee_cost")])
+    conflict = replace(ready, hits=[*ready.hits, hit("987PT", 1145, 251, "coffee_best")])
+    for frames in ((missing,) * 6, (ready, price, ready, ready), (ready, conflict, ready, ready)):
+        runner, taps = replay(*frames)
+        with pytest.raises(Manual):
+            coffee._stable_schedule(runner, read)
+        assert not taps
 
 
 def test_pc_compact_peak_rejects_conflicting_prices_or_partial_story():
