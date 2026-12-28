@@ -219,9 +219,12 @@ def scene(view):
         from . import screens
 
         if not screens.overlay(view):
+            # On a wide client the neighbouring exchange tile can sit outside
+            # the central strip. The page heading stays on the left edge.
             if (screens.at(view, "万能事务", 640, 268, 20, 10)
-                    and screens.at(view, "内幕交换", 934, 391, 22, 10)
-                    and screens.at(view, r"\d{1,3}/300", 1098, 40, 24, 10)):
+                    and screens.at(view, r"\d{1,3}/300", 1098, 40, 24, 10)
+                    and (screens.at(view, "城中动向", 93, 42, 24, 14)
+                         or screens.at(view, "内幕交换", 934, 391, 22, 10))):
                 return "city_events"
             # Neighbouring cards move with the width of the catalogue.
             if (at("城中动向", 97, 32, 22, 10) and at("万能事务", 105, 52, 22, 10)

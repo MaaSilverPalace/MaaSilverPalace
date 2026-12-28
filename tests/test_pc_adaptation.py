@@ -452,6 +452,20 @@ def test_pc_only_navigation_to_coffee_map_and_back():
     assert not taps
 
 
+def test_pc_city_heading_keeps_the_route_when_exchange_is_off_the_central_strip():
+    _, events, cafe = cafe_pages()
+    title, points = ("城中动向", 85, 43), ("85/300", 1095, 38)
+    first = page(title, points, ("万能事务", 640, 265))
+    last = page(title, points, ("万能事务", 637, 267))
+    gap = page(title, points)
+    assert first.scene == last.scene == "city_events"
+    assert gap.scene != "city_events"
+    assert page(points, ("万能事务", 640, 265)).scene != "city_events"
+    r, taps = replay(first, gap, first, last, events, events, events, cafe)
+    assert coffee.route_to_shop(r, first) is cafe
+    assert taps == [(637, 267), (121, 522)]
+
+
 def test_pc_coffee_tile_needs_its_own_catalogue_not_a_neighbour():
     _, events, _ = cafe_pages()
     tile = events.hits[2]
