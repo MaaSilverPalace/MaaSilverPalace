@@ -186,6 +186,7 @@ def launcher_config_error(view):
 class PCDevice:
     is_pc = True
     _needs_frame = False
+    _cold_launch = False
     _startup_resize_from = None
     display_plan = DisplayPlan()
     startup_timeout = 90
@@ -509,6 +510,8 @@ class PCDevice:
         self.startup_deadline = None
         self._startup_resize_from = None
         window = self.desktop.locate(self.game)
+        # prepare_entry consumes startup_deadline before the first splash frame.
+        self._cold_launch = window is None
         if window and auto_launch and self.display_plan.start != "keep":
             self.emit("log", message="PC 客户端已在运行，跳过启动前设置，直接核对实际分辨率")
         if not window:
@@ -561,7 +564,7 @@ class PCDevice:
         # A cold launch can replace a windowed splash with the monitor's
         # native fullscreen size. Never carry input across that switch.
         resized = current.size != old.size
-        if resized and (self.startup_deadline is None or current.hwnd != old.hwnd
+        if resized and (not self._cold_launch or current.hwnd != old.hwnd
                         or not pc_aspect(current.size)):
             return False
         self.wait(.35)
