@@ -140,6 +140,8 @@ class EnterTasks:
 
     def monthly_action(self, scene):
         """A lingering claim or receipt is a wait state, never a second input."""
+        if scene in {"monthly_card", "monthly_card_reward"} and not self.options.claim_monthly:
+            raise Manual("已关闭月卡领取，停在月卡页面，未操作")
         if self.sent["monthly_card_close"]:
             return None
         if scene == "monthly_card" and not self.sent["monthly_card_claim"]:

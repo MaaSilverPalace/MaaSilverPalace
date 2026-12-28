@@ -714,6 +714,26 @@ def test_enter_monthly_card_guards_purchase_and_limits_retries(tmp_path):
 
 @pytest.mark.parametrize("pc", [False, True])
 @pytest.mark.parametrize("direct", [False, True])
+def test_monthly_card_opt_out_blocks_entry_without_any_input(tmp_path, pc, direct):
+    options = TaskOptions.parse({"claim_monthly": False})
+    card = _monthly_card_claim(pc=pc)
+    runner, dev, _ = _make_runner([card, card], is_pc=pc, options=options)
+    if direct:
+        with pytest.raises(Manual, match="已关闭月卡领取"):
+            runner.enter(None)
+    else:
+        session = PipelineSession(runner=runner, request={"op": "run", "tasks": ["enter"]})
+        session.queue = ["enter"]
+        _, session = execute_graph(session, "Enter_Start", {}, _registry(),
+                                   pipeline_dir=_pipeline_dir(tmp_path))
+        assert isinstance(session.error, Manual) and "已关闭月卡领取" in str(session.error)
+    assert not dev.taps and not runner.claim_started
+    with pytest.raises(TypeError):
+        TaskOptions.parse({"claim_monthly": "false"})
+
+
+@pytest.mark.parametrize("pc", [False, True])
+@pytest.mark.parametrize("direct", [False, True])
 def test_monthly_card_shared_flow_waits_through_gaps_and_lingering_pages(tmp_path, pc, direct):
     claim, reward = _monthly_card_claim(pc=pc), _monthly_card_reward(pc=pc)
     gap = View((1280, 720), [], dark=True, pc=pc)

@@ -72,6 +72,7 @@ class TaskOptions:
     claim_warrant: bool = False
     claim_levels: bool = False
     check_sign: bool = False
+    claim_monthly: bool = True
 
     @property
     def sign_enabled(self):
@@ -83,25 +84,13 @@ class TaskOptions:
             return cls()
         if not isinstance(values, dict):
             raise TypeError("任务设置格式错误。")
-        if values.keys() - {
-            "claim_mail",
-            "claim_sign",
-            "check_sign",
-            "claim_estate",
-            "claim_warrant",
-            "claim_levels",
-            "events",
-            "warrant_tabs",
-        }:
+        flags = {
+            "claim_mail", "claim_sign", "check_sign", "claim_monthly",
+            "claim_estate", "claim_warrant", "claim_levels",
+        }
+        if values.keys() - flags - {"events", "warrant_tabs"}:
             raise ValueError("无法识别的任务设置。")
-        for key in (
-            "claim_mail",
-            "claim_sign",
-            "check_sign",
-            "claim_estate",
-            "claim_warrant",
-            "claim_levels",
-        ):
+        for key in flags:
             if not isinstance(values.get(key, True), bool):
                 raise TypeError("领取设置无效。")
 
@@ -135,6 +124,7 @@ class TaskOptions:
             values.get("claim_warrant", False),
             values.get("claim_levels", False),
             check_sign,
+            values.get("claim_monthly", True),
         )
 
 
