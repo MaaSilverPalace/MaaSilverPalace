@@ -7,7 +7,7 @@ from PIL import Image
 
 from . import orders, pc_coffee, screens
 from .flow import Manual
-from .pc_ultrawide import field_image
+from .pc_ultrawide import coffee_gauge, field_crop
 from .states import State
 from .ui_stability import stable_pair
 
@@ -24,7 +24,7 @@ def board(image):
     # including narrow milk and syrup bottles, with the shared matcher.
     # The fourth slot straddles the ultrawide HUD seam. Read all four
     # together from the uninterrupted left edge, even when the tail is empty.
-    ticket = field_image(image).crop((0, 0, 384, 416))
+    ticket = field_crop(image, (0, 0, 384, 416))
     result.paste(ticket.resize((474, 520)), (36, 0))
     result.paste(image.crop((944, 0, 1264, 536)).resize((400, 670)), (860, 0))
     return result
@@ -137,7 +137,7 @@ def foam_offset(image):
         return None
     # Verify the milk pitcher, handle and small gauge badge, not the
     # similarly coloured heat control which occupies the same button.
-    roi = np.asarray(image.crop((832, 176, 1200, 637)))
+    roi = np.asarray(coffee_gauge(image).crop((832, 176, 1200, 637)))
     # Mouse hover brightens the entire button. The two dark samples on
     # the jug distinguish it from the otherwise identical heat button.
     for x, y, red in (
@@ -161,7 +161,7 @@ def foam_offset(image):
 
 def heat_control(runner, image):
     """Hold Space only on the PC heat gauge, never on the milk screen."""
-    view = runner.observe(image=image)
+    view = runner.observe(image=coffee_gauge(image))
     target = pc_coffee.heat_target(view)
     if view.scene != "coffee_heat" or not target:
         return False

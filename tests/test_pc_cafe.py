@@ -627,18 +627,45 @@ def test_pc_ticket_retry_reads_without_resubmitting(monkeypatch, retry):
     runner.device.coffee_space.assert_not_called()
 
 
+@pytest.mark.parametrize("extra", [0, 400, 440])
 @pytest.mark.parametrize("hover", [0, 38])
-def test_pc_foam_needs_pitcher_arrow_and_gold_band(hover):
-    image = Image.new("RGB", (1280, 720))
+def test_pc_foam_needs_pitcher_arrow_and_gold_band(hover, extra):
+    from msa.pc_ultrawide import WideViewport
+
+    image = Image.new("RGB", (1280 + extra, 720))
+    mid = extra // 2
+
+    def offset():
+        if not extra:
+            return pc_orders.foam_offset(image)
+        viewport = WideViewport(image.size, 0, 0, *image.size, sides=True)
+        return pc_orders.foam_offset(viewport.image(image))
+
     for x, y, r in ((1100, 585, 226), (1141, 619, 69), (1183, 592, 217),
                     (1163, 614, 67), (1140, 548, 212), (922, 512, 11), (915, 539, 227)):
-        image.paste((min(255, r + (hover if x > 1000 else 0)), 0, 0), (x, y, x+7, y+7))
-    image.paste("#efc76d", (848, 230, 864, 300))
-    assert pc_orders.foam_offset(image) is None
-    image.paste("white", (840, 278, 846, 282))
-    assert pc_orders.foam_offset(image) == 15
-    image.paste("white", (840, 344, 846, 349))
-    assert pc_orders.foam_offset(image) is None
+        ink = min(255, r + (hover if x > 1000 else 0))
+        x += extra if x > 1000 else mid
+        image.paste((ink, 0, 0), (x, y, x+7, y+7))
+    image.paste("#efc76d", (848 + mid, 230, 864 + mid, 300))
+    assert offset() is None
+    image.paste("white", (840 + mid, 278, 846 + mid, 282))
+    assert offset() == 15
+    image.paste("white", (840 + mid, 344, 846 + mid, 349))
+    assert offset() is None
+
+
+def test_wide_heat_ocr_reads_the_central_gauge_and_keeps_the_right_button():
+    from msa.pc_ultrawide import WideViewport, coffee_gauge
+    from msa.vision_helpers import as_bgr
+
+    raw = Image.new("RGB", (1720, 720))
+    raw.putpixel((924 + 220, 298), (255, 128, 1))
+    raw.putpixel((1151 + 440, 675), (5, 60, 243))
+    hud = WideViewport(raw.size, 0, 0, *raw.size, sides=True).image(raw)
+    data = as_bgr(coffee_gauge(hud))
+    assert tuple(data[298, 924]) == (1, 128, 255)
+    assert tuple(data[675, 1151]) == (243, 60, 5)
+    assert not as_bgr(hud)[298, 924].any()
 
 
 def pc_result(amount=26, portions="13/13", *, have=206, rating=False, extra=(), read=None):

@@ -24,6 +24,28 @@ def field_image(image):
     return field
 
 
+def field_crop(image, box, *, centered=False):
+    """Read a continuous part of the scene without converting the entire wide frame."""
+    wide = wide_field(image)
+    if wide is None:
+        return image.crop(box)
+    left, top, right, bottom = box
+    shift = (wide.shape[1] - BASE[0]) // 2 if centered else 0
+    pixels = wide[top:bottom, left + shift:right + shift].copy()
+    return Image.frombytes("RGB", (right - left, bottom - top), pixels, "raw", "BGR")
+
+
+def coffee_gauge(image):
+    """Keep the gauge and its badge centred, with the action button on the right."""
+    if wide_field(image) is None:
+        return image
+    box = (832, 160, 992, 560)
+    aligned = image.copy()
+    aligned.paste(field_crop(image, box, centered=True), box)
+    aligned.info.pop("msa_bgr", None)
+    return aligned
+
+
 @dataclass(frozen=True)
 class WideViewport(Viewport):
     """The PC client keeps the UI scale tied to height, with three horizontal anchors."""
