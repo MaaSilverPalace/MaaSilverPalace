@@ -60,6 +60,7 @@ class View:
     refill_plus: tuple[int, int] | None = None
     mail_issue: str = ""
     pending_content: PendingContent | None = field(default=None, repr=False, compare=False)
+    event_clip: str = ""  # Android sidebar has a partially visible card at this edge.
 
     def find(self, key: str, *, partial=False, bottom=0.0) -> list[Hit]:
         test = re.search if partial else re.fullmatch
@@ -510,7 +511,7 @@ class View:
 
     @property
     def event_rows(self):
-        """Only a complete, aligned sidebar can establish absent sign-in events."""
+        """Return complete visible labels. A clipped edge still needs inspection."""
         if self.pc:
             return pc_ui.event_rows(self)
         if (self.transition or screens.overlay(self)
@@ -530,9 +531,10 @@ class View:
                 return ()
         if not (3 if footer else 6) <= len(rows) <= 6:
             return ()
+        first = 184 if self.event_clip == "top" else 167
         for index, row in enumerate(rows):
             if (row.score < .85 or not 2 <= len(row.text) <= 16
-                    or abs(row.point[1] - (167 + index * 89)) > 18
+                    or abs(row.point[1] - (first + index * 89)) > (9 if self.event_clip else 18)
                     or not re.search(r"[\u4e00-\u9fff]", row.text)):
                 return ()
             if re.search("签到|开幕|十四|四日|推演", row.text) and not (

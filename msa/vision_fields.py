@@ -13,6 +13,52 @@ from .pc_anchors import locate
 from .vision_view import Hit
 
 
+def recover_event_sidebar(view, screen, read):
+    """Recheck Android labels only on an aligned strip of event cards."""
+    if view.pc or view.transition or screens.overlay(view):
+        return
+    import numpy as np
+
+    # At either stop of the list, a sliver of the seventh card is visible.
+    # Its gold rule alone is ambiguous: check against the other card edges.
+    r, g, b = np.asarray(screen.crop((108, 0, 265, 660)), dtype=np.int16).transpose(2, 0, 1)
+    gold = ((r > 85) & (g > 70) & (r - b > 11) & (g - b > 6)).mean(axis=1)
+
+    def rule(y):
+        return gold[y-3:y+4].max() >= .80
+
+    if rule(197) and rule(622):
+        centers = (166, 254, 343, 431, 520, 609)
+        if rule(640):
+            view.event_clip = "bottom"
+    elif rule(112) and rule(127) and rule(641):
+        centers = (184, 273, 361, 450, 539, 627)
+        view.event_clip = "top"
+    else:
+        return
+    for y in centers:
+        labels = [h for h in view.hits if not h.icon and 45 < h.point[0] < 290
+                  and abs(h.point[1] - y) <= 9]
+        if len(labels) > 1 or (labels and len(labels[0].text) >= 4):
+            continue
+        box = (96, y - 11, 80, 20)
+        text = read(box, .85)
+        if not re.fullmatch(r"[\u4e00-\u9fff]{3,4}", text):
+            continue
+        # The highlighted artwork can hide a glyph. Require the independent
+        # detail title or a second local read, never infer a label by its slot.
+        title = screens.at(view, text, 1158, 139, 68, 14)
+        if not title and read((95, y - 10, 80, 20), .92) != text:
+            continue
+        if labels:
+            old = labels[0]
+            if (old in view.find("sign") or re.search("签到|开幕|十四|四日|推演", old.text + text)
+                    or not any(text[:i] + text[i+1:] == old.text for i in range(len(text)))):
+                continue
+            view.hits.remove(old)
+        view.hits.append(Hit(text, box, .85 if title else .92))
+
+
 def recover_refill_stock(view, screen, read_lines):
     """Recover one isolated digit missed by the full-frame PC text detector."""
     if (not view.pc or view.size != screens.BASE or screen.size != screens.BASE

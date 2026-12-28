@@ -332,19 +332,34 @@ class RewardTasks:
         stable = 0
         previous_rows = ()
         previous_marks = ()
+        previous_edge = ""
+        scrolled = None
         seen_marks = set()
         pc_list = page.pc and (page.scene == "event_list" or any(
             pc_ui.completed_event(page, key) for key in pending
         ))
         checking_list = pc_list or page.scene == "event_list"
         original_pc = page.pc
-        attempts = 6 if checking_list else 4
-        for attempt in range(attempts):
+        remaining = 6 if checking_list else 4
+        while remaining:
+            remaining -= 1
             if checking_list and (page.pc != original_pc or page.scene not in (
                 "signin", "event_list", "unknown", "black", "world_loading"
-            )):
+            ) and not (not page.pc and page.scene == "inner_page"
+                       and screens.at(page, "城中大事", 167, 46, 36, 16))):
                 raise Manual("活动列表已变化，未执行签到")
             ready = page.scene in ("signin", "event_list") and not screens.overlay(page)
+            edge = page.event_clip if not page.pc and page.scene == "event_list" else ""
+            if edge and not page.single("close"):
+                ready = False
+            if scrolled:
+                # The strip moves by one row. Require the five overlapping
+                # labels, in order, before using any newly revealed card.
+                expected, overlap = scrolled
+                labels = tuple(h.text for h in page.event_rows)
+                ready = ready and edge == expected and len(labels) == 6 and (
+                    labels[:-1] if edge == "top" else labels[1:]
+                ) == overlap
             marks = tuple(k for k in pending if ready and page.pc and pc_ui.completed_event(page, k))
             seen_marks.update(marks)
             if page.pc and (page.scene == "event_list" or seen_marks):
@@ -364,7 +379,7 @@ class RewardTasks:
             # list with the same rows on three consecutive frames suffices.
             if not rows:
                 stable = 0
-            elif marks == previous_marks and len(previous_rows) == len(rows) and all(
+            elif edge == previous_edge and marks == previous_marks and len(previous_rows) == len(rows) and all(
                 # A fixed-width label crop can shift the x centre by 16 px
                 # relative to full-page OCR. Neither changes the row height.
                 a.text == b.text and near(a.point, b.point, 18 if checking_list else 8)
@@ -383,9 +398,17 @@ class RewardTasks:
                 for key in pending:
                     if page.single(key):
                         return key, page
-                break
-            previous_rows, previous_marks = rows, marks
-            if attempt + 1 < attempts:
+                if not edge or scrolled:
+                    break
+                up = edge == "bottom"
+                overlap = tuple(h.text for h in (rows[1:] if up else rows[:-1]))
+                scrolled = ("top" if up else "bottom", overlap)
+                self.wait(0)
+                self.device.gesture(213, 540 if up else 375, 213, 375 if up else 540, 530)
+                self.log("城中大事 · 滑动核对未完整显示的活动")
+                remaining, stable, rows = 6, 0, ()
+            previous_rows, previous_marks, previous_edge = rows, marks, edge
+            if remaining:
                 self.wait(self.timing.poll_ms / 1000)
                 if invalidate:
                     invalidate()

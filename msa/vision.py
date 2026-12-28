@@ -627,6 +627,8 @@ class Vision:
             enrich(result)
             if any(h.text == "领取奖励" for h in hits):
                 verify_pc_reward_energy(result, read_field)
+        elif screens.at(result, "城中大事", 167, 46, 36, 16):
+            vision_fields.recover_event_sidebar(result, screen, read_field)
         # On PC the gold crest obscures the final glyph after the fade.
         if (
             result.pc and not result.guard

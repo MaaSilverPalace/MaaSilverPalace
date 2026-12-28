@@ -3,10 +3,10 @@
 import pytest
 from PIL import Image, ImageDraw
 
-from msa import screens
+from msa import screens, vision_fields
 from msa.flow import Manual, TaskOptions
 from msa.pipeline import run_pipeline
-from msa.vision import Vision
+from msa.vision import View, Vision
 from tests.pipeline_daily_replay import (
     _daily_registry,
     _make_runner,
@@ -14,6 +14,77 @@ from tests.pipeline_daily_replay import (
     activity_view,
     hit,
 )
+
+
+def _clipped(edge="bottom", *, dy=0, last="私人委托", partial="搭档演", title="拾星入夜"):
+    # MuMu shows either the top or the bottom of a seven-card sidebar.
+    frame = Image.new("RGB", screens.BASE)
+    draw = ImageDraw.Draw(frame)
+    top = edge == "bottom"
+    for y in ((197, 622, 640) if top else (112, 127, 641)):
+        draw.line((93, y + dy, 282, y + dy), fill="#ebd6aa", width=2)
+    labels = (partial if top else "搭档首演", "假想实验", "悬赏令", "私人委托", "重案追踪")
+    ys = (254, 343, 431, 520, 609) if top else (184, 273, 361, 450, 539)
+    hits = [hit("城中大事", 162, 44), hit("关闭", 1185, 42, icon="close"), hit(title, 1158, 139)]
+    hits += [hit(text, 132, y + dy) for text, y in zip(labels, ys)]
+    if not top:
+        hits.append(hit(last, 134, 627 + dy))
+    page = View(screens.BASE, hits)
+
+    def read(box, threshold):
+        return {(96, 155): "拾星入夜", (96, 243): "搭档首演", (95, 244): "搭档首演"}.get(box[:2], "")
+
+    vision_fields.recover_event_sidebar(page, frame, read)
+    return page
+
+
+def test_android_clipped_events_restore_only_corroborated_labels():
+    page = _clipped()
+    assert page.event_clip == "bottom" and _clipped("top").event_clip == "top"
+    assert [h.text for h in page.event_rows[:2]] == ["拾星入夜", "搭档首演"]
+    assert not _clipped(title="其他活动").event_rows
+    assert not _clipped(partial="开幕签").event_rows
+    assert _clipped(partial="新活动").event_rows[1].text == "新活动"
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_android_clipped_events_check_one_scroll_after_recovery(reverse):
+    first, second = ("top", "bottom") if reverse else ("bottom", "top")
+    gap = View(screens.BASE, [], transition=True)
+    frames = [_clipped(first), gap, _clipped(first, dy=1), _clipped(first), _clipped(first, dy=-1),
+              gap, _clipped(first), _clipped(second), _clipped(second, dy=2), _clipped(second)]
+    runner, dev, _, _ = _make_runner(frames[1:])
+    assert runner.next_sign(frames[0], ["opening", "fortnight"], []) == (None, frames[-1])
+    assert dev.inputs == [("gesture", 213, 375 if reverse else 540, 213, 540 if reverse else 375, 530)]
+    assert dev.captures == len(frames) - 1
+
+
+@pytest.mark.parametrize("problem", ["no_move", "different_list", "missing_close", "new_overlay"])
+def test_android_event_scroll_does_not_skip_uncertain_list(problem):
+    first = _clipped()
+    next_page = _clipped("top")
+    if problem == "no_move":
+        next_page = first
+    elif problem == "different_list":
+        next_page.hits[4] = hit("其他活动", 130, 273)
+    elif problem == "missing_close":
+        first.hits.pop(1)
+        next_page = first
+    else:
+        next_page.hits.append(hit("确认购买", 720, 450))
+    runner, dev, _, _ = _make_runner([first, first, next_page])
+    with pytest.raises(Manual):
+        runner.next_sign(first, ["opening", "fortnight"], [])
+    assert len(dev.inputs) == (0 if problem == "missing_close" else 1)
+    assert all(action[0] == "gesture" for action in dev.inputs)
+
+
+def test_android_sign_event_on_last_card_is_not_skipped():
+    first = _clipped()
+    last = _clipped("top", last="十四日推演")
+    runner, dev, _, _ = _make_runner([first, first, last])
+    assert runner.next_sign(first, ["opening", "fortnight"], []) == ("fortnight", last)
+    assert len(dev.inputs) == 1 and dev.inputs[0][0] == "gesture"
 
 
 def _events(state, *, dx=0, absent=False, size=screens.BASE, pc=False):
