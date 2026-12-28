@@ -68,6 +68,43 @@ def test_ordinary_text_and_partial_borders_cannot_replace_a_pc_list():
     assert page.scene != "event_list"
 
 
+@pytest.mark.parametrize("issue", ["", "title", "border", "other_event"])
+def test_scaled_sidebar_recovers_decoration_only_with_matching_text_and_cards(issue):
+    page, frame = sidebar(enrich=False, cut=2 if issue == "border" else None)
+    page.hits[0] = replace(page.hits[0], text="S城中大事", score=.84)
+    page.hits.pop(2)
+    ImageDraw.Draw(frame).line((46, 152, 204, 152), fill=(116, 109, 99))
+    fields = {
+        (58, 30, 79, 26): "其他页面" if issue == "title" else "城中大事",
+        (52, 202, 81, 19): "开幕签到",
+        (54, 198, 72, 27): "十四日推演" if issue == "other_event" else "开幕签到",
+    }
+    pc_events.enrich(page, frame, lambda box, threshold: fields.get(box, ""))
+    if issue:
+        assert not page.event_rows and not page.single("opening")
+    else:
+        assert len(page.event_rows) == 6 and page.event_rows[1].text == "开幕签到"
+        assert page.scene == "event_list" and not pc_ui.completed_event(page, "opening")
+
+
+@pytest.mark.parametrize("label", ["拾星入夜", "开幕签到"])
+def test_compact_text_can_fill_an_ordinary_row_but_never_authorize_sign_in(label):
+    page, frame = sidebar(enrich=False)
+    page.hits.pop(1)
+    crops = {(50, 131, 68, 21), (50, 132, 63, 20)}
+    pc_events.enrich(page, frame, lambda box, threshold: label if box in crops else "")
+    assert bool(page.event_rows) == (label == "拾星入夜")
+    assert not page.single("opening")
+
+
+def test_conflicting_names_in_crops_invalidate_a_weak_full_frame_label():
+    page, frame = sidebar(enrich=False)
+    page.hits[1] = replace(page.hits[1], text="开幕签到", score=.87)
+    draw_check(frame, 141)
+    pc_events.enrich(page, frame, lambda box, threshold: "开幕签到" if box[0] == 50 else "十四日推演")
+    assert not page.event_rows and not pc_ui.completed_event(page, "opening")
+
+
 def draw_check(frame, y, *, dy=0, partial=False):
     points = [(155, y - 18 + dy), (165, y - 10 + dy), (186, y - 28 + dy)]
     ImageDraw.Draw(frame).line(points[1:] if partial else points, fill=(249, 220, 159), width=5)

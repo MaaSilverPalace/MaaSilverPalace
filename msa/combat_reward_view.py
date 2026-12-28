@@ -5,20 +5,9 @@ from __future__ import annotations
 import re
 
 from . import screens as s
+from .pc_ultrawide import field_image
 from .states import identify
 from .vision import as_bgr
-
-
-def field_image(image):
-    """Use the uninterrupted scene for steering, keeping the HUD for interaction."""
-    from PIL import Image
-
-    wide = getattr(image, "info", {}).get("msa_field_bgr")
-    if wide is None:
-        return image
-    field = Image.frombytes("RGB", (wide.shape[1], wide.shape[0]), wide, "raw", "BGR")
-    field.info["msa_bgr"] = wide
-    return field
 
 
 def prize_edges(vision, image, x, y, w, h, *, threshold=.84):

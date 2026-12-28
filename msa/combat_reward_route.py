@@ -17,6 +17,7 @@ from .combat_reward_view import (
     pc_reward_glow,
 )
 from .flow import Manual
+from .pc_ultrawide import wide_field
 from .probes import world_controls_absent
 from .states import State, identify
 from .ui_stability import near, observation_epoch
@@ -27,7 +28,7 @@ PC_AIM = 535
 
 def _on_reward_arc(x, y, image=None):
     """The HUD ellipse widens with the field. Its vertical extent stays fixed."""
-    wide = getattr(image, "info", {}).get("msa_field_bgr")
+    wide = wide_field(image)
     # Measured horizontal radius at 720px height: 468 on standard, 608 on 1720-wide.
     radius = 468 if wide is None else wide.shape[1] * .354
     radius_squared = ((x - 640) / radius) ** 2 + ((y - 320) / 202) ** 2
@@ -61,7 +62,7 @@ class RewardTurn:
             on_arc = _on_reward_arc(old + aim, old_y, image) and _on_reward_arc(x, y, image)
             # A rear pin moves with the camera turn, a visible prize against
             # it. Require two distinct, confirmed positions on the wide arc.
-            self.rear_arc = (aim == PC_AIM and "msa_field_bgr" in getattr(image, "info", {})
+            self.rear_arc = (aim == PC_AIM and wide_field(image) is not None
                              and on_arc and abs(error - old) > 9 and (error - old) * shift > 0)
             if near((old, old_y), (error, y), tolerance):
                 if not self.rechecking:

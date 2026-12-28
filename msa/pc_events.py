@@ -41,19 +41,29 @@ def _event_check(rgb, y):
 
 
 def _event_label(read, y):
-    """Small labels can be split or dropped entirely by the full-frame OCR."""
+    """Recover a small label. False means conflicting names, None means unreadable."""
     for box, check, score in (
         ((50, y - 12, 86, 24), (51, y - 11, 89, 22), .92),
         ((51, y - 10, 71, 21), (52, y - 10, 57, 21), .80),
+        ((50, y - 10, 68, 21), (50, y - 9, 63, 20), .80),
     ):
         label = read(box, score)
+        # A horizontal rule can merge with the last character. Retry only
+        # missing reads. Keep the wider crops for long, legible names.
+        if not label and score >= .90:
+            box = (52, y - 10, 81, 19)
+            label = read(box, score)
         if not re.fullmatch(r"[\u4e00-\u9fff·]{3,8}", label):
             continue
         other = read(check, score)
+        if not other and score >= .90 and label in EVENT_NAMES.values():
+            other = read((54, y - 14, 72, 27), score)
+        # A narrow label crop may truncate a name. Never let it
+        # override conflicting sign-in identities in the wide pair.
         if label in EVENT_NAMES.values() or other in EVENT_NAMES.values():
-            # A narrow label crop may truncate a name. Never let it
-            # override conflicting sign-in identities in the wide pair.
-            if label != other or score < .90:
+            if other and label != other:
+                return False
+            if score < .90 or not other:
                 return None
         if label == other:
             return label, box, score
@@ -61,15 +71,28 @@ def _event_label(read, y):
 
 def enrich(view, image, read):
     """Count visible event cards independently of their OCR labels."""
-    if not view.pc or view.transition or not header(view) or screens.overlay(view):
+    if not view.pc or view.transition:
+        return
+    # A compass can add a leading letter to the title. Check the text alone
+    # and require the card borders below before restoring a missed header.
+    noisy = None
+    if not header(view):
+        noisy = screens.at(view, r"[A-Za-z0-9]城中大事", 95, 43, 24, 10, .75)
+        if not noisy or not read:
+            return
+    if screens.overlay(view):
         return
     import numpy as np
+
     from .vision_view import Hit
+
     # The active card grows to the right. The left edge and gold bottom
     # rule stay aligned on both selected and unselected cards.
     rgb = np.asarray(image.crop((0, 0, 220, 660)), dtype=np.int16)
     r, g, b = rgb.transpose(2, 0, 1)
-    gold = (r >= 93) & (g >= 78) & (r - b >= 20) & (g - b >= 12)
+    # Fractional scaling softens the thin gold rule, but its length and
+    # vertical contrast still distinguish a fully loaded row.
+    gold = (r >= 93) & (g >= 78) & (r - b >= 16) & (g - b >= 9)
     count = 0
     for y in _EVENT_ROW_Y:
         left = gold[y-31:y+5, 44:49].any(axis=1).mean()
@@ -86,6 +109,11 @@ def enrich(view, image, read):
             return  # An incomplete card is not evidence of an absent tab.
     if count < 3:
         return
+    if noisy:
+        box = (58, 30, 79, 26)
+        if read(box, .94) != "城中大事":
+            return
+        view.hits[view.hits.index(noisy)] = Hit("城中大事", box, .94)
     for y in _EVENT_ROW_Y[:count]:
         labels = [h for h in view.hits if not h.icon and 45 <= h.point[0] <= 154
                   and abs(h.point[1] - y) <= 6]
@@ -94,13 +122,15 @@ def enrich(view, image, read):
             or (re.fullmatch(r"[\u4e00-\u9fff·]{4,12}", labels[0].text)
                 and not re.search("签到|开幕|十四|四日|推演", labels[0].text))
         )
-        if read and not clear:
-            if result := _event_label(read, y):
-                text, box, score = result
-                if any(h in view.find("sign") and text != h.text for h in labels):
-                    return
-                view.hits[:] = [h for h in view.hits if h not in labels]
-                view.hits.append(Hit(text, box, score))
+        result = _event_label(read, y) if read and not clear else None
+        if result is False:
+            return
+        if result:
+            text, box, score = result
+            if any(h in view.find("sign") and text != h.text for h in labels):
+                return
+            view.hits[:] = [h for h in view.hits if h not in labels]
+            view.hits.append(Hit(text, box, score))
         mark = _event_check(rgb, y)
         if mark:
             view.hits.append(Hit("已完成", (149, y - 35, 42, 36), 1, "pc_event_done"))

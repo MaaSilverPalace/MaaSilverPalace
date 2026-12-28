@@ -31,7 +31,6 @@ from .combat_reward_view import (
     _pc_prize_core,
     _reward_minimap,
     _turn_background,
-    field_image,
     field_reward_button,
     prize_edges,
     reward_field,
@@ -39,6 +38,7 @@ from .combat_reward_view import (
 from .combat_stage import check_stage_labels, settle_difficulty
 from .dungeons import GROUP_BY_NAME, GROUPS, energy_cost
 from .flow import GUIDE_PAGES, Manual
+from .pc_ultrawide import field_image
 from .states import State, identify
 from .ui_stability import near, stable_pair
 from .vision import as_bgr

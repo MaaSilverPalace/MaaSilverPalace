@@ -10,7 +10,9 @@ from PIL import Image
 
 from msa import pc, pc_hud
 from msa.adb import DeviceError, FocusLost
+from msa.capabilities import resolve_template
 from msa.combat_nav import world_motion
+from msa.flow import Runner
 from msa.pc_window import Channel, Desktop, Window
 from msa.rotation import BASIC, Move
 from msa.ui_stability import near, stable_pair
@@ -170,6 +172,38 @@ def test_wide_layout_switch_discards_previous_observation(resized):
     raw.tap.assert_called_once_with(192, 504)
     with pytest.raises(DeviceError):
         device.screenshot()
+
+
+def test_wide_esc_menu_keeps_both_tile_banks_over_a_detailed_backdrop():
+    path, (x, y, *_), _ = resolve_template("mail", pc=True)
+    with Image.open(path) as icon:
+        stamp = icon.convert("RGB")
+    background = Image.new("RGB", (1720, 720), "gray")
+    background.paste("white", (60, 160, 120, 440))
+
+    def frame(dx):
+        image = background.copy()
+        image.paste(stamp, (220 + x + dx, y))
+        return image
+
+    def read(image):
+        # Stand in for OCR only. Locate the actual pixels after normalization.
+        for dx in (-3, 0, 2):
+            if image.crop((x + dx, y, x + dx + stamp.width, y + stamp.height)).tobytes() == stamp.tobytes():
+                tiles = [Hit(text, (a - 8, b - 4, 16, 8)) for text, a, b in (
+                    ("城中大事", 300, 319), ("角色", 445, 319), ("地图", 1050, 319), ("地产", 902, 399),
+                )]
+                return View(BASE, [*tiles, Hit.template("mail", (x + dx, y, *stamp.size), .98)], pc=True)
+        return View(BASE, [], pc=True)
+
+    raw = Mock(is_pc=True)
+    raw.screenshot.side_effect = [frame(0), background, frame(-3), frame(2)]
+    runner = Runner(ScreenDevice(raw), Mock(), Mock(), wait=lambda _: None)
+    runner.vision.read.side_effect = read
+    runner.task = "mail"
+    runner.press(runner.observe(), "mail", "邮箱")
+    assert raw.screenshot.call_count == 4
+    raw.tap.assert_called_once_with(220 + x + 2 + stamp.width // 2, y + stamp.height // 2)
 
 
 def test_window_pid_change_and_privilege_mismatch_cancel_before_activation():
