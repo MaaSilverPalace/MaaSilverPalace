@@ -89,6 +89,32 @@ def test_pc_shop_uses_the_paired_crop_only_after_a_fresh_pair(other):
         assert actions == [(5, "F")]
 
 
+@pytest.mark.parametrize("arrived", [False, True])
+def test_pc_machine_allows_one_walk_but_never_substitutes_for_the_counter(arrived):
+    from msa import coffee_view
+    from tests.pipeline_daily_replay import _make_runner
+    from tests.test_pc_gate_arrival import world
+
+    machine = hit("咖啡机", 665, 136, "coffee_machine")
+    far = world()
+    far.hits.append(machine)
+    other = world(("F", 630, 375), ("对话", 730, 375))
+    other.hits.append(machine)
+    assert not coffee_view.shop_anchor(other)
+    near = world(("F", 630, 375), ("咖啡工坊", 731, 375))
+    frames = [far] * 3 + ([near, near, near, menu()] if arrived else [far])
+    runner, dev, _, _ = _make_runner(frames, is_pc=True)
+    dev.walk = lambda *args: dev.inputs.append(args)
+    dev.interact = lambda: dev.inputs.append("F")
+    if arrived:
+        coffee.prepare(runner, coffee.STAGES["intro"])
+        assert dev.inputs == [(0, -100, 430), "F"]
+    else:
+        with pytest.raises(Manual):
+            coffee.prepare(runner, coffee.STAGES["intro"])
+        assert dev.inputs == [(0, -100, 430)]
+
+
 def test_pc_counter_recovers_only_with_the_full_label_after_a_dropped_glyph():
     from tests.test_pc_gate_arrival import arrival, world
 

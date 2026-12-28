@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from functools import cache
 
 from PIL import Image
 
+from .pc_anchors import locate
 from .viewport import BASE, Viewport
 
 
@@ -22,42 +22,6 @@ def field_image(image):
     field = Image.frombytes("RGB", (wide.shape[1], wide.shape[0]), wide, "raw", "BGR")
     field.info["msa_bgr"] = wide
     return field
-
-
-@cache
-def _anchor(key):
-    """Use built-in layout anchors independently of any user calibration."""
-    import numpy as np
-
-    from .capabilities import resolve_template
-
-    resolved = resolve_template(key, pc=True)
-    if not resolved:
-        return None
-    path, (x, y, *_), _ = resolved
-    with Image.open(path) as icon:
-        return x, y, np.asarray(icon.convert("L"))
-
-
-def _matches(frame, key, *, centered=False):
-    import cv2
-    import numpy as np
-
-    anchor = _anchor(key)
-    if not anchor:
-        return False
-    x, y, icon = anchor
-    scale = frame.height / BASE[1]
-    left = (x - 8) * scale
-    if centered:
-        left += (frame.width - BASE[0] * scale) / 2
-    top = (y - 6) * scale
-    w, h = icon.shape[1] + 16, icon.shape[0] + 12
-    box = (left, top, left + w * scale, top + h * scale)
-    patch = frame.resize((w, h), Image.Resampling.BOX, box=box).convert("L")
-    # This only selects a layout. Each action still verifies its own target.
-    score = cv2.matchTemplate(np.asarray(patch), icon, cv2.TM_CCOEFF_NORMED).max()
-    return bool(score >= .85)
 
 
 @dataclass(frozen=True)
@@ -87,10 +51,10 @@ class WideViewport(Viewport):
             gray = np.asarray(strip.resize((190, 490), Image.Resampling.BOX))
             return cv2.countNonZero(cv2.Canny(gray, 110, 220)) > 130
 
-        sides = not _matches(frame, "mail", centered=True) and (
+        sides = not locate(frame, "mail", centered=True) and (
             details(margin, end) or details(w - end, w - margin))
         split = 0
-        if sides and _matches(frame, "coffee_daily"):
+        if sides and locate(frame, "coffee_daily"):
             # The daily stage and its full high score share the left panel.
             split = 750
         elif sides:

@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 
 from . import pc_coffee, screens, warrant
-from .coffee_view import STAGES, counter, selected, shop_anchor
+from .coffee_view import STAGES, counter, selected, shop_anchor, shop_machine
 from .flow import Manual
 from .warrant import inside
 
@@ -155,6 +155,10 @@ def _enter_shop(runner, first):
                 raise Manual("请走近咖啡工坊")
             if hit := counter(f):
                 return "counter", hit.point
+            # After fast travel the label may never spawn. The machine
+            # permits one approach only, never a second walk or interaction.
+            if hit := shop_machine(f):
+                return "machine", hit.point
             return "sign", button(f, "咖啡工坊", 559, 249, 84, 92)
 
         origin = None
@@ -183,7 +187,7 @@ def _enter_shop(runner, first):
                 {"home"},
                 10,
                 "等待咖啡工坊交互入口",
-                check=lambda f, approach=step == 0 and sign[1] <= 205: (
+                check=lambda f, approach=kind == "sign" and step == 0 and sign[1] <= 205: (
                     near(f) or (approach and shop_anchor(f))
                 ),
             )

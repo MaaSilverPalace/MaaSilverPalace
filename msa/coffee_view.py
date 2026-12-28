@@ -299,13 +299,21 @@ def counter(view):
                  and inside(h, (759, 380), 64, 25)), None)
 
 
+def shop_machine(view):
+    """Only the PC landing pose, with no interaction already under the cursor."""
+    if (view.pc and (machine := view.single("coffee_machine")) and not view.single("field_action")
+            and not any(not h.icon and (h.text.upper() == "F" or inside(h, (732, 375), 42, 13))
+                        for h in view.hits)):
+        return machine
+
+
 def shop_anchor(view):
     # The sign projects higher for a shorter character. It also appears
     # several seconds after the city HUD on a cold load.
     return (
         view.scene == "home"
         and not view.in_menu
-        and (counter(view) or any(
+        and (counter(view) or shop_machine(view) or any(
             h.text == "咖啡工坊"
             and h.score >= 0.92
             and inside(h, (559, 249), 84, 92)

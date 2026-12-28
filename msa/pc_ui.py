@@ -416,7 +416,11 @@ def _world_icons(view, image):
     if _trial_badge(image):
         view.hits.append(Hit("历练完成", (27, 175, 16, 14), icon="trial_complete"))
     if _compass(image) and len(pc_reserves(image)) >= 2:
+        from .pc_anchors import locate
+
         view.hits.append(Hit("小地图", (64, 33, 126, 125), icon="world_map"))
+        if box := locate(image, "coffee_machine", threshold=.88):
+            view.hits.append(Hit("咖啡机", box, icon="coffee_machine"))
     # A selected interaction is not a settlement button. Check its own
     # outline and lettering, independently of the key legend and OCR.
     if _focused_row(image, 375) and (caption := _field_caption(image)):
