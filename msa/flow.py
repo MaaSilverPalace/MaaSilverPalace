@@ -366,6 +366,8 @@ class Runner(EnterTasks, RewardTasks):
                     *("warrant_" + t for t in warrant.TABS),
                 },
             }
+            if self.task == "warrant" and not view.pc and view.scene in warrant.PAGES:
+                allowed[view.scene].add("warrant_close")
             if key not in allowed.get(view.scene, set()) or (
                 key == "warrant" and not view.in_menu
             ):

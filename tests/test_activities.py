@@ -185,11 +185,15 @@ def test_screen_geometry_is_reversible(w, h, left, top):
     assert upscaled_from(normalized) == (vp.height if vp.height < 720 else None)
     device.tap(640, 360)
     device.scroll_warrant(True)
+    device.scroll_warrant(True, compact=True)
+    device.scroll_warrant(False)
     device.scroll_growth(False)
     device.short_press(1014, 612, 65)
     assert seen == [
         (w // 2, h // 2),
-        (*vp.point(756, 526), *vp.point(756, 335), 680),
+        (*vp.point(756, 526), *vp.point(756, 409), 680),
+        (*vp.point(756, 526), *vp.point(756, 431), 680),
+        (*vp.point(756, 317), *vp.point(756, 532), 680),
         (*vp.point(697, 265), *vp.point(697, 546), 730),
         (*vp.point(1014, 612), 65),
     ]

@@ -25,7 +25,8 @@ def test_warrant_read_only_with_rewards_and_links_visible():
     assert not replay.inputs
 
 
-def test_warrant_closes_when_verified_templates_alternate():
+@pytest.mark.parametrize("task", ["enter", "warrant"])
+def test_warrant_closes_when_verified_templates_alternate(task):
     first, second = warrant_frame("season"), warrant_frame("season")
     common = Hit("内页 · 关闭", (1179, 36, 12, 12), 0.99, "close")
     specific = Hit("侦探行令 · 关闭", (1179, 35, 12, 12), 0.93, "warrant_close")
@@ -33,7 +34,7 @@ def test_warrant_closes_when_verified_templates_alternate():
     second.hits.append(common)
     replay = Replay(second, page("邮件", "城中大事"))
     runner = configured(replay)
-    runner.task = "enter"
+    runner.task = task
     runner.return_home(first)
     assert replay.inputs == [(1185, 42)]
     first.hits.append(Hit("其他位置", (1168, 36, 12, 12), 0.95, "close"))

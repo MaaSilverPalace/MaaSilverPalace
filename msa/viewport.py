@@ -13,6 +13,14 @@ BASE = (1280, 720)
 _combat_deadline = ContextVar("combat_deadline", default=None)
 
 
+def android_warrant_swipe(up, compact):
+    # Android inertia can skip every common row on a 191 px swipe. The
+    # measured 117 px swipe keeps overlap; a retry moves one card height.
+    if up:
+        return 756, 526, 756, 431 if compact else 409, 680
+    return 756, 317, 756, 532, 680
+
+
 def pc_aspect(size):
     """Classify the actual client, allowing rounded widths and common ultrawide ratios."""
     width, height = size
@@ -347,8 +355,7 @@ class ScreenDevice:
             self.invalidate()
             self._timed("scroll_warrant", self.raw.drag_list, *start, *end)
             return
-        end = (409 if compact else 335) if up else 532
-        self.gesture(756, 526 if up else 317, 756, end, 680)
+        self.gesture(*android_warrant_swipe(up, compact))
 
     def scroll_growth(self, up):
         if getattr(self.raw, "is_pc", False) is True:

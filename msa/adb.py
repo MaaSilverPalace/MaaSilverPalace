@@ -17,7 +17,7 @@ from PIL import Image
 
 from . import diagnostics
 from .capture import connect_mumu
-from .viewport import check_combat_frame
+from .viewport import android_warrant_swipe, check_combat_frame
 
 PACKAGE = "com.happyelements.silverpalace"
 MUMU = Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "Netease/MuMu/nx_main"
@@ -595,10 +595,7 @@ class Android:
 
     def scroll_warrant(self, up: bool, *, compact=False):
         # Blank text column, far from navigation, actions and purchase controls.
-        self.require_focus()
-        self.check()
-        start, end = ("526", "409" if compact else "335") if up else ("317", "532")
-        self.shell("input", "swipe", "756", start, "756", end, "680")
+        self.gesture(*android_warrant_swipe(up, compact))
 
     def scroll_growth(self, up: bool):
         # Empty central strip of the 1280x720 training-goal list.
