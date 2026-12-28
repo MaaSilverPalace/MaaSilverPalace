@@ -180,6 +180,39 @@ def test_android_top_pin_uses_minimap_motion_until_reward_prompt(monkeypatch):
     assert all(a[:3] == ("gesture", 225, 570) for a in replay.actions)
 
 
+@pytest.mark.parametrize("walks", [True, False])
+def test_pc_rear_pin_turns_do_not_spend_steps_and_short_steps_recheck_map(monkeypatch, walks):
+    import numpy as np
+
+    # 英雄四阶: five turns, then 15 steps with the last few pins almost fixed.
+    points = [(1009, 467), (1108, 334), (1082, 263), (1021, 208), (854, 142),
+              (621, 143), (615, 154), (604, 151), (584, 139), (572, 124),
+              (567, 121), (564, 121), (561, 121)] + [(560, 121)] * 7
+    terrain = np.random.default_rng(36).integers(20, 200, (92, 92), dtype=np.uint8)
+    home = replace(panel(("菜单", 1188, 47, "menu")), pc=True)
+    end = replace(panel(("菜单", 1188, 47, "menu"), ("F", 682, 374),
+                        ("领取奖励", 733, 374)), pc=True)
+    frames = []
+    for i in range(len(points)):
+        image = Image.new("RGB", (1280, 720))
+        displacement = 2 * (max(0, i - 5) // 2) if walks else 0
+        image.paste(Image.fromarray(np.roll(terrain, -displacement, axis=0)), (81, 49))
+        frames.extend([image, image])
+    markers = iter(point for point in points for _ in range(2))
+    monkeypatch.setattr(combat_nav, "marker", lambda *_: next(markers))
+    replay = Replay(*frames, end, end)
+    replay.is_pc = True
+    replay.read = lambda image: end if image is end else home
+    replay.turn = lambda *args: replay.actions.append(("turn", *args))
+    replay.walk = lambda *args: replay.actions.append(("walk", *args))
+    if walks:
+        assert combat_nav.follow_to_reward(replay.runner()) == ("arrived", 733, 374)
+    else:
+        with pytest.raises(Manual, match="连续未移动"):
+            combat_nav.follow_to_reward(replay.runner())
+    assert [a[0] for a in replay.actions] == ["turn"] * 5 + ["walk"] * (15 if walks else 7)
+
+
 def test_android_minimap_rejects_brightness_arrow_single_patch_and_rotation():
     import numpy as np
 

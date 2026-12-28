@@ -175,6 +175,93 @@ def test_pc_left_edge_without_drift_never_repeats_the_turn():
     assert turn.adjust(239, 224, aim=535, tolerance=3) == 0
 
 
+@pytest.mark.parametrize("second_pan", [True, False])
+def test_pc_rooftop_side_pin_needs_fresh_scenery_for_each_pan(second_pan):
+    before, after = _scenery()
+    turn = combat_nav.RewardTurn()
+
+    def adjust(x, y, image):
+        return turn.adjust(x, y, image=image, aim=535, tolerance=3, max_turns=12)
+
+    assert adjust(1091, 277, before) > 0
+    assert adjust(1093, 279, after) is None
+    shift = adjust(1093, 279, after)
+    assert shift and turn.pc_amount(1093, 279, shift) == 4200
+    last = before if second_pan else after
+    assert adjust(1091, 276, last) is None
+    assert bool(adjust(1091, 276, last)) == second_pan
+    if second_pan:
+        assert adjust(1092, 277, after) is None
+        assert adjust(1092, 277, after) == 0
+
+
+def test_pc_compass_confirms_only_a_rotating_cone_at_a_fixed_position():
+    import numpy as np
+    from PIL import Image
+
+    from msa.combat_reward_view import _pc_compass, _pc_pan_direction
+
+    def view(angle, walk=False):
+        y, x = np.mgrid[-40:40, -40:40]
+        radius = np.hypot(x, y)
+        arc = np.abs((np.degrees(np.arctan2(y, x)) - angle + 180) % 360 - 180)
+        patch = np.full_like(x, 70, dtype=np.uint8)
+        patch[(arc < 45) & (radius >= 9) & (radius < 17)] = 112
+        if walk:
+            patch[radius > 22] += 17
+        image = Image.new("L", (1280, 720))
+        image.paste(Image.fromarray(patch), (87, 55))
+        return image
+
+    a, b = view(-16), view(8)
+    left, right = _pc_compass(a), _pc_compass(b)
+    assert _pc_pan_direction(left, right) == 1
+    assert _pc_pan_direction(right, left) == -1
+    for other in (None, left, left + 30, _pc_compass(view(8, walk=True))):
+        assert _pc_pan_direction(left, other) == 0
+    # Even against a blank wall the cone can confirm an otherwise static
+    # side pin. An opposite pan never authorizes a second turn.
+    for first, last, ok in ((a, b, True), (b, a, False)):
+        turn = combat_nav.RewardTurn()
+        assert turn.adjust(1091, 277, image=first, aim=535) > 0
+        assert turn.adjust(1093, 279, image=last, aim=535) is None
+        assert bool(turn.adjust(1093, 279, image=last, aim=535)) == ok
+
+
+@pytest.mark.parametrize("response", ["behind", "ahead", "frozen", "interrupt"])
+def test_pc_initial_top_pin_probes_before_walking(monkeypatch, response):
+    home = replace(panel(("菜单", 1188, 47, "menu")), pc=True)
+    end = replace(panel(("菜单", 1188, 47, "menu"), ("F", 682, 374),
+                        ("领取奖励", 733, 374)), pc=True)
+    path = [(531, 124), None, (529, 123), (531, 124)]
+    path.extend({
+        "behind": [(344, 164), (342, 163), (519, 241), (524, 240)],
+        "ahead": [(583, 121), (585, 120)],
+        "frozen": [(529, 124), (528, 124)],
+        "interrupt": [],
+    }[response])
+    pins = iter(path)
+    monkeypatch.setattr(combat_nav, "marker", lambda *_: next(pins))
+    if response == "interrupt":
+        end = replace(panel(("确认购买", 740, 544)), pc=True)
+    replay = Replay(*([home] * len(path)), end, end)
+    replay.is_pc = True
+    replay.turn = lambda *args: replay.actions.append(("turn", *args))
+    replay.walk = lambda *args: replay.actions.append(("walk", *args))
+    if response in ("frozen", "interrupt"):
+        with pytest.raises(Manual):
+            combat_nav.follow_to_reward(replay.runner())
+        assert replay.actions == [("turn", -2100, 0, 400)]
+    else:
+        assert combat_nav.follow_to_reward(replay.runner()) == ("arrived", 733, 374)
+        assert replay.actions[0] == ("turn", -2100, 0, 400)
+        if response == "behind":
+            assert replay.actions[1][0] == "turn" and replay.actions[1][1] < 0
+            assert replay.actions[2:] == [("walk", -2, -110, 430)]
+        else:
+            assert replay.actions[1:] == [("walk", 8, -110, 230)]
+
+
 @pytest.mark.parametrize("scene", ["pan", "fixed", "light", "object", "noise"])
 def test_pc_dim_arena_requires_widespread_texture_motion_for_side_correction(scene):
     import numpy as np

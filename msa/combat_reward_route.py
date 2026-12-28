@@ -8,6 +8,8 @@ from .combat_read import read
 from .combat_reward_view import (
     _background_changed,
     _minimap_shift,
+    _pc_compass,
+    _pc_pan_direction,
     _reward_minimap,
     _turn_background,
     field_reward_button,
@@ -36,13 +38,16 @@ class RewardTurn:
         self.reversals = 0
         self.turns = 0
         self.background = None
+        self.compass = None
         self.rechecking = False
         self.recovered = False
+        self.side_pans = 0
 
     def adjust(self, x, y, *, aim=640, tolerance=9, image=None, max_turns=8):
         """None requests another stable pair without moving. Zero stops steering."""
         error = x - aim
         background = _turn_background(image)
+        compass = _pc_compass(image) if aim == PC_AIM else None
         recovery = False
         if self.previous:
             old, old_y, shift = self.previous
@@ -55,12 +60,25 @@ class RewardTurn:
                 # not between the two stationary verification frames.
                 on_arc = _on_reward_arc(old + aim, old_y) and _on_reward_arc(x, y)
                 drift = abs(old) - abs(error) >= 2 and old_y - y >= 2
-                moved = _background_changed(self.background, background, low_contrast=aim == PC_AIM)
+                pan = _pc_pan_direction(self.compass, compass) if aim == PC_AIM else 0
+                if pan * shift < 0:
+                    return 0
+                moved = bool(pan) or _background_changed(
+                    self.background, background, low_contrast=aim == PC_AIM
+                )
                 # The HUD ellipse is centred at 640 on both platforms. The
                 # PC shoulder offset is only for aiming, never for edge tests.
                 side_drift = abs(x - 640) >= 330 and self.turns >= 2 and drift
-                if self.recovered or error * old <= 0 or not on_arc or not (moved or side_drift):
+                # On the PC rooftop the pin stayed within 3 px for two
+                # consecutive pans. Require new scenery for *each* pan.
+                side_pan = (aim == PC_AIM and moved and not self.reversals
+                            and min(abs(old + aim - 640), abs(x - 640)) >= 330)
+                if error * old <= 0 or not on_arc or not (moved or side_drift):
                     return 0
+                if self.recovered and not (side_pan and self.side_pans == 1):
+                    return 0
+                if side_pan:
+                    self.side_pans += 1
                 recovery = self.recovered = True
             elif error * old < 0:
                 self.reversals += 1
@@ -82,6 +100,7 @@ class RewardTurn:
             amount = min(90, max(36, round(abs(shift) * 1.3)))
         shift = amount if error > 0 else -amount
         self.background = background
+        self.compass = compass
         self.rechecking = False
         self.previous = error, y, shift
         self.turns += 1
@@ -93,7 +112,7 @@ class RewardTurn:
         # Use the side-pin step until the marker leaves that arc. Keep small
         # corrections after a reversal or a nearly stationary pair.
         side = abs(x - 640) > 330 or (y > 160 and abs(x - 640) >= 150 and _on_reward_arc(x, y))
-        if not self.recovered and not self.reversals and side:
+        if (not self.recovered or self.side_pans) and not self.reversals and side:
             # A marker below the horizontal midpoint is still behind us.
             # Across the first two 4200-unit turns it moved only 39 px.
             if y >= 290 and abs(x - 640) >= 360:
@@ -195,6 +214,7 @@ def follow_to_reward(runner, search):
     stalls = backwards = 0
     tilted = False
     steps = aim_turns = 0
+    probe = None
     while runner.clock() < deadline:
         runner.wait(0.06 if pc else REWARD_POLL)
         img = runner.device.screenshot()
@@ -243,13 +263,31 @@ def follow_to_reward(runner, search):
         # PC exploration uses a shoulder camera. Android steers the virtual
         # joystick relative to the centre of the screen.
         aim = PC_AIM if pc else 640
+        # A rear pin can project to exactly the shoulder aim on the top
+        # arc. Turn in place before the *first* step. On a left pan a
+        # front pin moves right, whereas a rear pin follows the pan left.
+        if pc and kind == "pin" and ((not steps and not aim_turns) or probe is not None):
+            top = y <= 138 and _on_reward_arc(x, y) and abs(x - aim) <= 88
+            if top and (probe is None or x - probe < 12):
+                if aim_turns >= 2 or (probe is not None and abs(x - probe) < 12):
+                    _stop_follow("顶部奖励标记方向未核实")
+                probe = x
+                runner.report(State("battle_turn", "原地核实顶部奖励标记方向", "wait"))
+                runner.log(f"奖励标记 ({x}, {y}) · 原地左转核实前后方向")
+                runner.device.turn(-2100, 0, 400)
+                aim_turns += 1
+                runner.wait(.18)
+                continue
+            probe = None
         if kind == "pin" and abs(x - aim) > (88 if pc else 180):
-            if not pc and aim_turns >= 8:
+            # Turning is not a walking step. A PC approach with a rear
+            # pin took five pans and fifteen verified steps in one arena.
+            if aim_turns >= (12 if pc else 8):
                 _stop_follow("奖励寻路达到转向上限")
             previous_step = None
             walk_map = None
             stalls = 0
-            recovered = turn.recovered
+            recovered, pans = turn.recovered, turn.side_pans
             shift = turn.adjust(
                 x, y, aim=aim, tolerance=3 if pc else 9, image=img,
                 max_turns=12 if pc else 8,
@@ -259,18 +297,15 @@ def follow_to_reward(runner, search):
                 continue
             if not shift:
                 _stop_follow(f"无法对准奖励标记 ({x}, {y})")
-            if turn.recovered and not recovered:
+            if turn.recovered and (not recovered or turn.side_pans != pans):
                 runner.log(f"奖励标记 ({x}, {y}) 贴边 · 已复核转向变化，同向修正一次")
             runner.report(State("battle_turn", "转向奖励标记", "wait"))
+            aim_turns += 1
             if pc:
                 amount = turn.pc_amount(x, y, shift)
                 runner.log(f"奖励标记 ({x}, {y}) · 鼠标转向 {amount if shift > 0 else -amount:+d}")
                 runner.device.turn(amount if shift > 0 else -amount, 0, 400)
-                steps += 1
             else:
-                # Turning in place after passing the beam must not spend
-                # the remaining walking steps. Bound both independently.
-                aim_turns += 1
                 runner.log(f"奖励标记 ({x}, {y}) · 视角横移 {shift:+d} 像素")
                 world_motion(runner.device, 735, 309, 735 + shift, 309, 300 + abs(shift))
             runner.wait(.18 if pc else .65)
@@ -278,12 +313,15 @@ def follow_to_reward(runner, search):
         # A pin clamped to the HUD can stay fixed for several real steps.
         # Compare only across a forward input, never across a camera gesture.
         turn = RewardTurn()
-        current_map = _reward_minimap(img) if not pc and kind == "pin" else None
+        current_map = _reward_minimap(img, pc=pc) if kind == "pin" else None
         stalled = _same_waypoint(previous_step, goal, tolerance=3)
         if stalled and (shift := _minimap_shift(walk_map, current_map)):
             runner.log(f"奖励标记 ({x}, {y}) 位置未变 · 小地图位移 {shift} · 继续靠近")
             stalled = False
-        walk_map = None
+        # On PC a short step can move terrain by less than one pixel.
+        # Keep the baseline for the second check, never for steering.
+        if not pc or not stalled:
+            walk_map = None
         stalls = stalls + 1 if stalled else 0
         if stalls >= 2:
             _stop_follow(f"奖励标记 ({x}, {y}) 连续未移动")
@@ -305,7 +343,8 @@ def follow_to_reward(runner, search):
         else:
             runner.report(State("battle_walk", "跟随奖励标记", "wait"))
             runner.wait(0)
-            walk_map = current_map
+            if walk_map is None:
+                walk_map = current_map
             dx = round((x - aim) * 0.17)
             # A pin against the top of the HUD needs a finer correction.
             if pc:

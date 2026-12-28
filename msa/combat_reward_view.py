@@ -207,12 +207,55 @@ def _background_changed(before, after, *, low_contrast=False):
     return changed.sum() >= 6
 
 
-def _reward_minimap(image):
-    """Keep only terrain inside the Android compass on the normalized HUD."""
+def _pc_compass(image):
+    """A small window around the PC compass, in the normalized viewport."""
     if getattr(image, "size", None) != s.BASE or not hasattr(image, "crop"):
         return None
     import numpy as np
 
+    return np.asarray(image.crop((87, 55, 167, 135)).convert("L"), dtype=np.float32)
+
+
+def _pc_pan_direction(before, after):
+    """Read the moving view cone, not the stationary player arrow. Zero is unknown."""
+    if before is None or after is None:
+        return 0
+    import numpy as np
+
+    delta = after - before
+    y, x = np.mgrid[-40:40, -40:40]
+    radius = np.hypot(x, y)
+    # Only compare views from the same position. Terrain also moves while walking.
+    if np.abs(delta[(radius >= 22) & (radius < 38)]).mean() > 2:
+        return 0
+    ring = (radius >= 9) & (radius < 17)
+    rays = np.array([x[ring], y[ring]]) / radius[ring]
+    edges = []
+    for sign in (-1, 1):
+        weight = np.clip(sign * delta[ring] - 10, 0, 60)
+        strength = weight.sum()
+        vector = rays @ weight
+        length = np.linalg.norm(vector)
+        if strength < 180 or length < .8 * strength:
+            return 0
+        edges.append(vector / length)
+    # The receding and advancing edges subtend about 90 degrees. The
+    # downward screen Y axis makes clockwise rotation positive.
+    (x0, y0), (x1, y1) = edges
+    cross = x0 * y1 - y0 * x1
+    return (1 if cross > 0 else -1) if abs(cross) > .90 else 0
+
+
+def _reward_minimap(image, *, pc=False):
+    """Use the same terrain windows inside each platform's compass."""
+    if getattr(image, "size", None) != s.BASE or not hasattr(image, "crop"):
+        return None
+    import numpy as np
+
+    if pc:
+        # Exclude the PC compass rim and its fixed cardinal labels.
+        patch = image.crop((81, 49, 173, 141)).resize((104, 104))
+        return np.asarray(patch.convert("L"), dtype=np.float32)
     return np.asarray(image.crop((139, 65, 243, 169)).convert("L"), dtype=np.float32)
 
 
