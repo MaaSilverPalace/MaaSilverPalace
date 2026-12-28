@@ -346,7 +346,9 @@ def test_receipt_checks_both_counters_without_resubmitting(
     assert not taps
 
 
-@pytest.mark.parametrize("case", ["jitter", "tick", "motion", "extra", "changed"])
+@pytest.mark.parametrize("case", [
+    "jitter", "tick", "missing", "arc", "conflict", "motion", "extra", "changed",
+])
 def test_pc_reward_confirmation_revalidates_after_gap(tmp_path, case):
     def frame(x, have=95):
         view = pc_offer()
@@ -354,9 +356,17 @@ def test_pc_reward_confirmation_revalidates_after_gap(tmp_path, case):
         view.hits.append(hit(f"{have}/240+", 1193, 38))
         return view
 
-    have = 96 if case == "tick" else 95
+    have = 96 if case in ("tick", "missing", "arc") else 95
     frames = [frame(753), page(), frame(755, have), frame(758, have)]
-    if case == "motion":
+    if case in ("missing", "arc", "conflict"):
+        frames[1] = frame(754)
+        if case == "missing":
+            frames[1].hits.pop()
+        elif case == "arc":
+            frames[1].hits[-1] = hit("95/240(", 1193, 38)
+        else:
+            frames[1].hits.append(hit("92/240+", 1150, 38))
+    elif case == "motion":
         frames = [frame(742 if n % 2 else 765) for n in range(6)]
     elif case == "extra":
         frames[2].hits.append(hit("消耗晶体10", 530, 367))
@@ -371,7 +381,7 @@ def test_pc_reward_confirmation_revalidates_after_gap(tmp_path, case):
         "kind": "battle", "id": "pc", "task": screens.BATTLE, "progress": "1/1",
         "before": {"cost": 30, "have": "95/240"}, "options": {},
     }, "verified", "胜利")
-    if case in ("jitter", "tick"):
+    if case in ("jitter", "tick", "missing", "arc"):
         result = rewards.submit(runner, book, row, Practice(reward="single"))
         assert result["before"]["have"] == f"{have}/240"
         assert taps == [(758, 507)] and not frames

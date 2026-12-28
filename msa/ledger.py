@@ -98,6 +98,11 @@ class Ledger:
     def latest(self, kind):
         return self.latest_many((kind,))[kind]
 
+    def has_unresolved(self):
+        """An interrupted request must never authorize a handoff from disk history."""
+        return (self._run_rows is None or any(map(needs_review, self._run_rows.values()))
+                or any(map(needs_review, self.run_battles.values())))
+
     def _confirmed_result(self, row):
         """Android can settle on the victory receipt. PC also requires the debit."""
         return (row["kind"] == "battle" and not self.serial.startswith("pc-cn-")

@@ -144,7 +144,7 @@ def test_single_weekly_offer_rejects_mixed_prompts(extra):
 
 
 @pytest.mark.parametrize("case", ["other_run", "quota", "paid", "reserve", "other_stage",
-                                 "changed", "no_selection", "not_allowed"])
+                                 "changed", "conflict", "no_selection", "not_allowed"])
 def test_weekly_offer_without_quota_must_match_current_run(case, tmp_path):
     image = card()
     frames = [offer(), offer()]
@@ -152,6 +152,8 @@ def test_weekly_offer_without_quota_must_match_current_run(case, tmp_path):
         frames[1].hits.append(hit("晶体", 580, 318))
     elif case == "changed":
         frames[1] = offer(100)
+    elif case == "conflict":
+        frames[1].hits.append(hit("95/240+", 1150, 38))
     elif case == "no_selection":
         image = Image.new("RGB", screens.BASE)
     runner, taps = replay(image, image)
@@ -194,6 +196,15 @@ def test_weekly_confirm_is_only_a_five_drop_pc_receipt():
         assert not pc_weekly.result_exit(invalid)
 
 
+def test_weekly_receipt_uses_distinct_card_slots_not_fixed_loot_amounts():
+    win = case_receipt()
+    win.hits[2] = hit("14500", 731, 452)
+    assert identify(win).key == "battle_success"
+    for x, y in ((826, 453), (640, 285)):
+        win.hits[2] = hit("14500", x, y)
+        assert not pc_weekly.result_exit(win)
+
+
 @pytest.mark.parametrize("claim,review", [("single", False), ("double", False), ("weekly", True)])
 def test_weekly_confirm_requires_current_weekly_submission(tmp_path, claim, review):
     win = case_receipt()
@@ -228,9 +239,15 @@ def test_weekly_f_to_one_submit_and_both_counters(
     balance = difficulty(remaining, quota - 1)
     prompt, image = arena(prompt=True), card()
     stale = difficulty(have, quota)
-    r, taps = replay(prompt, prompt, image, image, image, prompt, arena(), win, win,
+    offers = [offer(entry), offer(have), offer(have)]
+    if entry != have:
+        # One natural tick while the counter is redrawing. Discard the pre-gap button.
+        offers[1:1] = [offer(entry), offer(entry)]
+        offers[2].hits.pop()
+        offers[-1].hits[-2] = hit("领取奖励", 757, 506)
+    r, taps = replay(prompt, prompt, *[image] * len(offers), prompt, arena(), win, win,
                      stale, stale, difficulty(remaining, quota), balance, balance)
-    r.vision.read = lambda value: offer(have) if value is image else value
+    r.vision.read = lambda value: offers.pop(0) if value is image else value
     r.battle_name, r.battle_tier, r.task = name, tier, "battle"
     r.weekly_arena, r.allow_weekly, r.same_next = True, True, False
     r.battle_total, r.weekly_left = 1, quota
@@ -248,7 +265,7 @@ def test_weekly_f_to_one_submit_and_both_counters(
     assert saved["after"] == {"have": f"{remaining}/240", "weekly": quota - 1}
     with pytest.raises(Manual):
         combat.finish_round(r, book, row, settings)
-    assert taps == ["F", (753, 506), (640 if one_button else 469, 658)]
+    assert taps == ["F", (757 if entry != have else 753, 506), (640 if one_button else 469, 658)]
 
 
 @pytest.mark.parametrize("case", ["direct", "quota_only", "energy_only", "wrong_stage", "single_exit", "retry"])
@@ -370,6 +387,71 @@ def test_weekly_camera_changes_only_after_stable_frames_and_stops_on_static_scen
     with pytest.raises(Manual, match="视角没有变化"):
         pc_weekly.approach(r)
     assert taps == [("walk", 0, -110, 950)] * 2
+
+
+def test_furnace_turn_sees_dark_wall_gradients_but_ignores_exposure_and_sparks():
+    import numpy as np
+
+    wall = np.full((36, 60), 36, dtype=np.int16)
+    flash = wall + 25
+    flash[4:8, 8:12] = 245
+    assert not combat_nav._background_changed(wall, flash, low_contrast=True)
+    pan = wall + np.repeat([-14, 0, 14], 20)
+    assert combat_nav._background_changed(wall, pan, low_contrast=True)
+
+
+def test_centred_orb_can_get_closer_without_shifting_against_a_wall(monkeypatch):
+    images = []
+    for width in (47, 60, 69):
+        im = Image.new("RGB", screens.BASE)
+        left = 645 - width // 2
+        im.paste((211, 222, 252), (left, 268, left + width, 275))
+        images.extend([im, im])
+    prompt = arena(prompt=True)
+    r, taps = replay(*images, prompt, prompt, offer())
+    r.vision.read = lambda im: arena() if isinstance(im, Image.Image) else im
+    r.battle_name, r.weekly_arena = pc_weekly.FURNACE, True
+    r.device.walk = lambda *args: taps.append(args)
+    monkeypatch.setattr(pc_weekly, "orb", lambda _: (645, 270))
+    assert pc_weekly.approach(r)
+    assert taps == [(0, -110, 520)] * 3 + ["F"]
+
+
+def test_furnace_short_step_and_recover_only_under_the_orb(monkeypatch):
+    plain = Image.new("RGB", screens.BASE)
+    glow = plain.copy()
+    glow.paste((199, 215, 240), (280, 66, 850, 84))
+    win, prompt = arena(), arena(prompt=True)
+    r, taps = replay(plain, plain, glow, glow, glow, plain, plain, offer())
+    views = iter([win, win, prompt, win, win, prompt, prompt])
+    r.vision.read = lambda im: next(views) if isinstance(im, Image.Image) else im
+    r.battle_name, r.weekly_arena = pc_weekly.FURNACE, True
+    r.device.walk = lambda *args: taps.append(args)
+    monkeypatch.setattr(pc_weekly, "orb", lambda _: (610, 216))
+    assert pc_weekly.approach(r)
+    assert taps == [(0, -110, 210), (0, 110, 210), "F"]
+
+
+def test_weekly_prompt_needs_a_fresh_pair_after_window_recovery():
+    from msa.ui_stability import reset_observations
+
+    prompt = arena(prompt=True)
+    r, taps = replay(prompt, prompt, *[page(("提示", 641, 211))] * 12)
+    r.battle_name, r.weekly_arena = pc_weekly.FURNACE, True
+    capture = r.device.screenshot
+    count = 0
+
+    def interrupted():
+        nonlocal count
+        count += 1
+        if count == 2:
+            reset_observations()
+        return capture()
+
+    r.device.screenshot = interrupted
+    with pytest.raises(Manual, match="未确认历练"):
+        pc_weekly.approach(r)
+    assert taps == []
 
 
 @pytest.mark.parametrize("pipeline", [False, True])

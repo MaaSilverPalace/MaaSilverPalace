@@ -22,13 +22,17 @@ def balance(value):
     raise Manual("精力读数异常，未执行")
 
 
+def balance_field_count(view):
+    return sum(
+        not h.icon and h.score >= .9 and "/" in h.text
+        and h.point[0] >= 955 and 28 <= h.point[1] <= 52 for h in view.hits
+    )
+
+
 def checked_balance(view):
     """An empty field may recover, while competing counters veto input."""
     value = s.energy(view)
-    if not value and not any(
-        not h.icon and h.score >= .9 and "/" in h.text
-        and h.point[0] >= 955 and 28 <= h.point[1] <= 52 for h in view.hits
-    ):
+    if not value and not balance_field_count(view):
         return None
     return balance(value)
 
@@ -211,9 +215,13 @@ def reconcile(runner, book, row, *, receipt=None):
     from .combat import read
 
     page_id = None
+    before = row["before"]
+    # The inventory receipt may update before the stage HUD. Ignore only
+    # the original balance, and only until the first fresh reading.
+    cached = before["have"] if receipt is not None else None
 
     def inspect(_):
-        nonlocal page_id
+        nonlocal page_id, cached
         view = read(runner)
         if view.dark or view.transition or (view.scene == "unknown" and not s.overlay(view)):
             return None
@@ -227,7 +235,10 @@ def reconcile(runner, book, row, *, receipt=None):
             raise Manual("精力核对页面已变化，不会重复使用稳定剂")
         page_id = identity
         have = s.energy(view)
-        return (view, have, s.refill_icon(view)) if have else None
+        if not have or have == cached:
+            return None
+        cached = None
+        return view, have, s.refill_icon(view)
 
     def matches(a, b):
         if a[1] != b[1]:
@@ -241,7 +252,6 @@ def reconcile(runner, book, row, *, receipt=None):
     if not pair:
         raise Manual("精力读数不稳定，已停止")
     second, have, _ = pair[1]
-    before = row["before"]
     change = balance(have) - balance(before["have"])
     if change not in (60, 61):
         raise Manual("未确认精力增加 60 点，已暂停后续操作。请检查道具与精力")
@@ -265,7 +275,7 @@ def reconcile(runner, book, row, *, receipt=None):
         after=after,
         matched=True,
     )
-    return have
+    return after["have"]
 
 
 def _confirm_exchange(runner, book, row, page, settings):

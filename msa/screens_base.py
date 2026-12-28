@@ -490,7 +490,7 @@ def world_reward_label(view):
     """One interaction at the world HUD position, never a claim dialog."""
     if (
         not view.guard
-        and sum(h.text == "领取奖励" for h in view.hits if not h.icon) == 1
+        and sum(h.text == "领取奖励" for h in view.hits if not h.icon) <= 1
         and not any(
             re.search("确认|取消|消耗|放弃|补充|购买|支付|是否|开启历练", h.text)
             for h in view.hits

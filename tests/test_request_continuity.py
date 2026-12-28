@@ -13,7 +13,7 @@ from msa import __main__ as worker
 from msa import coffee, combat, game_day, jobs, ledger, screens, warrant, warrant_claim
 from msa import pc as pc_client
 from msa.adb import DeviceError
-from msa.flow import TaskOptions
+from msa.flow import Manual, TaskOptions
 from msa.ledger import Ledger
 from msa.pipeline import handlers_activity
 from msa.practice import Practice
@@ -560,6 +560,19 @@ def test_desktop_clear_coffee_shares_opted_in_startup(tmp_path, monkeypatch, pc,
     for call in execute.call_args_list:
         assert not call.args[0].runner.restart_after_update
         assert call.args[3]["clearOnly"] and not call.args[3]["claimReward"]
+
+
+def test_interrupted_coffee_clear_reports_only_finished_stages(monkeypatch):
+    runner, device, events = _make_runner([peak_menu()])
+    runner.enter = Mock()
+    execute = Mock(side_effect=[None, Manual("关卡变化")])
+    monkeypatch.setattr(handlers_activity, "_execute_once", execute)
+    request = {"op": "activity", "mode": "run", "clearCoffee": True,
+               "mission": coffee.REPLAY, "activityOptions": {}}
+    assert worker._run_request(runner, request) == "manual"
+    assert execute.call_count == 2 and not device.taps
+    assert any(k == "error" and "本次已完成 1 关 · 后续已停止 · 关卡变化" in e["message"]
+               for k, e in events)
 
 
 def test_clear_coffee_rejects_claim_options_instead_of_running_a_paid_stage(tmp_path):

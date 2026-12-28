@@ -215,6 +215,35 @@ def test_quench_vertical_jitter_confirms_only_identity(dy):
     assert read(a) == Controls()
 
 
+@pytest.mark.parametrize("background,peak", [(122, 210), (148, 209)])
+def test_quench_cast_glare_preserves_only_the_matching_identity(background, peak):
+    # Knight 015–022: bright ground under the cooling E and active Q.
+    a = glowing_quench(40, 1, background)
+    q = a[633:665, 1151:1189]
+    q[q > 200] = peak
+    assert read(a) == Controls(CINDER, pc=True)
+    q[:] = q[::-1].copy()
+    assert not read(a).role
+    q[:] = q[::-1].copy()
+    q[q > 200] = 190
+    assert not read(a).role
+
+
+def test_quench_cooldown_needs_the_shifted_sweep_and_independent_sword_prompt():
+    # Knight 057: Q already shows a timer, the E prompt on the meter has faded.
+    a = quench()
+    a[653:662, 799:804] = 0
+    a[650:655, 665:747] = 145
+    a[570:602, 1226:1258] = a[570:602, 1228:1260].copy()
+    assert read(a) == Controls(CINDER, pc=True)
+    a[613:647, 545:737] = (247, 165, 51)
+    a[549:562, 1114:1124] = 253
+    a[552:558, 1114:1124] = 28
+    assert read(a) == Controls(CINDER, pc=True, heat_full=True, attack_prompt=True)
+    a[570:602, 1225:1263] = 77
+    assert not read(a).role
+
+
 def test_dim_e_requires_a_separate_sword_and_hollow_hold_arrow():
     from msa.rotation import Rotation
 
@@ -233,12 +262,16 @@ def test_dim_e_requires_a_separate_sword_and_hollow_hold_arrow():
     assert not read(a).attack_prompt
 
 
-def test_full_fuel_can_confirm_shifted_sweep_but_not_without_a_glyph():
+@pytest.mark.parametrize("end", [746, 682])
+def test_draining_fuel_can_confirm_shifted_sweep_but_not_without_a_glyph(end):
     a = frame(CINDER, shift=40)
     a[570:602, 1225:1257] = a[570:602, 1228:1260].copy()
     a[570:602, 1257:1260] = 0
     assert not read(a).role
-    a[650:655, 535:746] = (235, 157, 67)
+    a[650:655, 535:end] = (235, 157, 67)
     assert read(a).role == CINDER and read(a).fuel_ready
+    a[650:655, 570:632] = 0
+    assert not read(a).role
+    a[650:655, 535:end] = (235, 157, 67)
     a[570:602, 1225:1260] = 67
     assert not read(a).role

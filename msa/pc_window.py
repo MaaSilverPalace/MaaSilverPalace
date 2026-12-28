@@ -47,6 +47,15 @@ class Window:
     framed: bool
 
 
+class WindowPaused(FocusLost):
+    """Only a verified, still-bound client can wait for visibility to return."""
+
+    def __init__(self, message, *, point=None, assistant=False):
+        super().__init__(message)
+        self.point = point
+        self.assistant = assistant
+
+
 class Desktop:
     def __init__(self):
         u = self.u = ct.WinDLL("user32", use_last_error=True)
@@ -259,7 +268,7 @@ class Desktop:
         if not self.focused(window):
             current = self.read(window.hwnd)
             if current and current.pid == window.pid and self.u.IsIconic(current.hwnd):
-                raise FocusLost("游戏已最小化，已停止输入")
+                raise WindowPaused("游戏已最小化，已停止输入")
             if current and current.pid == window.pid and current.size != window.size:
                 if window.size == TARGET:
                     raise DeviceError(resolution_message(current.size))
@@ -269,10 +278,10 @@ class Desktop:
                 )
             if current and current.pid == window.pid:
                 if current.framed != window.framed:
-                    raise FocusLost("游戏切换了全屏或窗口模式，已停止输入")
+                    raise WindowPaused("游戏切换了全屏或窗口模式，已停止输入")
                 if current.origin != window.origin:
-                    raise FocusLost("游戏窗口位置已变化，已停止输入")
-                raise FocusLost("游戏已切到后台，已停止输入")
+                    raise WindowPaused("游戏窗口位置已变化，已停止输入")
+                raise WindowPaused("游戏已切到后台，已停止输入")
             raise FocusLost("原游戏窗口已关闭或被替换，已停止输入")
         if point is not None:
             x, y = point
@@ -285,8 +294,8 @@ class Desktop:
             if owner != window.hwnd:
                 covered_by = self.read(owner) if owner and os.getenv("MSA_PIPE") == "1" else None
                 if covered_by and str(covered_by.pid) == os.getenv("MSA_DESKTOP_PID"):
-                    raise FocusLost("目标被助手窗口遮挡，请移开助手窗口后重试")
-                raise FocusLost("目标被其他窗口遮挡，已停止输入")
+                    raise WindowPaused("目标被助手窗口遮挡，已停止输入", point=point, assistant=True)
+                raise WindowPaused("目标被其他窗口遮挡，已停止输入", point=point)
 
     def cursor(self, window):
         self._ensure_thread_dpi()
@@ -362,8 +371,11 @@ class Channel:
         import numpy as np
 
         self.guard()
-        array = checked(self.io.post_screencap()).get()
-        self.guard()
+        try:
+            array = checked(self.io.post_screencap()).get()
+        finally:
+            # A minimize during capture can also make the frame job fail.
+            self.guard()
         if (array is None or array.ndim != 3 or array.shape[2] not in (3, 4)
                 or array.shape[:2][::-1] != self.window.size or array.dtype != np.uint8):
             raise DeviceError("PC 截图与游戏客户区尺寸不一致，已停止")

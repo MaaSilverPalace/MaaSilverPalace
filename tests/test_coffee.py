@@ -332,15 +332,17 @@ def test_shop_counter_rechecks_after_approach_without_another_walk(pc, case):
         gap = pc_menu() if pc else menu(coffee.STAGES["intro"])
 
     latest = prompt(11)
-    checks = [first, gap, prompt(8), latest]
+    checks = [first, gap, prompt(3), latest]
     if case == "moving":
         checks = [prompt(dx) for dx in (0, 10, 0, 10, 0, 10)]
     elif case == "missing":
         checks = [first, gap]
     # A single walk brings up the prompt. The same HUD lingers after input.
     views = [far] * 3 + [first] + checks
+    if case == "animation":
+        views.append(latest)
     if case in ("gap", "animation"):
-        views += [latest, pc_menu() if pc else menu(coffee.STAGES["intro"])]
+        views.append(pc_menu() if pc else menu(coffee.STAGES["intro"]))
     runner, device, _, _ = _make_runner(views, is_pc=pc)
     device.interact = lambda: device.inputs.append("F")
     device.walk = lambda *args: device.inputs.append(("walk", *args))

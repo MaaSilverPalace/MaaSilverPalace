@@ -1,11 +1,13 @@
 """Offline navigation to a café menu and gift recipient. No paid actions."""
 
 from dataclasses import replace
+from unittest.mock import Mock
 
 import pytest
 
 from msa import coffee, gift_profile, gifting, screens
 from msa.flow import Manual
+from msa.viewport import ScreenDevice
 from msa.vision import View
 from tests.coffee_replay import h, menu
 from tests.gift_replay import GUEST, OTHER, bag, client, grid, identity, profile, roles
@@ -70,7 +72,7 @@ def test_companion_shortcut_requires_same_recipient_after_missing_label(changed)
     gap = identity(OTHER if changed else GUEST)
     gap.hits = [t for t in gap.hits if t.text != "同谋"]
     latest = replace(first, hits=[
-        replace(t, box=(t.box[0] + 3, *t.box[1:])) if t.text == "同谋" else t for t in first.hits
+        replace(t, box=(t.box[0] + 8, *t.box[1:])) if t.text == "同谋" else t for t in first.hits
     ])
     device = Replay(first, first, gap, first, latest, profile(GUEST))
     if changed:
@@ -79,7 +81,7 @@ def test_companion_shortcut_requires_same_recipient_after_missing_label(changed)
         assert not device.inputs
     else:
         assert gift_profile.name(gift_profile.open_profile(client(device), first, GUEST)) == GUEST
-        assert device.inputs == [(1010, 662)]
+        assert device.inputs == [(1015, 662)]
 
 
 @pytest.mark.parametrize("case", ["missing", "person", "quota", "blocked"])
@@ -108,14 +110,14 @@ def test_cafe_waits_for_the_stage_list_to_render(pc, case):
     shell = pc_menu() if pc else menu(coffee.STAGES["intro"])
     x, y = (148, 232) if pc else stage.menu
     first = replace(shell, hits=[*shell.hits, h(stage.name, x, y)])
-    last = replace(shell, hits=[*shell.hits, h(stage.name, x + 3, y)])
+    last = replace(shell, hits=[*shell.hits, h(stage.name, x + 8, y)])
     gap = shell
     if case == "blocked":
         gap = replace(shell, hits=[*shell.hits, h("购买", 640, 390)])
-    device = Replay(shell, first, gap, first, last) if case != "missing" else Replay(shell)
+    device = Replay(shell, first, gap, first, last, gap) if case != "missing" else Replay(shell)
     if case == "ready":
         coffee.prepare(client(device), stage)
-        assert device.inputs == [(x + 3, y)]
+        assert device.inputs == [(x + 8, y)]
     else:
         with pytest.raises(Manual):
             coffee.prepare(client(device), stage)
@@ -147,6 +149,9 @@ def test_gift_allowance_requires_two_complete_readings_before_skipping(mode, fie
         frames.extend([gap, zero, gap])
     device = Replay(*frames)
     runner = client(device)
+    device.is_pc = mode == "pc"
+    device.ensure_visible = Mock(return_value=True)
+    runner.device = ScreenDevice(device)
 
     def prepare():
         if mode == "batch":
@@ -158,9 +163,11 @@ def test_gift_allowance_requires_two_complete_readings_before_skipping(mode, fie
     if case == "recover":
         prepare()
         assert device.inputs == [(86 if mode == "pc" else 123, 583)]
+        assert device.ensure_visible.call_args_list[0].args == device.inputs[0]
     else:
         with pytest.raises(gifting.NoGiftsLeft if case == "empty" else Manual):
             prepare()
         if case == "empty":
             assert device.frames == [full, full]
+            device.ensure_visible.assert_not_called()
         assert not device.inputs

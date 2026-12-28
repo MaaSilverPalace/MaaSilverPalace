@@ -9,7 +9,7 @@ from maa.custom_action import CustomAction
 from maa.custom_recognition import CustomRecognition
 
 from .. import android_mail, screens
-from ..flow import Manual
+from ..flow import Manual, PageTimeout
 from ..flow_rewards import claim_returned
 from .context import PipelineSession
 from .daily_common import _open_page_for_platform
@@ -114,7 +114,7 @@ def _mail_timeout(
     _params: dict[str, Any],
 ) -> bool:
     issue = session.scratch.get("mail.read_issue")
-    raise Manual("未能确认邮件附件状态" + (f"（{issue}）" if issue else ""))
+    raise PageTimeout("未能确认邮件附件状态" + (f"（{issue}）" if issue else ""))
 
 
 def _record_mail(

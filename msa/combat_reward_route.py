@@ -12,13 +12,14 @@ from .combat_reward_view import (
     _pc_pan_direction,
     _reward_minimap,
     _turn_background,
+    clear_pc_field,
     field_reward_button,
     pc_reward_glow,
 )
 from .flow import Manual
 from .probes import world_controls_absent
 from .states import State, identify
-from .ui_stability import near
+from .ui_stability import near, observation_epoch
 
 REWARD_POLL = 0.4
 PC_AIM = 535
@@ -156,6 +157,7 @@ def confirm_field_reward(runner, image, view, deadline, *, gap):
 def _open_reward(runner, goal):
     """Only the world interaction may be retried, never the energy confirmation."""
     pc = getattr(runner.device, "is_pc", False) is True
+    epoch = observation_epoch()
     origin = goal
     for attempt in range(2):
         runner.wait(0)
@@ -192,7 +194,7 @@ def _open_reward(runner, goal):
             # Require two fresh, matching field prompts after the first input.
             goal = ("arrived", *button.point)
             if (
-                retry and 3 <= runner.clock() - start < 8
+                retry and observation_epoch() == epoch and 3 <= runner.clock() - start < 8
                 and _same_waypoint(origin, goal)
                 and _same_waypoint(previous, goal)
             ):
@@ -201,6 +203,64 @@ def _open_reward(runner, goal):
             previous = goal
         else:
             raise Manual("等待历练领奖确认页超时，未提交领取，不会重开")
+
+
+class _GlowGuide:
+    """Short PC approach while the real pin is absent. Never grants interaction."""
+
+    def __init__(self):
+        self.last = self.pan = self.terrain = None
+        self.frames = self.moves = 0
+        self.empty = self.sweeps = 0
+        self.scenery = None
+
+    def direction(self, image, view):
+        """None waits, zero requests one short step, otherwise pan by this amount."""
+        if self.moves >= 14:
+            return None
+        hint = pc_reward_glow(image, view)
+        self.frames = self.frames + 1 if hint and self.last and near(self.last, hint, 12) else int(bool(hint))
+        self.last = hint
+        # The reward can spawn behind the shoulder camera, with no edge pin.
+        # Only search in place before the first approach, on a clear field.
+        if not hint and not self.moves and self.sweeps < 8 and clear_pc_field(view):
+            self.empty += 1
+            if self.empty >= (2 if self.sweeps else 4):
+                scenery = _turn_background(image)
+                if scenery is not None and (not self.sweeps or _background_changed(
+                        self.scenery, scenery, low_contrast=True)):
+                    self.empty = 0
+                    self.sweeps += 1
+                    self.scenery = scenery
+                    # Eight 4200-unit pans covered about half the plaza on PC.
+                    return 7600
+            return None
+        self.empty = 0
+        # The usual pin often arrives within the first three world frames.
+        if not hint or self.frames < (2 if self.moves else 4):
+            return None
+        self.frames = 0
+        x, y = hint
+        if self.pan:
+            old, amount, compass, background = self.pan
+            dx = x - old[0]
+            pan = _pc_pan_direction(compass, _pc_compass(image))
+            # A world target moves against the pan. Reject fixed lights,
+            # backward motion and an unrelated orbit at a different height.
+            if (dx * amount >= 0 or abs(dx) < 12 or abs(y - old[1]) > 40 or pan * amount < 0
+                    or not (pan or _background_changed(background, _turn_background(image), low_contrast=True))):
+                return None
+        elif self.terrain is not None and not _minimap_shift(self.terrain, _reward_minimap(image, pc=True)):
+            return None
+        self.moves += 1
+        error = x - PC_AIM
+        if abs(error) > 88:
+            amount = max(-2100, min(2100, 8 * error))
+            self.pan = hint, amount, _pc_compass(image), _turn_background(image)
+            return amount
+        self.pan = None
+        self.terrain = _reward_minimap(image, pc=True)
+        return 0
 
 
 def follow_to_reward(runner, search):
@@ -216,43 +276,55 @@ def follow_to_reward(runner, search):
     tilted = False
     steps = aim_turns = 0
     probe = None
-    reframe = pc and search.verified_win
-    glow = None
-    glow_frames = 0
+    first_heading = True
+    glow = _GlowGuide() if pc and search.verified_win else None
+    epoch = observation_epoch()
     while runner.clock() < deadline:
         runner.wait(0.06 if pc else REWARD_POLL)
         img = runner.device.screenshot()
+        if epoch != observation_epoch():
+            epoch = observation_epoch()
+            search.reset_pair()
+            turn = RewardTurn()
+            probe = walk_map = previous_step = None
+            first_heading = True
+            glow = _GlowGuide() if glow and not glow.moves and not glow.sweeps else None
+            stalls = recheck = 0
         # During the victory animation no overworld controls are available.
         # A partial check can only prolong waiting, never count as either of
         # the two full reads required for a movement or reward interaction.
         if (runner.clock() < recheck and world_controls_absent(runner.vision, img)
                 and (pc or all(high - low < 12 for low, high in img.getextrema()))):
             search.reset_pair()
-            glow = None
-            glow_frames = 0
+            if glow:
+                glow.last = None
+                glow.empty = 0
             continue
         recheck = 0
         view = runner.vision.read(img)
         turns = search.turns
         goal = search.observe(runner, img, view, deadline)
-        if goal or search.last:
-            reframe = False
-        if reframe:
-            hint = pc_reward_glow(img, view)
-            glow_frames = glow_frames + 1 if glow and hint and near(glow, hint, 8) else int(bool(hint))
-            glow = hint
-            # Normal PC pins appeared within the first three world frames.
-            # If the orbit alone persists, change the view once. No walking
-            # or F until two new reads of the actual pin or control.
-            if hint and glow_frames >= 4:
-                runner.wait(0)
-                if runner.clock() >= deadline:
-                    break
-                reframe = False
-                runner.log("左侧奖励光环持续可见，原地调整视角后重新核实奖励标记")
-                runner.device.turn(-2100, 0, 400)
-                runner.wait(.18)
-                continue
+        if goal:
+            glow = None
+        elif glow and search.last:
+            # One flickering pin takes priority for this frame only.
+            glow.last = None
+            glow.empty = 0
+        elif glow and (angle := glow.direction(img, view)) is not None:
+            runner.wait(0)
+            if runner.clock() >= deadline:
+                break
+            if angle:
+                if glow.last:
+                    runner.log(f"奖励光环 {glow.last} · 转向 {angle:+d} 后复核")
+                else:
+                    runner.log(f"未见奖励标记 · 原地转动视角搜索 {glow.sweeps}/8")
+                runner.device.turn(angle, 0, 400)
+            else:
+                runner.log(f"奖励光环 {glow.last} · W 试走 230 毫秒")
+                runner.device.walk(0, -110, 230)
+            runner.wait(.22)
+            continue
         if search.turns != turns:
             turn = RewardTurn()
             walk_map = previous_step = None
@@ -290,7 +362,7 @@ def follow_to_reward(runner, search):
         # A rear pin can project to exactly the shoulder aim on the top
         # arc. Turn in place before the *first* step. On a left pan a
         # front pin moves right, whereas a rear pin follows the pan left.
-        if pc and kind == "pin" and ((not steps and not aim_turns) or probe is not None):
+        if pc and kind == "pin" and (first_heading or probe is not None):
             top = y <= 138 and _on_reward_arc(x, y) and abs(x - aim) <= 88
             if top and (probe is None or x - probe < 12):
                 if aim_turns >= 2 or (probe is not None and abs(x - probe) < 12):
@@ -303,6 +375,7 @@ def follow_to_reward(runner, search):
                 runner.wait(.18)
                 continue
             probe = None
+        first_heading = False
         if kind == "pin" and abs(x - aim) > (88 if pc else 180):
             # Turning is not a walking step. A PC approach with a rear
             # pin took five pans and fifteen verified steps in one arena.

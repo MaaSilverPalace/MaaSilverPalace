@@ -93,12 +93,44 @@ def test_walk_after_two_clear_frames_without_reading_floating_title(monkeypatch)
     assert actions == [(6, STEP), (8, "F")]
 
 
+def test_pale_gate_uses_title_and_clock_without_any_keyboard_text():
+    image = Image.new("RGB", (1280, 720))
+    image.paste((190, 210, 248), (503, 127, 611, 434))
+    for x, expected in [(556, "home"), (632, "unknown")]:
+        view = page(("行装整顿", x, 62))
+        pc_ui.enrich(view, image)
+        pc_hud.enrich(view)
+        assert identify(view).key == expected
+        assert not pc_hud.interaction(view, "开启历练")
+
+
+def test_pc_arrival_never_walks_past_a_key_on_an_unclassified_frame():
+    runner, actions = arrival(page(("开启历练", 731, 375)), *[world()] * 6)
+    with pytest.raises(Manual):
+        route.seek_gate(runner, NAME, after_travel=True)
+    assert not actions
+
+
 def test_arrival_waits_for_f_to_return_and_settle_without_walking_past_gate():
     partial = world(("开启历练", 732, 375))
     target = difficulty()
     runner, actions = arrival(world(), partial, gate(), partial, gate(-2), gate(3), target)
     assert route.seek_gate(runner, NAME, after_travel=True) is target
     assert actions == [(6, "F")]
+
+
+def test_knight_entrance_keeps_the_verified_prompt_when_mount_flickers():
+    def arrival_frame(score, dx=0):
+        view = page(("Alt", 1225, 68), ("冲刺Shit", 1212, 634), ("缓行Ctrl", 1214, 662),
+                    ("F", 630+dx, 374), ("开启历练", 731+dx, 375))
+        view.hits.append(replace(hit("召唤马匹V", 1211, 578), score=score))
+        pc_hud.enrich(view)
+        return view
+
+    target = difficulty()
+    runner, actions = arrival(arrival_frame(.72), page(), arrival_frame(.69), arrival_frame(.71, 3), target)
+    assert route.seek_gate(runner, NAME, after_travel=True) is target
+    assert actions == [(4, "F")]
 
 
 def test_vanished_prompt_never_restarts_movement_or_reuses_first_key():

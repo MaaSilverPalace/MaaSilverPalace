@@ -68,6 +68,37 @@ def test_magazine_cannot_identify_a_distant_or_dimmed_pistol():
     assert not read(a).role
 
 
+@pytest.mark.parametrize("layout", [0, 40])
+def test_full_gravity_bloom_needs_magazine_and_a_distinct_white_pistol(layout):
+    a = detective(0, 6, layout)
+    icon = a[570:602, 1188+layout:1220+layout]
+    icon[icon == 33] = 220
+    assert read(a).role == DETECTIVE and not read(a).gravity_full
+    a[654:658, 535:746] = [220, 208, 244]
+    c = read(a)
+    assert c.role == DETECTIVE and c.rounds == 6 and c.gravity_full
+    a[639:650, 531:616] = 0
+    assert not read(a).role
+
+
+def test_bright_floor_and_pistol_flash_do_not_authorize_blind_skills():
+    a = detective(-3, 5)
+    for x, gap, stroke in zip(range(541, 613, 12), (158, 219, 217, 216, 210, 204),
+                              (242, 229, 235, 241, 228, 6), strict=True):
+        for dy in range(-2, 3):
+            a[644 + dy, x - dy] = stroke
+            a[644 + dy, x - dy + 6] = gap
+    assert read(a).rounds == 5
+    a[570:602, 1225:1263] = 255
+    assert not read(a).role
+    a[654:658, 533:749] = [220, 208, 244]
+    c = read(a)
+    assert c.role == DETECTIVE and c.rounds == 5
+    assert not c.skill and c.ultimate is None and not c.reload_attack
+    rot = Rotation("adaptive")
+    assert all(play(rot, c, t) in (WAIT, BASIC) for t in (0, .55, 1.25))
+
+
 def test_incomplete_or_contradictory_strokes_never_authorize_a_shifted_skill():
     a = detective(3, 2)
     a[639:650, 606:609] = (28, 26, 45)  # 17 levels of contrast on a shaded gap

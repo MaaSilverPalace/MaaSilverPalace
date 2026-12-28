@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from msa import coffee, mission, orders, pc, pc_coffee, pc_orders
+from msa import coffee, mission, orders, pc, pc_coffee, pc_hud, pc_orders, pc_ui
 from msa.adb import DeviceError
 from msa.flow import Manual
 from msa.ledger import Ledger
@@ -66,14 +66,65 @@ def test_pc_switch_tabs_uses_detected_label():
     assert taps == [(294, 87)]
 
 
+@pytest.mark.parametrize("other", [False, True])
+def test_pc_shop_uses_the_paired_crop_only_after_a_fresh_pair(other):
+    from tests.test_pc_gate_arrival import arrival, world
+
+    def prompt(label):
+        view = world(("F", 631, 375))
+        crops = {(705, 365): label, (706, 367): label}
+        pc_ui.enrich(view, Image.new("RGB", view.size), lambda rect, *_: crops.get(rect[:2], ""))
+        return view
+
+    shop = prompt("咖啡工坊")
+    assert coffee.counter(shop).score == pc_hud.PROMPT_SCORE
+    gap = prompt("对话") if other else world(("咖啡工坊", 731, 375))
+    runner, actions = arrival(shop, shop, gap, shop, shop, menu())
+    if other:
+        with pytest.raises(Manual, match="交互目标已变化"):
+            coffee.prepare(runner, coffee.STAGES["intro"])
+        assert not actions
+    else:
+        coffee.prepare(runner, coffee.STAGES["intro"])
+        assert actions == [(5, "F")]
+
+
+def test_pc_shop_navigation_accepts_the_same_score_as_the_menu():
+    from tests.test_pc_adaptation import cafe_pages
+    from tests.test_pc_adaptation import menu as game_menu
+    from tests.test_pc_gate_arrival import world
+
+    pages = [game_menu(), *cafe_pages()]
+    shop = world(("F", 630, 374), ("咖啡工坊", 731, 375))
+    leave = page(("结束经营", 640, 276), ("是否退出咖啡工坊？", 640, 350),
+                 ("返回", 525, 426), ("退出", 754, 426))
+    pages.extend([shop, menu(), menu(True), leave])
+    for view, label in zip(pages, ("城中动向", "万能事务", "咖啡工坊", "快速移动",
+                                   "咖啡工坊", "峰值营业", "日常营业", "退出"), strict=True):
+        view.hits = [replace(h, score=.90) if h.text == label else h for h in view.hits]
+    r, taps = replay(*(view for view in pages for _ in range(3)), world())
+    coffee.prepare(r, coffee.STAGES["peak"])
+    coffee.exit_menu(r)
+    assert taps == [(300, 398), (640, 267), (121, 522), (1079, 657), "F", (294, 87), "Esc", (754, 426)]
+
+
 def test_pc_switch_tabs_rechecks_after_label_fades():
     v = menu()
     gap = replace(v, hits=[h for h in v.hits if h.text != "峰值营业"])
-    settling = replace(v, hits=gap.hits + [hit("峰值营业", 300, 87)])
+    settling = replace(v, hits=gap.hits + [hit("峰值营业", 294, 90)])
     settled = replace(v, hits=gap.hits + [hit("峰值营业", 301, 87)])
     r, taps = replay(v, v, gap, settling, settled, menu(True))
     coffee.prepare(r, coffee.STAGES["peak"])
     assert taps == [(301, 87)]
+
+
+def test_wide_tab_still_rejects_continuous_motion():
+    v = menu()
+    other = replace(v, hits=[h for h in v.hits if h.text != "峰值营业"] + [hit("峰值营业", 314, 87)])
+    r, taps = replay(v, *([v, other] * 3))
+    with pytest.raises(Manual):
+        coffee.prepare(r, coffee.STAGES["peak"])
+    assert not taps
 
 
 @pytest.mark.parametrize("change", ["missing", "duplicate", "overlay", "other_page"])
@@ -82,7 +133,7 @@ def test_pc_switch_tabs_rejects_unconfirmed_label(change):
     if change == "missing":
         changed = replace(v, hits=[h for h in v.hits if h.text != "峰值营业"])
     elif change == "duplicate":
-        changed = replace(v, hits=v.hits + [hit("峰值营业", 295, 87)])
+        changed = replace(v, hits=v.hits + [replace(hit("峰值营业", 295, 87), score=.90)])
     elif change == "overlay":
         changed = replace(v, hits=v.hits + [hit("确认购买", 750, 450)])
     else:

@@ -7,6 +7,7 @@ from . import failure_trace, gifting, mission, warrant
 from .flow import Manual
 from .ledger import Ledger, exclusive
 from .ui_stability import near, stable_pair
+from .viewport import control_visible
 from .vision import USER
 from .warrant import inside, unique
 
@@ -27,11 +28,11 @@ class _MissingButton(Manual):
     """Only a missing label can be sampled again inside a stable read."""
 
 
-def button(view, label, x, y, dx=42, dy=16):
+def button(view, label, x, y, dx=42, dy=16, *, threshold=.92):
     hits = [
         h
         for h in view.hits
-        if h.text == label and h.score >= 0.92 and inside(h, (x, y), dx, dy)
+        if h.text == label and h.score >= threshold and inside(h, (x, y), dx, dy)
     ]
     if not hits:
         raise _MissingButton("没有确认唯一的「" + label + "」")
@@ -123,7 +124,8 @@ def stable(runner, read, *, attempts=6, timeout_message=None, same=None,
     def matches(previous, current):
         if same is not None and not same(previous[0], current[0]):
             return False
-        return near(previous[1], current[1], tolerance)
+        return (near(previous[1], current[1], tolerance)
+                and control_visible(getattr(runner, "device", None), current[1]))
 
     pair = stable_pair(runner.wait, observe, matches, attempts=attempts, interval=.3)
     if pair:

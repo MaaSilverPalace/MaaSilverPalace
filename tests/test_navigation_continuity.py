@@ -34,6 +34,35 @@ def control(pc, key, shift=0):
     return view
 
 
+@pytest.mark.parametrize("navigation", [True, False])
+def test_pc_occlusion_discards_both_hits_before_submitting(navigation):
+    from msa import jobs
+    from msa.ui_stability import reset_observations
+    from msa.viewport import ScreenDevice
+
+    frames = [control(True, "mail_all", dx) for dx in (0, 1, 3, 5)]
+    runner, dev, _, _ = _make_runner(frames, is_pc=True)
+    runner.device = ScreenDevice(dev)
+    seen = []
+
+    def visible(x, y):
+        seen.append((x, y))
+        if len(seen) == 1:
+            reset_observations()
+            return False
+        return True
+
+    dev.ensure_visible = visible
+    runner.task = "mail"
+    if navigation:
+        runner.press(runner.observe(), "mail_all", "领取")
+    else:
+        _, point = jobs.stable(runner, lambda f: ("mail", f.single("mail_all").point))
+        runner.device.tap(*point)
+    assert seen == [frames[i].single("mail_all").point for i in (1, 3)]
+    assert dev.captures == 4 and dev.inputs == seen[1:]
+
+
 @pytest.mark.parametrize("pc", [False, True])
 @pytest.mark.parametrize("key", ["mail_all", "sign_take"])
 def test_free_control_reacquires_after_animation_and_uses_latest_position_once(pc, key):

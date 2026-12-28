@@ -30,6 +30,7 @@ class FightProgress:
         self.last_confirmed: float | None = None
         self.pending_jump: tuple[int, float] | None = None
         self.restored: tuple[Hud, float] | None = None
+        self.resumed_at: float | None = None
         self.rollback = False
         self.finish_total: int | None = None
         self.can_search = False
@@ -40,7 +41,7 @@ class FightProgress:
         self.tutorials: set[str] = set()
 
     def missing_too_long(self, now: float) -> bool:
-        gap = now - self.last_seen
+        gap = now - (self.resumed_at if self.resumed_at is not None else self.last_seen)
         if self.searching:
             if gap >= 35:
                 raise Manual("战斗控件消失后未能核实历练奖励，已停止移动，不会重开")
@@ -82,6 +83,14 @@ class FightProgress:
         self.pending_jump = self.restored = None
         self.boss_sample = None
 
+    def window_resumed(self, now: float):
+        self.interrupt()
+        self.finish_total = None
+        # Keep the real last_seen for countdown verification and the original
+        # fight deadline. Time without a usable window is not a stalled attack.
+        self.last_change += now - (self.resumed_at if self.resumed_at is not None else self.last_seen)
+        self.resumed_at = now
+
     def needs_full_read(self, now: float, *, has_view: bool, missing: bool) -> bool:
         return (
             self.searching
@@ -99,7 +108,9 @@ class FightProgress:
             return HudUpdate.ROLLBACK
 
         gap = now - self.last_seen
-        recovering = not self.weekly and self.kills >= 0 and (gap >= 4 or self.rollback)
+        recovering = self.kills >= 0 and (
+            self.resumed_at is not None or (not self.weekly and (gap >= 4 or self.rollback))
+        )
         if recovering:
             if not restored_pair(self.restored, hud, now):
                 # Kills may advance while a cut-in hides the controls. One
@@ -111,7 +122,7 @@ class FightProgress:
             if self.remaining - hud.seconds > gap + 3:
                 raise Manual("恢复时倒计时变化异常，停止输入")
             self.rollback = False
-        self.restored = self.last_confirmed = None
+        self.restored = self.last_confirmed = self.resumed_at = None
 
         # Damage text can briefly make both counter crops read 6/7 at 0/7.
         if (

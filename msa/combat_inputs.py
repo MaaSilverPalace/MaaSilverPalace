@@ -20,7 +20,7 @@ class FightInputs:
         self.progress = progress
         self.rotation = rotation
         self.party = party
-        self.next_frame = self.next_input = progress.start
+        self.next_frame = self.next_input = self.next_basic = progress.start
         self.active_since = None
         self.last_role = ""
         self.counts = {"普攻": 0, "技能": 0, "绝技": 0}
@@ -76,9 +76,11 @@ class FightInputs:
         if move == WAIT:
             self.next_frame = runner.clock() + 0.1
             return
-        if frame.now < self.next_input:
-            # Discard this frame. Do not sleep on an already verified target.
-            self.next_frame = self.next_input
+        earliest = max(self.next_input, self.next_basic) if move == roles.BASIC else self.next_input
+        if frame.now < earliest:
+            # Refresh the decision. A pending basic attack may become a
+            # charged sword or sweep before another normal tap is due.
+            self.next_frame = min(earliest, runner.clock() + .1)
             return
         name, point = move.name, move.point or hud.attack
         runner.wait(0)
@@ -123,11 +125,11 @@ class FightInputs:
         # Leave time for the charged skill to resolve before a tap or swap.
         recovery = 0.7 if name == "技能长按" else 0.06
         interval = self.settings.interval_ms / 1000
-        if self.progress.pc and not self.progress.weekly and self.rotation.feedback is not None:
-            # Sample the meter during the attack animation. Keep the configured
-            # attack interval as an independent lower bound for the next input.
+        cinder_basic = self.progress.pc and controls.role == roles.CINDER and name == "普攻"
+        if cinder_basic:
+            self.next_basic = input_started + .65
+        if cinder_basic or (self.progress.pc and not self.progress.weekly and self.rotation.feedback is not None):
+            # Observe during the animation. Only the next tap needs to wait.
             self.next_input = input_started + interval
             interval = 0
-        if self.progress.pc and controls.role == roles.CINDER and name == "普攻":
-            interval = max(interval, 0.65)
         self.next_frame = max(tick + interval, self.runner.clock() + recovery)

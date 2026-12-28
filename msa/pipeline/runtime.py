@@ -15,10 +15,10 @@ from maa.tasker import Tasker
 
 from .. import failure_trace
 from ..adb import DeviceError, FocusLost
-from ..flow import NAMES, Manual, Runner
+from ..flow import NAMES, Manual, PageTimeout, Runner
 from ..states import inactive
 from ..vision import USER
-from .actions import CallbackRegistry, SafeAction, register_base_actions
+from .actions import CallbackRegistry, SafeAction, finish_task, register_base_actions
 from .context import PipelineSession, Stopped, is_stopped
 from .recognition import SafeRecognition, register_base_recognitions
 from .routes import (
@@ -374,8 +374,44 @@ def _run_session(session, entry, override, active_registry, target_dir):
             current_entry = TASK_ENTRY_NODES[task]
             continue
 
-        # A recognition failure ends this run. A fresh request starts from live state.
+        if _handoff(session, task, exc):
+            current_entry = TASK_ENTRY_NODES[session.queue[session.current_index + 1]]
+            continue
         return _finalize_outcome(session)
+
+
+def _handoff(session: PipelineSession, task: str, exc: BaseException) -> bool:
+    """Skip a missed entry, or wait for an already-settled activity to exit."""
+    runner = session.runner
+    leaving = session.scratch.get("activity.leaving") == task
+    opening = (isinstance(exc, PageTimeout) and task not in session.task_results
+               and task in {"mail", "sign", "estate", "warrant"})
+    if not isinstance(exc, Manual) or not (leaving or opening):
+        return False
+
+    if (session.current_index + 1 >= len(session.queue) or runner.task != task
+            or runner.claim_started or runner.battle_pending or runner.monthly_unconfirmed
+            or (task == "sign" and "sign.claim_deadline" in session.scratch)
+            or (task == "warrant" and runner.daily_stage)):
+        return False
+    book = runner._run_ledger
+    if book and (runner.serial != book.serial or book.has_unresolved()):
+        return False
+
+    # Preserve the failing page before any new capture. A submitted exit must
+    # not cause another Esc, tap or replay of the business operation.
+    failure_trace.fail("manual", str(exc), task=task)
+    session.cache.invalidate()
+    if not runner._daily_handoff(home_only=leaving):
+        return False
+    session.clear_error()
+    session.in_warrant = False
+    if leaving:
+        session.scratch.pop("activity.leaving")
+        runner.log(f"{NAMES[task]}已确认返回，继续下一项")
+    else:
+        finish_task(session, task, "manual", f"{exc} · 已安全返回，继续下一项")
+    return True
 
 
 def _check_resources(runner: Runner) -> str:
@@ -491,7 +527,11 @@ def _finalize_outcome(session: PipelineSession, succeeded: bool = False) -> str:
         failure_trace.fail(status, str(exc), task=session.current_task or session.op)
         if session.op in ("activity", "growth", "locate"):
             if isinstance(exc, Manual):
-                session.runner.emit("error", message=str(exc))
+                message = str(exc)
+                kind = session.scratch.get("activity.kind")
+                if kind and (progress := session.scratch.get(f"{kind}.progress")):
+                    message = f"{progress} · 后续已停止 · {message}"
+                session.runner.emit("error", message=message)
                 return "manual"
             raise exc
         if session.op == "practice":
@@ -503,24 +543,24 @@ def _finalize_outcome(session: PipelineSession, succeeded: bool = False) -> str:
             raise exc
         # op == "run"
         task = session.current_task or (session.queue[0] if session.queue else "enter")
+        if not isinstance(exc, (Manual, DeviceError)):
+            raise exc
+        message = str(exc)
         if isinstance(exc, FocusLost):
             state = inactive(session.runner.device)
             session.runner.report(state)
             message = str(exc) if session.is_pc and state.key == "away" else state.label + "，已停止操作"
             if session.runner.claim_started or session.runner.battle_pending:
                 message = state.label + "，领取结果不明，不会重复点击"
-            session.runner.emit(
-                "task",
-                task=task,
-                status="manual",
-                message=message,
-            )
-            return "manual"
-        if isinstance(exc, (Manual, DeviceError)):
-            status = "manual" if isinstance(exc, Manual) else "failed"
-            session.runner.emit("task", task=task, status=status, message=str(exc))
-            return status
-        raise exc
+        if session.scratch.get("activity.leaving") == task:
+            message = f"{NAMES[task]}结果已记录，退出页面失败 · {message}"
+            session.runner.log(message)
+            session.runner.emit("notice", message=message)
+        else:
+            if progress := session.scratch.get(f"{task}.progress"):
+                message = f"{progress} · 后续已停止 · {message}"
+            session.runner.emit("task", task=task, status=status, message=message)
+        return status
 
     missing = next((k for k in session.queue if k not in session.task_results), None)
     if not succeeded or session.terminal is None or (

@@ -6,6 +6,7 @@ import hashlib
 import os
 import subprocess
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from tools.pc_resolution import ClientRunning, check_stopped, find_settings
@@ -13,7 +14,16 @@ from tools.pc_resolution import ClientRunning, check_stopped, find_settings
 from .adb import DeviceError, FocusLost
 from .ledger import control
 from .pc_display import DisplayPlan
-from .pc_window import TARGET, Channel, Desktop, checked, resolution_message
+from .pc_window import (
+    TARGET,
+    Channel,
+    Desktop,
+    WindowPaused,
+    checked,
+    resolution_message,
+)
+from .ui_stability import reset_observations
+from .viewport import StaleFrame
 from .vision import USER
 
 PREFIX = "pc-cn-"
@@ -176,6 +186,7 @@ def launcher_config_error(view):
 
 class PCDevice:
     is_pc = True
+    _needs_frame = False
     display_plan = DisplayPlan()
     startup_timeout = 90
     startup_deadline = None
@@ -545,17 +556,6 @@ class PCDevice:
         if (time.monotonic() >= getattr(self, "_startup_until", 0)
                 or current.size != old.size or current.size != TARGET):
             return False
-        if current == old and not self.desktop.focused(current):
-            self.emit("log", message="尚未操作游戏，等待 PC 国服回到前台，最多 15 秒")
-            for _ in range(30):
-                self.wait(.5)
-                if time.monotonic() >= self._startup_until or self.desktop.read(old.hwnd) != old:
-                    return False
-                if self.desktop.focused(old):
-                    self.desktop.guard(old)
-                    self.emit("log", message="游戏已回到前台，重新读取当前画面")
-                    return True
-            return False
         if current.framed == old.framed or not self.desktop.focused(current):
             return False
         self.wait(.35)
@@ -563,17 +563,76 @@ class PCDevice:
         require_input(self.desktop, current, "PC 国服")
         self._startup_until = 0
         self.channel = Channel(self.desktop, current, self.wait)
+        reset_observations()
         self.emit("log", message=f"游戏启动后切换到{status(current)[0]}，已重新核对 1920 × 1080")
         self.emit("info", **self.info())
         return True
 
+    def _wait_for_window(self, pause):
+        """Wait without focus changes or input. Resume only at a new observation."""
+        self._needs_frame = True
+        reset_observations()
+        if self.channel.release_failed:
+            raise DeviceError("按键或鼠标未确认释放，无法继续")
+        old = self.channel.window
+        self.emit("log", message=f"{pause}，等待窗口恢复，最多 60 秒")
+        if pause.assistant:
+            self.emit("assistant_occluded")
+        previous = None
+        for _ in range(120):
+            self.wait(.5)
+            current = self.desktop.read(old.hwnd)
+            if not current or current.hwnd != old.hwnd or current.pid != old.pid:
+                raise FocusLost("原游戏窗口已关闭或被替换，已停止输入")
+            try:
+                self.desktop.guard(current, pause.point)
+            except WindowPaused:
+                previous = None
+                continue
+            if current.size != TARGET:
+                raise DeviceError(resolution_message(current.size))
+            if current != previous:
+                previous = current
+                continue
+            if self.desktop.executable(current.pid) != self.game:
+                raise FocusLost("游戏客户端已变化，已停止输入")
+            # FramePool is bound to this HWND. Only its physical origin can
+            # move between monitors, never the dimensions of the client.
+            self.channel.window = current
+            self.emit("log", message="游戏窗口已恢复，重新读取当前画面")
+            return
+        raise FocusLost("等待游戏窗口恢复超时，已停止输入")
+
+    def ensure_visible(self, x, y):
+        """An obscured control needs a new recognition, never a delayed click."""
+        if self._needs_frame:
+            return False
+        try:
+            self.channel.guard((x, y))
+            return True
+        except WindowPaused as pause:
+            self._wait_for_window(pause)
+            return False
+
     def _input(self):
+        if self._needs_frame:
+            raise FocusLost("窗口恢复后尚未重新观察，已停止输入")
         self._startup_until = 0
         return self.channel
 
     def foreground(self):
-        return bool(self.channel and (self.desktop.focused(self.channel.window)
-                                      or self._startup_frame_changed()))
+        if not self.channel:
+            return False
+        if self.desktop.focused(self.channel.window):
+            return True
+        try:
+            self.desktop.guard(self.channel.window)
+        except WindowPaused as pause:
+            self._wait_for_window(pause)
+            return True
+        except FocusLost:
+            pass
+        return self._startup_frame_changed()
 
     def at_launcher(self):
         return False
@@ -638,11 +697,16 @@ class PCDevice:
             require_resolution(window)
             self.channel = Channel(self.desktop, window, self.wait)
         try:
-            return self.channel.image()
+            frame = self.channel.image()
+        except WindowPaused as pause:
+            self._wait_for_window(pause)
+            frame = self.channel.image()
         except FocusLost:
             if not self._startup_frame_changed():
                 raise
-            return self.channel.image()
+            frame = self.channel.image()
+        self._needs_frame = False
+        return frame
 
     def tap(self, x, y):
         self._input().click(x, y)
@@ -677,12 +741,17 @@ class PCDevice:
             if move.slot not in (1, 2, 3, 4):
                 raise DeviceError("未核实 PC 编队序号，已停止")
             key = str(move.slot)
-        if key:
-            self._input().hold([ord(key)], ms)
-        elif move.name in ("普攻", "普攻长按"):
-            self._input().attack(ms)
-        else:
-            raise DeviceError("未知 PC 战斗操作，已停止")
+        try:
+            if key:
+                self._input().hold([ord(key)], ms)
+            elif move.name in ("普攻", "普攻长按"):
+                self._input().attack(ms)
+            else:
+                raise DeviceError("未知 PC 战斗操作，已停止")
+        except WindowPaused as pause:
+            # Channel has already released held keys/buttons before this wait.
+            self._wait_for_window(pause)
+            raise StaleFrame("战斗中断，等待新画面") from pause
 
     def gesture(self, x, y, xx, yy, ms):
         self._input().drag(x, y, xx, yy, ms)
@@ -696,21 +765,30 @@ class PCDevice:
     def wheel_cards(self, x, y, direction):
         self._input().wheel_cards(x, y, direction)
 
+    @contextmanager
+    def _motion(self):
+        """Abandon a partial movement. The caller must observe before any new input."""
+        try:
+            yield self._input()
+        except WindowPaused as pause:
+            self._wait_for_window(pause)
+
     def walk(self, dx, dy, ms):
         keys = [ord("W" if dy < 0 else "S")]
         if abs(dx) >= 19:
             keys.append(ord("D" if dx > 0 else "A"))
-        self._input().hold(keys, ms)
+        with self._motion() as channel:
+            channel.hold(keys, ms)
 
     def turn(self, dx, dy, ms):
-        self._startup_until = 0
         steps = max(1, ms // 32)
-        for i in range(steps):
-            self.channel.guard()
-            checked(
-                self.channel.io.post_relative_move(
-                    round((i + 1) * dx / steps) - round(i * dx / steps),
-                    round((i + 1) * dy / steps) - round(i * dy / steps),
+        with self._motion() as channel:
+            for i in range(steps):
+                channel.guard()
+                checked(
+                    channel.io.post_relative_move(
+                        round((i + 1) * dx / steps) - round(i * dx / steps),
+                        round((i + 1) * dy / steps) - round(i * dy / steps),
+                    )
                 )
-            )
-            self.wait(ms / steps / 1000)
+                self.wait(ms / steps / 1000)

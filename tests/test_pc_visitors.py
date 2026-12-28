@@ -601,7 +601,7 @@ def _profile_frame(offset=0, body=WHO):
 
 def test_pc_profile_discards_old_entry_after_gap_and_uses_latest_label():
     bag = inventory()
-    runner, taps = replay(_profile_frame(), _profile_frame(), page(), _profile_frame(2),
+    runner, taps = replay(_profile_frame(), _profile_frame(), page(), _profile_frame(-4),
                           _profile_frame(4), bag)
     assert gifting._open_bag(runner, WHO) == (bag, WHO)
     assert taps == [(551, 191)]

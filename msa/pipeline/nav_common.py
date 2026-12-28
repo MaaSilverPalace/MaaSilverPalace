@@ -15,7 +15,7 @@ from maa.custom_action import CustomAction
 
 from .. import pc_ui
 from ..entry import RETURN_PAGES
-from ..flow import Manual
+from ..flow import Manual, PageTimeout
 from ..probes import home_visible, menu_visible, wait_for_arrival
 from ..vision import View
 from .actions import set_next
@@ -213,7 +213,8 @@ def _nav_timeout(session: PipelineSession, prefix: str) -> bool:
         raise Manual("等待登录，请在模拟器内完成登录")
     hint = session.scratch.get(f"{prefix}hint", "等待页面超时")
     summary = runner.last_state.summary if runner.last_state else "未知画面"
-    raise Manual(hint + "。当前状态 · " + summary)
+    error = PageTimeout if "nav.open" in session.scratch else Manual
+    raise error(hint + "。当前状态 · " + summary)
 
 
 def _early_home_after_close(session: PipelineSession) -> View | None:

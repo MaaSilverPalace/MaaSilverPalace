@@ -569,18 +569,18 @@ class RewardTasks:
         return self._daily(task)
 
 
-    def _daily_handoff(self):
+    def _daily_handoff(self, *, home_only=False):
         """Continue from two stable, known screens with no unresolved claim."""
         state = self.last_state
         if self.claim_started or self.battle_pending or state is None or self.task not in TASK_PAGES:
             return False
         transient = {"black", "unknown", "world_loading"}
-        difficulty = self.task == "battle" and state.key == "battle_stage"
+        difficulty = not home_only and self.task == "battle" and state.key == "battle_stage"
         if state.mode != "ready" and not difficulty and not (state.mode == "wait" and state.key in transient):
             return False
 
         def anchor(view):
-            if view.size != screens.BASE or screens.overlay(view) or view.dark:
+            if view.size != screens.BASE:
                 return None
             if view.scene == "home":
                 if view.in_menu:
@@ -592,7 +592,7 @@ class RewardTasks:
                             view, "城中大事|待办事项|侦探行令|地产", 640, 359, 500, 60
                         )
                 return view.single("menu")
-            if view.scene not in TASK_PAGES[self.task]:
+            if home_only or view.scene not in TASK_PAGES[self.task]:
                 return None
             if view.scene == "estate":
                 if not screens.income(view):
@@ -651,8 +651,10 @@ class RewardTasks:
             else:
                 def sample(_):
                     frame = self.observe()
-                    if screens.overlay(frame):
-                        raise Manual("页面被弹窗遮挡，未交接")
+                    if frame.pc != (getattr(self.device, "is_pc", False) is True):
+                        raise Manual("画面与当前设备不匹配，未交接")
+                    if screens.overlay(frame) or screens.free_claim_blocked(frame):
+                        raise Manual("页面存在弹窗或消耗提示，未交接")
                     if frame.dark or frame.transition or self.last_state.key in transient:
                         return None
                     if self.last_state.mode != "ready":
@@ -670,13 +672,17 @@ class RewardTasks:
                 if not pair:
                     return False
                 fresh = pair[1][0]
+            if fresh.scene == "home":
+                return True
             try:
                 self.task = f"handoff:{previous}"
-                if fresh.scene != "home":
-                    self.return_home(fresh)
+                self.return_home(fresh)
             finally:
                 self.task = previous
-            return True
+            if difficulty:
+                return True
+            home_only = True
+            return stable_pair(self.wait, sample, same, interval=.4) is not None
         except (Manual, DeviceError) as exc:
             from .pipeline.context import is_stopped
 

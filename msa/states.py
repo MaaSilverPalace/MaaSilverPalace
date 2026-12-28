@@ -64,7 +64,7 @@ def inactive(device) -> State:
 
 def identify(view: View) -> State:
     lines = [h.text for h in view.hits if not h.icon and h.score >= 0.52]
-    if "历练完成" in lines and getattr(view, "pc", False):
+    if getattr(view, "pc", False) and ("历练完成" in lines or view.single("trial_complete")):
         from .pc_hud import completed_trial
 
         if completed_trial(view):
@@ -97,10 +97,12 @@ def identify(view: View) -> State:
                 "manual",
                 amount=f"精力 {screens.energy(view)} · 单倍 30 · 双倍 60",
             )
-        if screens.reward_button(view):
-            return State(
-                "battle_arrived", "已到达历练奖励点", "manual", hint="尚未领取"
-            )
+    if (not view.guard and ("领取奖励" in lines or any(
+            h.icon == "field_action" and h.text == "领取奖励" for h in view.hits))
+            and screens.reward_button(view)):
+        return State(
+            "battle_arrived", "已到达历练奖励点", "manual", hint="尚未领取"
+        )
     if "稳定剂" in lines and (exchange := screens.stabilizer_exchange(view)):
         return State(
             "energy_exchange", "精力补充 · 兑换确认", "manual",

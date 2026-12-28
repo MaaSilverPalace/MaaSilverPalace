@@ -18,25 +18,29 @@ from .role_tactics import (
 
 @dataclass
 class CastCheck:
-    """Resources just before an accepted E. A hit alone cannot prove failure."""
+    """Pre-input resources. Damage alone is never evidence of a missed cast."""
 
     health: tuple[int, int]
-    rounds: int
-    gravity: int
+    rounds: int | None
+    gravity: int | None
     kills: int
     seconds: int
     last_seconds: int | None = None
 
     def unchanged(self, c):
-        return (c.pc and c.role == DETECTIVE and c.skill and c.rounds == self.rounds
+        return (c.pc and c.role == DETECTIVE and c.skill and c.rounds is not None
+                and c.rounds == self.rounds
                 and c.gravity == self.gravity and c.gravity_full == (self.gravity == 100))
 
-    def hit(self, c, kills, seconds, limit):
-        if self.last_seconds is not None and seconds > self.last_seconds:
-            return False
+    def same_fight(self, c, kills, seconds, limit):
+        valid = (self.kills == kills and 0 <= self.seconds - seconds <= limit
+                 and (self.last_seconds is None or seconds <= self.last_seconds)
+                 and c.health is not None and c.health[1] == self.health[1] and 0 < c.health[0] <= self.health[0])
         self.last_seconds = seconds
-        return (self.unchanged(c) and self.kills == kills and 0 <= self.seconds - seconds <= limit
-                and c.health is not None and c.health[1] == self.health[1] and 0 < c.health[0] < self.health[0])
+        return valid
+
+    def hit(self, c, kills, seconds, limit):
+        return self.unchanged(c) and self.same_fight(c, kills, seconds, limit) and c.health != self.health
 
 
 @dataclass
@@ -51,6 +55,18 @@ class AmmoFeedback:
     confirmed: bool = False
     cast: CastCheck | None = None
     restart: bool = False
+
+    @property
+    def refund(self):
+        return self.expected > self.before
+
+    def pending(self, c, now):
+        # The linked attack can return one round before the other. A partial
+        # refund buys another read inside the original window, never an E.
+        return 0 <= now - self.started <= 1.5 and (
+            c.rounds in (None, self.before, self.expected)
+            or (self.refund and self.before < c.rounds < self.expected)
+        )
 
     def matches(self, c):
         # At zero ammo the pistol can be disabled. Only A can follow that shot.
@@ -71,8 +87,7 @@ class AmmoFeedback:
         age = now - self.started
         if not 0 <= age <= 1.5:
             return False
-        refund = self.expected > self.before
-        if not c.role and (refund or (self.expected == 0 and age < .8)):
+        if not c.role and (self.refund or (self.expected == 0 and age < .8)):
             # A flash can obscure the pistol at zero or during a late refund,
             # even with bullets left. Discard partial evidence and require
             # two clear readings. A different identified role always exits.
@@ -86,28 +101,62 @@ class AmmoFeedback:
             return True
         # Shot cost appears almost immediately. The fifth attack refunds on
         # impact, often after 0.8 s, so keep watching throughout its window.
+        # A partial refund needs a full HUD scan (including timer and kills).
         return (c.pc and c.role == DETECTIVE and c.rounds in (None, self.before)
                 and (c.skill or (c.rounds == 0 and c.reload_attack))
-                and (refund or age < .8))
+                and (self.refund or age < .8))
 
     def observe(self, c, now):
         # Always verify the second reading on a fresh, fully checked combat HUD.
         # A prompt first sighting can survive a slow OCR pass, not a missing
         # or contradictory frame.
-        self.confirmed = False
-        if not self.matches(c) or self.settling(c, now - self.started):
-            self.first = None
-        elif self.first is not None:
-            self.confirmed = 0 <= now - self.first <= .8
-            if self.confirmed:
-                # A full gravity bar must still be verified on consecutive
-                # normal HUD reads before a long E can replace the restart.
-                self.first = now
-        elif now - self.started <= 1.5:
-            self.first = now
+        age = now - self.started
+        matches = self.matches(c) and not self.settling(c, age)
+        self.confirmed = matches and self.first is not None and 0 < now - self.first <= .8
+        # A late second read can begin a fresh pair inside the original window.
+        self.first = now if matches and (self.confirmed or 0 <= age <= 1.5) else None
 
 
-class AdaptiveDetective(DetectiveTactics):
+class _PCCharge:
+    """Both PC rotations verify consumption before allowing one recovery."""
+
+    RECOVER: Move
+
+    def observe(self, rot, c, prev, h, now, seconds):
+        rot.memo["cast"] = (CastCheck(c.health, c.rounds, c.gravity, rot.kills, seconds)
+                            if c.health and c.health == prev.health and rot.kills is not None else None)
+        check = rot.memo.get("hold")
+        if check and not (h.spent and 0 <= now - h.last_hold <= 3.5
+                          and self.charge(c) and check.same_fight(c, rot.kills, seconds, 4)
+                          and (c.role != DETECTIVE or check.unchanged(c))):
+            del rot.memo["hold"]
+
+    def after_hold(self, rot, c, prev, h, now):
+        check = rot.memo.get("hold")
+        if not check:
+            return None
+        # The sword prompt can blink before the first hit. Protect the
+        # accepted input from filler attacks until it spends or settles.
+        if now - h.last_hold < 2:
+            return rot.wait("复核蓄力消耗")
+        if c.health == check.health:
+            del rot.memo["hold"]
+            return None
+        if prev.health == c.health and self.charge(prev) and (
+            c.role == DETECTIVE or (prev.attack_prompt and c.attack_prompt)
+        ):
+            return self.RECOVER
+        return rot.wait("复核受击后的蓄力资源")
+
+    def sent(self, rot, move, c, now, seconds):
+        rot.memo.pop("hold", None)
+        if (move.hold and move != self.RECOVER and not self.reload_hold(c, move)
+                and (check := rot.memo.get("cast"))):
+            rot.memo["hold"] = check
+        super().sent(rot, move, c, now, seconds)
+
+
+class AdaptiveDetective(_PCCharge, DetectiveTactics):
     """PC EEAE. Advance only on a confirmed spend or a two-round refund."""
 
     LINK = Move("普攻", "第二段已消耗子弹，接第五段普攻回弹")
@@ -126,7 +175,7 @@ class AdaptiveDetective(DetectiveTactics):
                 or super().entry_ready(rot, c, h, now, seconds))
 
     def observe(self, rot, c, prev, h, now, seconds):
-        rot.memo["stable_health"] = c.health if prev.health == c.health else None
+        super().observe(rot, c, prev, h, now, seconds)
         rot.memo["ready"] = c.rounds == prev.rounds and (
             (c.skill and prev.skill) or (c.rounds == 0 and c.reload_attack and prev.reload_attack)
         )
@@ -141,17 +190,12 @@ class AdaptiveDetective(DetectiveTactics):
                     # The old link has expired. Only a new opener (or a
                     # confirmed Q) is valid, never another E2/E3 or refund.
                     feedback.restart = True
-        if (check := rot.memo.get("beam_check")) and not (
-            h.spent and 0 <= now - h.last_hold <= 3.5
-            and self.charge(c) and check.hit(c, rot.kills, seconds, 4)
-        ):
-            rot.memo.pop("beam_check")
 
     def allow_ultimate(self, rot, c, prev, h, now, seconds):
         if rot.feedback and rot.feedback.restart:
             return prev.ultimate is True
         # A missed link falls back through tactic() and clears the chain.
-        return "beam_check" not in rot.memo and not rot.chain and not (
+        return not rot.chain and not (
             self.charge(c) and c.skill and not h.spent and now - h.last_hold >= 2
         )
 
@@ -167,29 +211,21 @@ class AdaptiveDetective(DetectiveTactics):
         return super().short_skill(rot, c, h, now)
 
     def before_charge(self, rot, c, prev, h, now, seconds, quenching):
-        if rot.feedback and rot.feedback.restart:
-            return self.RESUME
-        # A hold immediately following the linked A can be taken as E3 by
-        # the PC client. Finish the confirmed refund and see the spend first.
-        if rot.feedback and rot.feedback.expected > rot.feedback.before:
-            if rot.feedback.confirmed:
-                return self.THIRD
-            if (now - rot.feedback.started <= 1.5
-                    and c.rounds in (None, rot.feedback.before, rot.feedback.expected)):
-                return rot.wait("等待第五段普攻回弹")
-            return BASIC
-        if "beam_check" in rot.memo:
-            if (now - h.last_hold >= 2 and prev.health == c.health and prev.rounds == c.rounds
-                    and prev.skill and prev.gravity == 100 and prev.gravity_full):
-                return self.RECOVER
-            return rot.wait("复核受击后的重力势能")
-        if rot.chain != 3:
+        feedback = rot.feedback
+        if not feedback:
             return None
-        if not rot.feedback.confirmed:
-            if now - h.last_skill <= 1.5 and c.rounds in (None, rot.ammo_before, rot.ammo_before - 1):
-                return rot.wait("复核第三段余弹")
+        if feedback.restart:
+            return self.RESUME
+        if not feedback.confirmed:
+            if feedback.pending(c, now):
+                return rot.wait("等待第五段普攻回弹" if feedback.refund else "复核技能扣弹")
+            if rot.chain < 3 and not feedback.refund and c.rounds == feedback.before:
+                return super().tactic(rot, c, prev, h, now, seconds, quenching) or BASIC
             return BASIC
-        if c.rounds < 2 and not (self.charge(c) and not h.spent and now - h.last_hold >= 2):
+        # Finish the linked A → E3 before holding E, even at full gravity.
+        if feedback.refund:
+            return self.THIRD
+        if rot.chain == 3 and c.rounds < 2 and not (self.charge(c) and not h.spent and now - h.last_hold >= 2):
             return self.FINISH
         return None
 
@@ -206,37 +242,20 @@ class AdaptiveDetective(DetectiveTactics):
                     and now - h.last_reload >= 3 and now - h.last_skill >= .8):
                 return Move("普攻长按", "余弹不足，重击补充子弹与重力势能", hold=True)
             return None
-        if rot.feedback.confirmed:
-            if rot.chain == 2:
-                return self.LINK
-            return Move("技能", "弹位减少，继续第 2 次短按", SKILL)
-        if now - h.last_skill <= 1.5 and c.rounds in (None, rot.ammo_before, rot.ammo_before - 1):
-            return rot.wait("复核剩余弹数与技能")
-        if c.rounds == rot.ammo_before:
-            # Preserve the normal repeated-miss backoff.
-            return super().tactic(rot, c, prev, h, now, seconds, quenching)
-        return BASIC
+        return self.LINK if rot.chain == 2 else Move("技能", "弹位减少，继续第 2 次短按", SKILL)
 
     def sent(self, rot, move, c, now, seconds):
-        rot.memo.pop("beam_check", None)
         if move == self.LINK:
             rot.feedback = AmmoFeedback(now, c.rounds, c.rounds + 2)
             return
-        check = None
-        if (rot.memo.get("stable_health") and rot.kills is not None and c.skill
-                and c.gravity is not None and c.rounds is not None):
-            check = CastCheck(c.health, c.rounds, c.gravity, rot.kills, seconds)
-        if (check and move.name == "技能长按" and move != self.RECOVER
-                and c.gravity == 100 and self.charge(c)):
-            rot.memo["beam_check"] = check
         if move.name == "技能":
             impact = None
             if move == self.THIRD and c.rounds >= 3 and c.gravity is not None:
                 impact = min(100, c.gravity + 30)
             rot.feedback = AmmoFeedback(now, c.rounds, c.rounds - 1, impact)
-            if (check and move != self.RESUME and rot.chain != 1 and c.rounds >= 2
-                    and not c.gravity_full and c.gravity < 100):
-                rot.feedback.cast = check
+            if (move != self.RESUME and rot.chain != 1 and c.rounds >= 2
+                    and not c.gravity_full and c.gravity is not None and c.gravity < 100):
+                rot.feedback.cast = rot.memo["cast"]
         if move == self.RESUME:
             rot.memo.pop("second", None)
             rot.chain = 0
@@ -252,16 +271,18 @@ class AdaptiveDetective(DetectiveTactics):
         super().sent(rot, move, c, now, seconds)
 
 
-class AdaptiveCinder(CinderTactics):
+class AdaptiveCinder(_PCCharge, CinderTactics):
     """Prefer the charged sword. Quench uses a separate meter for E."""
 
     QUENCH_SWEEP = Move("技能", "淬火期间烈焰灰烟已满，短按强化扫射", SKILL)
+    RECOVER = Move("普攻长按", "受击后热能未消耗，连续确认蓄力提示后补按一次", hold=True)
 
     def entry_ready(self, rot, c, h, now, seconds):
         return (self.charge(c) or c.smoke_ready is True
                 or super().entry_ready(rot, c, h, now, seconds))
 
     def observe(self, rot, c, prev, h, now, seconds):
+        super().observe(rot, c, prev, h, now, seconds)
         rot.memo["sweep_ready"] = prev.skill and prev.fuel_ready
         if c.smoke_ready is False and prev.smoke_ready is False:
             h.smoke_spent = False
@@ -292,6 +313,7 @@ class AdaptiveCinder(CinderTactics):
         return self.QUENCH_SWEEP
 
     def sent(self, rot, move, c, now, seconds):
+        super().sent(rot, move, c, now, seconds)
         if move.name == "绝技":
             rot.follow_up = ""
             rot.previous = replace(c, smoke_ready=None, heat_full=False, attack_prompt=False)

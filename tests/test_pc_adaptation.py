@@ -253,7 +253,9 @@ def test_compact_exchange_rereads_missing_title_and_quantity_only_if_crops_agree
         assert bool(screens.pc_stabilizer_exchange(view)) == (omitted is None)
 
 
-@pytest.mark.parametrize("case", ["ok", "tick", "price", "stock", "quantity", "wallet", "stale"])
+@pytest.mark.parametrize("case", [
+    "ok", "tick", "lag", "timeout", "reverted", "price", "stock", "quantity", "wallet", "stale",
+])
 def test_pc_two_step_refill_records_one_exchange_and_checks_actual_return_page(tmp_path, case):
     before = quantity()
     fresh = quantity()
@@ -265,11 +267,14 @@ def test_pc_two_step_refill_records_one_exchange_and_checks_actual_return_page(t
         fresh.hits = [hit("2/6", *h.point) if h.text == "1/6" else h for h in fresh.hits]
     have = 81 if case == "tick" else 80
     result = refill(have, 6 if case == "stale" else 5, 560 if case == "wallet" else 620)
-    r, taps = replay(stage(), refill(), refill(), before, fresh, result, result, *[stage(have)] * 3)
+    lag = [stage()] * {"lag": 3, "timeout": 7}.get(case, 0)
+    if case == "reverted":
+        lag = [stage(), stage(have), stage()]
+    r, taps = replay(stage(), refill(), refill(), before, fresh, result, result, *lag, *[stage(have)] * 3)
     r.battle_name, r.battle_tier, r.battle_budget, r.stabilizer_used = "实战锻炼", "三阶", 100, 0
     book = Ledger(r.serial, Mock(), tmp_path)
     settings = Practice(refill=True, mode="party")
-    if case in ("ok", "tick"):
+    if case in ("ok", "tick", "lag"):
         assert energy.restore(r, book, "20/240", settings) == f"{have}/240"
         row = book.latest("refill")
         assert row["state"] == "complete" and row["matched"] and row["exchangeSent"]
@@ -280,7 +285,12 @@ def test_pc_two_step_refill_records_one_exchange_and_checks_actual_return_page(t
         with pytest.raises(Manual):
             energy.restore(r, book, "20/240", settings)
         assert book.latest("refill")["state"] == "pending"
-        assert taps == [(1159, 41), (754, 507)] + ([(754, 479)] if case in ("wallet", "stale") else [])
+        expected = [(1159, 41), (754, 507)]
+        if case in ("wallet", "stale", "timeout", "reverted"):
+            expected.append((754, 479))
+        if case in ("timeout", "reverted"):
+            expected.append((525, 508))
+        assert taps == expected
 
 
 def test_pc_skipping_battle_keeps_explicit_resource_check_but_cancels_shutdown():
@@ -529,10 +539,11 @@ def test_pc_stabilizer_pixel_and_text_guards():
 
 
 @pytest.mark.parametrize(
-    "held,crystals,valid", [(5, 620, True), (6, 620, False), (5, 560, False)]
+    "have,held,crystals,valid",
+    [(80, 5, 620, True), (81, 5, 620, True), (80, 6, 620, False), (80, 5, 560, False)],
 )
-def test_pc_stabilizer_after_counts_before_next_round(tmp_path, held, crystals, valid):
-    after = refill(80, held, crystals)
+def test_pc_stabilizer_after_counts_before_next_round(tmp_path, have, held, crystals, valid):
+    after = refill(have, held, crystals)
     r, taps = replay(
         stage(),
         refill(),
@@ -542,7 +553,7 @@ def test_pc_stabilizer_after_counts_before_next_round(tmp_path, held, crystals, 
         stage(80),
         after,
         after,
-        stage(80),
+        stage(have),
     )
     r.battle_name, r.battle_tier, r.battle_budget, r.stabilizer_used = (
         "实战锻炼",
@@ -553,9 +564,9 @@ def test_pc_stabilizer_after_counts_before_next_round(tmp_path, held, crystals, 
     book = Ledger(r.serial, Mock(), tmp_path)
     settings = Practice(refill=True, mode="basic")
     if valid:
-        assert energy.restore(r, book, "20/240", settings) == "80/240"
+        assert energy.restore(r, book, "20/240", settings) == f"{have}/240"
         assert book.latest("refill")["after"] == {
-            "have": "80/240",
+            "have": f"{have}/240",
             "held": 5,
             "crystals": 620,
         }

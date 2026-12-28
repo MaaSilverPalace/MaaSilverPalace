@@ -20,10 +20,10 @@ from tests.combat_replay import (
 PROMPT = ("领取奖励", 757, 379)
 
 
-def _orbit(x=208, *, center=True):
+def _orbit(x=208, *, center=True, background=None):
     from PIL import Image, ImageDraw
 
-    im = Image.new("RGB", (1280, 720), (29, 41, 66))
+    im = background.convert("RGB") if background else Image.new("RGB", (1280, 720), (29, 41, 66))
     draw = ImageDraw.Draw(im)
     draw.ellipse((x-22, 283, x+22, 297), outline=(204, 218, 252), width=2)
     if center:
@@ -38,44 +38,149 @@ def test_pc_left_glow_requires_a_clear_world_and_a_distinct_center():
     assert pc_reward_glow(_orbit(), world()) == (208, 290)
     assert not pc_reward_glow(_orbit().crop((0, 0, 1024, 576)), world())
     assert not pc_reward_glow(_orbit(center=False), world())
+    assert not pc_reward_glow(_orbit(530, background=_orbit()), world())
     assert not pc_reward_glow(_orbit(), replace(world(), transition=True))
     for label in ("F", "领取奖励", "对话", "开启历练", "确认购买", "消耗精力：30"):
         assert not pc_reward_glow(_orbit(), world((label, 733, 375)))
 
 
-@pytest.mark.parametrize("case", ["verified", "no_win", "missing", "flicker", "normal"])
-def test_pc_glow_allows_one_camera_move_only_then_requires_new_pin_pair(monkeypatch, case):
+def test_clear_pc_field_on_bright_plaza_checks_all_three_corners():
+    from msa.combat_reward_view import clear_pc_field
+    from tests.test_pc_layout import page
+
+    field = page(("Alt", 1225, 68), ("Enter", 84, 687), ("Ctrl", 1229, 662))
+    assert clear_pc_field(field)
+    for i in range(3):
+        assert not clear_pc_field(replace(field, hits=field.hits[:i] + field.hits[i+1:]))
+    for label in ("购买", "F", "领取奖励", "开启历练"):
+        assert not clear_pc_field(replace(field, hits=[*field.hits, hit(label, 730, 375)]))
+
+
+def test_distant_pc_orbit_with_sky_glare_and_a_brief_gap(monkeypatch):
+    from PIL import ImageDraw
+
+    def field(x):
+        im = _orbit(x)
+        ImageDraw.Draw(im).rectangle((355, 144, 368, 151), fill=(204, 218, 252))
+        return im
+
+    frames = [field(x) for x in (634, 638)] + [_orbit(center=False)]
+    assert not _glow_route(monkeypatch, frames)
+    frames += [field(x) for x in (638, 637, 639, 638)]
+    assert _glow_route(monkeypatch, frames) == [("turn", 824, 0, 400)]
+
+
+def _glow_route(monkeypatch, frames, markers=None, *, won=True, interrupt=None):
     from tests.test_pc_gate_arrival import world
 
-    points = [208, 207, None, 209, 207, 208, 210] + [208] * 5
-    if case == "flicker":
-        points = [189, 230] * 6
-    frames = [_orbit(x) if x else _orbit(center=False) for x in points]
-    markers = [None] * len(frames)
-    if case == "normal":
-        markers[1] = (510, 250)
-    if case == "verified":
-        # One hit interrupted by a missing frame cannot trigger a step.
-        markers.extend([(450, 241), None, (541, 242), (548, 240)])
-        frames.extend([_orbit()] * 4)
     end = world(("F", 633, 374), ("领取奖励", 732, 374))
     replay = Replay(*frames, end, end)
     replay.is_pc = True
     replay.turn = lambda *args: replay.actions.append(("turn", *args))
     replay.walk = lambda *args: replay.actions.append(("walk", *args))
     replay.read = lambda im: im if im is end else world()
-    pins = iter(markers)
+    if interrupt is not None:
+        from msa.ui_stability import reset_observations
+
+        def capture():
+            index, frame = next(sequence)
+            if index == interrupt:
+                reset_observations()
+            return frame
+
+        sequence = enumerate(replay.frames)
+        replay.screenshot = capture
+    pins = iter(markers or [None] * len(frames))
     monkeypatch.setattr(combat_nav, "marker", lambda *_: next(pins))
     runner = replay.runner()
     runner.reward_search = combat_nav.RewardSearch()
-    runner.reward_search.verified_win = case != "no_win"
+    runner.reward_search.verified_win = won
     assert combat_nav.follow_to_reward(runner) == ("arrived", 732, 374)
+    return replay.actions
+
+
+@pytest.mark.parametrize("case", ["verified", "no_win", "missing", "flicker", "single_pin"])
+def test_pc_frozen_glow_allows_only_one_camera_move(monkeypatch, case):
+    points = [208, 207, None, 209, 207, 208, 210] + [208] * 5
+    if case == "flicker":
+        points = [189, 230] * 6
+    frames = [_orbit(x) if x else _orbit(center=False) for x in points]
+    markers = [None] * len(frames)
+    if case == "single_pin":
+        markers[5] = (510, 250)
+    if case == "verified":
+        # One hit interrupted by a missing frame cannot trigger a step.
+        markers.extend([(450, 241), None, (541, 242), (548, 240)])
+        frames.extend([_orbit()] * 4)
     expected = []
-    if case in ("verified", "missing"):
+    if case in ("verified", "missing", "single_pin"):
         expected.append(("turn", -2100, 0, 400))
     if case == "verified":
         expected.append(("walk", 2, -110, 430))
-    assert replay.actions == expected
+    assert _glow_route(monkeypatch, frames, markers, won=case != "no_win") == expected
+
+
+@pytest.mark.parametrize("x,turn", [(208, -2100), (838, 2100)])
+@pytest.mark.parametrize("feedback", ["ok", "opposite", "flat", "lost", "interrupted"])
+def test_pc_orbit_only_steers_on_verified_pan_feedback(monkeypatch, x, turn, feedback):
+    before, after = _scenery()
+    if feedback == "flat":
+        after = before
+    target = (x + (40 if turn > 0 else -40)) if feedback == "opposite" else 540
+    frames = [_orbit(x, background=before)] * 4
+    frames.extend([_orbit(target, background=after, center=feedback != "lost")] * 6)
+    actions = _glow_route(monkeypatch, frames, interrupt=4 if feedback == "interrupted" else None)
+    expected = [("turn", turn, 0, 400)]
+    if feedback == "ok":
+        expected.append(("walk", 0, -110, 230))
+    assert actions == expected
+
+
+def test_pc_centered_orbit_requires_progress_for_each_extra_step(monkeypatch):
+    from PIL import ImageChops
+
+    before, _ = _scenery()
+    walked = ImageChops.offset(before, 3, 1)
+    frames = [_orbit(540, background=before)] * 4 + [_orbit(537, background=walked)] * 6
+    assert _glow_route(monkeypatch, frames) == [("walk", 0, -110, 230)] * 2
+    assert not _glow_route(monkeypatch, frames[:6], interrupt=3)
+    assert not _glow_route(monkeypatch, frames, won=False)
+
+
+def test_pc_pause_discards_partial_real_pin_too(monkeypatch):
+    frames = [_orbit()] * 2
+    assert not _glow_route(monkeypatch, frames, [(530, 240), (531, 241)], interrupt=1)
+
+
+def test_pc_no_pin_only_searches_after_win_and_camera_motion(monkeypatch):
+    a, b = _scenery()
+    frames = [a] * 6 + [b] * 2
+    pan = ("turn", 7600, 0, 400)
+    assert not _glow_route(monkeypatch, frames, won=False)
+    assert _glow_route(monkeypatch, frames) == [pan, pan]
+    assert _glow_route(monkeypatch, [a] * 4 + [_orbit(540, background=b)] * 4) == [
+        pan, ("walk", 0, -110, 230)]
+
+
+def test_pc_window_pause_discards_authorization_to_retry_interaction():
+    from msa.ui_stability import reset_observations
+    from tests.test_pc_gate_arrival import world
+
+    arrived = world(("F", 633, 374), ("领取奖励", 732, 374))
+    replay = Replay(*([arrived] * 10), offer())
+    replay.is_pc = True
+    replay.interact = lambda: replay.actions.append(("F",))
+
+    def capture():
+        index, frame = next(sequence)
+        if index == 3:
+            reset_observations()
+        return frame
+
+    sequence = enumerate(replay.frames)
+    replay.screenshot = capture
+    combat_nav.follow(replay.runner())
+    assert replay.actions == [("F",)]
 
 
 def test_unknown_field_pin_confirms_fight_then_requires_new_pair_to_walk(monkeypatch):

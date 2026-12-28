@@ -76,9 +76,8 @@ def replay(monkeypatch, frames, *, mode="adaptive", weekly=False, latency=.35, i
             return None
         if value == "rollback":
             return replace(live, seconds=196)
-        # For ordinary combat, keep the actual timer, Esc, objective, hotkeys
-        # and two independent life readings. Only OCR itself is scripted.
-        return live if weekly else scan_hud(vision, image, **kwargs)
+        # Keep the actual timer, objective, hotkeys and life checks.
+        return scan_hud(vision, image, **kwargs)
 
     def send(move, ms):
         assert index in scans, "A meter-only preview cannot send input"
@@ -89,7 +88,8 @@ def replay(monkeypatch, frames, *, mode="adaptive", weekly=False, latency=.35, i
     raw.screenshot.side_effect = screenshot
     raw.combat_action.side_effect = send
     monkeypatch.setattr(combat, "scan", scan)
-    monkeypatch.setattr(combat, "line", lambda v, im, box, **kw: OCR.get(box[:2], ""))
+    ocr = {**OCR, (50, 167): "击败“灰姑娘”"} if weekly else OCR
+    monkeypatch.setattr(combat, "line", lambda v, im, box, **kw: ocr.get(box[:2], ""))
     combat.fight(runner, Practice(mode=mode, interval_ms=interval))
     assert index == len(frames) - 1
     return actions, scans, captures
@@ -155,6 +155,15 @@ def test_fifth_attack_refund_arriving_after_point_nine_seconds_still_links(monke
     assert .9 < captures[-4] - actions[2][2] < 1.5
     assert not set(scans).intersection(range(6, len(frames) - 1))
     assert actions[-1][0] == len(frames) - 1
+
+
+def test_partial_refund_gets_a_full_hud_scan_and_two_fresh_ammo_reads(monkeypatch):
+    frames = [6, 6, 5, 5, 4, 4, 5, 6, 6]
+    actions, scans, _ = replay(monkeypatch, frames)
+    assert 6 in scans and 7 not in scans and 8 in scans
+    assert [(i, name) for i, name, _ in actions] == [
+        (1, "技能"), (3, "技能"), (5, "普攻"), (8, "技能"),
+    ]
 
 
 def test_red_flash_at_zero_needs_two_clear_recovery_frames(monkeypatch):
@@ -254,7 +263,8 @@ def test_attack_only_and_weekly_fights_keep_a_scan_per_capture(monkeypatch, mode
     actions, scans, captures = replay(monkeypatch, [5, 5, 4, 4], mode=mode, weekly=weekly)
     assert actions
     assert len(scans) == len(captures)
-    assert not any(scans.values())
+    assert not scans[0]
+    assert all(cropped == weekly for i, cropped in scans.items() if i)
 
 
 @pytest.mark.parametrize("mode", ["adaptive", "party"])

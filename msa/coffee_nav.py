@@ -9,6 +9,9 @@ from .coffee_view import STAGES, counter, selected, shop_anchor
 from .flow import Manual
 from .warrant import inside
 
+# Match screens.at on ordinary PC navigation. Stage and cost checks are separate.
+_PC_NAV_SCORE = .90
+
 
 class ScheduleTooLow(Manual):
     """No order was started. A queue may proceed to its next task."""
@@ -23,6 +26,7 @@ def route_to_shop(runner, first, *, city_only=False, peak_reserve=None):
     from .jobs import button, stable
 
     pc = first.pc
+    threshold = _PC_NAV_SCORE if pc else .92
     city = (300, 399) if pc else (215, 413)
     if first.scene in warrant.PAGES:
         runner.return_home(first)
@@ -37,7 +41,7 @@ def route_to_shop(runner, first, *, city_only=False, peak_reserve=None):
             "未打开游戏菜单",
             # On cold login the menu header appears before the lower row.
             check=lambda f: f.in_menu and any(
-                h.text == "城中动向" and h.score >= .92 and inside(h, city, 24, 14)
+                h.text == "城中动向" and h.score >= threshold and inside(h, city, 24, 14)
                 for h in f.hits
             ),
         )
@@ -54,7 +58,7 @@ def route_to_shop(runner, first, *, city_only=False, peak_reserve=None):
         def item(f, scene=scene, label=label, x=x, y=y, size=first.size):
             if f.pc != pc or f.size != size or f.scene != scene or (scene == "home" and not f.in_menu):
                 raise Manual("工坊入口已变化，没有继续点击")
-            if any(not h.icon and h.score >= .92 and inside(h, (x, y), 24, 14)
+            if any(not h.icon and h.score >= threshold and inside(h, (x, y), 24, 14)
                    and h.text not in label and re.fullmatch(r"[\u4e00-\u9fff]{2,}", h.text)
                    for h in f.hits):
                 raise Manual(f"「{label}」位置出现其他入口，未点击")
@@ -63,10 +67,10 @@ def route_to_shop(runner, first, *, city_only=False, peak_reserve=None):
                 from .leisure import balance
 
                 have = balance(f)
-            return have, button(f, label, x, y, 24, 14)
+            return have, button(f, label, x, y, 24, 14, threshold=threshold)
 
-        # The wide Android tiles tolerate up to 7 px of observed label drift.
-        have, pt = stable(runner, item, tolerance=4 if pc else 8, blocked=_navigation_blocked)
+        # The same wide tile can shift while the menu settles on either client.
+        have, pt = stable(runner, item, tolerance=8, blocked=_navigation_blocked)
         if have is not None and have - peak_reserve < STAGES["peak"].reward:
             # Only skip on a stable low balance. A missing value still goes
             # through the usual shop price and balance checks before a run.
@@ -95,9 +99,11 @@ def prepare(runner, stage, *, peak_reserve=None):
                 re.search("消耗|领取|购买|确认", h.text) for h in f.hits
             ):
                 raise Manual("请核对咖啡工坊的快速移动入口")
-            return f.scene, button(f, "快速移动", *((1079, 657) if f.pc else (995, 663)))
+            if f.pc:
+                return f.scene, button(f, "快速移动", 1079, 657, threshold=_PC_NAV_SCORE)
+            return f.scene, button(f, "快速移动", 995, 663)
 
-        _, pt = stable(runner, travel, blocked=_navigation_blocked)
+        _, pt = stable(runner, travel, tolerance=8, blocked=_navigation_blocked)
         runner.device.tap(*pt)
         runner.log("正在前往临河区 · 等待咖啡工坊招牌")
         runner.wait(2)
@@ -120,13 +126,12 @@ def prepare(runner, stage, *, peak_reserve=None):
             if (f.pc != first.pc or f.size != first.size or f.scene != first.scene
                     or screens.overlay(f)):
                 raise Manual("工坊标签已变化")
-            if not any(h.text == label and h.score >= .92 for h in f.hits):
-                return None  # Wait for a new pair while the tab text fades in.
             if f.pc:
-                return label, button(f, label, 130 if label == "日常营业" else 300, 92, 95, 36)
+                return label, button(f, label, 130 if label == "日常营业" else 300, 92, 95, 36,
+                                     threshold=_PC_NAV_SCORE)
             return label, button(f, label, x, 92, 22, 12)
 
-        _, pt = stable(runner, tab, blocked=_navigation_blocked)
+        _, pt = stable(runner, tab, tolerance=8, blocked=_navigation_blocked)
         runner.device.tap(*pt)
         first = runner.until({destination}, 12, "未确认切换到" + label)
     _select_stage(runner, first, stage)
@@ -134,7 +139,7 @@ def prepare(runner, stage, *, peak_reserve=None):
 
 def _enter_shop(runner, first):
     from .jobs import button, stable
-    from .pc_hud import prompt
+    from .pc_hud import PROMPT_SCORE, prompt
 
     def near(f):
         return bool(counter(f))
@@ -199,14 +204,14 @@ def _enter_shop(runner, first):
         if f.scene != "home":
             return None
         for h in f.hits:
-            if (h.icon or h.score < .92 or h.text in "咖啡工坊"
+            if (h.icon or h.score < (PROMPT_SCORE if f.pc else .92) or h.text in "咖啡工坊"
                     or not re.fullmatch(r"[\u4e00-\u9fff]{2,}", h.text)):
                 continue
             other = prompt(f, h.text) if f.pc else inside(h, (759, 380), 64, 25)
             if other:
                 raise Manual("柜台交互目标已变化，未进入营业页")
         hit = counter(f)
-        if not hit or hit.score < .92:
+        if not hit:
             reason = missing
             return None
         reason = "咖啡工坊柜台入口位置尚未稳定，未进入营业页"
@@ -214,7 +219,7 @@ def _enter_shop(runner, first):
             return "F", hit.point
         return f.scene, button(f, "咖啡工坊", 759, 380, 64, 25)
 
-    action, pt = stable(runner, enter, blocked=blocked, timeout_message=lambda: reason)
+    action, pt = stable(runner, enter, tolerance=8, blocked=blocked, timeout_message=lambda: reason)
     runner.wait(0)
     if action == "F":
         runner.device.interact()
@@ -267,7 +272,7 @@ def _select_stage(runner, first, stage):
             return "scroll", button(f, "奶与咖的交织", 162, 302, 26, 70)
 
         action, pt = stable(
-            runner, row_or_anchor, blocked=_navigation_blocked, same=lambda a, b: a == b,
+            runner, row_or_anchor, tolerance=8, blocked=_navigation_blocked, same=lambda a, b: a == b,
             timeout_message="当前 PC 列表未显示所选关卡，未开始营业" if first.pc else None,
         )
         if action == "scroll":
@@ -275,7 +280,7 @@ def _select_stage(runner, first, stage):
             runner.device.gesture(248, 539 if up else 231, 248, 231 if up else 539, 620)
             runner.wait(1.3)
             if not already_selected:
-                _, pt = stable(runner, target, blocked=_navigation_blocked)
+                _, pt = stable(runner, target, tolerance=8, blocked=_navigation_blocked)
         if already_selected:
             return
         runner.device.tap(*pt)
@@ -290,7 +295,7 @@ def exit_menu(runner):
         if f.pc:
             if f.scene not in ("coffee_menu", "coffee_peak") or screens.overlay(f):
                 raise Manual("未确认 PC 咖啡工坊关卡页")
-            return "Esc", button(f, "日常营业", 130, 92, 95, 36)
+            return "Esc", button(f, "日常营业", 130, 92, 95, 36, threshold=_PC_NAV_SCORE)
         icon = f.single("close")
         if (f.scene not in ("coffee_menu", "coffee_peak") or len(f.find("close")) > 1
                 or (icon and not inside(icon, (1185, 42), 12, 10))):
@@ -305,7 +310,9 @@ def exit_menu(runner):
         if f.scene != "coffee_exit":
             raise Manual("未确认退出工坊的提示")
         ensure(f)
-        return f.scene, button(f, "退出", *((754, 426) if f.pc else (782, 443)))
+        if f.pc:
+            return f.scene, button(f, "退出", 754, 426, threshold=_PC_NAV_SCORE)
+        return f.scene, button(f, "退出", 782, 443)
 
     action, pt = stable(runner, close, blocked=_navigation_blocked)
     if action == "Esc":

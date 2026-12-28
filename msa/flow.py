@@ -17,6 +17,7 @@ from .flow_types import (
     TASK_PAGES,
     ActivityLocked,
     Manual,
+    PageTimeout,
     TaskOptions,
     Timing,
     plan,
@@ -25,6 +26,7 @@ from .flow_types import (
 from .probes import home_visible, menu_visible, wait_for_arrival
 from .states import State, identify
 from .ui_stability import near, stable_pair
+from .viewport import control_visible
 from .vision import EVENT_NAMES, Hit, View, Vision
 
 
@@ -268,7 +270,8 @@ class Runner(EnterTasks, RewardTasks):
                 deadline = max(deadline, budget.deadline)
             if self.clock() > deadline:
                 if not transition:
-                    raise Manual(hint + "。当前状态 · " + self.last_state.summary)
+                    error = PageTimeout if arrival == "estate" or (arrival == "menu" and check) else Manual
+                    raise error(hint + "。当前状态 · " + self.last_state.summary)
                 # Slow map unloads can keep rendering the original menu well
                 # after an accepted tap. Observe one more bounded window. This
                 # never sends a second tap or bypasses a blocking state.
@@ -336,12 +339,15 @@ class Runner(EnterTasks, RewardTasks):
             return (fresh, verify) if verify else None
 
         def matches(previous, current):
-            return previous[0].active_warrant == tab and stable(*previous, *current)
+            return (previous[0].active_warrant == tab and stable(*previous, *current)
+                    and control_visible(self.device, current[1].point))
 
         attempts = 14 if origin.pc and origin.scene == "title" else 6
         pair = stable_pair(self.wait, observe, matches, attempts=attempts, interval=interval)
         if pair:
             return pair[0][0], pair[1][0], pair[1][1]
+        if sliding and origin.scene == "home" and origin.in_menu:
+            raise PageTimeout(error)
         raise Manual(error)
 
     def press(self, view: View, key: str, label: str, *, bottom=0.0, scope=""):

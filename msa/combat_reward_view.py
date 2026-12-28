@@ -144,7 +144,7 @@ def reward_field(view):
         state = identify(view).key
         if not view.single("menu"):
             # After combat, grass can mask the entire right control strip.
-            # Only a verified, stable pin can authorize movement here.
+            # A wide camera search additionally checks the movement keys.
             return bool(state == "unknown"
                         and s.at(view, "(?i)alt", 1225, 68, 22, 12, .82)
                         and s.at(view, "(?i)(?:…|\\.{3})?enter", 84, 687, 27, 13, .88)
@@ -162,31 +162,47 @@ def reward_field(view):
     )
 
 
-def pc_reward_glow(image, view):
-    """A camera hint only. Never substitute glow for a pin or an F prompt."""
-    if (getattr(image, "size", None) != s.BASE
-            or not view.pc or not reward_field(view) or identify(view).key != "home"
-            or not view.single("menu") or not hasattr(image, "crop")
+def clear_pc_field(view):
+    if (not view.pc or not reward_field(view)
             or any(h.text in ("F", "领取奖励", "互动", "解锁训练") for h in view.hits)):
+        return False
+    # On pale stone the captions disappear. reward_field already requires
+    # both Alt and Enter if the control strip could not be reconstructed.
+    return bool(view.single("menu") or s.at(view, "(?i).{0,2}ctrl", 1213, 662, 32, 10, .90))
+
+
+def pc_reward_glow(image, view):
+    """Locate a single white orbit on an unobstructed PC field, never a prompt."""
+    if (getattr(image, "size", None) != s.BASE or not hasattr(image, "crop")
+            or not clear_pc_field(view)):
         return None
     import numpy as np
 
-    # On the left, below the quest text, the reward can remain visible
-    # for the entire wait without its usual marker above it.
-    rgb = np.asarray(image.crop((100, 238, 336, 416)).convert("RGB"), dtype=np.int16)
+    # Track the same orbit across a pan. Measure the whole band together:
+    # multiple scattered lights must not turn into separate steering targets.
+    # On approach the centre rises from y=275 to y=200 and the orbit
+    # grows from about 55 to 230 pixels. Keep the same shape at both scales.
+    rgb = np.asarray(image.crop((100, 140, 1168, 416)).convert("RGB"), dtype=np.int16)
     r, g, b = rgb.transpose(2, 0, 1)
     halo = (b >= 236) & (r > 160) & (g > 170) & (b - r > 13)
     y, x = np.nonzero(halo)
-    if not 90 <= len(x) <= 640:
+    if not 90 <= len(x) <= 11000:
         return None
-    left, cx, right = np.percentile(x, (3, 50, 97))
-    top, cy, bottom = np.percentile(y, (3, 50, 97))
+    # Blue skylights can be in the same column. Drop distant rows while
+    # retaining competing lights in the same horizontal band.
+    band = np.abs(y - np.median(y)) <= 58
+    if band.mean() < .55 or band.sum() < 90:
+        return None
+    x, y = x[band], y[band]
+    left, cx, right = np.percentile(x, (6, 50, 94))
+    top, cy, bottom = np.percentile(y, (6, 50, 94))
     width, height = right - left, bottom - top
-    if not (23 <= width <= 94 and 6 <= height <= 32 and width >= 1.8 * height):
+    if not (23 <= width <= 275 and 6 <= height <= 90 and width >= 1.65 * height
+            and .09 <= len(x) / (width * height) <= .75):
         return None
     yy, xx = np.nonzero((b > 245) & (r > 217) & (g > 218))
     if np.count_nonzero((np.abs(xx - cx) <= 8) & (np.abs(yy - cy) <= 9)) >= 21:
-        return 100 + round(cx), 238 + round(cy)
+        return 100 + round(cx), 140 + round(cy)
 
 
 def field_reward_button(view):
@@ -219,6 +235,12 @@ def _background_changed(before, after, *, low_contrast=False):
         return True
     if not low_contrast:
         return False
+    # A pan between dark furnace walls changes broad gradients. Subtract
+    # one exposure shift before looking at local texture: per-tile centring
+    # alone erased these turns. Small flames cannot move half the sample.
+    change = after - before
+    if np.median(np.abs(change - np.median(change))) > 7:
+        return True
 
     # In the dim PC arena, panning changed the walls by only 7–12 grey
     # levels. Compare local texture rather than reducing the brightness

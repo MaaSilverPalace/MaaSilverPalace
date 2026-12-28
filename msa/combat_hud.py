@@ -252,6 +252,8 @@ def _pc_skill(patch, *, white=214):
     )
     (best, role), (other, _) = matches[:2]
     limit = 0.071 if role == CYNTHIA else 0.045
+    if role == DETECTIVE and white > 214:  # white core with verified magazine
+        limit = .056
     return role if best < limit and other - best > 0.022 else ""
 
 
@@ -342,12 +344,12 @@ def _quench_gold(bar):
     return gold
 
 
-def _pc_full_fuel(bar):
-    # Immediately after a normal sweep E can shift before the fuel strip
-    # empties. Its orange strip is continuous but the two guards differ.
+def _pc_fuel_strip(bar):
+    # The fuel drains from the right while E shakes. Its continuous left
+    # half and asymmetric guards can still corroborate a shifted, lit glyph.
     r, g, b = bar[40:45].transpose(2, 0, 1)
     fuel = (r > 176) & (g > 103) & (r - b > 65)
-    return (fuel[:, 51:231].mean() > .95 and fuel[:, 20:40].mean() > .65
+    return (fuel[:, 51:141].mean() > .95 and fuel[:, 20:40].mean() > .65
             and fuel[:, 233:246].mean() < .55)
 
 
@@ -407,7 +409,10 @@ def _pc_ammo_pattern(bar):
     median = np.median(contrast, axis=0)
     # Grass behind the transparent meter sometimes shades two gaps. Accept
     # the centre line only if all six diagonals still have visible contrast.
-    return ((median.min() > 6 and (median > 25).sum() >= 5)
+    # On a white floor both the diagonal strokes and the gaps brighten.
+    # Require positive contrast in every slot, including the empty ones.
+    threshold = 9 if np.median(gaps) > 175 else 25
+    return ((median.min() > 6 and (median > threshold).sum() >= 5)
             or (median.min() >= 18 and contrast[2].min() > 25))
 
 
@@ -420,7 +425,7 @@ def _pc_skill_shift(image, role, *, bloom=False):
         if patch.min(2).max() < 173:
             continue
         # Bloom fills the small gaps of a lit E. Isolate the white core
-        # only for a confirmed full cup meter, with the same shape margin.
+        # only for a confirmed meter, with the same separation margin.
         for white in ((214, 227) if bloom else (214,)):
             for y in rows:
                 for x in (3, 2, 4, 1, 5, 0, 6):
@@ -545,7 +550,9 @@ def _pc_quench_icon(value):
     # occupy about 18% of the search strip. Require contrast, the outline
     # and a correlated density pattern before accepting a shifted icon.
     background, level, peak = np.percentile(base, (50, 82, 97))
-    if not (35 <= background <= 125 and level >= 125 and peak - background >= 90):
+    # Cast glare lifts the backing to 148, with the same white strokes at 209.
+    contrast = 60 if peak >= 200 else 90
+    if not (35 <= background <= 150 and level >= 125 and peak - background >= contrast):
         return False
     # The 82nd percentile can land on the flat white core itself.
     windows = np.lib.stride_tricks.sliding_window_view(value > min(190, level), (32, 32))
@@ -558,15 +565,19 @@ def _pc_quench_icon(value):
 
 
 def _pc_quench_identity(image, bar):
-    # The post-cast icon on Q and both glowing guards survive the E cooldown.
-    # Neither proves E or Q readiness. Check the sword and arrow separately.
-    if _quench_gold(bar) is not None:
-        for shift in (0, 40):
-            patch = np.asarray(image.crop((1111 + shift, 631, 1149 + shift, 667)))
-            if _pc_quench_icon(patch.min(2)):
-                heat, prompt = _pc_heat(image, shift, require_chevron=True)
-                return Controls(CINDER, pc=True, heat_full=heat, attack_prompt=heat and prompt)
-    return Controls()
+    if _quench_gold(bar) is None:
+        return Controls()
+    for shift in (0, 40):
+        patch = np.asarray(image.crop((1111 + shift, 631, 1149 + shift, 667)))
+        if _pc_quench_icon(patch.min(2)):
+            break
+    else:
+        # Q can switch to cooldown digits before E recentres. Use its
+        # silhouette for identity only, never to grant a skill here.
+        if (shift := _pc_skill_shift(image, CINDER)) is None:
+            return Controls()
+    heat, prompt = _pc_heat(image, shift, require_chevron=True)
+    return Controls(CINDER, pc=True, heat_full=heat, attack_prompt=heat and prompt)
 
 
 def pc_controls(image):
@@ -587,16 +598,23 @@ def pc_controls(image):
             role = DETECTIVE
         elif _pc_cynthia_meter(bar):
             role = CYNTHIA
-        elif _pc_full_fuel(bar):
+        elif _pc_fuel_strip(bar):
             role = CINDER
         else:
             return _pc_quench_identity(image, bar)
-        x = _pc_skill_shift(image, role, bloom=role == CYNTHIA and _pc_fluff(bar) == 2)
+        bloom = role == DETECTIVE or role == CYNTHIA and _pc_fluff(bar) == 2
+        x = _pc_skill_shift(image, role, bloom=bloom)
         if x is None:
             if smoke is False and _pc_spent_sweep(image, bar):
                 return Controls(CINDER, pc=True, smoke_ready=False)
-            if role == DETECTIVE and not _pc_gravity_full(bar) and _pc_empty_pistol(image, bar):
-                return Controls(DETECTIVE, rounds=0, reload_attack=True, pc=True, gravity=_pc_gravity(bar))
+            if role == DETECTIVE:
+                if _pc_gravity_full(bar):
+                    # The full meter lights up the pistol. Six distinct
+                    # diagonals plus the bar identify it, not a usable E/Q.
+                    if rounds := _pc_rounds(bar):
+                        return Controls(DETECTIVE, rounds=rounds, pc=True)
+                elif _pc_empty_pistol(image, bar):
+                    return Controls(DETECTIVE, rounds=0, reload_attack=True, pc=True, gravity=_pc_gravity(bar))
             return _pc_quench_identity(image, bar)
     ultimate = np.asarray(
         image.crop((1109 + x, 628, 1151 + x, 670)).resize((80, 80)), dtype=np.int16

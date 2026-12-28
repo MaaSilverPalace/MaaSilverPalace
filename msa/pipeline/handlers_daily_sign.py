@@ -8,7 +8,7 @@ from maa.context import Context
 from maa.custom_action import CustomAction
 from maa.custom_recognition import CustomRecognition
 
-from ..flow import Manual
+from ..flow import Manual, PageTimeout
 from ..flow_rewards import claim_returned
 from ..vision import EVENT_NAMES
 from .context import PipelineSession
@@ -108,7 +108,7 @@ def _sign_timeout(
     _argv: CustomAction.RunArg,
     _params: dict[str, Any],
 ) -> bool:
-    raise Manual("未确认活动列表")
+    raise PageTimeout("未确认活动列表")
 
 
 def _sign_after_ready(

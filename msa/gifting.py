@@ -262,7 +262,7 @@ def _open_bag(runner, target):
             control = screens.at(f, "赠礼", 732, 96, 42, 16, .92)
             return (who, control.point) if control else None
 
-        name, pt = stable(runner, profile, attempts=10, blocked=_gift_blocked)
+        name, pt = stable(runner, profile, attempts=10, tolerance=8, blocked=_gift_blocked)
         runner.device.tap(*pt)
         first = runner.until(
             {"gift_visit", "gift_talk", "gift_bag"}, 12, "请进入事务所的赠礼页"
@@ -319,7 +319,7 @@ def _open_bag(runner, target):
             if first.pc:
                 pc_gift.open_dialogue(runner)
             else:
-                _, pt = stable(runner, office_option, blocked=_gift_blocked,
+                _, pt = stable(runner, office_option, tolerance=8, blocked=_gift_blocked,
                                timeout_message="未连续识别访客的「对话」选项")
                 runner.device.tap(*pt)
             first = runner.until({"gift_talk", "gift_bag"}, 18, "未确认访客赠礼菜单")
@@ -334,7 +334,7 @@ def _open_bag(runner, target):
                 return None  # The menu and visitor title fade in separately.
             return who, controls[0].point
 
-        visitor, pt = stable(runner, option, blocked=_gift_blocked)
+        visitor, pt = stable(runner, option, tolerance=8, blocked=_gift_blocked)
         name = visitor
         runner.device.tap(*pt)
         first = runner.until({"gift_bag"}, 12, "未确认礼物库存")

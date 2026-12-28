@@ -73,6 +73,8 @@ def inspect(runner):
         have = s.energy(view)
         if have:
             energy.balance(have)
+        elif energy.balance_field_count(view) > 1:
+            raise Manual("领奖页精力读数冲突，未提交")
         if choice and have and runner.clock() - start <= 3:
             return Offer(
                 choice, have, s.claim_button(view).point, after_gap=attempt > 0
@@ -197,7 +199,7 @@ def weekly_result(runner, row, settings):
             return Offer("weekly", row["before"]["have"], None)
         button = s.weekly_offer(view)
         have = s.energy(view)
-        if s.pc_weekly_offer(view):
+        if s.pc_weekly_layout(view):
             # The PC offer omits the weekly quota. Bind it to the exact
             # ledger entry whose stage count and field F prompt we verified.
             verified_count = (
@@ -207,6 +209,8 @@ def weekly_result(runner, row, settings):
                 and row["task"] == s.battle_task(runner.battle_tier, runner.battle_name)
                 and selected(image, pc=True) == "single"
             )
+            if verified_count and energy.checked_balance(view) is None:
+                return None
         else:
             verified_count = s.at(
                 view, rf"本周可收取奖励次数[：:]{left}/3", 640, 332, 275, 140, 0.94

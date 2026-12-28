@@ -91,7 +91,7 @@ def open_role_menu(runner, first):
             raise Manual(f"{label}入口已变化")
         return label, button.point
 
-    _, point = stable(runner, menu, blocked=profile_blocked)
+    _, point = stable(runner, menu, tolerance=8, blocked=profile_blocked)
     runner.device.tap(*point)
     runner.log("赠礼 · 打开" + label)
 
@@ -147,7 +147,7 @@ def open_companion(runner, target, recipient):
 
     initial = runner.until({"gift_identity"}, 12, "角色姓名不符或未开放同谋", check=ready)
     expected = recipient(initial)
-    who, point = stable(runner, verified, blocked=profile_blocked)
+    who, point = stable(runner, verified, tolerance=8, blocked=profile_blocked)
     runner.log(f"赠礼 · {who} → 同谋")
     runner.device.tap(*point)
     profile = runner.until(

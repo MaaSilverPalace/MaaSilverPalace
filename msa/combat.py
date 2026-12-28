@@ -56,6 +56,7 @@ from .party import Party
 from .practice import local_view
 from .rotation import WAIT, Rotation
 from .states import State, identify
+from .ui_stability import observation_epoch
 from .viewport import PCFrame
 from .vision import USER, as_bgr
 
@@ -140,13 +141,14 @@ def _capture_battle_frame(runner, progress, inputs):
     runner.wait(max(0, inputs.next_frame - runner.clock()))
     tick = runner.clock()
     profiling.combat_frame_mark(tick, backend=getattr(runner.vision, "backend", ""))
-    # A supported PC role can use crops until a scan is inconclusive.
+    # Establish the weekly encounter on a full frame before using crops.
     rotation = inputs.rotation
     local_hud = (
-        progress.pc and not progress.weekly and rotation.previous_role in roles.PC_ADAPTIVE
+        progress.pc and (runner.battle_total == 1 if progress.weekly
+                         else rotation.previous_role in roles.PC_ADAPTIVE)
     )
     image = runner.device.screenshot(pc_crops=True) if local_hud else runner.device.screenshot()
-    feedback = rotation.feedback if local_hud else None
+    feedback = rotation.feedback if local_hud and not progress.weekly else None
     sampled = None
     if feedback is not None:
         from .combat_hud import pc_controls
@@ -447,8 +449,17 @@ def fight(runner, settings):
     _log_strategy(runner, settings, progress.pc)
     input_limit = max(300, settings.seconds * 2)
     profiling.combat_reset()
+    epoch = observation_epoch()
     while runner.clock() - start < settings.seconds and sum(inputs.counts.values()) < input_limit:
         frame = _capture_battle_frame(runner, progress, inputs)
+        if progress.pc and epoch != observation_epoch():
+            # A window pause can outlast the HUD timeout. Never join a combo,
+            # victory or reward-marker pair across it, even after a short move.
+            epoch = observation_epoch()
+            progress.window_resumed(runner.clock())
+            inputs.interrupt()
+            runner.reward_search.reset_pair()
+            continue
         if frame is None:
             continue
         if frame.now - start >= settings.seconds:

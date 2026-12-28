@@ -7,7 +7,7 @@ from . import screens
 
 def office_action(view):
     """F acts on the highlighted row, which can initially be 互动."""
-    from .pc_hud import interaction, office_key, office_rows
+    from .pc_hud import PROMPT_SCORE, interaction, office_key, office_rows
 
     if not view.pc or view.scene != "home" or view.in_menu or screens.overlay(view):
         return None
@@ -15,7 +15,7 @@ def office_action(view):
     if not key:
         return None
     if interaction(view, "对话") and (
-            office_rows(view) or screens.at(view, "对话", 732, 375, 30, 12, .95)):
+            office_rows(view) or screens.at(view, "对话", 732, 375, 30, 12, PROMPT_SCORE)):
         return "F", key.point
     if interaction(view, "互动") and office_rows(view):
         return "wheel", key.point
@@ -31,7 +31,7 @@ def open_dialogue(runner):
             raise Manual("未核实事务所的对话按键，未操作")
         return office_action(view)
 
-    action, _ = stable(runner, read, same=lambda a, b: a == b,
+    action, _ = stable(runner, read, same=lambda a, b: a == b, tolerance=8,
                        timeout_message="未连续确认事务所互动按键，未操作")
     if action == "wheel":
         runner.log("赠礼 · 用滚轮切换到对话")
@@ -44,7 +44,7 @@ def open_dialogue(runner):
 
         # The office HUD can alternate with unknown frames for all six
         # ordinary observations after scrolling. Never send another wheel tick.
-        stable(runner, switched, attempts=9,
+        stable(runner, switched, attempts=9, tolerance=8,
                timeout_message="滚轮切换后未连续确认「对话」旁的 F 键，未按键")
     runner.wait(0)
     runner.device.interact()
@@ -52,7 +52,7 @@ def open_dialogue(runner):
 
 def talk_options(view):
     options = [
-        screens.at(view, text, 961, 430, 230, 146, 0.94)
+        screens.at(view, text, 961, 430, 230, 146, .84)
         for text in ("赠送礼物", "更换访客", "离开")
     ]
     if not all(options):

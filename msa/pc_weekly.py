@@ -5,6 +5,7 @@ import re
 from . import pc_hud, screens
 from .flow import Manual
 from .states import State, identify
+from .ui_stability import observation_epoch
 
 ORB_STAGE = "永恒与瞬息"
 FURNACE = "告别与焚毁"
@@ -18,21 +19,21 @@ def result_exit(view):
         or not screens.at(view, "获得", 639, 189)
         or any(
             re.search(
-                "取消|是否|支付|购买|补充|领取|重试|再来|双倍|失败|复苏|消耗|晶体|稳定剂|付费|不足|充值|精力",
+                "取消|是否|支付|购买|补充|领取|重试|再来|双倍|失败|复苏|消耗|晶体|稳定剂|付费|不足|充值|精力|花费",
                 h.text,
             )
             for h in view.hits if not h.icon
         )
     ):
         return None
-    # The live five-drop case receipt has a lone 确认. Bind it to the two
-    # numeric anchors in the reward row. Never accept a generic confirmation.
+    # The amounts and order vary by case and tier. Require two distinct
+    # quantity labels on the five-card row before accepting a lone 确认.
     if any("确认" in h.text for h in view.hits):
         button = screens.at(view, "确认", 640, 658, 12, 7, .96)
         if (
             not button or not screens.at(view, "历练成功", 639, 159, 23, 10, .84)
-            or not screens.at(view, "8750", 535, 454, 12, 7, .96)
-            or not screens.at(view, "300", 830, 454, 12, 7, .96)
+            or sum(screens.at(view, r"[1-9]\d{2,5}", x, 454, 16, 9, .90) is not None
+                   for x in (437, 535, 633, 731, 830)) < 2
             or any(
                 "确认" in h.text or "退出" in h.text or 490 < h.point[1] < 688
                 for h in view.hits if h is not button and not h.icon
@@ -157,12 +158,30 @@ def furnace_orb(image):
     return matches[0] if len(matches) == 1 else None
 
 
+def _wing_width(image, x, y):
+    """A centred orb grows on approach even when neither it nor the wall shifts."""
+    import numpy as np
+
+    patch = image.crop((x - 118, y - 48, x + 118, y + 48)).convert("RGB")
+    rgb = np.asarray(patch, dtype=np.int16)
+    white = (rgb.min(2) > 165) & (rgb[:, :, 2] >= rgb[:, :, 0] - 9)
+    return int((white.sum(0) >= 3).sum())
+
+
 def _target(view, image, stage):
     if not pc_hud.completed_trial(view):
         return None
     if prompt := screens.world_reward_label(view):
         return ("prompt", *prompt.point)
     if stage == FURNACE:
+        # When a step carries the camera under the orb, only its broad
+        # blue-white ribbon remains overhead. Never treat it as a prompt.
+        import numpy as np
+
+        top = np.asarray(image.crop((230, 0, 1100, 135)).convert("RGB"), dtype=np.int16)
+        ribbon = (top.min(2) >= 170) & (top[:, :, 2] - top[:, :, 0] > 5)
+        if (ribbon.sum(0) >= 4).sum() >= 400:
+            return ("overhead", 0, 0)
         # Up close the wings and their reflection are individually bright.
         # Prefer the core with a full vertical beam over the distant glow.
         if point := orb(image):
@@ -192,11 +211,16 @@ def approach(runner):
     runner.wait(3.5)
     end = runner.clock() + 80
     last = background = previous = None
-    scans = turns = steps = missed = stalls = 0
-    uncovered = False
+    epoch = observation_epoch()
+    scans = turns = steps = missed = stalls = width = 0
+    uncovered = backed_up = False
     while runner.clock() < end:
         runner.wait(.2)
         image = runner.device.screenshot()
+        if epoch != observation_epoch():
+            epoch = observation_epoch()
+            last = background = previous = None
+            missed = stalls = width = 0
         view = runner.vision.read(image)
         state = identify(view)
         if state.key == "weekly_claim":
@@ -229,17 +253,28 @@ def approach(runner):
             wait_for(runner, {"weekly_claim"}, 10)
             return True
         current = _turn_background(image)
+        span = _wing_width(image, x, y) if kind in ("far", "orb") else 0
         if background is not None:
             # At long range the floor moves while the far wall is nearly
             # stationary. The confirmed orb itself must also be stationary
             # before counting a missed movement.
             moved = (previous[0] != kind
+                     or span >= width + 5
                      or max(abs(x - previous[1]), abs(y - previous[2])) >= 5
-                     or _background_changed(background, current))
+                     or _background_changed(background, current, low_contrast=True))
             stalls = 0 if moved else stalls + 1
             if stalls >= 2:
                 raise Manual("周奖励点视角没有变化，已停止移动")
-        background = current
+        background, width = current, span
+        if kind == "overhead":
+            if backed_up:
+                raise Manual("已在周奖励光球下方，未发现稳定的领取提示")
+            backed_up = True
+            previous = goal
+            runner.log("已走到光球下方，短退一步重新确认领取提示")
+            runner.device.walk(0, 110, 210)
+            runner.wait(.48)
+            continue
         if kind == "search":
             if (steps and not uncovered and previous and previous[0] == "orb"
                     and previous[1] < 565):
@@ -260,7 +295,7 @@ def approach(runner):
             runner.wait(.48)
             continue
         previous = goal
-        aim = 615 if kind == "far" else 565
+        aim = 615 if kind == "far" or stage == FURNACE else 565
         if abs(x - aim) > (90 if kind == "far" else 55):
             if turns >= 9:
                 raise Manual("未能对准周奖励光球，已停止移动")
@@ -273,6 +308,7 @@ def approach(runner):
                 raise Manual("未到达周奖励点，停止移动")
             steps += 1
             runner.log(f"周奖励光球 ({x}, {y}) · W 短步靠近")
-            runner.device.walk(0, -110, 950 if kind == "far" else 520)
+            duration = 950 if kind == "far" else 520
+            runner.device.walk(0, -110, 210 if stage == FURNACE and y < 240 else duration)
         runner.wait(.48)
     raise Manual("周奖励点定位超时，未领取")

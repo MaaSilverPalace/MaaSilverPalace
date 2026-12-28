@@ -89,6 +89,29 @@ def test_stale_device_input_is_discarded_without_advancing_rotation(monkeypatch,
     check_combat_frame()
 
 
+@pytest.mark.parametrize("pause", [1, 26])
+def test_pc_pause_discards_pre_pause_finish_and_reacquires_the_same_fight(monkeypatch, pause):
+    from msa.ui_stability import reset_observations
+
+    live = replace(LIVE, seconds=120 - pause)
+    device = Replay(LIVE, END, END, live, live, END, END)
+    device.is_pc = True
+    samples, attacks = [], []
+
+    def scan(_, frame, **kw):
+        samples.append(frame)
+        if len(samples) == 3:
+            device.wait(pause)
+            reset_observations()
+        return frame
+
+    device.combat_action = lambda *_: attacks.append(len(samples))
+    monkeypatch.setattr(combat, "scan", scan)
+    combat.fight(device.runner(), Practice(mode="basic"))
+    assert attacks == [1, 5]
+    assert len(samples) == 7
+
+
 def test_android_gate_flicker_stops_movement_and_uses_latest_prompt():
     partial = panel(MENU, ("开启历练", 710, 379))
     ready = panel(MENU, ("开启历练", 756, 379))

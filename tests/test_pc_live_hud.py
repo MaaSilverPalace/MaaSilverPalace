@@ -9,7 +9,6 @@ from PIL import Image
 from msa import combat, pc_hud, screens
 from tests.test_pc_layout import page
 
-
 CLOCK = (619, 108)
 ESC = (34, 54)
 GOAL = (50, 167)
@@ -108,6 +107,20 @@ def test_missing_exit_key_rechecks_full_scene_then_resumes_local_scans(arena):
     vision.read.assert_called_once_with(image)
 
 
+def test_slow_hud_fallback_does_not_reread_crops_or_keep_them_across_captures(arena, monkeypatch):
+    vision, image, rows = arena
+    line = Mock(wraps=combat.line)
+    monkeypatch.setattr(combat, "line", line)
+    rows[SECOND_HP] = "8237/8657"
+    assert full_scan(vision, image) is None
+    boxes = [call.args[2][:2] for call in line.call_args_list]
+    for box in (CLOCK, GOAL, PARRY, DODGE, HP, SECOND_HP):
+        assert boxes.count(box) == 1
+    # A new scan may even receive a recycled image buffer.
+    rows[SECOND_HP], rows[CLOCK] = "8238/8657", "02:53.64"
+    assert pc_hud.scan(vision, image, 10, view_out={}) == replace(ACTIVE, seconds=173)
+
+
 def test_missing_parry_can_recover_from_complete_full_screen_hotkeys(arena):
     vision, image, rows = arena
     rows.pop(PARRY)
@@ -137,7 +150,20 @@ def test_finished_objective_requires_full_read_and_matching_known_total_after_fa
 def test_weekly_always_checks_boss_and_weekly_clock(arena, goal, timer, result):
     vision, image, rows = arena
     rows[GOAL], rows[CLOCK] = goal, timer
-    assert full_scan(vision, image, 1, weekly=True, stage="告别与焚毁") == result
+    assert full_scan(vision, image, 0, weekly=True, stage="告别与焚毁") == result
+    vision.read.reset_mock()
+    cache = {}
+    assert pc_hud.scan(vision, image, 1, weekly=True, stage="告别与焚毁", view_out=cache) == result
+    assert vision.read.call_count == int(result is None)
+    assert bool(cache) == (result is None)
+
+
+@pytest.mark.parametrize("missing", [CLOCK, ESC, PARRY, SECOND_HP])
+def test_weekly_only_skips_full_scan_with_complete_live_controls(arena, missing):
+    vision, image, rows = arena
+    rows[GOAL], rows[CLOCK] = "击败“生与死”", "09:55.77"
+    rows.pop(missing)
+    full_scan(vision, image, 1, weekly=True, stage="永恒与瞬息")
 
 
 def test_caller_without_scene_cache_still_reads_full_frame(arena):

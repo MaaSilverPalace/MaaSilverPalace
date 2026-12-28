@@ -72,12 +72,14 @@ def test_android_dialogue_reacquires_the_latest_option_after_a_gap(case):
             observed.append(blocked)
         if case == "changed":
             observed.append(profile(GUEST))
-        observed += [ready(739), ready(742)]
-    dev = Replay(*([visit(OTHER)] * 3 + observed + [talk(OTHER)] * 3 + [bag(OTHER)]))
+        observed += [ready(734), ready(742)]
+    shifted = talk(OTHER)
+    shifted.hits[1] = hit("赠送礼物", 894, 383)
+    dev = Replay(*([visit(OTHER)] * 3 + observed + [talk(OTHER), talk(OTHER), shifted, bag(OTHER)]))
     if case == "gap":
         screen, name = gifting._open_bag(client(dev), OTHER)
         assert screen.scene == "gift_bag" and name == OTHER
-        assert dev.inputs == [(782, 442), (742, 410), (886, 383)]
+        assert dev.inputs == [(782, 442), (742, 410), (894, 383)]
     else:
         with pytest.raises(Manual):
             gifting._open_bag(client(dev), OTHER)
@@ -209,9 +211,9 @@ def test_character_menu_to_doorstep_and_bag(initial, flicker):
     menu = View(BASE, [icon("mail", 1019, 188), hit("角色", 396, 315)])
     if flicker:
         gap = View(BASE, [icon("mail", 1019, 188)])
-        settling = View(BASE, [icon("mail", 1019, 188), hit("角色", 402, 315)])
+        settling = View(BASE, [icon("mail", 1019, 188), hit("角色", 395, 315)])
         settled = View(BASE, [icon("mail", 1019, 188), hit("角色", 403, 315)])
-        d.frames = [menu, menu, menu, gap, settling, settled]
+        d.frames = [menu, menu, menu, gap, settling, settled, gap]
     else:
         d.frames = [menu]
     d.routes = [

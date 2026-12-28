@@ -77,16 +77,109 @@ def test_weekly_reward_prompt_does_not_authorize_input_behind_dialog(risk):
     assert pc_weekly._target(view, image, pc_weekly.ORB_STAGE) == expected
 
 
-@pytest.mark.parametrize("edge,expected", [
-    ((117, 116, 117), True), ((117, 83, 117), True),
-    ((50, 220, 50), False), ((65, 60, 65), False),
+def field_row(label="领取奖励", *, background="black", shift=0):
+    """Draw only the selected option, without any OCR text or key legend."""
+    image = Image.new("RGB", screens.BASE, background)
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((663, 353, 822, 397), fill="#282828")
+    draw.line((822, 356, 666, 356, 666, 394, 822, 394), fill="#d6bc64")
+    for y, row in enumerate(pc_ui._FIELD_LABELS[label].split()):
+        for x, count in enumerate(row):
+            for i in range(int(count)):
+                draw.point((709 + shift + 2 * x + i % 2, 370 - shift + 2 * y + i // 2), fill="#dddddd")
+    draw.line((711, 376, 759, 376), fill="#555555")  # A faint scanline across the text.
+    return image
+
+
+def field_view(image, *labels):
+    view = page(*labels)
+    pc_ui.enrich(view, image)
+    pc_hud.enrich(view)
+    return view
+
+
+@pytest.mark.parametrize("label", ["开启历练", "领取奖励"])
+def test_selected_caption_requires_all_four_characters_at_different_exposures(label):
+    for level in (.8, 1.25):
+        image = field_row(label).point(lambda x, level=level: min(255, int(x * level)))
+        assert pc_ui._field_caption(image) == label
+        for x in range(709, 761, 13):
+            masked = image.copy()
+            masked.paste("black", (x, 367, x + 13, 385))
+            assert not pc_ui._field_caption(masked)
+
+
+@pytest.mark.parametrize("background,shift", [("#131313", -1), ("#eeeeee", 2)])
+def test_weekly_tick_and_door_need_a_selected_caption_before_interaction(background, shift):
+    image = field_row(background=background, shift=shift)
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((25, 173, 45, 191), fill="black")
+    draw.rectangle((47, 34, 55, 47), fill="white")
+    assert not pc_hud.completed_trial(field_view(image))
+    draw.line((30, 181, 33, 184, 34, 184, 40, 178), fill="white")
+    view = field_view(image)
+    assert identify(view).key == "weekly_arrived"
+    assert pc_weekly._target(view, image, pc_weekly.ORB_STAGE) == ("prompt", 735, 376)
+    assert not pc_hud.prompt(view, "开启历练")
+    view = field_view(image, ("领取奖励", 732, 378))
+    assert not screens.overlay(view)
+    assert pc_weekly._target(view, image, pc_weekly.ORB_STAGE) == ("prompt", 732, 378)
+    for risk in ("提示", "花费", "付费", "退出历练"):
+        view = field_view(image, (risk, 640, 230))
+        assert pc_weekly._target(view, image, pc_weekly.ORB_STAGE) is None
+    draw.rectangle((663, 353, 822, 361), fill="black")
+    view = field_view(image)
+    assert identify(view).key == "weekly_complete"
+    assert not pc_hud.prompt(view, "领取奖励")
+    draw.rectangle((47, 34, 55, 47), fill="black")
+    assert not pc_hud.completed_trial(field_view(image))
+
+
+@pytest.mark.parametrize("conflict", [
+    ("领取奖品", 732, 375), ("领取奖励", 752, 495), ("领取奖励", 929, 375),
+    ("F1", 630, 375), ("E", 630, 375), ("Esc", 630, 375),
+    ("提示", 640, 230), ("确认购买", 640, 230),
 ])
-def test_office_key_uses_the_edge_across_area_scaling(edge, expected):
-    image = Image.new("RGB", screens.BASE)
-    image.paste(keycap().crop((619, 365, 641, 386)), (619, 390))
-    for row, gray in zip((6, 9, 13), edge, strict=True):
-        image.putpixel((639, 390 + row), (gray,) * 3)
-    assert pc_ui._f_keycap(page(), image, 400) is expected
+def test_selected_caption_does_not_override_conflicting_ocr(conflict):
+    assert not pc_hud.prompt(field_view(field_row(), conflict), "领取奖励")
+
+
+@pytest.mark.parametrize("terrain", ["#121212", "#f2f2f2"])
+def test_map_needs_fixed_marks_and_two_reserves_regardless_of_terrain(monkeypatch, terrain):
+    image = field_row("开启历练", background=terrain)
+    draw = ImageDraw.Draw(image)
+    for x, y in ((127, 42), (73, 95), (180, 95)):
+        draw.ellipse((x - 8, y - 8, x + 8, y + 8), fill="#bbbbbb")
+        draw.ellipse((x - 5, y - 5, x + 5, y + 5), fill="#232323")
+    reserves = [1]
+    monkeypatch.setattr("msa.party.pc_reserves", lambda _: reserves)
+    assert not pc_hud.world_anchor(field_view(image))
+    reserves.append(2)
+    view = field_view(image, ("开启历练", 729, 378))
+    assert pc_hud.world_anchor(view)
+    assert pc_hud.interaction(view, "开启历练").point == (729, 378)
+    assert not pc_hud.prompt(view, "领取奖励")
+    assert not pc_hud.world_anchor(field_view(image, ("提示", 640, 230)))
+    draw.rectangle((707, 368, 762, 383), fill="#282828")
+    assert not pc_hud.prompt(field_view(image), "开启历练")
+    draw.rectangle((118, 33, 136, 51), fill=terrain)
+    assert not pc_hud.world_anchor(field_view(image))
+
+
+@pytest.mark.parametrize("other", ["E", "P", "stem", "blur"])
+def test_office_key_rejects_similar_strokes_without_using_the_border(other):
+    image = keycap()
+    assert pc_ui._f_glyph(image, 375)
+    draw = ImageDraw.Draw(image)
+    if other == "E":
+        draw.line((628, 380, 633, 380), fill="white")
+    elif other == "P":
+        draw.line((633, 371, 633, 375), fill="white")
+    elif other == "stem":
+        draw.rectangle((629, 370, 634, 380), fill="black")
+    else:
+        draw.rectangle((625, 369, 635, 381), fill="grey")
+    assert not pc_ui._f_glyph(image, 375)
 
 
 @pytest.mark.parametrize("rows", [(350,), (350, 400), (400,), ()])

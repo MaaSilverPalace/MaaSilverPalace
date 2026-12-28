@@ -56,7 +56,7 @@ def reveal_clock(runner, arrival, name):
     runner.wait(.7)
 
 
-def _lit_gate(image):
+def _lit_gate(image, *, pc=False):
     """Locate the tall blue-white glow in front of a fast-travel landing."""
     if getattr(image, "size", None) != s.BASE or not hasattr(image, "crop"):
         return None
@@ -67,12 +67,24 @@ def _lit_gate(image):
     rgb = np.asarray(image.crop((390, 35, 710, 470)).convert("RGB"), dtype=np.int16)
     r, g, b = rgb.transpose(2, 0, 1)
     glow = (b >= 240) & (r > 165) & (g >= 187) & (b >= r + 4)
-    rows = np.flatnonzero(glow.sum(axis=1) > 20)
+    # Daylight thins the two vertical edges on PC. The group caption
+    # independently confirms this is a gate before using the lower count.
+    rows = np.flatnonzero(glow.sum(axis=1) > (12 if pc else 20))
     cols = np.flatnonzero(glow.sum(axis=0) > 30)
     if (not 60 <= len(cols) <= 195 or len(rows) < max(150, 1.4 * len(cols))
             or cols[-1] - cols[0] > 220 or np.count_nonzero(glow) < 6500):
         return None
     return 390 + int(np.median(cols)), 35 + int(np.percentile(rows, 5))
+
+
+def pc_gate_caption(view, image):
+    """Recognize the world layout, never infer which stage was selected."""
+    labels = [h for h in view.hits if not h.icon and h.text in GROUP_LABELS and h.score >= .90
+              and 390 <= h.point[0] <= 710 and 15 <= h.point[1] <= 160]
+    if len(labels) == 1 and (gate := _lit_gate(image, pc=True)):
+        x, y = labels[0].point
+        if abs(gate[0] - x) <= 42 and -12 <= gate[1] - y <= 95:
+            return labels[0]
 
 
 def _pc_arrival(runner, name):
@@ -89,7 +101,15 @@ def _pc_arrival(runner, name):
                 or s.unexpected_charge(view)
                 or any(h.text in ("对话", "领取奖励", "咖啡工坊", "解锁训练") for h in view.hits)):
             raise Manual("入口附近画面或交互变化，已停止移动")
-        if view.dark or view.transition or view.scene == "unknown":
+        if view.dark or view.transition:
+            return None
+        if any(h.text in GROUP_BY_NAME and h.text != name and h.score >= .90
+               and 300 <= h.point[0] <= 1040 and h.point[1] < 395 for h in view.hits):
+            raise Manual("落地点副本与目标不符，已停止移动")
+        if any(h.text == "开启历练" or h.text == "F" and 575 < h.point[0] < 690
+               and 310 < h.point[1] < 435 for h in view.hits):
+            in_range = True
+        if view.scene == "unknown":
             return None
         if identify(view).key != "home" or not view.single("menu"):
             raise Manual("已离开传送落地点，停止移动")
@@ -97,9 +117,6 @@ def _pc_arrival(runner, name):
         if gate:
             in_range = True
             return "gate", gate.point
-        if any(h.text == "开启历练" or h.text == "F" and 575 < h.point[0] < 690
-               and 310 < h.point[1] < 435 for h in view.hits):
-            in_range = True
         if not in_range:
             return "walk", view.single("menu").point
 

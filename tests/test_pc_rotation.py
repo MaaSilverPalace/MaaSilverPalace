@@ -5,7 +5,7 @@ from unittest.mock import Mock
 
 import numpy as np
 import pytest
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from msa import combat, party, pc, pc_hud, pc_ui
 from msa import combat_hud as hud
@@ -414,60 +414,36 @@ def test_no_input_when_pc_timer_fades_on_confirmed_last_kill(monkeypatch):
     assert r.device.combat_action.call_count == 1
 
 
-def test_gate_key_with_world_marker_covering_its_right_edge():
+@pytest.mark.parametrize("dx,dy,ink,paper", [(0, 0, 210, 16), (1, 1, 30, 216), (-1, -1, 158, 51)])
+def test_gate_key_uses_only_the_letter_with_a_moving_marker(dx, dy, ink, paper):
     image = Image.new("RGB", (1280, 720))
-    for x, y in [(2, 6), (2, 13), (8, 2), (15, 2), (9, 7), (9, 11), (9, 14),
-                 (14, 6), (13, 10), (9, 5), (9, 16), (16, 10)]:
-        image.putpixel((619 + x, 365 + y), (240, 222, 170))
-
-    def check(label="开启历练", distance=641):
-        v = View(image.size, [
-            Hit(label, (701, 367, 60, 15), .998),
-            Hit("29m", (distance - 13, 387, 26, 11), .985),
-        ], pc=True)
-        pc_ui.enrich(v, image)
-        return pc_hud.prompt(v, label)
-
-    assert check()
-    assert not check("领取奖励")
-    assert not check("对话")
-    assert not check(distance=660)
-    # On 凝结实验 all other F strokes remained visible across three
-    # frames but the diamond crossed (18,10), not the original (16,10).
-    image.putpixel((635, 375), (82, 82, 82))
-    assert not check()
-    for y in range(6, 13):
-        image.putpixel((619 + y + 8, 365 + y), (235, 212, 210))
-    assert check(distance=640)
-    assert not check(distance=660)
-    assert not check("领取奖励")
-    assert not check("对话")
-    image.putpixel((628, 376), (20, 20, 20))
-    assert not check()
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((625, 369, 635, 381), fill=(paper,) * 3)
+    x, y = 628 + dx, 371 + dy
+    draw.line((x, y, x, y + 9), fill=(ink,) * 3)
+    draw.line((x, y, x + 5, y), fill=(ink,) * 3)
+    draw.line((x, y + 4, x + 4, y + 4), fill=(ink,) * 3)
+    draw.line((636, 371, 644, 379), fill="white")
+    view = View(image.size, [Hit("开启历练", (701, 367, 60, 15), .85)], pc=True)
+    pc_ui.enrich(view, image)
+    assert pc_hud.prompt(view, "开启历练")
+    view.hits.append(Hit("G", (623, 366, 15, 18), .98))
+    assert not pc_hud.prompt(view, "开启历练")
 
 
-def test_f_key_requires_caption_and_keycap():
+def test_f_key_requires_caption_and_letter():
     image = Image.new("RGB", (1280, 720))
     view = View(image.size, [Hit("开启历练", (708, 367, 54, 15), 0.99)], pc=True)
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((621, 367, 639, 384), outline="white")
     pc_ui.enrich(view, image)
     assert not any(h.text == "F" for h in view.hits)
-    for x, y in (
-        (2, 6),
-        (2, 13),
-        (8, 2),
-        (15, 2),
-        (20, 9),
-        (9, 7),
-        (9, 11),
-        (9, 14),
-        (14, 6),
-        (13, 10),
-    ):
-        image.putpixel((619 + x, 365 + y), (210, 210, 210))
-    pc_ui.enrich(view, image)
-    assert sum(h.text == "F" for h in view.hits) == 1
-    pc_ui.enrich(view, image)
-    assert sum(h.text == "F" for h in view.hits) == 1
+    draw.line((628, 371, 628, 380), fill="white")
+    draw.line((628, 371, 633, 371), fill="white")
+    draw.line((628, 375, 632, 375), fill="white")
+    for _ in range(2):
+        pc_ui.enrich(view, image)
+        assert sum(h.text == "F" for h in view.hits) == 1
     # Weak OCR guesses in the scene and on the real keycap after a weekly run.
     guesses = [view.hits[0], Hit("F", (557, 381, 16, 18), .587), Hit("F", (624, 369, 12, 10), .85)]
     view = View(image.size, guesses, pc=True)

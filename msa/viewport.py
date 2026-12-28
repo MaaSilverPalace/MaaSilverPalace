@@ -14,7 +14,16 @@ _combat_deadline = ContextVar("combat_deadline", default=None)
 
 
 class StaleFrame(Exception):
-    """No input was dispatched. The combat loop may reacquire the HUD."""
+    """Interrupted or stale combat decision. Reacquire the HUD before a new action."""
+
+
+def control_visible(device, point):
+    """Check the client pixel before accepting a pair, never replay a covered tap."""
+    if not isinstance(device, ScreenDevice) or not point or point == (0, 0):
+        return True
+    check = getattr(device.raw, "ensure_visible", None)
+    # Batch gift observations prefix the tap coordinates with the carousel origin.
+    return check is None or check(*device.point(*point[-2:]))
 
 
 def check_combat_frame():

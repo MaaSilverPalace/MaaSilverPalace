@@ -169,16 +169,6 @@ def validate_queue_options(queue, options):
             coffee.config(values)
 
 
-def _leave_activity(runner, kind):
-    if kind == "coffee":
-        if runner.observe().scene in ("coffee_menu", "coffee_peak"):
-            coffee.exit_menu(runner)
-        return
-    if kind == "gift":
-        runner.return_home()
-        return
-
-
 def _run_selection(session, kind, task, options):
     """A new input is allowed only after the previous receipt has been closed."""
     runner = session.runner
@@ -198,6 +188,7 @@ def _run_selection(session, kind, task, options):
                 runner.log(str(exc))
                 continue
             cleared += 1
+            session.scratch["coffee.progress"] = f"本次已完成 {cleared} 关"
         message = f"普通关卡已通关 · 本次完成 {cleared} 关"
         runner.log(message)
         return message
@@ -233,6 +224,7 @@ def _run_selection(session, kind, task, options):
             message = f"峰值营业 {count} 局 · 古董币 +{spent * 1000:,} · 消耗 {spent} 行程，剩余 {after['have']}"
             if after["have"] - options.get("reserve", 0) < 2:
                 return message
+        session.scratch[f"{kind}.progress"] = message
     return message
 
 
@@ -260,12 +252,18 @@ def _queue_activity(session, _context, _argv, params):
         runner.task = kind
         raise
     if session.scratch.pop("activity.skipped", False) or session.scratch.pop("coffee.skipped", False):
-        status = "skip"
-    if session.current_index + 1 < len(session.queue):
-        _leave_activity(runner, kind)
-        session.cache.invalidate()
+        if progress := session.scratch.get(f"{kind}.progress"):
+            message = f"{progress} · {message}"
+        else:
+            status = "skip"
     runner.task = kind
+    # Keep the verified outcome even when leaving the page fails later.
     finish_task(session, kind, status, message)
+    if session.current_index + 1 < len(session.queue):
+        session.scratch["activity.leaving"] = kind
+        runner.return_home()
+        session.scratch.pop("activity.leaving")
+        session.cache.invalidate()
     return True
 
 

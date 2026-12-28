@@ -91,6 +91,41 @@ def test_wolf_full_gravity_during_refund_finishes_third_shot_before_holding(mode
     assert play(r, 4.7, 3, full=True) != "技能长按"
 
 
+@pytest.mark.parametrize("mode", ["adaptive", "party"])
+def test_wolf_partial_refund_never_replaces_two_full_reads(mode):
+    rot = Rotation(mode)
+    through_link(rot, 6)
+    # Wolf III showed 4 → 5 at +0.907s. Seeing 5 again after a single
+    # reading of 6 discards the pair, without dropping the entire chain.
+    for t, ammo in ((2.107, 5), (2.2, 6), (2.3, 5), (2.4, 6)):
+        assert play(rot, t, ammo, full=True, q=True) == "等待"
+    assert play(rot, 2.6, 6, full=True, q=True) == "技能"
+    assert play(rot, 2.8, 6, full=True) == "等待"
+    assert confirmed(rot, 3.1, 5, full=True) == "技能长按"
+
+
+@pytest.mark.parametrize("shot", [1, 2])
+@pytest.mark.parametrize("drop", [0, 2])
+def test_full_gravity_never_skips_unconfirmed_ammo_spend(shot, drop):
+    rot = Rotation("adaptive")
+    assert confirmed(rot, 0, 6) == "技能"
+    if shot == 2:
+        assert confirmed(rot, .5, 5) == "技能"
+    before = 7 - shot
+    assert play(rot, 1, before, full=True) == "等待"
+    assert play(rot, 1.2, before - drop, full=True) in ("等待", "普攻")
+
+
+def test_stale_ammo_pair_can_restart_only_inside_original_window():
+    rot = Rotation("adaptive")
+    assert confirmed(rot, 0, 6) == "技能"
+    assert play(rot, .5, 5) == "等待"
+    assert play(rot, 1.32, 5) == "等待"
+    assert play(rot, 1.51, 5) == "技能"
+    assert play(rot, 1.7, 4) == "等待"
+    assert play(rot, 3.1, 4) == "普攻"
+
+
 @pytest.mark.parametrize(("start", "impact", "next_move"), [
     (30, 60, "技能"), (90, 100, "技能长按"),
 ])

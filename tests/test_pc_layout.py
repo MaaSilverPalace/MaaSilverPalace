@@ -118,6 +118,17 @@ def test_glowing_gate_needs_the_complete_split_outdoor_strip():
     assert identify(view).key == "home"
 
 
+def test_pc_reward_on_bright_paving_allows_split_sprint_and_faint_mount():
+    view = page(("Alt", 1225, 68), ("Enter", 83, 687), ("功能轮盘Tab", 1202, 689),
+                ("缓行Ctrl", 1214, 662), ("中刺", 1196, 633), ("Shift", 1226, 634),
+                ("F", 630, 375), ("领取奖励", 732, 375))
+    view.hits[3] = replace(view.hits[3], score=.88)
+    view.hits.append(replace(hit("召唤马匹V", 1209, 577), score=.64))
+    pc_hud.enrich(view)
+    assert identify(view).key == "battle_arrived"
+    assert screens.reward_button(view).point == (732, 375)
+
+
 def test_gate_glare_after_role_change_keeps_three_caption_and_key_pairs():
     view = page(("Enter", 82, 687), ("Alt", 1223, 68),
                 ("功能轮盘", 1183, 690), ("Tab", 1226, 690),
@@ -128,6 +139,18 @@ def test_gate_glare_after_role_change_keeps_three_caption_and_key_pairs():
         assert not pc_hud.world_anchor(replace(view, hits=view.hits[:i] + view.hits[i + 1:]))
     assert not pc_hud.world_anchor(replace(view, transition=True))
     assert not pc_hud.world_anchor(replace(view, hits=[*view.hits, hit("消耗x60", 620, 350)]))
+
+
+def test_low_contrast_plaza_uses_complete_shift_ctrl_strip_without_clicking_on_partial_evidence():
+    view = page(("Alt", 1225, 68), ("缓行Ctrl", 1214, 662), ("中刺Shift", 1213, 634),
+                ("观察", 1223, 550), ("召唤马匹V", 1211, 578), ("跳跃", 1206, 606))
+    view.hits[-2] = replace(view.hits[-2], score=.78)
+    view.hits[-1] = replace(view.hits[-1], score=.71)
+    assert pc_hud.world_anchor(view)
+    for i in range(len(view.hits)):
+        assert not pc_hud.world_anchor(replace(view, hits=view.hits[:i] + view.hits[i + 1:]))
+    for text in ("确认", "消耗精力：30", "01:12.83", "击败所有敌人：0/1"):
+        assert not pc_hud.world_anchor(replace(view, hits=[*view.hits, hit(text, 640, 350)]))
 
 
 def test_reflective_floor_requires_independent_outdoor_legends():
@@ -151,8 +174,16 @@ def test_reflective_floor_requires_independent_outdoor_legends():
 
     assert not pc_hud.world_anchor(base)
     assert recover(base, crops)
+    # A bright plaza can leave only Alt/Enter and the truncated Shift
+    # keycap. Re-read the captions, never accept that key on its own.
+    faded = page(("Alt", 1225, 68), ("Enter", 84, 687), ("Shit", 1223, 634))
+    faded.hits[-1] = replace(faded.hits[-1], score=.89)
+    assert recover(faded, crops) and not recover(faded, {})
+    # Four independently positioned captions suffice, even with a missing
+    # mouse or movement label. Two missing rows leave too little evidence.
     for missing in ((1202, 544), (1200, 542), (1179, 573), (1177, 595)):
-        assert not recover(base, {**crops, missing: ""})
+        assert recover(base, {**crops, missing: ""})
+    assert not recover(base, {**crops, (1179, 573): "", (1177, 595): ""})
     for invalid in (
         replace(base, pc=False), replace(base, transition=True),
         replace(base, hits=base.hits[1:]), replace(base, hits=base.hits[:2]),
@@ -160,6 +191,15 @@ def test_reflective_floor_requires_independent_outdoor_legends():
         replace(base, hits=base.hits + [hit("击败所有敌人：0/1", 155, 228)]),
     ):
         assert not recover(invalid, crops)
+
+
+def test_plaza_can_lose_enter_and_misread_the_sprint_suffix():
+    view = page(("Bnter", 69, 687), ("Alt", 1225, 67), ("功能轮盘Tab", 1201, 689),
+                ("缓行", 1198, 661), ("冲刺Shit", 1211, 634), ("召唤马匹V", 1211, 578))
+    view.hits[-1] = replace(view.hits[-1], score=.80)
+    assert pc_hud.world_anchor(view)
+    assert not pc_hud.world_anchor(replace(view, hits=view.hits[2:]))
+    assert not pc_hud.world_anchor(replace(view, hits=view.hits + [hit("支付", 640, 380)]))
 
 
 def test_indoor_lobby_recovers_faded_chat_and_look_but_never_guesses_grab():
@@ -330,6 +370,23 @@ def test_esc_menu_rejects_ambiguous_tiles_and_phone_positions():
     assert not view.single("guide")
     view.hits[-2] = hit("邮箱", 1040, 213, "mail")
     assert not view.single("mail")
+
+
+def test_esc_menu_accepts_small_estate_caption_after_a_gap():
+    menu = page(("城中大事", 300, 319), ("角色", 445, 319),
+                ("地图", 1050, 319), ("侦探行令", 976, 319))
+
+    def estate(x, score):
+        return replace(menu, hits=menu.hits + [Hit("地产", (x - 8, 394, 17, 11), score)])
+
+    device = Mock(is_pc=True)
+    runner = Runner(device, Mock(), Mock(), wait=lambda _: None)
+    runner.task = "estate"
+    runner.vision.read.side_effect = [menu, estate(900, .93), estate(904, .92)]
+    runner.press(estate(902, .99), "estate", "地产")
+    device.tap.assert_called_once_with(904, 399)
+    assert not estate(900, .48).single("estate")
+    assert not estate(975, .95).single("estate")
 
 
 def test_pc_income_only_at_verified_estate_panel():

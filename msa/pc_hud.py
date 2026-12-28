@@ -1,13 +1,18 @@
 """Read PC key legends in the same normalized space as the daily and combat flows."""
 
 import re
+from functools import cache
 
 from . import screens
 from .viewport import PCFrame
 from .vision import Hit
 
 CHAT = r"(?i)(?:…|\.{3})?enter"
-_DIALOG = re.compile("提示|确定|返回登录|退出历练|重新挑战")
+# For a navigation label paired with an independently read interaction key.
+PROMPT_SCORE = .84
+KEY_SUFFIX = r"[A-Za-z0-9]{0,10}"
+_DIALOG = re.compile(r"提示|确定|返回登录|退出历练|重新挑战|消耗精力[：:]?\d*")
+_PROMPT_BLOCKED = re.compile("购买|支付|补充|消耗|放弃|是否|确认|取消|重试|充值|花费|付费")
 
 
 def indoor_sprint(view):
@@ -55,8 +60,8 @@ def office_conflict(view):
 
 def office_rows(view):
     """The two lobby options stay aligned even when OCR joins an icon to a label."""
-    interact = screens.at(view, "互动", 721, 350, 20, 8, .95)
-    talk = screens.at(view, "对话", 721, 400, 20, 8, .95)
+    interact = screens.at(view, "互动", 721, 350, 20, 8, PROMPT_SCORE)
+    talk = screens.at(view, "对话", 721, 400, 20, 8, PROMPT_SCORE)
     return bool(interact and talk and abs(interact.point[0] - talk.point[0]) <= 22
                 and abs(talk.point[1] - interact.point[1] - 50) <= 8)
 
@@ -86,6 +91,7 @@ def world_anchor(view):
         or view.transition
         or view.in_menu
         or screens.overlay(view)
+        or screens.unexpected_charge(view)
         or view.find("battle_exit")
         or any(
             screens.GOAL.fullmatch(h.text)
@@ -101,21 +107,34 @@ def world_anchor(view):
     focus = view.single("office_focus")
     if focus and office_rows(view) and office_key(view):
         return focus
+    if compass := view.single("world_map"):
+        return compass
+    if gate := view.single("gate_landmark"):
+        return gate
     # Accept both the joined and split OCR forms of the key legends.
     wheel = screens.at(view, r"(?i)功能轮盘(?:tab)?", 1201, 690, 38, 11, 0.88)
     walk = screens.at(view, r"(?i)(?:缓行|奔跑)(?:ctrl)?", 1214, 662, 38, 11, 0.88)
+    chat = screens.at(view, CHAT, 84, 687, 27, 13, 0.88)
+    bar = screens.at(view, r"(?i)alt|esc", 1225, 68, 22, 12, 0.78)
+    # Light paving washes out the mount and jump captions together. The
+    # joined Shift/Ctrl keycaps and Alt must independently anchor their rows.
+    faded = (bar and bar.score >= .90 and walk and walk.score >= .90
+             and walk.text.lower().endswith("ctrl")
+             and screens.at(view, r"(?i)[\u4e00-\u9fff]{1,2}shift", 1212, 634, 26, 9, .92)
+             and screens.at(view, "观察", 1220, 550, 22, 9, .92))
+    # Count rows, not the spelling of their keycaps. On pale paving,
+    # Enter and Shift can both be garbled while the captions still match.
     moves = sum(
-        bool(screens.at(view, name, 1210, y, 40, 11, 0.88))
+        bool(screens.at(view, name + KEY_SUFFIX, 1210, y, 40, 11,
+                        .70 if (faded or chat and bar) and y in (578, 606) else .80))
         for name, y in (
             ("抓取", 522),
             ("观察", 550),
-            ("召唤马匹[Vv]?", 578),
-            (r"(?i)跳跃(?:space)?", 606),
-            (r"(?i)冲刺(?:shift)?", 634),
+            ("召唤马匹", 578),
+            ("跳跃", 606),
+            ("冲刺", 634),
         )
     )
-    chat = screens.at(view, CHAT, 84, 687, 27, 13, 0.88)
-    bar = screens.at(view, r"(?i)alt|esc", 1225, 68, 22, 12, 0.78)
     # The expanded office bar moves Alt to the left of the shortcuts. On
     # reflective floors the entire lower-right block may be unreadable.
     shortcut = bar or screens.at(view, "(?i)alt", 722, 68, 18, 10, .88)
@@ -131,12 +150,15 @@ def world_anchor(view):
             or screens.at(view, r"(?i)(?:缓行)?ctrl", 1220, 662, 34, 10, .85)
         ):
             return shortcut
-    if (wheel or walk) and moves >= 3 and (chat or bar):
-        return wheel or walk
+    if moves >= 2 and (chat or bar):
+        outdoor = screens.at(view, "功能轮盘" + KEY_SUFFIX, 1201, 690, 38, 11, .84)
+        movement = screens.at(view, "(?:缓行|奔跑)" + KEY_SUFFIX, 1214, 662, 38, 11, .84)
+        if outdoor and movement or moves >= 3 and (outdoor or movement):
+            return outdoor or movement
 
     # Against a glowing gate the captions can merge with their keycaps.
     # Require both distant anchors plus three independent caption/key rows.
-    if (wheel and walk and chat and bar and not screens.unexpected_charge(view)
+    if (wheel and walk and chat and bar
             and screens.at(view, "(?i)Shift", 1225, 634, 17, 9, .85)
             and screens.at(view, "(?i)Ctrl", 1227, 662, 17, 9, .90)):
         if (screens.at(view, "(?i)Tab", 1226, 690, 17, 9, .90)
@@ -147,33 +169,20 @@ def world_anchor(view):
                 and screens.at(view, "(?i)V", 1235, 578, 10, 8, .60 if mount else .78)):
             return wheel
 
-    # Pale paving hides the short mouse captions and merges Jump with
-    # the spacebar. Match the four outdoor captions in their own rows,
-    # regardless of whether OCR attached a remapped key name.
-    suffix = r"[A-Za-z0-9]{0,10}"
-    outdoor = screens.at(view, "功能轮盘" + suffix, 1201, 690, 38, 11, .90)
-    if (outdoor and (bar or chat)
-            and screens.at(view, "(?:缓行|奔跑)" + suffix, 1214, 662, 38, 11, .88)
-            and screens.at(view, "冲刺" + suffix, 1212, 634, 40, 10, .90)
-            # On bright pavement this label scored .73 in consecutive
-            # frames. Require both distant HUD anchors for weaker reads.
-            and screens.at(view, "召唤马匹" + suffix, 1210, 578, 40, 10,
-                           .70 if chat and bar else .82)):
-        return outdoor
-
-    # Leaving a case returns to the previous outdoor gate. On sunlit stone
-    # the mouse and jump captions can disappear together. Require the exact
-    # gate interaction, sprint and either mounted travel or both lower keys.
+    # The F prompt survives glare on the courtyard. It can replace a faded
+    # mount row when Alt and the joined sprint/walk captions are still clear.
     if (
-        wheel and screens.at(view, "(?i)alt", 1225, 68, 22, 12, .90)
-        and screens.at(view, "(?i)冲刺shift", 1212, 634, 32, 10, .85)
-        and (screens.at(view, "召唤马匹[Vv]", 1210, 578, 40, 10, .88)
-             or chat and screens.at(view, "(?i)缓行ctrl", 1214, 662, 38, 11, .80))
-        and screens.at(view, "F", 630, 375, 12, 8, .88)
-        and screens.at(view, "开启历练", 732, 375, 15, 8, .95)
-        and prompt(view, "开启历练")
+        screens.at(view, "F", 630, 375, 12, 8, .88)
+        and screens.at(view, "(?i)alt", 1225, 68, 22, 12, .90)
+        and screens.at(view, "(?i)(?:冲刺)?shif?t", 1212, 634, 32, 10, .85)
+        and (label := screens.at(view, "开启历练|领取奖励", 732, 375, 24, 11, PROMPT_SCORE))
+        and prompt(view, label.text)
     ):
-        return wheel
+        if walk and walk.score >= .90 and walk.text.lower().endswith("ctrl"):
+            return walk
+        if wheel and (screens.at(view, "召唤马匹[Vv]", 1210, 578, 40, 10, .88)
+                      or chat and screens.at(view, "(?i)缓行ctrl", 1214, 662, 38, 11, .80)):
+            return wheel
 
     # Indoors the horse and jump actions disappear. In the café sprint is
     # hidden too. Require an intact pair of controls in the same layout.
@@ -214,14 +223,14 @@ def interaction(view, label):
 
 
 def prompt(view, label):
-    """Identify the F legend without depending on the world classification."""
+    """Match the highlighted field caption or a unique text and key pair."""
     if (
         not getattr(view, "pc", False)
         or view.dark or view.transition
         or view.guard
         or any(
             _DIALOG.fullmatch(h.text)
-            or re.search("购买|支付|补充|消耗|放弃|是否|确认|取消|重试|充值|花费|付费", h.text)
+            or _PROMPT_BLOCKED.search(h.text)
             for h in view.hits
             if not h.icon and h.score >= 0.6
         )
@@ -232,13 +241,29 @@ def prompt(view, label):
         for h in view.hits
         if not h.icon
         and h.text == label
-        and h.score >= 0.95
+        and h.score >= PROMPT_SCORE
         and 650 < h.point[0] < 1050
         and 235 < h.point[1] < 510
     ]
-    if len(hits) != 1:
+    visual = view.single("field_action")
+    if visual and (visual.text != label or any(
+        not h.icon and h.score >= PROMPT_SCORE and h.text != label
+        and 696 < h.point[0] < 785 and abs(h.point[1] - 375) <= 12
+        and re.fullmatch(r"[\u4e00-\u9fff]{2,}", h.text) for h in view.hits
+    )):
         return None
-    x, y = hits[0].point
+    if len(hits) > 1 or not (hits or visual):
+        return None
+    if visual and hits and (abs(hits[0].point[0] - visual.point[0]) > 36
+                            or abs(hits[0].point[1] - visual.point[1]) >= 15):
+        return None
+    # Overlay detection exempts only the exact OCR hit paired with this row.
+    target = hits[0] if hits else visual
+    x, y = target.point
+    if any(not h.icon and h.score >= .88 and h.text.upper() != "F"
+           and re.fullmatch("[A-Za-z0-9]{1,10}", h.text)
+           and abs(h.point[0] - 630) <= 16 and abs(h.point[1] - y) < 15 for h in view.hits):
+        return None
     prompts = [
         h
         for h in view.hits
@@ -247,7 +272,7 @@ def prompt(view, label):
         and 25 < x - h.point[0] < 180
         and abs(y - h.point[1]) < 15
     ]
-    return hits[0] if len(prompts) == 1 else None
+    return target if len(prompts) == 1 or (visual and not prompts) else None
 
 
 def completed_trial(view):
@@ -257,15 +282,19 @@ def completed_trial(view):
         and not view.in_menu and not screens.overlay(view)
         and not any(
             screens.WEEKLY_CLOCK.fullmatch(h.text) or screens.GOAL.fullmatch(h.text)
-            or re.search("重试|挑战失败|战斗失败|放弃|点击|支付|购买|击败", h.text)
+            or _DIALOG.fullmatch(h.text)
+            or _PROMPT_BLOCKED.search(h.text)
+            or re.search("挑战失败|战斗失败|点击|击败", h.text)
             for h in view.hits if not h.icon and h.score >= .60
         )
         # The checkmark may be merged into the left edge of the objective.
         # The white bloom can wash out this caption at arm's length. Require
         # an additional independent F + reward pair for the lower threshold.
-        and screens.at(view, "历练完成", 74, 180, 14, 8,
-                       .78 if screens.world_reward_label(view) else .90) is not None
-        and screens.at(view, "(?i)esc", 46, 60, 8, 6, .70) is not None
+        and (view.single("trial_complete") is not None or (
+            screens.at(view, "历练完成", 74, 180, 14, 8,
+                       .78 if screens.world_reward_label(view) else .85) is not None
+            and screens.at(view, "(?i)esc", 46, 60, 8, 6, .70) is not None
+        ))
     )
 
 
@@ -310,9 +339,12 @@ def _controls(vision, image):
     return False
 
 
-def _objective(vision, image, expected_total=0):
+def _objective(vision, image, expected_total=0, weekly_stage=None):
     from .combat import line
 
+    if weekly_stage is not None:
+        title = line(vision, image, (50, 167, 183, 194))
+        return (0, 1) if weekly_goal(None, weekly_stage, title) else None
     readings = []
     for box in ((50, 167, 183, 194), (51, 168, 181, 191)):
         text = line(vision, image, box)
@@ -437,25 +469,36 @@ def visible_timer(image):
     return len(strokes) >= 4 and strokes[-1] - strokes[0] >= 14 and np.diff(strokes).max() >= 2
 
 
-def _live_hud(vision, image, expected_total):
+def _frame_reader(vision, image):
+    # A full scene scan may follow a failed local check on this same capture.
+    # Cache even inconclusive readings, never across screenshots.
+    @cache
+    def read(probe, *args):
+        return probe(vision, image, *args)
+
+    return read
+
+
+def _live_hud(vision, image, expected_total, read=None, *, weekly=False, stage=""):
     """Check the active PC arena before paying for a full scene read."""
     from .combat import Hud, line
 
-    if not visible_timer(image):
+    if (weekly and (expected_total != 1 or not stage)) or not visible_timer(image):
         return None
-    seconds = _clock(vision, image)
-    if not seconds or seconds > 300:
+    read = read or _frame_reader(vision, image)
+    seconds = read(_clock, weekly)
+    if not seconds or seconds > (600 if weekly else 300):
         return None
     if not any(line(vision, image, rect, threshold=.70).lower() == "esc"
                for rect in ((34, 54, 63, 70), (32, 54, 64, 70))):
         return None
-    goal = _objective(vision, image, expected_total)
+    goal = read(_objective, expected_total, stage if weekly else None)
     if not goal:
         return None
     kills, total = goal
     if not (0 <= kills < total <= 30 and expected_total in (0, total)):
         return None
-    if _controls(vision, image) and (hp := _health(vision, image)):
+    if read(_controls) and (hp := read(_health)):
         return Hud(kills, seconds, (640, 360), hp, total)
 
 
@@ -466,42 +509,37 @@ def scan(vision, image, expected_total, *, weekly=False, stage="", view_out=None
     read for this frame, so callers can classify the same frame without a
     second full-screen recognition.
     """
-    if not weekly and view_out is not None and (hud := _live_hud(vision, image, expected_total)):
+    read = _frame_reader(vision, image)
+    if view_out is not None and (hud := _live_hud(
+            vision, image, expected_total, read, weekly=weekly, stage=stage)):
         return hud
     if isinstance(image, PCFrame):
         image = image.full()
     view = vision.read(image)
     if view_out is not None:
         view_out["view"] = view
-    return _classify(vision, image, view, expected_total, weekly=weekly, stage=stage)
-
-
-def _classify(vision, image, view, expected_total, *, weekly=False, stage=""):
-    from .combat import Hud, line
+    from .combat import Hud
 
     if not _clear(view):
         return None
-    if not _controls(vision, image):
+    if not read(_controls):
         return battle(view, expected_total=expected_total, weekly=weekly, stage=stage)
-    if weekly:
-        if not weekly_goal(view, stage, line(vision, image, (50, 167, 183, 194))):
+    goal = read(_objective, expected_total, stage if weekly else None)
+    if not goal:
+        if weekly:
             return battle(view, expected_total=expected_total, weekly=True, stage=stage)
-        kills, total = 0, 1
-    else:
-        goal = _objective(vision, image, expected_total)
-        if not goal:
-            return None
-        kills, total = goal
+        return None
+    kills, total = goal
     if not (0 < total <= 30 and kills <= total and expected_total in (0, total)):
         return None
-    seconds = _clock(vision, image, weekly)
+    seconds = read(_clock, weekly)
     if seconds is None:
         # The PC timer vanishes before the objective fades. This observation
         # cannot establish a new encounter or authorize any combat input.
         if expected_total == total == kills:
             return Hud(kills, total=total)
         return None
-    if 0 < seconds <= (600 if weekly else 300) and (hp := _health(vision, image)):
+    if 0 < seconds <= (600 if weekly else 300) and (hp := read(_health)):
         return Hud(kills, seconds, (640, 360), hp, total)
     return None
 

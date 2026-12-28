@@ -3,11 +3,20 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from typing import TypeVar
+from contextvars import ContextVar
 
 from . import failure_trace
 
-T = TypeVar("T")
+_epoch = ContextVar("observation_epoch", default=0)
+
+
+def observation_epoch() -> int:
+    return _epoch.get()
+
+
+def reset_observations() -> None:
+    """Do not join samples across a window interruption in this run."""
+    _epoch.set(_epoch.get() + 1)
 
 
 def near(first: Sequence[int], second: Sequence[int], tolerance: int) -> bool:
@@ -17,7 +26,7 @@ def near(first: Sequence[int], second: Sequence[int], tolerance: int) -> bool:
     )
 
 
-def stable_pair(
+def stable_pair[T](
     wait: Callable[[float], None],
     observe: Callable[[int], T | None],
     matches: Callable[[T, T], bool],
@@ -32,13 +41,26 @@ def stable_pair(
     Callers raise on unsafe changes. Consume the latest sample, never old coordinates.
     """
     previous = None
+    epoch = observation_epoch()
     label = getattr(observe, "__qualname__", "observe").replace(".<locals>", "")
-    for index in range(attempts):
+    limit = attempts
+    # A late window interruption can require one new pair, never a full restart.
+    for index in range(attempts + 2):
+        if index >= limit:
+            break
         if index:
             wait(interval)
         try:
             current = observe(index)
+            observed = observation_epoch()
+            if epoch != observed:
+                previous = None
             confirmed = current is not None and previous is not None and matches(previous, current)
+            if epoch != observation_epoch():
+                epoch = observation_epoch()
+                limit = attempts + 2
+                if epoch != observed:  # visibility check interrupted this match
+                    current, confirmed = None, False
         except Exception:
             failure_trace.event("check", check=label, sample=index + 1, result="blocked")
             raise
@@ -51,5 +73,5 @@ def stable_pair(
         if confirmed:
             return previous, current
         previous = current
-    failure_trace.event("timeout", check=label, attempts=attempts)
+    failure_trace.event("timeout", check=label, attempts=limit)
     return None

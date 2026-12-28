@@ -142,6 +142,10 @@ class Manual(RuntimeError):
     pass
 
 
+class PageTimeout(Manual):
+    """A navigation timeout, never a failed payment or receipt check."""
+
+
 class ActivityLocked(Manual):
     """Known prerequisite missing before any spending. Other tasks may proceed."""
 

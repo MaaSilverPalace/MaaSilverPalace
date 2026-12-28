@@ -10,7 +10,7 @@ from maa.custom_recognition import CustomRecognition
 
 from .. import estate as estate_mod
 from .. import screens
-from ..flow import Manual
+from ..flow import Manual, PageTimeout
 from ..states import State
 from .context import PipelineSession
 from .daily_common import blocked_message, require_platform
@@ -121,7 +121,7 @@ def _estate_timeout(
     _argv: CustomAction.RunArg,
     _params: dict[str, Any],
 ) -> bool:
-    raise Manual("未确认地产余额或领取状态")
+    raise PageTimeout("未确认地产余额或领取状态")
 
 
 def _estate_check_only(
