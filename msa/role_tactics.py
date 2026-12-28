@@ -80,6 +80,9 @@ class Tactics:
     def charge_spent(self, c) -> bool:
         return not self.charge(c)
 
+    def after_hold(self, rot, c, prev, h, now):
+        return None
+
     def quenching(self, rot, c, h, seconds) -> bool:
         return False
 
@@ -243,11 +246,90 @@ class CinderTactics(Tactics):
         return Move("普攻长按", "热能剑与蓄力提示均已亮起", hold=True)
 
 
+@dataclass
+class _SugarCheck:
+    retry: bool
+    lit_at: float | None = None
+    before_hit: tuple[int, int] | None = None
+
+
 class CynthiaTactics(Tactics):
     """Sugar hold and PC jump follow-ups that follow fluff tiers."""
 
+    RETRY_HOLD = Move("普攻长按", "糖杯与蓄力提示持续亮起，复核后补按一次", hold=True)
+    # A second bounce can still add fluff 2.94s after E. The follow-up
+    # input window closes earlier than the landing animation.
+    LANDING = 3.25
+    HOLD_SETTLE = 1.7
+
+    def entry_ready(self, rot, c, h, now, seconds):
+        recovery = 3 if h.hold_health else self.HOLD_SETTLE
+        if c.pc and (now < h.jump_until or (h.spent and 0 <= now - h.last_hold < recovery)):
+            return True
+        return super().entry_ready(rot, c, h, now, seconds)
+
+    def after_hold(self, rot, c, prev, h, now):
+        check = rot.memo.get("sugar_check")
+        gap = now - h.last_hold
+        if not c.pc or not h.spent or gap > 3:
+            rot.memo.pop("sugar_check", None)
+            h.hold_health = None
+            return None
+        if check is None and not h.hold_health and gap >= self.HOLD_SETTLE:
+            return None
+        # Keep the original health bar through the confirmation frame. A
+        # changed target or a different maximum invalidates the whole retry.
+        before_hit = check.before_hit if check else None
+        before = before_hit or h.hold_health
+        if ((check or h.hold_health) and h.hold_kills != rot.kills) or (before and any(
+            life and (life[1] != before[1] or life[0] <= 0 or (before_hit and life[0] >= before[0]))
+            for life in (prev.health, c.health)
+        )):
+            rot.memo.pop("sugar_check", None)
+            h.hold_health = None
+            return rot.wait("目标或生命变化，取消蓄力补按")
+        if before and (c.health is None or (check is None and prev.health is None)):
+            if check:
+                check.lit_at = None
+            return rot.wait("复核蓄力后的生命")
+        # Being hit can hide the HUD and discard the animation check.
+        # Rebuild it from two new full-cup reads *after* the hit, never
+        # from a stale key prompt or a switch to a different health bar.
+        if (check is None and h.hold_health
+                and 1 <= gap < 3 and max(h.last_skill, h.last_ultimate) < h.last_hold
+                and self.charge(c) and self.charge(prev)
+                and all(life[0] < h.hold_health[0] for life in (prev.health, c.health))):
+            rot.memo["sugar_check"] = check = _SugarCheck(retry=False, before_hit=h.hold_health)
+            h.hold_health = None
+        if check is None:
+            # A brief HUD gap can erase the follow-up without ending the
+            # actual hold. Keep E and Q out of this same animation window.
+            return rot.wait("等待糖杯消耗确认") if gap < self.HOLD_SETTLE else None
+        # On PC a successful hold took up to 1.52s to empty the cup. An E
+        # after 1s could cancel it. Protect the animation before checking
+        # for two fresh full-cup readings. Interrupts discard the check.
+        # Preserve a confirmed full-meter finisher once the hold can resolve.
+        finisher = c.skill and self.enabled(c, SKILL_ACTION) and c.fluff == prev.fluff == 2
+        if gap >= self.HOLD_SETTLE and (check.retry or finisher):
+            del rot.memo["sugar_check"]
+            h.hold_health = None
+            return None
+        if gap >= self.HOLD_SETTLE and self.charge(c):
+            if gap >= 2 and check.lit_at is not None and 0 < now - check.lit_at <= .8:
+                return self.RETRY_HOLD
+            check.lit_at = now
+        else:
+            check.lit_at = None
+        return rot.wait("等待糖杯消耗确认")
+
+    def allow_ultimate(self, rot, c, prev, h, now, seconds):
+        # An airborne Q can be ignored by the game and cost the entire combo.
+        return not c.pc or now >= h.jump_until
+
     def short_skill(self, rot, c, h, now):
         if not self.enabled(c, SKILL_ACTION) or not c.skill:
+            return None
+        if c.pc and c.ultimate and not h.locked and c.fluff != 2 and self.enabled(c, ULTIMATE_ACTION):
             return None
         gap = now - h.last_skill
         if gap >= 5:
@@ -261,11 +343,20 @@ class CynthiaTactics(Tactics):
         return now - h.last_skill < self.spec.recovery
 
     def jump_followups(self, rot, c, prev, h, now, seconds, quenching):
-        if not (c.pc and rot.bounces and self.enabled(c, SKILL_ACTION)):
+        if not (c.pc and self.enabled(c, SKILL_ACTION)):
             return None
         # The first jump is longer. Do not queue the second bounce
         # until the first one actually raised the meter.
         gap = now - h.last_skill
+        # A basic attack or a missing HUD cancels the combo, but neither
+        # proves that the jump has ended. A late-lit Q or cup still waits.
+        if now < h.jump_until and (not rot.bounces or gap > 2.25 or not c.skill) and (
+            (c.ultimate and not h.locked and self.enabled(c, ULTIMATE_ACTION))
+            or (self.charge(c) and not h.spent)
+        ):
+            return rot.wait("跳跃派生结束，等待落地后再蓄力或释放绝技")
+        if not rot.bounces:
+            return None
         if gap > 2.25 or not c.skill:
             rot.bounces = 0
             rot.bounce_fluff = None
@@ -274,11 +365,11 @@ class CynthiaTactics(Tactics):
             return rot.wait("等待跳跃派生时机")
         if c.fluff == prev.fluff == 2:
             return Move("技能", "蓬松度已满，释放强化技能", SKILL)
-        if rot.bounces == 1 and c.fluff in (0, 1):
+        if rot.bounces == 1 and c.fluff is not None and 0 <= c.fluff < 2:
             return Move("技能", "提球后第一次派生攻击", SKILL)
         if (
             rot.bounces == 2
-            and c.fluff == 1
+            and c.fluff is not None and c.fluff < 2
             and rot.bounce_fluff is not None
             and c.fluff > rot.bounce_fluff
         ):
@@ -301,7 +392,12 @@ class CynthiaTactics(Tactics):
         return None
 
     def sent(self, rot, move, c, now, seconds) -> None:
+        if c.pc and move.hold:
+            rot.memo["sugar_check"] = _SugarCheck(retry=move == self.RETRY_HOLD)
+            rot.history[c.role].hold_health = None if move == self.RETRY_HOLD else c.health
+            rot.history[c.role].hold_kills = rot.kills
         if c.pc and move.name == "技能":
+            rot.history[c.role].jump_until = now if c.fluff == 2 else now + self.LANDING
             if c.fluff == 2:
                 rot.bounces = 0
                 rot.bounce_fluff = None

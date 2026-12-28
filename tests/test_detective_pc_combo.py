@@ -79,6 +79,18 @@ def test_full_gravity_on_entry_preempts_both_opener_and_q():
     assert play(rot, 1.2, 5, q=True) == "绝技"
 
 
+@pytest.mark.parametrize("mode", ["adaptive", "party"])
+def test_wolf_full_gravity_during_refund_finishes_third_shot_before_holding(mode):
+    # Wolf III: 4 -> 3 -> 2 -> 4. A hold at the first full meter
+    # consumed the third round instead of the gravity bar.
+    r = Rotation(mode)
+    through_link(r, 4)
+    assert confirmed(r, 1.9, 4, full=True) == "技能"
+    assert play(r, 2.3, 4, full=True) == "等待"
+    assert confirmed(r, 2.6, 3, full=True) == "技能长按"
+    assert play(r, 4.7, 3, full=True) != "技能长按"
+
+
 @pytest.mark.parametrize(("start", "impact", "next_move"), [
     (30, 60, "技能"), (90, 100, "技能长按"),
 ])

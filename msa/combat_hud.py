@@ -37,7 +37,7 @@ class Controls:
     attack_prompt: bool = False
     reactor: bool = False
     reload_attack: bool = False
-    fluff: int | None = None
+    fluff: float | None = None
     pc: bool = False
     # Tinsley readings. None means unreadable, never inferred from tap count.
     form: str | None = None
@@ -97,9 +97,9 @@ def _patch(image, center, radius):
     )
 
 
-def _shape(patch):
+def _shape(patch, *, white=214):
     n = patch.shape[0] // 8
-    return (patch.min(2) > 214).reshape(8, n, 8, n).mean((1, 3))
+    return (patch.min(2) > white).reshape(8, n, 8, n).mean((1, 3))
 
 
 def _distance(shape, role, key):
@@ -234,7 +234,7 @@ _PC_SKILLS = {
 }
 
 
-def _pc_skill(patch):
+def _pc_skill(patch, *, white=214):
     # Fire effects tint even a lit E glyph orange. Normalize only a high
     # contrast icon. A dim cooldown or an empty button stays unrecognized.
     value = patch.min(2)
@@ -245,7 +245,7 @@ def _pc_skill(patch):
         bright = value > low + 0.74 * (high - low)
         shape = bright.reshape(8, 4, 8, 4).mean((1, 3))
     else:
-        shape = _shape(patch)
+        shape = _shape(patch, white=white)
     matches = sorted(
         (min(np.abs(shape - ref).mean() for ref in forms), role)
         for role, forms in _PC_SKILLS.items()
@@ -281,18 +281,33 @@ def _pc_sugar(bar):
 
 
 def _pc_fluff(bar):
-    # The warm segmented strip grows by half per successful bounce.
+    # Keep the original 0..2 scale. Quarter fills also occur between jumps.
     r, g, _ = bar[44:48, 16:233].transpose(2, 0, 1)
     lit = (r > 215) & (g > 123)
-    left, right = lit[:, :92].mean(), lit[:, -92:].mean()
-    if left > 0.8 and right > 0.8:
-        return 2
-    if left > 0.8 and right < 0.12:
-        return 1
-    return 0 if max(left, right) < 0.12 else None
+    # Ignore the glow at the moving tip. A hole or a partially filled
+    # segment cannot authorize a follow-up or a full-meter skill.
+    parts = lit[:, :216].reshape(4, 4, 54)[:, :, 8:50].mean((0, 2))
+    filled = parts > .78
+    if ((parts > .12) & ~filled).any() or (filled[1:] & ~filled[:-1]).any():
+        return None
+    return int(filled.sum()) / 2
 
 
-def _pc_heat(image, shift):
+def _pc_cynthia_meter(bar):
+    # During a jump E can slide 3 px. Require the two orange ends of
+    # Cynthia's meter and the sugar cup before searching a wider area.
+    r, g, b = bar.transpose(2, 0, 1)
+    orange = (r > 125) & (r - g > 50) & (r - b > 50)
+    if orange[24:40, 254:276].mean() <= .26:
+        return False
+    # The full-meter flash turns either end pale yellow on the PC HUD.
+    # Keep the cup and both guards mandatory, including during the flash.
+    if _pc_fluff(bar) == 2:
+        orange |= (r > 223) & (g > 153) & (r - b > 14)
+    return orange[40:50, 6:16].mean() > .55 and orange[40:50, 233:243].mean() > .55
+
+
+def _pc_heat(image, shift, *, require_chevron=False):
     # The orange bar also glows during quench. Require the centre sword,
     # surrounding blades AND the separate left-click prompt above the ring.
     r, g, b = np.asarray(image.crop((0, 608, 743, 648)), dtype=np.int16).transpose(
@@ -305,16 +320,43 @@ def _pc_heat(image, shift):
     full = bool(lit[:, 641:652].sum() > 141 and sum(n > 14 for n in swords) >= 6)
     x = 1078 + shift
     arrow = np.asarray(image.crop((x - 10, 545, x + 11, 576))).min(2) > 193
-    return full, bool(42 <= arrow.sum() <= 360)
+    prompt = bool(42 <= arrow.sum() <= 360)
+    if require_chevron and prompt:
+        # E may still be cooling. A real charge prompt has a white cap,
+        # hollow centre and a separate tapering tip, even under fire effects.
+        prompt = any(
+            arrow[y:y+3, x:x+10].sum() >= 24
+            and arrow[y+5:y+8, x+3:x+7].sum() <= 3
+            and arrow[y+9:y+13, x+2:x+7].sum() >= 9
+            for y in range(2, 8) for x in range(1, 11)
+        )
+    return full, prompt
 
 
-def _pc_smoke(bar):
-    """Only a quench bar with a visibly empty tail can re-arm the skill."""
+def _quench_gold(bar):
     r, g, b = bar.transpose(2, 0, 1)
     gold = (r > 191) & (g > 150) & (r - b > 67)
     # Both ends of the weapon light up during quench, even with a cold sword.
     if gold[37:51, :36].mean() < .30 or gold[37:51, 233:246].mean() < .30:
         return None
+    return gold
+
+
+def _pc_full_fuel(bar):
+    # Immediately after a normal sweep E can shift before the fuel strip
+    # empties. Its orange strip is continuous but the two guards differ.
+    r, g, b = bar[40:45].transpose(2, 0, 1)
+    fuel = (r > 176) & (g > 103) & (r - b > 65)
+    return (fuel[:, 51:231].mean() > .95 and fuel[:, 20:40].mean() > .65
+            and fuel[:, 233:246].mean() < .55)
+
+
+def _pc_smoke(bar):
+    """Only a quench bar with a visibly empty tail can re-arm the skill."""
+    gold = _quench_gold(bar)
+    if gold is None:
+        return None
+    g = bar[:, :, 1]
     tail = bar[40:45, 213:232]
     if (tail.max(2) < 125).mean() > .7:
         return False
@@ -369,7 +411,7 @@ def _pc_ammo_pattern(bar):
             or (median.min() >= 18 and contrast[2].min() > 25))
 
 
-def _pc_skill_shift(image, role):
+def _pc_skill_shift(image, role, *, bloom=False):
     # Only the E glyph moves. Keep the original layout for Q and the mouse.
     # The pistol shifted up to 3px horizontally in the PC wolf trial.
     rows = (1,) if role == DETECTIVE else (1, 0, 2)
@@ -377,10 +419,13 @@ def _pc_skill_shift(image, role):
         patch = np.asarray(image.crop((1185 + shift, 569, 1223 + shift, 603)))
         if patch.min(2).max() < 173:
             continue
-        for y in rows:
-            for x in (3, 2, 4, 1, 5, 0, 6):
-                if _pc_skill(patch[y:y+32, x:x+32]) == role:
-                    return shift
+        # Bloom fills the small gaps of a lit E. Isolate the white core
+        # only for a confirmed full cup meter, with the same shape margin.
+        for white in ((214, 227) if bloom else (214,)):
+            for y in rows:
+                for x in (3, 2, 4, 1, 5, 0, 6):
+                    if _pc_skill(patch[y:y+32, x:x+32], white=white) == role:
+                        return shift
     return None
 
 
@@ -482,6 +527,48 @@ def _pc_dim_skill_shift(image, template):
     return None
 
 
+_QUENCH_ICON = _glyph(
+    "00000000 10014510 41016531 00112420 13565730 15366420 34432310 12310000"
+)
+
+
+def _pc_quench_icon(value):
+    # Cheap fixed-contrast check first. The PC icon can shake sideways.
+    base = value[2:-2]
+    bright = base > 148
+    for dx in range(7):
+        shape = bright[:, dx:dx+32].reshape(8, 4, 8, 4).mean((1, 3))
+        if np.abs(shape - _QUENCH_ICON).mean() < .057:
+            return True
+
+    # During a hit the icon also shifts up/down by 2px. Its white strokes
+    # occupy about 18% of the search strip. Require contrast, the outline
+    # and a correlated density pattern before accepting a shifted icon.
+    background, level, peak = np.percentile(base, (50, 82, 97))
+    if not (35 <= background <= 125 and level >= 125 and peak - background >= 90):
+        return False
+    # The 82nd percentile can land on the flat white core itself.
+    windows = np.lib.stride_tricks.sliding_window_view(value > min(190, level), (32, 32))
+    shapes = windows.reshape(5, 7, 8, 4, 8, 4).mean((3, 5))
+    errors = np.abs(shapes - _QUENCH_ICON).mean((2, 3))
+    if errors.min() >= .061:
+        return False
+    best = shapes.reshape(-1, 64)[errors.argmin()]
+    return np.corrcoef(best, _QUENCH_ICON.ravel())[0, 1] > .91
+
+
+def _pc_quench_identity(image, bar):
+    # The post-cast icon on Q and both glowing guards survive the E cooldown.
+    # Neither proves E or Q readiness. Check the sword and arrow separately.
+    if _quench_gold(bar) is not None:
+        for shift in (0, 40):
+            patch = np.asarray(image.crop((1111 + shift, 631, 1149 + shift, 667)))
+            if _pc_quench_icon(patch.min(2)):
+                heat, prompt = _pc_heat(image, shift, require_chevron=True)
+                return Controls(CINDER, pc=True, heat_full=heat, attack_prompt=heat and prompt)
+    return Controls()
+
+
 def pc_controls(image):
     """Decode the PC skill layout and character-specific resources."""
     if image.size != BASE:
@@ -498,15 +585,19 @@ def pc_controls(image):
             role = CINDER
         elif _pc_ammo_pattern(bar):
             role = DETECTIVE
+        elif _pc_cynthia_meter(bar):
+            role = CYNTHIA
+        elif _pc_full_fuel(bar):
+            role = CINDER
         else:
-            return Controls()
-        x = _pc_skill_shift(image, role)
+            return _pc_quench_identity(image, bar)
+        x = _pc_skill_shift(image, role, bloom=role == CYNTHIA and _pc_fluff(bar) == 2)
         if x is None:
             if smoke is False and _pc_spent_sweep(image, bar):
                 return Controls(CINDER, pc=True, smoke_ready=False)
             if role == DETECTIVE and not _pc_gravity_full(bar) and _pc_empty_pistol(image, bar):
                 return Controls(DETECTIVE, rounds=0, reload_attack=True, pc=True, gravity=_pc_gravity(bar))
-            return Controls()
+            return _pc_quench_identity(image, bar)
     ultimate = np.asarray(
         image.crop((1109 + x, 628, 1151 + x, 670)).resize((80, 80)), dtype=np.int16
     )

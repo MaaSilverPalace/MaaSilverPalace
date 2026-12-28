@@ -17,12 +17,21 @@ class History:
     last_skill: float = -100
     last_reload: float = -100
     last_hold: float = -100
+    hold_health: tuple[int, int] | None = None
+    hold_kills: int | None = None
+    jump_until: float = -100
     hold_timer: int | None = None
     last_ultimate: float = -100
     ultimate_timer: int = 1000
     locked: bool = False
     spent: bool = False
     smoke_spent: bool = False
+
+    def leave_field(self):
+        """A confirmed swap clears in-flight actions but preserves cooldowns."""
+        self.hold_health = None
+        self.hold_kills = None
+        self.jump_until = -100
 
 
 class Rotation:
@@ -130,6 +139,10 @@ class Rotation:
         if strategy is None or prev is None or c.role != prev.role:
             self.interrupt()
             self.previous = c
+            if c.role:
+                for role, history in self.history.items():
+                    if role != c.role:
+                        history.leave_field()
             # A swap candidate already has two independent portrait readings.
             if switch and not c.role and (prev is None or not prev.role):
                 return swap
@@ -156,6 +169,9 @@ class Rotation:
             h.locked = False
         if strategy.charge_spent(c) and strategy.charge_spent(prev):
             h.spent = False
+        move = strategy.after_hold(self, c, prev, h, now)
+        if move is not None:
+            return move
         quenching = strategy.quenching(self, c, h, seconds)
         skill = strategy.short_skill(self, c, h, now)
         # One opener only. A persistent skill icon must never starve the ultimate.
@@ -230,6 +246,8 @@ class Rotation:
         if self.trace:
             self.trace[-1]["sent"] = True
         if move.name == "切换角色":
+            for history in self.history.values():
+                history.leave_field()
             self.interrupt()
             return
         strategy = roles.tactics_for(c)

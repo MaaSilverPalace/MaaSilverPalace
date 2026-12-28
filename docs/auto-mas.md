@@ -40,7 +40,7 @@ AUTO-MAS 只负责编排、启动、收集日志和取消；画面识别与输�
 | `tasks` | 是 | 非空任务列表，取值：`enter`、`mail`、`sign`、`warrant`、`estate`、`battle`、`gift`、`coffee`、`roam`。顺序保留，执行器会自动在最前补 `enter` |
 | `options` | 否 | 对应 `msa.flow.TaskOptions`：`claim_mail`、`claim_sign`、`check_sign`、`claim_estate`、`claim_warrant`、`claim_levels`、`events`、`warrant_tabs` |
 | `timing` | 否 | 页面超时与节奏：`page_seconds` 8–30、`poll_ms` 350–1500、`post_tap_ms` 500–1500、`monitor_seconds` 2–10 |
-| `battle` | 含 `battle` 任务时必填 | 对应 `msa.practice.Practice`。`presses`/`hold_ms`/`interval_ms` 必填。`mode` 取 `basic`、`skills`、`burst`、`party`、`adaptive`（角色适配），`reward` 取 `single`、`double`、`auto`，另有 `rounds`、`cap`、`reserve`、`tier`、`refill`、`refill_limit`、`seconds`、`burst_ms` |
+| `battle` | 含 `battle` 任务时必填 | 对应 `msa.practice.Practice`。`presses`/`hold_ms`/`interval_ms` 必填。`mode` 选 `adaptive`（角色适配）或 `party`（多角色轮换）。旧值 `skills`、`burst` 转为 `adaptive`，旧值 `basic` 保持仅普攻。`reward` 取 `single`、`double`、`auto`，另有 `rounds`、`cap`、`reserve`、`tier`、`refill`、`refill_limit`、`seconds`、`burst_ms` |
 | `activities` | 否 | `gift`、`coffee` 的活动配置对象，默认 `{}` |
 | `singleStage` | 否 | 单次挑战的副本名；与 `battle` 同用时未给 `intent` 会设为 `stage_single` |
 | `farmRevision`、`farmTargets` | 否 | 刷本计划版本与本次确认的副本序列；普通自动战斗与 MSA 本机刷本计划绑定，需要和当前计划一致 |

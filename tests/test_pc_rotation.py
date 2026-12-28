@@ -100,6 +100,89 @@ def test_cynthia_followup_uses_meter_feedback_and_stops_on_interrupt():
     assert not r.bounces
 
 
+@pytest.mark.parametrize("shift,dx,dy", [(0, -3, 0), (40, 3, 1), (40, -2, -1)])
+def test_cynthia_jump_identifies_a_shifting_icon_only_with_the_cup_and_bar(shift, dx, dy):
+    a = frame(CYNTHIA, shift)
+    x = 1188 + shift
+    glyph = a[570:602, x:x+32].copy()
+    a[570:602, x:x+32] = 0
+    a[570+dy:602+dy, x+dx:x+dx+32] = glyph
+    orange = (180, 88, 71)
+    a[650:660, 521:531] = a[650:660, 748:758] = orange
+    assert not read(a).role
+    a[634:650, 769:791] = orange
+    assert read(a).role == CYNTHIA
+    a[570+dy:602+dy, x+dx:x+dx+32] = 90
+    assert not read(a).role
+
+
+def test_cynthia_full_flash_preserves_identity_only_with_cup_and_bright_skill():
+    a = frame(CYNTHIA, 40)
+    # A bright wash fills the negative space around E during the flash.
+    glyph = a[570:602, 1228:1260]
+    glyph[glyph == 33] = 220
+    a[650:660, 521:531] = a[650:660, 748:758] = (253, 230, 193)
+    a[654:658, 531:748] = (252, 184, 119)
+    assert not read(a).role
+    a[634:650, 769:791] = (180, 88, 71)
+    assert read(a).role == CYNTHIA and read(a).fluff == 2
+    a[654:658, 631:748] = 20
+    assert not read(a).role
+    a[654:658, 631:748] = (252, 184, 119)
+    glyph[:] = 100
+    assert not read(a).role
+
+
+def test_cynthia_quarter_growth_without_fabricating_a_full_or_disjoint_meter():
+    a = frame(CYNTHIA)
+    charge = (244, 170, 103)
+    a[654:658, 531:585] = charge
+    quarter = read(a)
+    assert quarter.fluff == .5
+    a[654:658, 639:693] = charge
+    assert read(a).fluff is None
+    a[654:658, 585:639] = charge
+    three_quarters = read(a)
+    assert three_quarters.fluff == 1.5
+    r = Rotation("adaptive")
+    assert play(r, quarter, 0) == WAIT
+    assert play(r, quarter, .3).name == "技能"
+    assert "第一次派生" in play(r, quarter, 2.1).reason
+    assert play(r, quarter, 3.6) == WAIT
+    assert "第二次派生" in play(r, three_quarters, 3.9).reason
+
+
+def test_pc_cynthia_uses_ready_ultimate_on_ground_and_avoids_airborne_q():
+    lit = Controls(CYNTHIA, pc=True, skill=True, fluff=0, ultimate=True)
+    ready = replace(lit, ultimate=False)
+    r = Rotation("adaptive")
+    assert play(r, lit, 0) == WAIT
+    assert play(r, lit, .3).name == "绝技"
+    r = Rotation("adaptive")
+    assert play(r, ready, 0) == WAIT
+    assert play(r, ready, .3).name == "技能"
+    assert play(r, lit, 1.3) == WAIT
+    assert "第一次派生" in play(r, lit, 2.1).reason
+    assert play(r, lit, 3.7) == WAIT
+    assert play(r, lit, 4.6) == WAIT
+    assert play(r, lit, 5.4).name == "绝技"
+
+
+def test_pc_cynthia_rechecks_delayed_second_bounce_before_ultimate():
+    r = Rotation("adaptive")
+    ready = Controls(CYNTHIA, pc=True, skill=True, fluff=0, ultimate=False)
+    assert play(r, ready, 0) == WAIT
+    assert play(r, ready, .3).name == "技能"
+    lit = replace(ready, ultimate=True)
+    assert "第一次派生" in play(r, lit, 2.1).reason
+    lit = replace(lit, fluff=1)
+    assert "第二次派生" in play(r, lit, 3.7).reason
+    assert play(r, lit, 6.14) == WAIT
+    lit = replace(lit, fluff=1.5)
+    assert play(r, lit, 6.64) == WAIT
+    assert play(r, lit, 7.01).name == "绝技"
+
+
 def test_pc_cinder_allows_lit_heavy_but_never_repeats_q_in_quench():
     a = frame(CINDER)
     a[613:647, 545:737] = [246, 149, 52]
@@ -349,6 +432,16 @@ def test_gate_key_with_world_marker_covering_its_right_edge():
     assert not check("领取奖励")
     assert not check("对话")
     assert not check(distance=660)
+    # On 凝结实验 all other F strokes remained visible across three
+    # frames but the diamond crossed (18,10), not the original (16,10).
+    image.putpixel((635, 375), (82, 82, 82))
+    assert not check()
+    for y in range(6, 13):
+        image.putpixel((619 + y + 8, 365 + y), (235, 212, 210))
+    assert check(distance=640)
+    assert not check(distance=660)
+    assert not check("领取奖励")
+    assert not check("对话")
     image.putpixel((628, 376), (20, 20, 20))
     assert not check()
 

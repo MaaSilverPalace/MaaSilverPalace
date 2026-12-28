@@ -169,6 +169,15 @@ class AdaptiveDetective(DetectiveTactics):
     def before_charge(self, rot, c, prev, h, now, seconds, quenching):
         if rot.feedback and rot.feedback.restart:
             return self.RESUME
+        # A hold immediately following the linked A can be taken as E3 by
+        # the PC client. Finish the confirmed refund and see the spend first.
+        if rot.feedback and rot.feedback.expected > rot.feedback.before:
+            if rot.feedback.confirmed:
+                return self.THIRD
+            if (now - rot.feedback.started <= 1.5
+                    and c.rounds in (None, rot.feedback.before, rot.feedback.expected)):
+                return rot.wait("等待第五段普攻回弹")
+            return BASIC
         if "beam_check" in rot.memo:
             if (now - h.last_hold >= 2 and prev.health == c.health and prev.rounds == c.rounds
                     and prev.skill and prev.gravity == 100 and prev.gravity_full):
@@ -197,18 +206,10 @@ class AdaptiveDetective(DetectiveTactics):
                     and now - h.last_reload >= 3 and now - h.last_skill >= .8):
                 return Move("普攻长按", "余弹不足，重击补充子弹与重力势能", hold=True)
             return None
-        refund = rot.feedback.expected > rot.feedback.before
         if rot.feedback.confirmed:
-            if refund:
-                return self.THIRD
             if rot.chain == 2:
                 return self.LINK
             return Move("技能", "弹位减少，继续第 2 次短按", SKILL)
-        if refund:
-            if (now - rot.feedback.started <= 1.5
-                    and c.rounds in (None, rot.feedback.before, rot.feedback.expected)):
-                return rot.wait("等待第五段普攻回弹")
-            return BASIC
         if now - h.last_skill <= 1.5 and c.rounds in (None, rot.ammo_before, rot.ammo_before - 1):
             return rot.wait("复核剩余弹数与技能")
         if c.rounds == rot.ammo_before:

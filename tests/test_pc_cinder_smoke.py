@@ -133,3 +133,112 @@ def test_wolf_sweep_rearms_after_two_disabled_frames_then_two_full_frames():
              for i, a in enumerate(frames)]
     assert [i for i, move in enumerate(moves) if move.name == "技能"] == [1, 7]
     assert all(move.name in ("等待", "普攻", "技能") and not move.hold for move in moves)
+
+
+def cooling_quench(layout, dx):
+    # The gauge has partially filled since the last sweep, so it cannot
+    # establish consumption. The alternate Q silhouette still identifies her.
+    a = spent_sweep(layout=layout)
+    a[650:655, 567:705] = (234, 211, 72)
+    icon = "00000000 10014510 41016531 00112420 12555720 14366420 34332310 12310000"
+    x = 1114 + layout + dx
+    for y, row in enumerate(icon.split()):
+        for col, density in enumerate(row):
+            for i in range(round(int(density) * 16 / 9)):
+                a[633 + y*4 + i//4, x + col*4 + i%4] = 230
+    return a
+
+
+@pytest.mark.parametrize("layout,dx", [(0, -2), (40, 3)])
+def test_cooling_quench_glyph_confirms_identity_only(layout, dx):
+    a = cooling_quench(layout, dx)
+    assert read(a) == Controls(CINDER, pc=True)
+    a[647:656, 748:761] = 0
+    assert not read(a).role
+
+
+def glowing_quench(layout, dx, background=76):
+    a = cooling_quench(layout, dx)
+    # The light fringe of Q widens the strokes against a bright arena.
+    icon = a[633:665, 1111+layout:1149+layout]
+    strokes = icon[:, :, 0] > 200
+    icon[~strokes] = background
+    fringe = ~strokes[1:] & strokes[:-1]
+    fringe[:, ::2] = False
+    icon[1:][fringe] = 154
+    return a
+
+
+@pytest.mark.parametrize("layout", [0, 40])
+def test_glowing_q_tracks_cooling_sweep_and_holds_once_on_two_clear_arrows(layout):
+    from msa.rotation import Rotation
+
+    # PC 022–025. The sword is already hot but the first arrow is obscured.
+    rotation = Rotation("adaptive")
+    moves = []
+    for index, dx in enumerate((1, 0, 1, -1)):
+        a = glowing_quench(layout, dx)
+        a[613:647, 545:737] = (247, 165, 51)
+        x = 1074 + layout
+        a[549:562, x:x+10] = 253
+        if index:
+            a[552:558, x:x+10] = 28
+        c = read(a)
+        assert c == Controls(CINDER, pc=True, heat_full=True, attack_prompt=index > 0)
+        moves.append(play(rotation, c, 1 + index * .65))
+    assert [i for i, m in enumerate(moves) if m.hold] == [2]
+    assert all(m.name not in ("技能", "绝技") for m in moves)
+
+
+@pytest.mark.parametrize("case", ["cold", "wrong_icon", "missing_guard", "dark_background"])
+def test_glowing_quench_needs_the_glyph_and_guards_independently_of_heat(case):
+    a = glowing_quench(40, 3, background=25 if case == "dark_background" else 88)
+    if case == "cold":
+        assert read(a) == Controls(CINDER, pc=True)
+        return
+    a[613:647, 545:737] = (247, 165, 51)
+    if case == "wrong_icon":
+        a[633:665, 1151:1189] = a[633:665, 1151:1189][::-1].copy()
+    elif case == "missing_guard":
+        a[647:656, 748:761] = 0
+    assert read(a) == Controls()
+
+
+@pytest.mark.parametrize("dy", [-2, 2])
+def test_quench_vertical_jitter_confirms_only_identity(dy):
+    a = glowing_quench(40, 2, background=102)
+    icon = a[633:665, 1151:1189].copy()
+    a[631:667, 1151:1189] = 102
+    a[633+dy:665+dy, 1151:1189] = icon
+    assert read(a) == Controls(CINDER, pc=True)
+    a[633+dy:665+dy, 1151:1189] = icon[::-1]
+    assert read(a) == Controls()
+
+
+def test_dim_e_requires_a_separate_sword_and_hollow_hold_arrow():
+    from msa.rotation import Rotation
+
+    a = cooling_quench(40, 1)
+    a[613:647, 545:737] = (247, 165, 51)
+    a[549:562, 1114:1124] = 253
+    assert read(a).heat_full and not read(a).attack_prompt
+    a[552:558, 1114:1124] = 28
+    c = read(a)
+    assert c == Controls(CINDER, pc=True, heat_full=True, attack_prompt=True)
+    rot = Rotation("adaptive")
+    assert play(rot, c, 1).name == "等待"
+    assert play(rot, c, 1.22).name == "普攻长按"
+    assert not play(rot, c, 2.3).hold
+    a[613:647, 545:737] = 0
+    assert not read(a).attack_prompt
+
+
+def test_full_fuel_can_confirm_shifted_sweep_but_not_without_a_glyph():
+    a = frame(CINDER, shift=40)
+    a[570:602, 1225:1257] = a[570:602, 1228:1260].copy()
+    a[570:602, 1257:1260] = 0
+    assert not read(a).role
+    a[650:655, 535:746] = (235, 157, 67)
+    assert read(a).role == CINDER and read(a).fuel_ready
+    a[570:602, 1225:1260] = 67
+    assert not read(a).role
