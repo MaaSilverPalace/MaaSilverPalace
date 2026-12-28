@@ -71,7 +71,10 @@ class WideViewport(Viewport):
         def details(left, right):
             strip = frame.crop((left, round(130 * scale), right, round(620 * scale))).convert("L")
             gray = np.asarray(strip.resize((190, 490), Image.Resampling.BOX))
-            return cv2.countNonZero(cv2.Canny(gray, 110, 220)) > 130
+            edges = cv2.Canny(gray, 110, 220)
+            # The centred training panel has a full-width divider. Its shimmer
+            # can cross the pixel threshold but covers only 12–16 rows.
+            return cv2.countNonZero(edges) > 130 and np.count_nonzero(edges.any(axis=1)) >= 20
 
         sides = not locate(frame, "mail", centered=True) and (
             details(margin, end) or details(w - end, w - margin))

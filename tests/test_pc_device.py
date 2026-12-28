@@ -153,6 +153,31 @@ def test_wide_controls_and_calibration_follow_height_and_anchor(size):
         screen.current.rect([round(320 * scale), 15, 64, 32])
 
 
+@pytest.mark.parametrize("size", [(2520, 1080), (3440, 1440), (3840, 1600)])
+def test_wide_training_divider_does_not_move_the_next_click_to_the_edge(size):
+    width = round(size[0] * 720 / size[1])
+    mid = (width - 1280) // 2
+    raw = Mock(is_pc=True)
+    device = ScreenDevice(raw)
+
+    def observe(i):
+        frame = Image.new("RGB", (width, 720), "#191922")
+        # The first frame is still dim. The line then moves and brightens.
+        if i:
+            frame.paste("white", (width - 199, 153 + i, width - 25, 160 + i))
+        x = 230 + i
+        frame.paste("red", (mid + x - 5, 211, mid + x + 5, 221))
+        raw.screenshot.return_value = frame.resize(size)
+        image = device.screenshot()
+        if image.getpixel((x, 216))[0] > 230:
+            return x, 216
+
+    pair = stable_pair(Mock(), observe, lambda a, b: near(a, b, 4))
+    assert pair == ((230, 216), (231, 216))
+    device.tap(*pair[-1])
+    raw.tap.assert_called_once_with(round((mid + 231) * size[0] / width), round(216 * size[1] / 720))
+
+
 @pytest.mark.parametrize("width", [1680, 1720])
 def test_wide_warrant_keeps_tabs_centred_and_content_on_both_edges(width):
     from PIL import ImageDraw
