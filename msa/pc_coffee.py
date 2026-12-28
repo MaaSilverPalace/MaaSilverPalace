@@ -257,11 +257,14 @@ def _result_cost(view, read, claim):
     box, check = (x + 21, 613, 32, 21), (x + 20, 613, 26, 22)
     if labels and labels[0][1] == "100":
         box, check = (x + 17, 613, 38, 21), (x + 18, 614, 35, 21)
-    value = read(box)
-    # Keep the independent crop. Settlement compares it with the full caption
-    # even when another required field is temporarily absent.
-    if value and re.fullmatch(r"[1-9]\d?|100", value) and read(check) == value:
-        return Hit(value, box, .87)
+    # Let a clear full caption replace one missing crop. Preserve two
+    # matching crops separately so settlement_terms can veto a conflicting
+    # caption even during a gap in the rest of the UI.
+    readings = [s for rect in (box, check) if (s := read(rect))]
+    if len(readings) == 1 and labels and price.score >= .94 and price.text.startswith("消耗"):
+        readings.append(text)
+    if len(readings) == 2 and readings[0] == readings[1] and re.fullmatch(r"[1-9]\d?|100", readings[0]):
+        return Hit(readings[0], box, .87)
 
 
 def _balance(view, read):

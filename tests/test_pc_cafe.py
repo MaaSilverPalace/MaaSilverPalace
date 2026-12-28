@@ -684,8 +684,10 @@ def pc_result(amount=26, portions="13/13", *, have=206, rating=False, extra=(), 
 
 
 @pytest.mark.parametrize("claim", [False, True])
-@pytest.mark.parametrize("amount,portions,price,score", [(4, "1/1", 4, None), (86, "43/43", 2, 21924)])
-def test_pc_price_excludes_ticket_edge_and_checks_two_crops(claim, amount, portions, price, score):
+@pytest.mark.parametrize("amount,portions,price,score", [
+    (4, "1/1", 4, None), (72, "36/36", 2, 18150), (86, "43/43", 2, 21924),
+])
+def test_pc_price_needs_two_readings_and_no_conflict(claim, amount, portions, price, score):
     digits = {(886, 613, 32, 21): str(amount), (885, 613, 26, 22): str(amount)}
 
     def settle():
@@ -695,10 +697,26 @@ def test_pc_price_excludes_ticket_edge_and_checks_two_crops(claim, amount, porti
     end, point = settle()
     assert end == {"have": 93, "rewardCost": amount}
     assert point == ((865, 657) if claim else (412, 658))
-    for other in ("", "6", "74", "88", "786"):
+    digits[885, 613, 26, 22] = ""
+    assert settle() == (end, point)
+    for other in ("6", "74", "88", "786"):
         digits[885, 613, 26, 22] = other
         with pytest.raises(Manual):
             settle()
+    digits.clear()
+    with pytest.raises(Manual):
+        settle()
+
+
+def test_pc_missing_price_crop_requires_a_clear_matching_caption():
+    claim = hit("领取奖励", 865, 657)
+    view = page(("消耗：72", 865, 623))
+    caption = view.hits[0]
+    read = {(885, 613, 26, 22): "72"}.get
+    assert pc_coffee._result_cost(view, read, claim).text == "72"
+    for weak in (replace(caption, score=.88), replace(caption, text="消耗：12"), None):
+        view.hits[:] = [weak] if weak else []
+        assert pc_coffee._result_cost(view, read, claim) is None
 
 
 def test_pc_peak_reads_separate_score_and_completed_count():
