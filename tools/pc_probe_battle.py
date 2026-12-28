@@ -50,7 +50,11 @@ def play_trials(worker, serial, name, rounds, log, *, mode=None):
     from msa.dungeons import energy_cost
     from msa.flow import Manual
     from msa.ledger import Ledger
+    from msa.pipeline.context import Stopped
     from msa.vision import USER
+
+    class VerifiedExit(Stopped):
+        """Leave this trial before the payout path without recording a failure."""
 
     if (name not in TRIAL_STAGES or energy_cost(name) != 30
             or type(rounds) is not int or rounds not in TRIAL_ROUNDS):
@@ -70,7 +74,11 @@ def play_trials(worker, serial, name, rounds, log, *, mode=None):
         if returned_stage:
             runner.pc_returned_stage, returned_stage = returned_stage, ""
             runner.log(f"上局已核实退出「{runner.pc_returned_stage}」，优先检查现场入口")
-        return run_request(runner, request)
+        try:
+            return run_request(runner, request)
+        except VerifiedExit:
+            # A real stop, focus loss or manual intervention must propagate.
+            return "done"
 
     def stop(*args, **kwargs):
         raise Manual("实测禁止补充精力，已停止")
@@ -87,7 +95,7 @@ def play_trials(worker, serial, name, rounds, log, *, mode=None):
         book.save(row, "cancelled", "实测已放弃奖励并退出，未消耗精力")
         exited = True
         # End this worker request before the normal receipt and debit checks.
-        raise Manual("实测完成，未领奖、未补充")
+        raise VerifiedExit("实测完成，未领奖、未补充")
 
     # Exercise the production single-stage checks, replacing only resource actions.
     with (patch.object(rewards, "submit", decline),
@@ -106,7 +114,7 @@ def play_trials(worker, serial, name, rounds, log, *, mode=None):
                 "autoLaunch": False, "closeAfterRun": False, "restartAfterUpdate": False,
             })
             worker.wait()
-            if not exited or status not in ("manual", "done"):
+            if not exited or status != "done":
                 raise RuntimeError(f"{label} · 未核实退出，停止后续实测 · {status}")
             returned_stage = name
             log(f"{label} · 已核实放弃奖励并退出，未领取奖励")

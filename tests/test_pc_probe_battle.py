@@ -11,6 +11,7 @@ from msa import daily, energy, rewards, screens, vision
 from msa.combat_modes import SINGLE_MODES
 from msa.flow import Manual
 from msa.ledger import Ledger
+from msa.pipeline.context import Stopped
 from msa.practice import Practice
 from tests.test_pc_adaptation import replay, stage
 from tests.test_pc_layout import hit, page
@@ -217,7 +218,9 @@ def test_trial_rejects_broken_or_unsupported_settings(tmp_path, monkeypatch, raw
 
 
 @pytest.mark.parametrize("mode", [None, "burst", "party", "adaptive"])
-@pytest.mark.parametrize("failure", [None, "wrong_stage", "refill", "already_claimed", "revision", "changed_mode"])
+@pytest.mark.parametrize("failure", [
+    None, "wrong_stage", "refill", "already_claimed", "revision", "changed_mode", "stop", "late_manual",
+])
 def test_trial_handoff_requires_cancelled_exit_and_preserves_plan(tmp_path, monkeypatch, failure, mode):
     options = {} if mode in (None, "adaptive") else {"mode": mode}
     name = "狼王的狩猎" if mode else "逃犯的计谋"
@@ -231,6 +234,8 @@ def test_trial_handoff_requires_cancelled_exit_and_preserves_plan(tmp_path, monk
 
     def run_request(runner, request):
         returned.append(getattr(runner, "pc_returned_stage", ""))
+        if failure == "stop":
+            raise Stopped()
         assert request["battle"] == Practice(mode=mode or "skills", tier=0, cap=30, refill=False)
         if failure == "refill":
             energy.restore(runner, book, "10/240", request["battle"])
@@ -257,9 +262,14 @@ def test_trial_handoff_requires_cancelled_exit_and_preserves_plan(tmp_path, monk
         if failure == "changed_mode":
             data["battle"]["mode"] = "skills" if mode else "party"
         try:
-            return worker._run_request(runner, dict(data, battle=Practice.parse(data["battle"])))
+            status = worker._run_request(runner, dict(data, battle=Practice.parse(data["battle"])))
+            assert status == "done"
+            return "manual" if failure == "late_manual" else status
         except Manual:
+            assert failure
             return "manual"
+        except Stopped:
+            return "stopped"
 
     worker = SimpleNamespace(handle=handle, _run_request=run_request, wait=lambda: None, emit=Mock())
     if failure:
@@ -267,7 +277,7 @@ def test_trial_handoff_requires_cancelled_exit_and_preserves_plan(tmp_path, monk
             play_trials(worker, serial, name, 3, Mock(), **options)
     else:
         play_trials(worker, serial, name, 3, Mock(), **options)
-    completed = 3 if not failure else int(failure == "revision")
+    completed = 3 if not failure else int(failure in ("revision", "late_manual"))
     if failure == "changed_mode":
         assert not returned
     else:
@@ -276,7 +286,7 @@ def test_trial_handoff_requires_cancelled_exit_and_preserves_plan(tmp_path, monk
     assert all(call.args[1] == "cancelled" for call in book.save.call_args_list)
     decline_only = [(527, 507), (754, 425)]
     expected = [decline_only] * completed
-    if failure:
+    if failure and failure != "late_manual":
         expected.append(decline_only if failure == "wrong_stage" else [])
     assert inputs == expected
     assert plan.read_text(encoding="utf-8") == saved
