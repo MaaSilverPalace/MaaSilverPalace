@@ -253,8 +253,9 @@ def _result_cost(view, read, claim):
     if abs(y - 658) > 5 or min(abs(x - 865), abs(x - 809)) > 12:
         return None
     # The baseline of the cost is fixed at 623 even as the button caption
-    # below it moves by a pixel. Keep both crops clear of the ticket icon.
-    box, check = (x + 23, 613, 32, 21), (x + 19, 614, 29, 21)
+    # below it moves by a pixel. The ticket's right edge at x+19 can
+    # become a spurious leading digit in the second reading.
+    box, check = (x + 23, 613, 32, 21), (x + 20, 613, 26, 22)
     if labels and labels[0][1] == "100":
         box, check = (x + 17, 613, 38, 21), (x + 18, 614, 35, 21)
     value = read(box)

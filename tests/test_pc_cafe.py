@@ -683,6 +683,22 @@ def pc_result(amount=26, portions="13/13", *, have=206, rating=False, extra=(), 
     return view
 
 
+@pytest.mark.parametrize("claim", [False, True])
+def test_pc_peak_price_excludes_ticket_edge_and_still_checks_two_crops(claim):
+    digits = {(888, 613, 32, 21): "86", (885, 613, 26, 22): "86"}
+
+    def receipt():
+        return pc_result(86, "43/43", have=93, read=digits.get)
+
+    end, point = coffee.settlement(receipt(), 2, score=21924, claim=claim)
+    assert end == {"have": 93, "rewardCost": 86}
+    assert point == ((865, 657) if claim else (412, 658))
+    for other in ("", "6", "88", "786"):
+        digits[885, 613, 26, 22] = other
+        with pytest.raises(Manual):
+            coffee.settlement(receipt(), 2, score=21924, claim=claim)
+
+
 def test_pc_peak_reads_separate_score_and_completed_count():
     view = page(
         ("营业完成", 639, 132), ("经营评分", 638, 326), ("6905", 639, 355),
