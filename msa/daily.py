@@ -2,12 +2,14 @@
 
 from . import combat, energy, farming, game_day, warrant
 from .combat_modes import SINGLE_MODES
+from .dungeons import GROUP_BY_NAME, energy_cost
 from .flow import Manual
 from .ledger import Ledger
 from .practice import Practice
 from .vision import USER
 
 STAGES = ("燃烧实验", "实战锻炼", "英雄的道路", "重力实验")
+PC_SINGLE_STAGES = tuple(name for name in GROUP_BY_NAME if energy_cost(name) == 30)
 ENERGY = "消耗任意精力"
 LOGIN = "登录游戏1次"
 GOALS = {
@@ -59,15 +61,17 @@ def verdict(rows):
     return "done", f"当日达标 {done}/{len(found)} · 已领 {claimed} 项"
 
 
-def _terms(runner, settings, stage, *, allow_refill=False):
+def _terms(runner, settings, stage, *, single=False):
+    # Only an explicitly selected PC challenge uses the full ordinary catalogue.
+    pc_single = single and getattr(runner.device, "is_pc", False) is True
     if (
         not runner.serial
-        or stage not in STAGES
+        or stage not in (PC_SINGLE_STAGES if pc_single else STAGES)
         or getattr(runner, "farm_targets", None) != [stage]
         or getattr(runner, "allow_weekly", False)
         or not isinstance(settings, Practice)
         or settings.mode not in SINGLE_MODES
-        or (settings.refill and not allow_refill)
+        or (settings.refill and not single)
         or settings.rounds != 1
         or settings.cap != 30
         or settings.reward != "single"
@@ -94,11 +98,11 @@ def validate_single(runner, queue, settings, intent):
         or runner.daily_stage is not None
     ):
         raise ValueError("单次挑战需要单独确认，只能执行进入游戏和战斗")
-    _terms(runner, settings, runner.single_stage, allow_refill=True)
+    _terms(runner, settings, runner.single_stage, single=True)
 
 
 def authorize_single(runner, settings, book):
-    _terms(runner, settings, runner.single_stage, allow_refill=True)
+    _terms(runner, settings, runner.single_stage, single=True)
     if runner.expected_name != runner.single_stage or runner.battle_budget != 30:
         raise Manual("单次挑战的目标或预算已变化，未进本")
     farming.stage_allowance(book, runner.farm_revision, runner.single_stage)

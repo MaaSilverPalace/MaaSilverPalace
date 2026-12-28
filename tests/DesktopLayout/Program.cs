@@ -449,6 +449,26 @@ internal static class Program
             !DailyProfile.Compatible(vm.DailyStage, vm.SingleBattle) || !vm.DailyRoleHint.Contains("未适配") ||
             vm.Practice!=originalPractice || !vm.SelectedQueue.SequenceEqual(normalQueue))
             throw new InvalidOperationException("Daily settings not restored or modified original queue");
+        var singlePlatform = vm.Startup;
+        var singlePicker = (ComboBox)planner.FindName("DailyStageBox");
+        vm.SaveStartup(singlePlatform with { Platform=1 });
+        if(singlePicker.Items.Count!=24 || singlePicker.Items.Contains("永恒与瞬息") ||
+           singlePicker.Items.Contains("告别与焚毁") || !singlePicker.Items.Contains("逃犯的计谋"))
+            throw new InvalidOperationException("PC single challenge must offer the ordinary catalogue only.");
+        singlePicker.SelectedItem="逃犯的计谋";
+        if(vm.DailyStage!="逃犯的计谋" || new Workspace().DailyStage!="逃犯的计谋" ||
+           !DailyProfile.Compatible(vm.DailyStage,vm.SingleBattle,true) ||
+           DailyProfile.Compatible(vm.DailyStage,vm.SingleBattle) ||
+           DailyProfile.Compatible("永恒与瞬息",vm.SingleBattle,true))
+            throw new InvalidOperationException("PC single selection lost or accepted on another platform.");
+        vm.SaveStartup(singlePlatform);
+        if(singlePicker.Items.Count!=4 || vm.CanRunStage || vm.DailyStage!="逃犯的计谋" ||
+           singlePicker.SelectedItem!=null || new Workspace().CanRunStage)
+            throw new InvalidOperationException("A PC-only selection must never default to a different Android stage.");
+        vm.SaveStartup(singlePlatform with {Platform=1});
+        if(singlePicker.SelectedItem is not "逃犯的计谋")
+            throw new InvalidOperationException("Returning to PC did not restore the saved single stage.");
+        vm.SaveStartup(singlePlatform);
         vm.DailyStage="燃烧实验"; vm.DailyTier=2; vm.DailyMode="party";
         ((Expander)planner.FindName("SingleChallenge")).IsExpanded=false;
         ((Button)planner.FindName("DailyClaimsLink")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));

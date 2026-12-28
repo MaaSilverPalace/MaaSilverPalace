@@ -20,6 +20,7 @@ from tools.pc_probe_battle import (
     confirm_exit,
     decline_reward,
     play_trials,
+    resume_trial,
     trial_settings,
 )
 
@@ -89,6 +90,50 @@ def test_natural_tick_requires_new_pair_before_decline():
                           exit_prompt(), exit_prompt(), stage(), stage())
     decline_reward(runner)
     assert taps == [(529, 507), (754, 425)]
+
+
+def _victory(runner, name):
+    task = screens.battle_task("三阶", name)
+    return {
+        "serial": runner.serial, "task": task, "state": "verified", "progress": "1/1",
+        "before": {"item": task["name"], "cost": 30},
+        "options": {"refill": False, "reward": "single", "rounds": 1, "cap": 30},
+    }
+
+
+def test_resume_verified_trial_only_closes_record_after_return(monkeypatch):
+    name = "逃犯的计谋"
+    returned = stage()
+    returned.hits[:2] = [hit(name, 113, 43), hit(name + "·三阶", 1035, 80)]
+    runner, taps = replay(offer(), offer(3), exit_prompt(), exit_prompt(2), returned, returned)
+    book = Mock()
+    row = book.latest.return_value = _victory(runner, name)
+    follow = Mock()
+    monkeypatch.setattr("msa.combat_nav.follow", follow)
+    resume_trial(runner, book, name)
+    follow.assert_called_once_with(runner)
+    assert runner.battle_name == name and runner.battle_tier == "三阶"
+    assert taps == [(528, 507), (756, 425)]
+    assert book.save.call_args.args[:2] == (row, "cancelled")
+
+
+@pytest.mark.parametrize("change", [
+    {"serial": "other"}, {"claim": True}, {"receipt": True}, {"state": "pending"},
+    {"progress": "0/1"}, {"task": screens.battle_task("三阶", "狼王的狩猎")},
+    {"options": {"refill": True}}, {"before": {"cost": 60}},
+])
+def test_resume_rejects_another_task_or_spending_terms_before_motion(monkeypatch, change):
+    runner, taps = replay()
+    book = Mock()
+    name = "逃犯的计谋"
+    book.latest.return_value = _victory(runner, name) | change
+    follow = Mock()
+    monkeypatch.setattr("msa.combat_nav.follow", follow)
+    with pytest.raises(Manual):
+        resume_trial(runner, book, name)
+    follow.assert_not_called()
+    book.save.assert_not_called()
+    assert not taps
 
 
 REVISION = "6fc42847-71cb-47f8-b9e9-41906cc82721"

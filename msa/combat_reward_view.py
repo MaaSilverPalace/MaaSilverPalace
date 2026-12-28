@@ -180,7 +180,7 @@ def _turn_background(image):
     return np.asarray(patch.resize((60, 36), Image.Resampling.BOX), dtype=np.int16)
 
 
-def _background_changed(before, after):
+def _background_changed(before, after, *, low_contrast=False):
     if before is None or after is None:
         return False
     import numpy as np
@@ -188,7 +188,23 @@ def _background_changed(before, after):
     # Ignore overall brightness changes and small moving objects.
     delta = (after - before).reshape(3, 12, 3, 20)
     delta = delta - np.median(delta, axis=(1, 3), keepdims=True)
-    return (np.mean(np.abs(delta) > 14, axis=(1, 3)) > 0.30).sum() >= 5
+    if (np.mean(np.abs(delta) > 14, axis=(1, 3)) > 0.30).sum() >= 5:
+        return True
+    if not low_contrast:
+        return False
+
+    # In the dim PC arena, panning changed the walls by only 7–12 grey
+    # levels. Compare local texture rather than reducing the brightness
+    # threshold globally. Static blocks stayed above .98 correlation.
+    def blocks(sample):
+        tiles = sample.reshape(3, 12, 3, 20).transpose(0, 2, 1, 3).reshape(9, -1)
+        return tiles - tiles.mean(axis=1, keepdims=True)
+
+    a, b = blocks(before), blocks(after)
+    sa, sb = a.std(axis=1), b.std(axis=1)
+    changed = ((sa >= 4) & (sb >= 4) & (np.abs(a - b).mean(axis=1) >= 6)
+               & ((a * b).mean(axis=1) < .4 * sa * sb))
+    return changed.sum() >= 6
 
 
 def _reward_minimap(image):

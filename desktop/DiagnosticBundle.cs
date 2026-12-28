@@ -37,7 +37,7 @@ public sealed class DiagnosticPreferences
     private static readonly HashSet<string> WarrantTabs = new(StringComparer.Ordinal) { "day", "week", "season" };
     private static readonly HashSet<string> PracticeModes = PracticeSettings.Modes.Select(m=>m.Id).ToHashSet(StringComparer.Ordinal);
     private static readonly HashSet<string> Rewards = new(StringComparer.Ordinal) { "auto", "single", "double" };
-    private static readonly HashSet<string> DailyStages = new(StringComparer.Ordinal) { "燃烧实验", "实战锻炼", "英雄的道路", "重力实验" };
+    private static readonly HashSet<string> DailyStages = new(Workspace.PcSingleStages, StringComparer.Ordinal);
 
     public bool AutoLaunch { get; init; }
     public int TimeoutSeconds { get; init; }

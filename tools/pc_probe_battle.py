@@ -46,7 +46,7 @@ def trial_settings(book, name, mode=None):
 
 def play_trials(worker, serial, name, rounds, log, *, mode=None):
     """Run isolated single challenges. Only a verified exit advances the count."""
-    from msa import daily, energy, rewards
+    from msa import energy, rewards
     from msa.dungeons import energy_cost
     from msa.flow import Manual
     from msa.ledger import Ledger
@@ -89,9 +89,8 @@ def play_trials(worker, serial, name, rounds, log, *, mode=None):
         # End this worker request before the normal receipt and debit checks.
         raise Manual("实测完成，未领奖、未补充")
 
-    # Scope the single-stage allowlist to this probe only. The worker still
-    # verifies the saved revision, same-stage quota and selected target twice.
-    with (patch.object(daily, "STAGES", (name,)), patch.object(rewards, "submit", decline),
+    # Exercise the production single-stage checks, replacing only resource actions.
+    with (patch.object(rewards, "submit", decline),
           patch.object(energy, "restore", stop), patch.object(worker, "_run_request", start_round)):
         for number in range(1, rounds + 1):
             worker.wait()
@@ -111,6 +110,34 @@ def play_trials(worker, serial, name, rounds, log, *, mode=None):
                 raise RuntimeError(f"{label} · 未核实退出，停止后续实测 · {status}")
             returned_stage = name
             log(f"{label} · 已核实放弃奖励并退出，未领取奖励")
+
+
+def resume_trial(runner, book, name):
+    """Finish an interrupted, verified victory without entering another challenge."""
+    from msa import combat_nav
+    from msa.flow import Manual
+
+    row = book.latest("battle") or {}
+    task = row.get("task")
+    before = row.get("before", {})
+    options = row.get("options", {})
+    tier = next((t for t in screens.TIERS[1:] if task == screens.battle_task(t, name)), None)
+    if (not runner.device.is_pc or name not in TRIAL_STAGES or not tier
+            or row.get("serial") != runner.serial or row.get("state") != "verified"
+            or row.get("receipt") or row.get("claim") or before.get("cost") != 30
+            or before.get("item") != task["name"] or options.get("refill") is not False
+            or options.get("rounds") != 1 or options.get("reward") != "single"
+            or options.get("cap") != 30 or not re.fullmatch(r"([1-9]\d?)/\1", row.get("progress", ""))):
+        raise Manual("没有匹配的未领奖实测胜局，未操作")
+    runner.task = "battle"
+    runner.battle_name = runner.single_stage = name
+    runner.battle_tier = tier
+    runner.log(f"接续「{name}·{tier}」战后寻路，不开新局")
+    combat_nav.follow(runner)
+    if book.latest("battle") != row:
+        raise Manual("实测记录变化，未操作奖励页")
+    decline_reward(runner)
+    book.save(row, "cancelled", "实测已放弃奖励并退出，未消耗精力")
 
 
 def decline_reward(runner):

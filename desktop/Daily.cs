@@ -31,7 +31,9 @@ public sealed record DailyProfile(string Stage="燃烧实验", int Tier=2, strin
     public static string[] Stages { get; } = ["燃烧实验","实战锻炼","英雄的道路","重力实验"];
     public static BattleStrategy[] Modes { get; } = PracticeSettings.Modes.Where(m=>m.Id!="basic").ToArray();
 
-    [JsonIgnore] public bool Valid => Stages.Contains(Stage) &&
+    // Keep the saved selection when switching platforms. Execution always
+    // checks the active platform separately, without substituting a stage.
+    [JsonIgnore] public bool Valid => Workspace.PcSingleStages.Contains(Stage) &&
         Tier>=0 && Tier<PracticeSettings.Tiers.Length && Modes.Any(m=>m.Id==Mode);
 
     public PracticeSettings WithBudget(PracticeSettings defaults) => defaults with
@@ -40,18 +42,25 @@ public sealed record DailyProfile(string Stage="燃烧实验", int Tier=2, strin
         WeeklyFirst=false, WeeklyRounds=0
     };
 
-    public static bool Compatible(string? stage,PracticeSettings? battle) =>
-        stage!=null && Stages.Contains(stage) && battle is { Valid:true, Cap:30, Rounds:1, Reward:"single" } &&
+    public static bool Compatible(string? stage,PracticeSettings? battle,bool pc=false) =>
+        stage!=null && (pc ? Workspace.PcSingleStages : Stages).Contains(stage) &&
+        battle is { Valid:true, Cap:30, Rounds:1, Reward:"single" } &&
         Modes.Any(m=>m.Id==battle.Mode);
 }
 
 public sealed partial class Workspace
 {
     private DailyProfile daily = new();
+    public string[] SingleStages => IsPc ? PcSingleStages : DailyProfile.Stages;
+    public string? SelectedSingleStage
+    {
+        get => SingleStages.Contains(DailyStage) ? DailyStage : null;
+        set { if(value!=null) DailyStage=value; }
+    }
     public string DailyStage
     {
         get => daily.Stage;
-        set { if(value!=DailyStage && DailyProfile.Stages.Contains(value)) { daily=daily with {Stage=value}; OptionChanged(); } }
+        set { if(value!=DailyStage && SingleStages.Contains(value)) { daily=daily with {Stage=value}; OptionChanged(); } }
     }
     public int DailyTier
     {
@@ -74,9 +83,11 @@ public sealed partial class Workspace
     }
     public string[] DailyBattleQueue => DailySteps(DailyTasks);
     public string[] DailyQueue => DailySteps(DailyTasks.Where(t=>t.Id!="battle"));
-    public bool CanRunStage => TaskIdle && SingleBattle.Valid;
+    public bool CanRunStage => TaskIdle && DailyProfile.Compatible(DailyStage,SingleBattle,IsPc);
     public bool CanRunDaily => TaskIdle && !InvalidBattleBudget;
-    public string SingleStageHint => $"{DailyStage} · {SingleBattle.TierLabel} · {SingleBattle.Strategy}\n单独挑战 1 局，单倍 30 精力，不影响日常计划。";
+    public string SingleStageHint => !SingleStages.Contains(DailyStage) ? "请重新选择当前平台可挑战的副本。" :
+        $"{DailyStage} · {SingleBattle.TierLabel} · {SingleBattle.Strategy}\n单独挑战 1 局，单倍 30 精力，不影响日常计划。" +
+        (IsPc && !FarmLine.VerifiedRoute(DailyStage, true) ? "\n已核实选关，完整战斗待验证。未开放快速移动时需先到入口。" : "");
     public string DailyRunHint => string.Join(" → ", RowsFor(DailyBattleQueue.Skip(1)).Select(t=>t.Label))+"\n"+BattleBudget+
         (NextBattle.Refill ? " · "+NextBattle.RefillSummary : "") + (CloseAfterRun ? " · 完成后关闭游戏" : "");
 }

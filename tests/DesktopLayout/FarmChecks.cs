@@ -47,11 +47,14 @@ internal static class FarmChecks
         var verifiedPc=new FarmGoal("手法积累","凶手的执意",1,[]);
         var gravity=new FarmGoal("潜质探索","重力实验",1,[]);
         static FarmLine Line(FarmGoal goal,bool pc) => new(goal,0,0,1,_=>{},pc);
-        Check(Line(verifiedPc,true).Status=="自动" && Line(verifiedPc,false).Status=="试跑" &&
-              Line(gravity,true).Status=="自动" && Line(gravity,false).Status=="试跑" &&
-              Line(new("日常筹备","资金筹集",1,[]),true).Status=="试跑" &&
+        Check(Line(verifiedPc,true).Status=="自动" && Line(verifiedPc,false).Status=="待验证" &&
+              Line(gravity,true).Status=="自动" && Line(gravity,false).Status=="待验证" &&
+              Line(new("行装整顿","逃犯的计谋",1,[]),true).Status=="自动" &&
+              Line(new("行装整顿","逃犯的计谋",1,[]),false).Status=="待验证" &&
+              Line(new("日常筹备","资金筹集",1,[]),true).Status=="可选关" &&
+              Line(new("潜质探索","电激实验",1,[]),true).Hint.Contains("已核实选关和地图") &&
               Line(new("重案回顾","永恒与瞬息",1,[]),true).Status=="周本",
-              "A PC-only result changed another platform, trial or weekly label.");
+              "Keep PC catalogue verification separate from automatic routes, Android and weekly stages.");
         var imported=new Workspace { Online=true, DeviceAddress="import-stage" };
         imported.AddStage(drill);
         imported.AddStage(drill);

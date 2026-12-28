@@ -304,6 +304,8 @@ public sealed partial class Workspace : Bindable
     private Catalogue? catalogue;
     private string category = "全部分类";
     private static readonly StageInfo[] ReferenceStages = ReadStages();
+    internal static readonly string[] PcSingleStages = ReferenceStages
+        .Where(stage => stage.Cost==30).Select(stage => stage.Name).ToArray();
     private static StageInfo[] ReadStages()
     {
         using var stream = typeof(Workspace).Assembly.GetManifestResourceStream("MSA.dungeons.json")!;

@@ -149,6 +149,60 @@ def test_pc_shoulder_aim_does_not_shift_hud_ellipse_or_speed_up_top_pin():
     assert turn.adjust(705, 120, image=after, aim=535) > 0
 
 
+@pytest.mark.parametrize("sign", [-1, 1])
+def test_pc_side_pin_uses_screen_centre_for_confirmed_drift(sign):
+    # PC escapee, normalized from 1080p, with the same trajectory mirrored.
+    turn = combat_nav.RewardTurn()
+
+    def adjust(x, y):
+        return turn.adjust(640 + sign * (640 - x), y, aim=535, tolerance=3)
+
+    assert adjust(258, 210) * sign > 0
+    assert adjust(239, 224) * sign > 0
+    assert adjust(242, 222) is None
+    correction = adjust(242, 222)
+    assert correction * sign > 0
+    assert turn.pc_amount(640 + sign * 398, 222, correction) <= 3200
+    assert adjust(242, 222) is None
+    assert adjust(242, 222) == 0
+
+
+def test_pc_left_edge_without_drift_never_repeats_the_turn():
+    turn = combat_nav.RewardTurn()
+    assert turn.adjust(258, 210, aim=535, tolerance=3) < 0
+    assert turn.adjust(239, 224, aim=535, tolerance=3) < 0
+    assert turn.adjust(239, 224, aim=535, tolerance=3) is None
+    assert turn.adjust(239, 224, aim=535, tolerance=3) == 0
+
+
+@pytest.mark.parametrize("scene", ["pan", "fixed", "light", "object", "noise"])
+def test_pc_dim_arena_requires_widespread_texture_motion_for_side_correction(scene):
+    import numpy as np
+    from PIL import Image
+
+    def frame(texture):
+        image = Image.new("L", (1280, 720))
+        image.paste(Image.fromarray(texture.astype("uint8")).resize((480, 288), Image.Resampling.NEAREST),
+                    (528, 108))
+        return image
+
+    # PC samples (1032, 216) -> (1033, 217). In the dim wall tiles the
+    # observed change was about 9 levels after panning and <1 when static.
+    y, x = np.indices((36, 60))
+    first = 62 + 9 * ((x % 2) * 2 - 1)
+    moved = 62 + 9 * ((y % 2) * 2 - 1)
+    after = {
+        "pan": moved, "fixed": first, "light": first + 32,
+        "object": np.where(x < 20, moved, first),
+        "noise": first + (x + y) % 3 - 1,
+    }[scene]
+    turn = combat_nav.RewardTurn()
+    assert turn.adjust(1032, 216, image=frame(first), aim=535, tolerance=3) > 0
+    assert turn.adjust(1033, 217, image=frame(after), aim=535, tolerance=3) is None
+    result = turn.adjust(1033, 217, image=frame(after), aim=535, tolerance=3)
+    assert result == (90 if scene == "pan" else 0)
+
+
 def test_authorized_android_weekly_field_requires_its_own_offer(monkeypatch):
     arrived = panel(PROMPT)
     weekly = panel(

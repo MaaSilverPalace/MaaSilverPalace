@@ -29,9 +29,9 @@ public sealed record FarmPlan(Guid Revision, [property: JsonRequired] bool Enabl
 public sealed class FarmLine(FarmGoal goal, int marked, int index, int count,
     Action<int> changeLimit, bool isPc = false)
 {
-    // A successful map lookup alone does not verify combat and settlement.
+    // Require a completed battle. A map lookup alone only verifies stage selection.
     public static bool VerifiedRoute(string name, bool isPc) =>
-        name is "实战锻炼" or "燃烧实验" || isPc && name is ("凶手的执意" or "重力实验");
+        name is "实战锻炼" or "燃烧实验" || isPc && name is ("凶手的执意" or "重力实验" or "逃犯的计谋");
     public FarmGoal Goal => goal;
     public int Index => index;
     public bool CanUp => index>0;
@@ -49,12 +49,13 @@ public sealed class FarmLine(FarmGoal goal, int marked, int index, int count,
     public string Counter => $"{Done} / {goal.Limit}";
     public double Percent => Math.Min(100,100.0*Done/goal.Limit);
     public string Status => Left==0 ? "已达标" : Weekly ? "周本" :
-        VerifiedRoute(goal.Name, isPc) ? "自动" : "试跑";
+        VerifiedRoute(goal.Name, isPc) ? "自动" : isPc ? "可选关" : "待验证";
     public string Color => Left==0 ? "#167557" : Weekly ? "#885700" : "#285781";
     public string Fill => Left==0 ? "#E3F5EE" : Weekly ? "#FFF0CD" : "#E6F0FB";
     public string Hint => $"{goal.Category} · {goal.Name}\n手动记录 {marked} 局，本次最多 {Left} 局。"+
         (Custom ? "\n本副本单独设置了"+Options+"。" : "\n难度和策略跟随战斗设置。")+
-        (Status=="试跑" ? "\n自动尝试进本和战斗。整条路线尚未验证，建议先用「仅定位难度页」。" : "")+
+        (Status=="可选关" ? "\nPC 端已核实选关和地图。首次挑战建议先用「仅定位难度页」。" : "")+
+        (Status=="待验证" ? "\n当前平台尚未验证完整路线，建议先用「仅定位难度页」。" : "")+
         (Weekly ? "\n领取一次消耗 60 精力和 1 次周奖励。开启周奖励后才会挑战，战败不重试。" :
            "\n未开放快速移动时，请在沙漏旁或难度页启动。各难度共用上限，双倍算一局。");
     public int Limit

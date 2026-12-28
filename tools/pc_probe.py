@@ -41,6 +41,8 @@ def parser():
     find.add_argument("--mode", choices=("wheel", "drag", "auto"), default="auto")
     commands.add_parser("confirm-exit", help="仅确认放弃奖励并退出当前历练")
     commands.add_parser("reward-preview", help="战后寻路，核对奖励页后放弃奖励并退出")
+    resume_trial = commands.add_parser("resume-trial", help="接续已击败目标的实测局，寻路后放弃奖励退出")
+    resume_trial.add_argument("--stage", required=True, choices=TRIAL_STAGES)
     observe = commands.add_parser("observe", help="激活已有窗口并识别，不发送游戏输入")
     observe.add_argument("--frames", type=positive, default=1)
     replay = commands.add_parser("replay", help="离线识别一组本机截图，不连接游戏")
@@ -240,6 +242,13 @@ def run(args, log):
                 if args.command == "confirm-exit":
                     from tools.pc_probe_battle import confirm_exit
                     confirm_exit(runner)
+                    return
+                if args.command == "resume-trial":
+                    from msa.ledger import Ledger, exclusive
+                    from tools.pc_probe_battle import resume_trial
+
+                    with exclusive(USER):
+                        resume_trial(runner, Ledger(serial, emit, USER), args.stage)
                     return
                 if args.command == "reward-preview":
                     from msa import combat_nav

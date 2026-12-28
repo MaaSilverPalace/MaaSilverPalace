@@ -94,6 +94,28 @@ def single():
     return r
 
 
+def test_pc_single_catalogue_does_not_expand_android_daily_or_weekly():
+    r = single()
+    r.device.is_pc = True
+    assert len(daily.PC_SINGLE_STAGES) == 24
+    for name in daily.PC_SINGLE_STAGES:
+        r.single_stage, r.farm_targets = name, [name]
+        daily.validate_single(r, ["enter", "battle"], BATTLE, "stage_single")
+    for name in ("永恒与瞬息", "告别与焚毁", "未知副本"):
+        r.single_stage, r.farm_targets = name, [name]
+        with pytest.raises(ValueError):
+            daily.validate_single(r, ["enter", "battle"], BATTLE, "stage_single")
+    r.single_stage, r.farm_targets = "逃犯的计谋", ["逃犯的计谋"]
+    r.device.is_pc = False
+    with pytest.raises(ValueError):
+        daily.validate_single(r, ["enter", "battle"], BATTLE, "stage_single")
+    r.device.is_pc = True
+    r.single_stage, r.daily_stage = None, "逃犯的计谋"
+    with pytest.raises(ValueError):
+        daily.validate(r, TASKS, BATTLE, "daily_single")
+    assert not r.device.inputs
+
+
 def test_adaptive_preserves_daily_and_single_stage_authorization():
     settings = replace(BATTLE, mode="adaptive")
     daily.validate(setup(page()), TASKS, settings, "daily_single")

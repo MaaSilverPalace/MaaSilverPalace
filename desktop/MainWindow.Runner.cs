@@ -122,7 +122,7 @@ public partial class MainWindow : Window
         tasks=[..tasks];
         var battle = tasks.Contains("battle") ? scheduledBattle ?? (singleStage!=null ? vm.SingleBattle : vm.NextBattle) : null;
         if(singleStage!=null && (scheduledBattle!=null || tasks is not ["enter","battle"] ||
-                                options==null || !DailyProfile.Compatible(singleStage,battle)))
+                                options==null || !DailyProfile.Compatible(singleStage,battle,vm.IsPc)))
         {
             Fail("单次挑战的副本或消耗上限无效。");
             return;

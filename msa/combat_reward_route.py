@@ -18,6 +18,7 @@ from .states import State, identify
 from .ui_stability import near
 
 REWARD_POLL = 0.4
+PC_AIM = 535
 
 
 def _on_reward_arc(x, y):
@@ -54,8 +55,10 @@ class RewardTurn:
                 # not between the two stationary verification frames.
                 on_arc = _on_reward_arc(old + aim, old_y) and _on_reward_arc(x, y)
                 drift = abs(old) - abs(error) >= 2 and old_y - y >= 2
-                moved = _background_changed(self.background, background)
-                side_drift = abs(error) >= 330 and self.turns >= 2 and drift
+                moved = _background_changed(self.background, background, low_contrast=aim == PC_AIM)
+                # The HUD ellipse is centred at 640 on both platforms. The
+                # PC shoulder offset is only for aiming, never for edge tests.
+                side_drift = abs(x - 640) >= 330 and self.turns >= 2 and drift
                 if self.recovered or error * old <= 0 or not on_arc or not (moved or side_drift):
                     return 0
                 recovery = self.recovered = True
@@ -239,7 +242,7 @@ def follow_to_reward(runner, search):
             _stop_follow("奖励寻路达到步数上限")
         # PC exploration uses a shoulder camera. Android steers the virtual
         # joystick relative to the centre of the screen.
-        aim = 535 if pc else 640
+        aim = PC_AIM if pc else 640
         if kind == "pin" and abs(x - aim) > (88 if pc else 180):
             if not pc and aim_turns >= 8:
                 _stop_follow("奖励寻路达到转向上限")
