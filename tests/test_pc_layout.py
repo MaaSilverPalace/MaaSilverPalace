@@ -94,6 +94,42 @@ def test_pc_sunlit_gate_after_weekly_return_needs_complete_world_prompt():
     assert pc_hud.interaction(view, "开启历练")
 
 
+def test_glowing_gate_needs_the_complete_split_outdoor_strip():
+    # PC after leaving 逃犯的计谋. Only the Ctrl and Shift keycaps
+    # survive the glare, while the separate Look row is still visible.
+    view = page(("Enter", 85, 687), ("Alt", 1226, 68), ("功能轮盘Tab", 1202, 689),
+                ("缓行", 1199, 662), ("观察", 1216, 550), ("Shift", 1225, 634),
+                ("Ctrl", 1227, 663), ("V", 1235, 578))
+    view.hits[-1] = replace(view.hits[-1], score=.804)
+    view.hits[-3] = replace(view.hits[-3], score=.878)
+    assert pc_hud.world_anchor(view)
+    dim = replace(view, hits=[*view.hits[:-1], replace(view.hits[-1], score=.655)])
+    assert not pc_hud.world_anchor(dim)
+    dim.hits.append(replace(hit("召映马匹", 1204, 578), score=.738))
+    assert pc_hud.world_anchor(dim)
+    dim.hits[-1] = hit("召映马匹", 1204, 606)
+    assert not pc_hud.world_anchor(dim)
+    for i in range(len(view.hits)):
+        assert not pc_hud.world_anchor(replace(view, hits=view.hits[:i] + view.hits[i + 1:]))
+    for extra in (hit("确认", 640, 220), hit("00:12.24", 620, 105),
+                  hit("退出", 50, 50, "battle_exit"), hit("购买", 630, 410)):
+        assert not pc_hud.world_anchor(replace(view, hits=[*view.hits, extra]))
+    pc_hud.enrich(view)
+    assert identify(view).key == "home"
+
+
+def test_gate_glare_after_role_change_keeps_three_caption_and_key_pairs():
+    view = page(("Enter", 82, 687), ("Alt", 1223, 68),
+                ("功能轮盘", 1183, 690), ("Tab", 1226, 690),
+                ("缓行", 1198, 662), ("Ctrl", 1229, 662),
+                ("冲刺", 1195, 634), ("Shift", 1226, 634))
+    assert pc_hud.world_anchor(view)
+    for i in range(len(view.hits)):
+        assert not pc_hud.world_anchor(replace(view, hits=view.hits[:i] + view.hits[i + 1:]))
+    assert not pc_hud.world_anchor(replace(view, transition=True))
+    assert not pc_hud.world_anchor(replace(view, hits=[*view.hits, hit("消耗x60", 620, 350)]))
+
+
 def test_reflective_floor_requires_independent_outdoor_legends():
     # Only keyboard keycaps survived the whole-frame read on a bright rooftop.
     base = page(("Alt", 1225, 68), ("Enter", 81, 687), ("Shift", 1225, 634),

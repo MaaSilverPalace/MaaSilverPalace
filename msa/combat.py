@@ -419,6 +419,8 @@ def _confirm_battle_hud(runner, progress, inputs, frame):
         runner.log(f"本局已恢复 · 核对两帧后继续 · 中断 {gap:.1f} 秒")
     if hud.kills > prev:
         runner.log(f"{runner.battle_name} · 已击败 {hud.kills}/{hud.total} · 剩余 {hud.seconds} 秒")
+    if progress.pc and not progress.weekly and hud.total == 1 and hud.kills == 0:
+        progress.observe_boss(pc_hud.boss_health_width(frame.image), frame.now)
     # PC weekly arenas have their own objective and orb, never a normal pin.
     progress.can_search = not progress.weekly or (not progress.pc and getattr(runner, "allow_weekly", False))
     runner.report(State(
@@ -485,6 +487,8 @@ def fight(runner, settings):
         if _confirm_battle_hud(runner, progress, inputs, frame) and inputs.ready(hud, frame.now):
             inputs.act(frame, _battle_controls(frame, settings.mode, progress.pc))
     profiling.combat_flush(backend=getattr(runner.vision, "backend", ""))
+    if runner.clock() - start >= settings.seconds:
+        raise Manual(f"已到本局操作上限（每局时限 {settings.seconds} 秒），停止战斗输入")
     raise Manual("已到本局操作上限，停止战斗输入")
 
 

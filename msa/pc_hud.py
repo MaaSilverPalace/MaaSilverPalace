@@ -134,6 +134,19 @@ def world_anchor(view):
     if (wheel or walk) and moves >= 3 and (chat or bar):
         return wheel or walk
 
+    # Against a glowing gate the captions can merge with their keycaps.
+    # Require both distant anchors plus three independent caption/key rows.
+    if (wheel and walk and chat and bar and not screens.unexpected_charge(view)
+            and screens.at(view, "(?i)Shift", 1225, 634, 17, 9, .85)
+            and screens.at(view, "(?i)Ctrl", 1227, 662, 17, 9, .90)):
+        if (screens.at(view, "(?i)Tab", 1226, 690, 17, 9, .90)
+                and screens.at(view, "冲刺", 1196, 634, 16, 9, .90)):
+            return wheel
+        mount = screens.at(view, "召[\u4e00-\u9fff]马匹", 1203, 578, 16, 8, .70)
+        if (screens.at(view, "观察", 1216, 550, 20, 9, .92)
+                and screens.at(view, "(?i)V", 1235, 578, 10, 8, .60 if mount else .78)):
+            return wheel
+
     # Pale paving hides the short mouse captions and merges Jump with
     # the spacebar. Match the four outdoor captions in their own rows,
     # regardless of whether OCR attached a remapped key name.
@@ -388,6 +401,27 @@ def arena_ended(vision, image, view):
                    for h in view.hits if not h.icon and h.score >= .60)):
         return False
     return not (_clock(vision, image) or _controls(vision, image) or _health(vision, image))
+
+
+def boss_health_width(image):
+    """Progress evidence only. Never infer a kill or authorize input from a bar."""
+    import numpy as np
+
+    if getattr(image, "size", None) != screens.BASE:
+        return None
+    # In a single-enemy PC arena the white health strip sits between two
+    # fine rails. Check both rails and a contiguous fill, not general glare.
+    bar = np.asarray(image.crop((448, 46, 832, 59)).convert("RGB"), dtype=np.int16)
+    grey = bar.min(2)
+    if (np.mean(grey[2] > grey[0] + 25) < .65
+            or np.mean(grey[10] > grey[12] + 15) < .55):
+        return None
+    lit = (grey[4:9] > 171).sum(0) >= 4
+    width = int(lit.sum())
+    if (width < 8 or not lit[:width-3].all() or lit[width+3:].any()
+            or (width < 371 and (bar[4:9, width+4:].max(2) < 145).mean() < .84)):
+        return None
+    return width
 
 
 def visible_timer(image):

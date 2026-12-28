@@ -62,7 +62,7 @@ public sealed class DiagnosticPreferences
     public int HoldMs { get; init; } = 65;
     public int IntervalMs { get; init; } = 500;
     public string PracticeMode { get; init; } = PracticeSettings.DefaultMode;
-    public int PracticeSeconds { get; init; } = 120;
+    public int PracticeSeconds { get; init; } = PracticeSettings.DefaultSeconds;
     public string Reward { get; init; } = "auto";
     public int Reserve { get; init; }
     public int BurstMs { get; init; } = 650;

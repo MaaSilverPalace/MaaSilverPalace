@@ -50,6 +50,11 @@ internal static class PlanningChecks
 
     public static void CheckOptions(Workspace vm)
     {
+        Check(new PracticeSettings().Seconds == 300 &&
+              JsonSerializer.Deserialize<PracticeSettings>("{}")?.Seconds == 300 &&
+              JsonSerializer.Deserialize<PracticeSettings>("{\"seconds\":120}")?.Seconds == 120 &&
+              PracticeSettings.Limits.Contains(PracticeSettings.DefaultSeconds),
+              "Fresh battles need a full arena clock and saved limits must survive.");
         var reset = new DateTimeOffset(2026,12,17,4,0,0,TimeSpan.FromHours(8));
         Check(Workspace.GameDayStart(reset.AddTicks(-1).LocalDateTime)==reset.AddDays(-1).LocalDateTime &&
             Workspace.GameDayStart(reset.AddHours(-4).LocalDateTime)==reset.AddDays(-1).LocalDateTime &&

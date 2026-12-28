@@ -166,7 +166,8 @@
         <DockPanel Style="{StaticResource BattleField}">
          <TextBlock Text="每局时限" Style="{StaticResource BattleLabel}"/>
          <ComboBox ItemsSource="{x:Static local:PracticeSettings.Limits}" VerticalAlignment="Center"
-                   ItemStringFormat="{}{0} 秒" SelectedItem="{Binding BattleSeconds,Mode=TwoWay}" AutomationProperties.Name="每局战斗时限"/>
+                   ItemStringFormat="{}{0} 秒" SelectedItem="{Binding BattleSeconds,Mode=TwoWay}" AutomationProperties.Name="每局战斗时限"
+                   ToolTip="按实际经过的时间计算，包含绝技动画。耗时较长的副本建议选择 300 秒。"/>
         </DockPanel>
         <DockPanel Style="{StaticResource BattleField}">
          <TextBlock Text="普攻间隔" Style="{StaticResource BattleLabel}"/>

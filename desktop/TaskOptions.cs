@@ -12,7 +12,7 @@ public sealed record PracticeSettings(
     [property: JsonPropertyName("hold_ms")] int HoldMs = 65,
     [property: JsonPropertyName("interval_ms")] int IntervalMs = 500,
     string Mode = PracticeSettings.DefaultMode,
-    [property: JsonPropertyName("seconds")] int Seconds = 120,
+    [property: JsonPropertyName("seconds")] int Seconds = PracticeSettings.DefaultSeconds,
     [property: JsonPropertyName("reward")] string Reward = "auto",
     [property: JsonPropertyName("reserve")] int Reserve = 0,
     [property: JsonPropertyName("burst_ms")] int BurstMs = 650,
@@ -71,6 +71,7 @@ public sealed record PracticeSettings(
     [JsonIgnore] public string Budget => $"{TierLabel} · {LimitsSummary}";
     [JsonIgnore] public string Strategy => SavedStrategy(Mode)?.Label ?? "未知策略";
     public static int[] Holds { get; } = [400,650,900,1200];
+    public const int DefaultSeconds = 300;
     public static int[] Limits { get; } = [60,90,120,150,300,600];
     public const string DefaultMode = "adaptive";
     public static BattleStrategy[] Modes { get; } = [new(DefaultMode,"角色适配"), new("party","多角色轮换")];

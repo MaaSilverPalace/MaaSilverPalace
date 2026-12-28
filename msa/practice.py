@@ -26,7 +26,9 @@ class Practice:
     hold_ms: int = 65
     interval_ms: int = 500
     mode: str = "lesson"
-    seconds: int = 120
+    # A 180-second arena can pause its own clock during skill cut-ins.
+    # Explicit per-run limits still win, including older 120-second saves.
+    seconds: int = 300
     reward: str = "single"
     reserve: int = 0
     burst_ms: int = 650
@@ -103,8 +105,8 @@ class Practice:
             or type(data.get("rounds", 1)) is not int
             or type(data.get("burst_ms", 650)) is not int
             or data.get("burst_ms", 650) not in (400, 650, 900, 1200)
-            or type(data.get("seconds", 120)) is not int
-            or data.get("seconds", 120) not in (60, 90, 120, 150, 300, 600)
+            or type(data.get("seconds", cls.seconds)) is not int
+            or data.get("seconds", cls.seconds) not in (60, 90, 120, 150, 300, 600)
         ):
             raise ValueError("请核对战斗模式、次数、时长和间隔")
         settings = cls(**data)

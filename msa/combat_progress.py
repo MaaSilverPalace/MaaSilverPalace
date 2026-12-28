@@ -24,6 +24,8 @@ class FightProgress:
         self.pc = pc
         self.weekly = weekly
         self.kills = -1
+        self.boss_width: int | None = None
+        self.boss_sample: tuple[int, float] | None = None
         self.remaining = 601 if weekly else 301
         self.last_confirmed: float | None = None
         self.pending_jump: tuple[int, float] | None = None
@@ -50,6 +52,20 @@ class FightProgress:
         grace = self.last_confirmed is not None and now - self.last_confirmed <= 4
         return gap > (18 if grace or (self.pc and self.can_search) else 10)
 
+    def observe_boss(self, width: int | None, now: float):
+        """Only new lows across two fresh observations count as progress."""
+        previous = self.boss_sample
+        self.boss_sample = None if width is None else (width, now)
+        if (width is None or previous is None or now - previous[1] > 1.5
+                or abs(width - previous[0]) > 5):
+            return
+        confirmed = max(width, previous[0])
+        if self.boss_width is None:
+            self.boss_width = confirmed
+        elif confirmed <= self.boss_width - 8:
+            self.boss_width = confirmed
+            self.last_change = now
+
     def check_stall(self, now: float, total: int, mode: str):
         if self.weekly or self.searching or self.kills < 0:
             return
@@ -64,6 +80,7 @@ class FightProgress:
 
     def interrupt(self):
         self.pending_jump = self.restored = None
+        self.boss_sample = None
 
     def needs_full_read(self, now: float, *, has_view: bool, missing: bool) -> bool:
         return (
