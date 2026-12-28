@@ -179,7 +179,7 @@ def after_submit(runner, *, milk, heat=False):
     deadline = runner.clock() + (18 if milk else 5 if heat else 2.4)
     previous = None
     taps = 0
-    armed = True
+    last_hit = None
     missing = 0
     heated = False
     while True:
@@ -208,14 +208,16 @@ def after_submit(runner, *, milk, heat=False):
         # the band. Require fresh motion *toward* its centre on the same pass.
         now = runner.clock()
         delay = None
-        # Keep the 100 ms lead of the 40 ms PC replay. Compensate only for
-        # this wide frame's read time. Re-arm outside the entire strike zone
-        # even if a faster subsequent frame needs less lead.
+        # Keep the 100 ms lead of the 40 ms PC replay. Compensate only
+        # for this wide frame's read time.
         wide = wide_field(image) is not None
         lead = min(.15, max(.10, now - started + .06)) if wide else .10
-        if abs(delta) > (45 if wide else 30):
-            armed = True
-        if armed and previous is not None:
+        # An early wide hit can still coast on the same side of the band.
+        # Across the centre the return swing can peak below 45 px.
+        same_side = last_hit is not None and delta * last_hit > 0
+        if abs(delta) > (45 if wide and same_side else 30):
+            last_hit = None
+        if last_hit is None and previous is not None:
             offset, stamp = previous
             elapsed = now - stamp
             if 0 < elapsed <= .16 and abs(delta) <= 300 * lead and abs(delta - offset) <= 400 * elapsed + 5:
@@ -225,9 +227,7 @@ def after_submit(runner, *, milk, heat=False):
             runner.device.coffee_space()
             taps += 1
             previous = None
-            # A slow arrow may still be coasting into the flash after a
-            # press. It must leave the strike zone before the next pass.
-            armed = False
+            last_hit = delta
             runner.log(f"PC 牛奶打发 · 第 {taps} 次 · 指针偏移 {delta:.0f}")
             runner.wait(.22)
         else:

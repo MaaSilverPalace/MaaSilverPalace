@@ -49,6 +49,20 @@ def test_wide_milk_leads_a_slow_capture_only_on_verified_motion(monkeypatch, sig
     assert milk_replay(monkeypatch, path, read_time=.08) == [sign * 20, -sign * 20]
 
 
+@pytest.mark.parametrize("sign", [-1, 1])
+def test_wide_milk_short_return_swing_and_same_side_coast(monkeypatch, sign):
+    # Live sequence at ~100 ms intervals. The next swing peaked at -43
+    # then decayed, leaving the former 45 px threshold unmet for 5.75 s.
+    def presses(path):
+        offsets = [sign * x if x is not None else None for x in path]
+        return milk_replay(monkeypatch, offsets, read_time=.09, wide=True)
+
+    assert presses([42, 48, 48, 42, 33, 20, None, -42, -43, -40, -33, -23, -14, -6, 4]) == [
+        sign * 20, -sign * 14,
+    ]
+    assert presses([65, 40, None, 38, 20, 12, 3, -12]) == [sign * 40]
+
+
 def test_wide_milk_never_extrapolates_a_gap_or_stale_frame(monkeypatch):
     assert milk_replay(monkeypatch, [64, None, 39, 39, 41, 60], read_time=.08, wide=True) == []
     assert milk_replay(monkeypatch, [67, 41, 19, 0], read_time=.17, wide=True) == []
