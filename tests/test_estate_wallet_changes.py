@@ -104,6 +104,22 @@ def test_estate_submits_once_from_latest_wallet_and_only_records_stable_income(
 
 
 @pytest.mark.parametrize("pc", [False, True])
+@pytest.mark.parametrize("gap", [False, True])
+def test_estate_waits_for_second_currency_after_cooldown(tmp_path, monkeypatch, pc, gap):
+    book, pending = interrupted_collection(tmp_path, monkeypatch, 2, pc)
+    partial, paid = board(pc, ready=False), board(pc, ready=False)
+    partial.hits[4] = board(pc).hits[4]  # Only the securities balance has changed.
+    frames = [partial, paid]
+    if gap:
+        frames.append(View(screens.BASE, [], transition=True, pc=pc))
+    runner, device = runner_for(pc, [*frames, paid, paid])
+    estate.reconcile(runner, book, pending, collect=True)
+    record = book.latest("estate")
+    assert record["state"] == "complete" and record["after"] == screens.income(paid).balances()
+    assert device.captures == (5 if gap else 3) and not device.inputs
+
+
+@pytest.mark.parametrize("pc", [False, True])
 @pytest.mark.parametrize("phase", ["assist", "claim"])
 @pytest.mark.parametrize("risk", ["truncated", "conflict", "jump", "coin_jump", "cost"])
 def test_conflicting_wallet_or_paid_prompt_never_authorizes_estate_input(tmp_path, pc, phase, risk):

@@ -141,6 +141,16 @@ def reconcile(runner, book, row, *, collect=False):
             if not note:
                 raise Manual("地产记录已变化，未核实上次收取")
             return note
+        if collect and first.balances() != result.balances():
+            # The cooldown can appear before both currencies finish updating.
+            # Keep the confirmed cooldown, but give the wallet a fresh pair.
+            settled = stable_pair(
+                runner.wait, lambda i: read_receipt(i) if i else result,
+                lambda a, b: bool(a.wait and b.wait and credited(a, b)),
+                attempts=4, interval=.3,
+            )
+            if settled:
+                first, result = settled
         if delta := credited(first, result):
             message = f"已收取地产收益 · 证券 +{delta[0]:,} · 古董币 +{delta[1]:,}"
             book.save(
