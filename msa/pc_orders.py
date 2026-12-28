@@ -7,6 +7,7 @@ from PIL import Image
 
 from . import orders, pc_coffee, screens
 from .flow import Manual
+from .pc_ultrawide import field_image
 from .states import State
 from .ui_stability import stable_pair
 
@@ -21,7 +22,10 @@ def board(image):
     result = Image.new("RGB", screens.BASE)
     # PC ticket centres are 133, 201, 269 and 337. Align all four,
     # including narrow milk and syrup bottles, with the shared matcher.
-    result.paste(image.crop((0, 0, 384, 416)).resize((474, 520)), (36, 0))
+    # The fourth slot straddles the ultrawide HUD seam. Read all four
+    # together from the uninterrupted left edge, even when the tail is empty.
+    ticket = field_image(image).crop((0, 0, 384, 416))
+    result.paste(ticket.resize((474, 520)), (36, 0))
     result.paste(image.crop((944, 0, 1264, 536)).resize((400, 670)), (860, 0))
     return result
 

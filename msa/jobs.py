@@ -153,8 +153,13 @@ def check_coffee(runner, book, row):
         at_menu = True
     if pending and row.get("claimSent"):
         coffee.finish_claim(runner, book, row)
-    elif pending and row.get("replay") and at_menu:
-        coffee.reconcile_menu(runner, book, row)
+    elif pending and row.get("replay") and task == coffee.REPLAY and (
+            at_menu or (now.pc and now.scene == "coffee_failed")):
+        if not at_menu:
+            from .pc_coffee import dismiss_failure
+
+            dismiss_failure(runner, now)
+        coffee.reconcile_menu(runner, book, row, failed=not at_menu)
         return
     elif now.scene == "coffee_result":
         coffee.leave(runner, book, row)

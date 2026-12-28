@@ -325,6 +325,21 @@ def test_pc_order_panels_match_synthetic_ticket_at_native_scale():
     assert orders.ingredients(icons, y, False) == [1]
 
 
+@pytest.mark.parametrize("occupied", [True, False])
+def test_wide_ticket_uses_the_fourth_slot_instead_of_background(occupied):
+    from msa.viewport import Viewport
+
+    raw = Image.new("RGB", (1720, 720), "#161616")
+    raw.paste("white", (30, 138, 100, 220))
+    # The same normalized position samples the moving machine 220px to the right.
+    x = 337 if occupied else 557
+    for i in range(-15, 16, 4):
+        raw.paste("white", (x + i, 154, x + i + 2, 201))
+    frame = Viewport.detect(raw, pc=True).image(raw)
+    icons = pc_orders.board(frame)
+    assert bool(orders.slot_occupied(icons, 452, 221)) is occupied
+
+
 def test_pc_cup_does_not_match_the_blank_after_a_syrup(monkeypatch):
     # Distances on a live ticket for 酒香型、大杯、经典香草. Its last,
     # empty slot scored as a small cup while the cursor lit the large cup.
@@ -608,6 +623,8 @@ def test_pc_peak_control_and_cost_must_agree_with_the_displayed_count():
 
 
 def test_pc_failed_receipt_closes_once_without_retry():
+    from msa import jobs
+
     view = page(
         ("营业失败", 639, 132), ("获得道具", 640, 281), ("营业失败，确认后退出", 639, 441),
         ("重新挑战", 809, 658), ("退出", 469, 658),
@@ -616,6 +633,14 @@ def test_pc_failed_receipt_closes_once_without_retry():
     r, taps = replay(view, view, menu())
     pc_coffee.dismiss_failure(r, view)
     assert taps == [(469, 658)]
+    row = dict(state="pending", replay=True, task=coffee.REPLAY, options={"stage": "intro"},
+               before=coffee.info(menu(), "intro")[0])
+    book = Mock()
+    r, taps = replay(view, view, view, menu(), menu(), menu())
+    jobs.check_coffee(r, book, row)
+    assert taps == [(469, 658)]
+    assert book.save.call_args.args[:2] == (row, "failed")
+    assert book.save.call_args.kwargs["settlementSeen"]
     view.hits.append(hit("领取奖励", 865, 657))
     assert not pc_coffee.failure_exit(view)
 

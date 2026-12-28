@@ -113,6 +113,7 @@ def play_trials(worker, serial, name, rounds, log, *, mode=None):
                 f" · 长按 {settings.burst_ms} 毫秒 · 不领奖、不补充")
             status = worker.handle({
                 "op": "run", "tasks": ["enter", "battle"], "serial": serial, "pc": True,
+                "options": {"claim_monthly": False, "claim_mail": False, "claim_sign": False},
                 "intent": "stage_single", "singleStage": name, "farmTargets": [name],
                 "farmRevision": revision, "allowWeekly": False, "battle": asdict(settings),
                 "autoLaunch": False, "closeAfterRun": False, "restartAfterUpdate": False,

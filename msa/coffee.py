@@ -232,7 +232,7 @@ def finish_replay(runner, book, row):
     )
 
 
-def reconcile_menu(runner, book, row):
+def reconcile_menu(runner, book, row, *, failed=False):
     """Read-only recovery for an interrupted independent round whose result was missed."""
     if (row.get("claimSent") or not row.get("replay")
             or row["state"] != "pending" or row["task"] != REPLAY):
@@ -247,12 +247,13 @@ def reconcile_menu(runner, book, row):
     ):
         raise Manual("历史营收低于开始前，请确认账号和关卡")
     best = "暂无记录" if now["score"] is None else f"{now['score']} PT"
+    outcome = "营业未达标，未领奖" if failed else "本局结算未确认"
     book.save(
         row,
-        "complete",
-        f"{stage.name} · 行程 {before['have']} → {now['have']} · 历史最高 {best} · 本局结算未确认",
+        "failed" if failed else "complete",
+        f"{stage.name} · 行程 {before['have']} → {now['have']} · 历史最高 {best} · {outcome}",
         after={"have": now["have"], "score": now["score"]},
-        settlementSeen=False,
+        settlementSeen=failed,
     )
 
 

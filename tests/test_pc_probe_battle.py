@@ -297,6 +297,7 @@ def test_trial_handoff_requires_cancelled_exit_and_preserves_plan(tmp_path, monk
 
     def handle(data):
         assert data["intent"] == "stage_single" and data["farmTargets"] == [name]
+        assert data["options"]["claim_monthly"] is False
         assert not data["allowWeekly"] and data["farmRevision"] == REVISION
         target = stage(have=60)
         if failure != "wrong_stage":
