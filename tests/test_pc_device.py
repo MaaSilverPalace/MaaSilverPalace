@@ -29,25 +29,47 @@ def test_frame_pool_preserves_bgr_colour_and_validates_the_window(channels):
     pixels = np.zeros((4, 5, channels), dtype=np.uint8)
     pixels[2, 3, :3] = (20, 33, 109)
     job.get.return_value = pixels
-    assert channel.image().getpixel((3, 2)) == (109, 33, 20)
+    frame = channel.image()
+    assert frame.getpixel((3, 2)) == (109, 33, 20)
+    if channels == 3:
+        assert frame.info["msa_bgr"] is pixels
+    else:
+        assert "msa_bgr" not in frame.info
     assert channel.guard.call_count == 2
     job.get.return_value = pixels[:2]
     with pytest.raises(DeviceError):
         channel.image()
 
 
+def test_pc_capture_never_reuses_a_borrowed_or_previous_frame():
+    channel = Channel.__new__(Channel)
+    channel.window = replace(READY, size=(16, 9))
+    channel.guard = Mock()
+    channel.io = Mock()
+    first = np.full((9, 16, 3), 77, dtype=np.uint8)
+    borrowed = first.view()
+    channel.io.post_screencap.return_value.get.side_effect = [first, borrowed]
+    assert channel.image().info["msa_bgr"] is first
+    assert "msa_bgr" not in channel.image().info
+
+
 def test_fast_cafe_frame_keeps_control_transform_and_invalidation():
     pytest.importorskip("cv2")
     raw = Mock(is_pc=True)
     raw.screenshot.return_value = Image.new("RGB", (1920, 1080), (30, 87, 147))
+    native = np.full((1080, 1920, 3), (147, 87, 30), dtype=np.uint8)
+    raw.screenshot.return_value.info["msa_bgr"] = native
     device = ScreenDevice(raw)
     invalidated = Mock()
     device.set_invalidator(invalidated)
     view = device.screenshot(fast_pc=True)
     assert view.size == (1280, 720) and view.getpixel((400, 210)) == (30, 87, 147)
+    assert view.info["msa_bgr"].shape == (720, 1280, 3)
+    assert view.info["msa_bgr"][210, 400].tolist() == [147, 87, 30]
     device.tap(1004, 178)
     raw.tap.assert_called_once_with(1506, 267)
     assert invalidated.call_count == 2
+    assert "msa_bgr" not in device.screenshot().info
     raw.screenshot.return_value = Image.new("RGB", (1280, 720))
     with pytest.raises(DeviceError):
         device.screenshot(fast_pc=True)

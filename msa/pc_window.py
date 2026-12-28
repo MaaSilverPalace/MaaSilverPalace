@@ -370,7 +370,13 @@ class Channel:
         # Decode packed pixels directly. Reversing the last axis with a
         # negative stride forces a per-pixel copy on every 1080p frame.
         mode = "BGR" if array.shape[2] == 3 else "BGRX"
-        return Image.frombytes("RGB", self.window.size, np.ascontiguousarray(array), "raw", mode)
+        pixels = np.ascontiguousarray(array)
+        frame = Image.frombytes("RGB", self.window.size, pixels, "raw", mode)
+        # FramePool returns an owned snapshot. Use the same validated BGR
+        # buffer for the café resize instead of packing 1080p RGB back to BGR.
+        if mode == "BGR" and pixels.flags.owndata:
+            frame.info["msa_bgr"] = pixels
+        return frame
 
     def click(self, x, y):
         self.guard((x, y))

@@ -80,13 +80,16 @@ class Viewport:
 
             from .vision_helpers import as_bgr
 
-            # MuMu already supplies a contiguous BGR frame. Keep the scaled
+            # FramePool and MuMu supply contiguous BGR frames. Keep the scaled
             # pixels for the next OCR pass as well as the RGB ticket reader.
             bgr = cv2.resize(as_bgr(frame), BASE, interpolation=cv2.INTER_AREA)
             result = Image.frombytes("RGB", BASE, bgr, "raw", "BGR")
             result.info["msa_bgr"] = bgr
         else:
             result = frame.resize(BASE, Image.Resampling.LANCZOS)
+            # Pillow copies info on resize. The native buffer no longer
+            # corresponds to this image and should not outlive the capture.
+            result.info.pop("msa_bgr", None)
         result.info["msa_content_height"] = self.height
         return result
 
