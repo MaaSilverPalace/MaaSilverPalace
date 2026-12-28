@@ -24,6 +24,8 @@ def parser():
     cli = argparse.ArgumentParser(description="PC 国服实测与截图回放，F10 急停")
     cli.add_argument("--log", type=Path, help="本次新建的 UTF-8 日志")
     cli.add_argument("--data", type=Path, help="与桌面端共用的 user 目录")
+    cli.add_argument("--vision", choices=("auto", "fast", "cpu", "directml"),
+                     help="仅为本次进程选择识别后端，fast 对应默认打包版")
     commands = cli.add_subparsers(dest="command", required=True)
     commands.add_parser("status", help="只读检查窗口、分辨率、权限，无需 OCR")
     commands.add_parser("launch", help="从官方启动器进入游戏，沿用登录和月卡流程，不修改分辨率")
@@ -224,6 +226,9 @@ def run(args, log):
             device = pc.PCDevice(serial, worker.wait, emit)
             try:
                 vision = Vision(pc=True)
+                if args.vision:
+                    note = f" · 回退原因 {vision.fallback}" if vision.fallback else ""
+                    log(f"识别后端 · {vision.backend}{note}")
                 device.prepare(vision, args.command == "launch")
                 runner = Runner(ScreenDevice(device), vision, emit, wait=worker.wait,
                                 serial=serial, auto_launch=False)
@@ -280,12 +285,16 @@ def main():
     args = parser().parse_args()
     if args.data:
         os.environ["MSA_DATA"] = str(args.data.resolve(strict=True))
+    if args.vision:
+        os.environ["MSA_VISION_EP"] = args.vision
     started = time.monotonic()
     with args.log.open("x", encoding="utf-8") if args.log else nullcontext(sys.stdout) as out:
         def log(text):
             print(f"[{time.monotonic()-started:6.2f}s] {text}", file=out, flush=True)
 
         try:
+            if args.vision:
+                log(f"本次识别设置 · {args.vision}")
             run(args, log)
         except (OSError, ValueError, RuntimeError, ImportError, KeyError, TypeError) as exc:
             log(f"停止 · {exc}")

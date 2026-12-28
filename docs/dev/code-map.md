@@ -37,7 +37,7 @@
 | **战后寻路 / 标记 / 现场领奖** | `combat_nav.py` (`RewardSearch`)、`combat_reward_view.py`、`combat_reward_route.py` | `battle.json` | `BattlePlan.cs` | `test_combat_field.py`、`test_combat_reward_route.py`、`test_reward_field.py` |
 | **体力（精力）计算 / 恢复剂 / 战后结算** | `energy.py`、`energy_clock.py`、`rewards.py`、`combat_settlement.py`、`recovery.py`、`daily.py` | `battle.json` | `Today.cs`、`TodayReport.xaml*` | `test_energy.py`、`test_combat_settlement.py`、`test_pc_settlement.py`、`test_recovery.py`、`test_daily.py` |
 | **资源检查 / 回满时间 / 关闭游戏** | `pipeline/runtime.py`、`energy_clock.py`、`leisure.py` | 队列成功后按 `reportSchedule`、`closeAfterRun` 顺序执行 | `TaskQueue.cs`、`MainWindow.Runner.cs` | `test_leisure.py`、`test_pipeline_runtime.py`、`DesktopLayout/Program.cs` |
-| **咖啡工坊 / 峰值营业 / 配单火候 / 行程** | `coffee.py`、`coffee_nav.py`、`coffee_settlement.py`、`orders.py`、`pc_coffee.py`、`pc_orders.py`、`mission.py`、`leisure.py`、`pipeline/handlers_activity.py` | `activity.json`、`assets/coffee_stages.json` | `TaskOptions.cs` | `test_coffee.py`、`test_coffee_peak.py`、`test_coffee_tickets.py`、`test_pipeline_tools_activity.py`、`test_pc_cafe.py`、`test_leisure.py`、`test_queue_options.py` |
+| **咖啡工坊 / 峰值营业 / 配单火候 / 行程** | `coffee.py`、`coffee_nav.py`、`coffee_settlement.py`、`orders.py`、`pc_coffee.py`、`pc_orders.py`、`mission.py`、`leisure.py`、`pipeline/handlers_activity.py` | `activity.json`、`assets/coffee_stages.json` | `TaskOptions.cs` | `test_coffee.py`、`test_coffee_peak.py`、`test_coffee_tickets.py`、`test_pipeline_tools_activity.py`、`test_pc_cafe.py`、`test_pc_order_stability.py`、`test_leisure.py`、`test_queue_options.py` |
 | **角色赠礼 / 访客对话 / 同谋侧写** | `gifting.py`、`gift_profile.py`、`gift_profile_view.py`、`gift_profile_entry.py`、`pc_gift.py`、`pipeline/handlers_activity.py` | `activity.json`、`assets/gift_portraits.json` | `TaskOptions.cs` | `test_gift_profile.py`、`test_gift_bag.py`、`test_pipeline_tools_activity.py`、`test_pc_visitors.py`、`test_queue_options.py` |
 | **战斗课程 / 普攻练习 / 漫游宝箱 / 养成** | `practice.py`、`roam.py`、`growth.py`、`pipeline/handlers_tools.py` | `practice_lesson.json`、`roam.json`、`growth.json` | `Growth.cs`、`Growth.xaml*`、`MissionGuide.cs` | `test_pipeline_tools.py`、`test_stage_practice.py`、`test_pipeline_warrant_flow.py` |
 | **账本防重领 / 诊断日志脱敏 / 性能计时** | `ledger.py` (`Ledger`)、`diagnostics.py`、`profiling.py` | — | `Diagnostics.cs`、`DiagnosticBundle.cs` | `test_diagnostics.py`、`test_performance_profiling.py` |
@@ -56,6 +56,7 @@
 .\tools\pc_probe.ps1 launch
 .\tools\pc_probe.ps1 observe --frames 2
 .\tools\pc_probe.ps1 check-stages --group all
+.\tools\pc_probe.ps1 --vision fast check-stages --group all
 .\tools\pc_probe.ps1 replay .\pause.png .\confirm.png .\score.png
 ```
 

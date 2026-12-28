@@ -8,6 +8,7 @@ from PIL import Image
 from . import orders, pc_coffee, screens
 from .flow import Manual
 from .states import State
+from .ui_stability import stable_pair
 
 COLUMNS = (1004, 1100, 1197)
 ROWS = (178, 329, 480)
@@ -51,8 +52,12 @@ def ready(image):
 
 
 def read(runner):
+    from .viewport import ScreenDevice
+
     runner.wait(0)
-    if getattr(runner.vision, "backend", None) == "fast":
+    # The 1080p area resize is independent of the OCR engine. ScreenDevice
+    # keeps its BGR buffer for the clock and revenue crops on this same frame.
+    if isinstance(runner.device, ScreenDevice) and orders._can_resize():
         image = runner.device.screenshot(fast_pc=True)
     else:
         image = runner.device.screenshot()
@@ -78,18 +83,48 @@ def select(runner, index, expected):
 
 
 def confirm(runner, image, icons, panel, selected):
-    for attempt in range(7):
-        if attempt:
-            runner.wait(.04)
-            image, icons, _ = read(runner)
-        if icons is None or orders.panel(icons) != panel:
-            break
-        slots = 6 if panel == "coffee_beans" else 7
-        if {i for i in range(slots) if orders.checked(icons, i)} != set(selected):
-            break
-        if ready(image):
-            return
-    raise Manual("PC 工坊未确认所选材料或提交按钮")
+    expected = set(selected)
+    slots = 6 if panel == "coffee_beans" else 7
+
+    def observe(index):
+        if index:
+            frame, board, current = read(runner)
+        else:
+            frame, board = image, icons
+            current = orders.panel(icons) if icons is not None else ""
+        if not current:
+            return None
+        if current != panel:
+            raise Manual("PC 工坊配单页面变化，未提交")
+        checked = {i for i in range(slots) if orders.checked(board, i)}
+        if checked - expected:
+            raise Manual("PC 工坊出现其他选项，未提交")
+        if checked == expected and ready(frame):
+            return checked
+
+    if not stable_pair(runner.wait, observe, lambda a, b: a == b, attempts=7, interval=.02):
+        raise Manual("PC 工坊未连续确认所选材料和提交按钮")
+
+
+def _next_ticket(runner, first, end):
+    """Check the active customer and each ingredient while the queue is moving."""
+    def observe(index):
+        if runner.clock() >= end:
+            return None
+        image, icons, current = read(runner) if index else first
+        if not current:
+            return None
+        if current != "coffee_beans":
+            raise Manual("PC 工坊已离开咖啡豆页面，未选择订单")
+        if ready(image) or any(orders.checked(icons, i) for i in range(6)):
+            raise Manual("PC 工坊已有选项，停止配单")
+        normalize_hover(icons)
+        ticket = orders.ticket(icons)
+        if ticket:
+            return icons, ticket, orders.ticket_slots(icons, ticket[0])
+
+    pair = stable_pair(runner.wait, observe, orders.same_ticket, attempts=5, interval=.025)
+    return pair[1][:2] if pair else None
 
 
 def foam_offset(image):
@@ -180,16 +215,21 @@ def after_submit(runner, *, milk, heat=False):
 
 def peak_seconds(view, image, vision):
     """Keep the bonus outside the timer crop. OCR can join 0:45+3s as 0:4543s."""
-    from maa.pipeline import JOCR, JRecognitionType
-
     from .coffee import round_seconds
-    from .vision import as_bgr
 
     remaining = round_seconds(view, minimum=1)
     if remaining is not None:
         return remaining
     if not view.pc or view.scene != "coffee_beans" or image.size != screens.BASE:
         return None
+    return _read_clock(image, vision)
+
+
+def _read_clock(image, vision):
+    from maa.pipeline import JOCR, JRecognitionType
+
+    from .vision import as_bgr
+
     data = as_bgr(image)
     readings = []
     for roi in ((609, 18, 62, 33), (606, 17, 68, 35)):
@@ -199,6 +239,65 @@ def peak_seconds(view, image, vision):
         readings.append(60 * int(m[1]) + int(m[2]))
     if 0 < readings[0] == readings[1] <= 300:
         return readings[0]
+
+
+def _bean_labels(image):
+    """Sample the five static labels used by pc_coffee.scene, never an order."""
+    return np.stack([
+        np.asarray(image.crop((x - 30, y - 9, x + 30, y + 9)).convert("L"), np.float32)
+        for x, y in ((984, 109), (976, 259), (1004, 228), (1197, 229), (1198, 379))
+    ])
+
+
+def _same_counter(reference, labels):
+    # The whole menu can coast 3 px as it opens. Require a single translation
+    # for all five captions. Hover can brighten one product, never a heading.
+    base = reference[:, :, 4:-4]
+    mean = base.mean(axis=(1, 2), keepdims=True)
+    centered = base - mean
+    contrast = centered.std(axis=(1, 2))
+    samples = np.lib.stride_tricks.sliding_window_view(labels, base.shape[2], axis=2)
+    samples = samples.transpose(2, 0, 1, 3)
+    levels = samples.mean(axis=(2, 3), keepdims=True)
+    detail = samples - levels
+    sd = detail.std(axis=(2, 3))
+    corr = (centered * detail).mean(axis=(2, 3)) / np.maximum(1, contrast * sd)
+    offsets = corr.argmax(axis=0)
+    # Fractional display scaling can round two neighbours a pixel apart.
+    if np.ptp(offsets) > 1:
+        return False
+    best = offsets, np.arange(len(base))
+    delta = np.abs(levels[best] - mean).ravel()
+    return bool(delta[:2].max() <= 12 and delta.max() <= 45 and (delta > 12).sum() <= 1
+                and np.all(sd[best] > .75 * contrast) and np.all(sd[best] < 1.25 * contrast)
+                and corr[best].min() > .85)
+
+
+def _sale(runner, frame, reference, revenue, stalled, peak):
+    """Read this sale, returning None for a gap or False after leaving the counter."""
+    image, _, current = frame
+    labels = None
+    if peak and current == "coffee_beans" and not ready(image):
+        labels = _bean_labels(image)
+        if reference is not None and not stalled and _same_counter(reference, labels):
+            # Matching captions alone do not confirm a sale. Both independent
+            # pairs of crops must read the *current* clock and increased total.
+            sales = orders.revenue(image, runner.vision, revenue)
+            if sales is not None and sales > revenue:
+                remaining = _read_clock(image, runner.vision)
+                if remaining is not None:
+                    return sales, remaining, reference
+    view = runner.observe(image=image)
+    if current not in ("", "coffee_beans") or view.scene not in ("unknown", "coffee_beans"):
+        return False
+    if not current or view.scene == "unknown":
+        return None
+    if labels is not None and labels[:, :, 4:-4].std(axis=(1, 2)).min() < 15:
+        labels = None
+    sales = orders.revenue(image, runner.vision, revenue, missed=stalled)
+    remaining = peak_seconds(view, image, runner.vision) if peak else None
+    # A passing frame never becomes a new template by small, cumulative drifts.
+    return sales, remaining, reference if reference is not None else labels
 
 
 def prepare_ticket(runner, icons, ticket):
@@ -245,6 +344,7 @@ def serve(runner, submitted, goal, *, heat=False, seconds):
     end = runner.clock() + (seconds or (45 if not goal else 235 if heat else 86))
     count = revenue = stalled = 0
     last_timer = seconds
+    reference = None
     fresh = None
     empty_since = None
     runner.log("PC 工坊 · 按订单图标配单")
@@ -252,13 +352,8 @@ def serve(runner, submitted, goal, *, heat=False, seconds):
     while runner.clock() < end - margin and count < (16 if goal else 200):
         image, icons, current = fresh or read(runner)
         fresh = None
-        if current != "coffee_beans":
-            break
-        if ready(image) or any(orders.checked(icons, i) for i in range(6)):
-            raise Manual("PC 工坊已有选项，停止配单")
-        normalize_hover(icons)
-        ticket = orders.ticket(icons)
-        if not ticket:
+        found = _next_ticket(runner, (image, icons, current), end - margin)
+        if not found:
             # A new customer's ticket can still be sliding in after a sale.
             if empty_since is None:
                 empty_since = runner.clock()
@@ -266,54 +361,50 @@ def serve(runner, submitted, goal, *, heat=False, seconds):
                 break
             runner.wait(.10)
             continue
+        icons, ticket = found
         empty_since = None
         recipe, milk = prepare_ticket(runner, icons, ticket)
         runner.wait(0)
         runner.device.coffee_space()
         count += 1
         runner.log(f"已提交第 {count} 单 · {recipe}")
-        image, icons, current = after_submit(runner, milk=milk, heat=heat)
-        observed_at = runner.clock()
-        view = runner.observe(image=image)
-        if current == "coffee_beans" and view.scene == "unknown":
-            # The success stamp can hide a caption for the first frame.
-            runner.wait(.10)
-            image, icons, current = read(runner)
+        frame = after_submit(runner, milk=milk, heat=heat)
+        # A success stamp can briefly cover both the menu and the digits.
+        # Do not press Space again. Re-read the same frame's clock and sale.
+        for attempt in range(3):
+            if attempt:
+                runner.wait(.12)
+                frame = read(runner)
             observed_at = runner.clock()
-            view = runner.observe(image=image)
-        if current != "coffee_beans" or view.scene != "coffee_beans":
+            sale = _sale(runner, frame, reference, revenue, stalled, not goal)
+            if sale is False or (sale and (attempt or sale[0] not in (None, revenue))):
+                break
+        if not sale:
             submitted(count, recipe, None)
             break
-        sales = orders.revenue(image, runner.vision, revenue, missed=stalled)
-        if sales is None or sales == revenue:
-            runner.wait(.12)
-            image, icons, current = read(runner)
-            if current != "coffee_beans":
-                submitted(count, recipe, None)
-                break
-            sales = orders.revenue(image, runner.vision, revenue, missed=stalled)
+        sales, remaining, reference = sale
         progressed = sales is not None and sales > revenue
         if not goal:
             end, last_timer = orders.peak_deadline(
-                observed_at, end, last_timer, peak_seconds(view, image, runner.vision), progressed=progressed
+                observed_at, end, last_timer, remaining, progressed=progressed
             )
         if progressed:
             revenue, stalled = sales, 0
-            fresh = image, icons, current
+            fresh = frame
         else:
             stalled += 1
         submitted(count, recipe, sales)
         amount = f"已提交 {count} 单" + (f" · 营收 {sales} PT" if sales is not None else "")
         # Normal stages have a finite customer list and finish early if it
         # is served. Continue only while a fresh ticket and the panel agree.
-        if not goal and revenue >= 25000:
+        if not goal and revenue >= orders.PEAK_TARGET:
             break
         if stalled >= 3:
             runner.log("PC 工坊连续三单未确认营收增长，暂停配单，等待结算")
             break
         label = "已达标，继续完成剩余订单" if goal and revenue >= goal else "等待订单"
         runner.report(State("coffee_beans", "咖啡工坊 · " + label, amount=amount))
-    label = "达标，等待结算" if revenue >= (goal or 25000) else "等待游戏结算"
+    label = "达标，等待结算" if revenue >= (goal or orders.PEAK_TARGET) else "等待游戏结算"
     amount = f"已提交 {count} 单" + (f" · 营收 {revenue} PT" if revenue else "")
     runner.report(State("coffee_wait", "咖啡工坊 · " + label, "wait", amount=amount))
     return count

@@ -415,6 +415,20 @@ def order_frame(runner):
     return runner.device.screenshot()
 
 
+def ticket_slots(im, y, *, check_flash=False):
+    rail = np.asarray(im.crop((98, y - 24, 470, y + 24)), np.int16)
+    if check_flash and (rail < 100).mean() < .45:
+        return None
+    return np.stack([rail[::2, x:x + 36:2] for x in range(0, 337, 84)])
+
+
+def same_ticket(a, b):
+    # Compare the customer and each slot separately. A small change to
+    # one bottle must not be averaged away by the rest of the card.
+    return (a[1][1] == b[1][1] and near(a[1][:1], b[1][:1], 4)
+            and np.abs(a[2] - b[2]).mean(axis=(1, 2, 3)).max() < 22)
+
+
 def settled_ticket(runner, first, end):
     """The first sales frame can show both a success flash and a fading new order."""
     def observe(index):
@@ -429,21 +443,12 @@ def settled_ticket(runner, first, end):
         y, bean = choice
         # Only inspect the proposed row. Gold on a completed row above it
         # is harmless. The incoming bag can match while its syrup is still dim.
-        rail = np.asarray(im.crop((98, y - 24, 470, y + 24)), np.int16)
-        if (rail < 100).mean() < .45:
-            return None
-        icons = np.stack([rail[::2, x:x + 36:2] for x in range(0, 337, 84)])
-        if icons[1].std() < .85 * choices(im, 222)[bean].std():
+        icons = ticket_slots(im, y, check_flash=True)
+        if icons is None or icons[1].std() < .85 * choices(im, 222)[bean].std():
             return None
         return im, choice, icons
 
-    def matches(a, b):
-        # Compare the customer and each slot separately. A small change to
-        # one bottle must not be averaged away by the rest of the card.
-        return (a[1][1] == b[1][1] and near(a[1][:1], b[1][:1], 4)
-                and np.abs(a[2] - b[2]).mean(axis=(1, 2, 3)).max() < 22)
-
-    pair = stable_pair(runner.wait, observe, matches, attempts=5, interval=0)
+    pair = stable_pair(runner.wait, observe, same_ticket, attempts=5, interval=0)
     return pair[1][:2] if pair else None
 
 

@@ -1,11 +1,23 @@
 """No PC or foreground input. Verify limits and desktop command routing."""
 import json
+import os
 from types import SimpleNamespace
 
 import pytest
 
 from msa.flow import Manual
-from tools import pc_probe, pc_probe_coffee as cafe
+from tools import pc_probe
+from tools import pc_probe_coffee as cafe
+
+
+@pytest.mark.parametrize("args,expected", [([], "cpu"), (["--vision", "fast"], "fast")])
+def test_probe_sets_only_an_explicit_vision_preference(monkeypatch, args, expected):
+    seen = []
+    monkeypatch.setenv("MSA_VISION_EP", "cpu")
+    monkeypatch.setattr(pc_probe.sys, "argv", ["pc_probe", *args, "observe"])
+    monkeypatch.setattr(pc_probe, "run", lambda *_: seen.append(os.environ["MSA_VISION_EP"]))
+    assert pc_probe.main() == 0
+    assert seen == [expected]
 
 
 @pytest.mark.parametrize("limit,n", [({"points": 500}, 5), ({"orders": 1}, 1)])

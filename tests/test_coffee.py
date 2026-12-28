@@ -208,6 +208,7 @@ def test_execute_invalidates_changed_resource_or_stage(tmp_path):
     stage = coffee.STAGES["challenge"]
     options = {"stage": stage.id, "reserve": 300, "allowFirst": True}
     runner = SimpleNamespace(
+        serial="test",
         emit=lambda *a, **k: None,
         last_state=SimpleNamespace(mode="ready"),
         observe=lambda: menu(stage),
