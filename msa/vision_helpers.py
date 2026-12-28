@@ -317,8 +317,9 @@ def split_training_buttons(view, read):
             continue
         x, y = joined.point
         _, _, w, h = joined.box
-        # PC merged boxes measured 121–133 px on the normalized grid.
-        width_ok = 113 <= w <= 141 if view.pc else 125 <= w <= 165
+        # Standard PC OCR can include the energy icon (148 px vs 121–133).
+        # Both crops must still agree with the title on this card.
+        width_ok = (113 if view.pc else 125) <= w <= 165
         if not (width_ok and 18 <= h <= 42 and 350 < x < 1205 and 170 < y < 600):
             continue
         if any(

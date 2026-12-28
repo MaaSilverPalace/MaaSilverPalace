@@ -33,7 +33,11 @@ public sealed class FarmLine(FarmGoal goal, int marked, int index, int count,
 {
     // Require a completed battle. A map lookup alone only verifies stage selection.
     public static bool VerifiedRoute(string name, bool isPc) =>
-        name is "实战锻炼" or "燃烧实验" || isPc && name is ("凶手的执意" or "重力实验" or "逃犯的计谋");
+        name is "实战锻炼" or "燃烧实验" || isPc && name is (
+            "动机分析" or "资金筹集" or
+            "凝结实验" or "电激实验" or "重力实验" or "辐射实验" or "纯化实验" or
+            "狼王的狩猎" or "督察的管制" or "乱党的骚动" or "滚石的炮火" or "骑士的决斗" or "逃犯的计谋" or
+            "英雄的道路" or "护卫的刚韧" or "凶手的执意" or "亡者的谕示" or "证人的裁决");
     public FarmGoal Goal => goal;
     public int Index => index;
     public bool CanUp => index>0;

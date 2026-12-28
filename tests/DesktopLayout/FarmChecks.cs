@@ -51,8 +51,11 @@ internal static class FarmChecks
               Line(gravity,true).Status=="自动" && Line(gravity,false).Status=="待验证" &&
               Line(new("行装整顿","逃犯的计谋",1,[]),true).Status=="自动" &&
               Line(new("行装整顿","逃犯的计谋",1,[]),false).Status=="待验证" &&
-              Line(new("日常筹备","资金筹集",1,[]),true).Status=="可选关" &&
-              Line(new("潜质探索","电激实验",1,[]),true).Hint.Contains("已核实选关和地图") &&
+              Line(new("日常筹备","资金筹集",1,[]),true).Status=="自动" &&
+              Line(new("手法积累","亡者的谕示",1,[]),true).Status=="自动" &&
+              Line(new("潜质探索","腐化实验",1,[]),true).Hint.Contains("已核实选关和地图") &&
+              state.FarmStages.Count(s=>FarmLine.VerifiedRoute(s.Name,true))==20 &&
+              state.FarmStages.Count(s=>FarmLine.VerifiedRoute(s.Name,false))==2 &&
               Line(new("重案回顾","永恒与瞬息",1,[]),true).Status=="周本",
               "Keep PC catalogue verification separate from automatic routes, Android and weekly stages.");
         var imported=new Workspace { Online=true, DeviceAddress="import-stage" };
