@@ -186,19 +186,14 @@ def read_gift_title(view, recognize):
             view.hits[i] = replace(hit, text=text)
 
 
-def enrich(view, image, recognize):
+def active_tab(icons):
+    """Identify a single ring among three visible top-bar icons."""
     import numpy as np
 
-    from .vision import Hit
-    from .warrant import TABS, anchors, ratio
-
-    if screens.overlay(view):
-        return
-    # The bright ring around one of the three icons proves which tab is active.
     tabs = ("warrant_book", "warrant_log", "warrant_preview")
     y, x = np.ogrid[-24:25, -24:25]
     ring = (x * x + y * y > 400) & (x * x + y * y < 576)
-    strip = np.asarray(image.crop((508, 18, 677, 67)).convert("L"))
+    strip = np.asarray(icons.convert("L"))
     active = []
     for i, name in enumerate(tabs):
         crop = strip[:, i * 60 : i * 60 + 49]
@@ -206,7 +201,16 @@ def enrich(view, image, recognize):
             return
         if (crop[ring] > 152).sum() > 170:
             active.append(name)
-    if active != [view.scene]:
+    return active[0] if len(active) == 1 else None
+
+
+def enrich(view, image, recognize):
+    import numpy as np
+
+    from .vision import Hit
+    from .warrant import TABS, anchors, ratio
+
+    if screens.overlay(view) or active_tab(image.crop((508, 18, 677, 67))) != view.scene:
         return
     for key, label in (("warrant_book", "行录"), ("warrant_log", "纪事")):
         cx, cy = BUTTONS[key]

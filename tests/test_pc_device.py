@@ -153,6 +153,30 @@ def test_wide_controls_and_calibration_follow_height_and_anchor(size):
         screen.current.rect([round(320 * scale), 15, 64, 32])
 
 
+@pytest.mark.parametrize("width", [1680, 1720])
+def test_wide_warrant_keeps_tabs_centred_and_content_on_both_edges(width):
+    from PIL import ImageDraw
+
+    frame = Image.new("RGB", (width, 720), "#171727")
+    draw = ImageDraw.Draw(frame)
+    draw.rectangle((60, 160, 110, 390), fill="white")
+    mid = (width - 1280) // 2
+    for x in (532, 592, 652):
+        draw.rectangle((x + mid - 6, 36, x + mid + 6, 48), fill="white")
+    assert not Viewport.detect(frame, pc=True).split
+    draw.ellipse((mid + 509, 19, mid + 555, 65), outline="gold", width=3)
+    viewport = Viewport.detect(frame, pc=True)
+    assert viewport.split and viewport.point(592, 42) == (592 + mid, 42)
+    bright = Image.new("RGB", frame.size, "#808080")
+    bright.paste(frame, mask=frame.convert("L").point(lambda v: 255 if v > 150 else 0))
+    assert not Viewport.detect(bright, pc=True).split
+    for x, y, actual in [(360, 320, 360), (780, 175, 780 + 2 * mid)]:
+        frame.putpixel((actual, y), (255, 0, 0))
+        assert viewport.image(frame).getpixel((x, y)) == (255, 0, 0)
+        assert viewport.point(x, y) == (actual, y)
+        assert viewport.rect((actual, y, 12, 12)) == [x, y, 12, 12]
+
+
 @pytest.mark.parametrize("resized", [(1920, 1080), (2560, 1080)])
 def test_wide_layout_switch_discards_previous_observation(resized):
     panel = Image.new("RGB", (3440, 1440), "gray")

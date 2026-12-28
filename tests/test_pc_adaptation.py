@@ -452,6 +452,15 @@ def test_pc_only_navigation_to_coffee_map_and_back():
     assert not taps
 
 
+def test_pc_coffee_tile_needs_its_own_catalogue_not_a_neighbour():
+    _, events, _ = cafe_pages()
+    tile = events.hits[2]
+    labels = events.hits[:2]
+    assert replace(events, hits=[*labels, tile]).scene == "city_tasks"
+    for hits in ([tile], [*labels, tile, tile], [*labels, replace(tile, text="红藤秘弈")]):
+        assert replace(events, hits=hits).scene != "city_tasks"
+
+
 def test_pc_auto_peak_checks_reserve_before_leaving_city():
     city, events, cafe = cafe_pages()
     opts = {"stage": "peak", "reserve": 168, "autoPeak": True, "claimReward": True}

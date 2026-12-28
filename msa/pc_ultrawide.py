@@ -65,6 +65,7 @@ class WideViewport(Viewport):
 
     wide = True
     sides: bool
+    split: bool = False
 
     @property
     def extra(self):
@@ -86,13 +87,27 @@ class WideViewport(Viewport):
             return cv2.countNonZero(cv2.Canny(gray, 110, 220)) > 130
 
         sides = not _centered_menu(frame) and (details(margin, end) or details(w - end, w - margin))
-        return cls(frame.size, 0, 0, w, h, sides)
+        split = False
+        if sides:
+            from .pc_warrant import active_tab
+
+            # The Warrant's top tabs stay centred. Its counters and mission
+            # columns move with the two edges, even inside the central band.
+            left = w / 2 - 132 * scale
+            icons = frame.resize((169, 49), Image.Resampling.BOX,
+                                 box=(left, 18 * scale, left + 169 * scale, 67 * scale))
+            # Bright scenery can mimic a ring. The bar itself has a dark backplate.
+            split = np.asarray(icons).mean() < 85 and bool(active_tab(icons))
+        return cls(frame.size, 0, 0, w, h, sides, split)
 
     def _bands(self):
         # Coordinates in the height-normalized image. Keep the top navigation bar
         # at the edges even when the rest of the window is a centred panel.
-        height = BASE[1] if self.sides else 100
-        return ((0, 324, height, 0), (852, BASE[0], height, self.extra))
+        height = BASE[1] if self.sides and not self.split else 100
+        bands = ((0, 324, 0, height, 0), (852, BASE[0], 0, height, self.extra))
+        if self.split:
+            bands += ((0, 680, height, BASE[1], 0), (680, BASE[0], height, BASE[1], self.extra))
+        return bands
 
     def image(self, frame, *, fast_resize=False):
         import cv2
@@ -104,8 +119,8 @@ class WideViewport(Viewport):
         mid = self.extra // 2
         wide = cv2.resize(as_bgr(frame), (BASE[0] + self.extra, BASE[1]), interpolation=cv2.INTER_AREA)
         data = wide[:, mid:mid + BASE[0]].copy()
-        for x, end, height, offset in self._bands():
-            data[:height, x:end] = wide[:height, x + offset:end + offset]
+        for x, end, top, bottom, offset in self._bands():
+            data[top:bottom, x:end] = wide[top:bottom, x + offset:end + offset]
         result = Image.frombytes("RGB", BASE, data, "raw", "BGR")
         result.info["msa_bgr"] = data
         if self.sides:
@@ -116,8 +131,8 @@ class WideViewport(Viewport):
         return result
 
     def _offset(self, x, y):
-        for start, end, height, offset in self._bands():
-            if y < height and start <= x < end:
+        for start, end, top, bottom, offset in self._bands():
+            if top <= y < bottom and start <= x < end:
                 return offset
         return self.extra // 2
 

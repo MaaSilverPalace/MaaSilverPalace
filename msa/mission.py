@@ -223,8 +223,9 @@ def scene(view):
                     and screens.at(view, "内幕交换", 934, 391, 22, 10)
                     and screens.at(view, r"\d{1,3}/300", 1098, 40, 24, 10)):
                 return "city_events"
+            # Neighbouring cards move with the width of the catalogue.
             if (at("城中动向", 97, 32, 22, 10) and at("万能事务", 105, 52, 22, 10)
-                    and at("咖啡工坊", 121, 522, 24, 12) and at("红藤秘弈", 525, 522, 24, 12)):
+                    and screens.at(view, "咖啡工坊", 121, 522, 24, 12, .84)):
                 return "city_tasks"
             if (at("相关活动地点", 99, 103, 24, 10) and at("快速移动", 1079, 657, 20, 10)
                     and at("奖励预览", 957, 533, 22, 10)):
