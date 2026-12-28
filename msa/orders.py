@@ -452,17 +452,17 @@ def settled_ticket(runner, first, end):
     return pair[1][:2] if pair else None
 
 
-def foam_delay(previous, delta, elapsed):
+def foam_delay(previous, delta, elapsed, *, lead=.14):
     """Return seconds until the tap, or None to sample the next frame."""
     travel = delta - previous
     if abs(travel) < 6 or delta * travel > 0 or abs(delta) > 68:
         return None
-    # Recorded arrow movement fits ~140 ms between observation and judgement.
+    # Recorded Android movement fits ~140 ms between observation and judgement.
     # If the ideal tap falls before the next frame, wait only that fraction
     # of a frame. The centre advances the gauge more than the outer band.
     if elapsed <= 0 or elapsed > .25:
         return 0 if abs(delta) <= 40 else None
-    delay = abs(delta / travel) * elapsed - .14
+    delay = abs(delta / travel) * elapsed - lead
     return max(0, delay) if delay <= min(.09, elapsed) else None
 
 

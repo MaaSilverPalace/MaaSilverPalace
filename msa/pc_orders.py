@@ -175,6 +175,7 @@ def after_submit(runner, *, milk, heat=False):
     deadline = runner.clock() + (18 if milk else 5 if heat else 2.4)
     previous = None
     taps = 0
+    armed = True
     missing = 0
     heated = False
     while True:
@@ -185,6 +186,7 @@ def after_submit(runner, *, milk, heat=False):
             break
         delta = foam_offset(image) if milk and not current else None
         if delta is None:
+            previous = None
             missing += 1
             if (heat and not heated and not current and not taps and missing in (3, 6, 9)
                     and heat_control(runner, image)):
@@ -197,18 +199,31 @@ def after_submit(runner, *, milk, heat=False):
             runner.wait(.035)
             continue
         missing = 0
-        if previous is not None and abs(previous - delta) < 5:
-            runner.wait(.02)
-            continue
-        previous = None
-        if abs(delta) <= 25 and taps < 9:
-            runner.wait(0)
+        # A stationary success flash and the receding arrow can both be in
+        # the band. Require fresh motion *toward* its centre on the same pass.
+        # In 60 fps PC footage the key takes effect about six frames later.
+        now = runner.clock()
+        delay = None
+        if abs(delta) > 30:
+            armed = True
+        if armed and previous is not None:
+            offset, stamp = previous
+            elapsed = now - stamp
+            if 0 < elapsed <= .16 and abs(delta) <= 30 and abs(delta - offset) <= 400 * elapsed + 5:
+                delay = orders.foam_delay(offset, delta, elapsed, lead=.10)
+        if delay is not None and delay <= .04 and taps < 9:
+            runner.wait(delay)
             runner.device.coffee_space()
             taps += 1
-            previous = delta
+            previous = None
+            # A slow arrow may still be coasting into the flash after a
+            # press. It must leave the strike zone before the next pass.
+            armed = False
             runner.log(f"PC 牛奶打发 · 第 {taps} 次 · 指针偏移 {delta:.0f}")
             runner.wait(.22)
         else:
+            if previous is None or abs(delta - previous[0]) >= 6 or now - previous[1] >= .15:
+                previous = delta, now
             runner.wait(.01)
     return image, icons, current
 

@@ -10,6 +10,50 @@ from msa.flow import Manual
 from tests.test_pc_adaptation import replay
 
 
+def milk_replay(monkeypatch, offsets):
+    """Feed gauge observations at 50 ms intervals, then return to the counter."""
+    runner, taps = replay()
+    remaining = iter(offsets)
+    active = []
+
+    def sample(_):
+        runner.wait(.04)
+        value = next(remaining, "end")
+        active.append(value)
+        return (False, None, "coffee_beans") if value == "end" else (value, None, "")
+
+    monkeypatch.setattr(pc_orders, "read", sample)
+    monkeypatch.setattr(pc_orders, "foam_offset", lambda value: value)
+    monkeypatch.setattr(pc_orders, "ready", bool)
+    runner.device.coffee_space = lambda: taps.append(active[-1])
+    assert pc_orders.after_submit(runner, milk=True)[2] == "coffee_beans"
+    return taps
+
+
+@pytest.mark.parametrize("sign", [-1, 1])
+def test_pc_milk_only_hits_incoming_arrow_then_ignores_success_flash(monkeypatch, sign):
+    # PC recording: a departing first sample can already be inside the band.
+    path = [10, 24, 39, 51, 41, 30, 18, 9, 9, 9, 8, 9]
+    assert milk_replay(monkeypatch, [sign * v for v in path]) == [sign * 30]
+
+
+def test_pc_milk_needs_a_new_pass_to_press_again(monkeypatch):
+    assert milk_replay(monkeypatch, [38, 23, None, 18, 9, -37, -24, -12]) == [23, -24]
+
+
+def test_pc_milk_reacquires_motion_after_blank_without_reusing_old_sample(monkeypatch):
+    assert milk_replay(monkeypatch, [32, None, 16, 24, None, -34, -22, -9, None]) == [-22]
+
+
+@pytest.mark.parametrize("path", [
+    [2, 1, 2, 1, 0, -2, -1, 1, 2],
+    [40, None, 14, None, 6, None, -2, None, 4],
+    [-83, -9, 7, 19, 43, 16, 25, 36],
+])
+def test_pc_milk_never_hits_frozen_lost_or_jumping_arrow(monkeypatch, path):
+    assert milk_replay(monkeypatch, path) == []
+
+
 def ticket(y=222, bean=1, bottle=60, patron=10):
     frame = Image.new("RGB", (1280, 720))
     frame.paste((patron,) * 3, (98, y - 24, 134, y + 24))
