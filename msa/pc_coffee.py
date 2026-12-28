@@ -252,10 +252,9 @@ def _result_cost(view, read, claim):
     # button, immediately following a ticket. Never infer them from the goal.
     if abs(y - 658) > 5 or min(abs(x - 865), abs(x - 809)) > 12:
         return None
-    # The baseline of the cost is fixed at 623 even as the button caption
-    # below it moves by a pixel. The ticket's right edge at x+19 can
-    # become a spurious leading digit in the second reading.
-    box, check = (x + 23, 613, 32, 21), (x + 20, 613, 26, 22)
+    # The ticket ends at x+19. Keep a little padding before the digits:
+    # starting at x+23 can turn a single 4 into a low-confidence "74".
+    box, check = (x + 21, 613, 32, 21), (x + 20, 613, 26, 22)
     if labels and labels[0][1] == "100":
         box, check = (x + 17, 613, 38, 21), (x + 18, 614, 35, 21)
     value = read(box)

@@ -56,11 +56,12 @@ def test_pc_capture_never_reuses_a_borrowed_or_previous_frame():
     assert "msa_bgr" not in channel.image().info
 
 
-def test_fast_cafe_frame_keeps_control_transform_and_invalidation():
+@pytest.mark.parametrize("size,tap", [((1920, 1080), (1506, 267)), ((2560, 1440), (2008, 356))])
+def test_fast_cafe_frame_keeps_control_transform_and_invalidation(size, tap):
     pytest.importorskip("cv2")
     raw = Mock(is_pc=True)
-    raw.screenshot.return_value = Image.new("RGB", (1920, 1080), (30, 87, 147))
-    native = np.full((1080, 1920, 3), (147, 87, 30), dtype=np.uint8)
+    raw.screenshot.return_value = Image.new("RGB", size, (30, 87, 147))
+    native = np.full((*size[::-1], 3), (147, 87, 30), dtype=np.uint8)
     raw.screenshot.return_value.info["msa_bgr"] = native
     device = ScreenDevice(raw)
     invalidated = Mock()
@@ -70,7 +71,7 @@ def test_fast_cafe_frame_keeps_control_transform_and_invalidation():
     assert view.info["msa_bgr"].shape == (720, 1280, 3)
     assert view.info["msa_bgr"][210, 400].tolist() == [147, 87, 30]
     device.tap(1004, 178)
-    raw.tap.assert_called_once_with(1506, 267)
+    raw.tap.assert_called_once_with(*tap)
     assert invalidated.call_count == 2
     assert "msa_bgr" not in device.screenshot().info
     raw.screenshot.return_value = Image.new("RGB", (1280, 720))

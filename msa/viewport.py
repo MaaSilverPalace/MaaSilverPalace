@@ -277,9 +277,13 @@ class ScreenDevice:
         if self.current:
             deferred = pc_crops and platform == "PC" and self.bound == PCFrame.viewport
             self.bound = self.current
-            fast = self.current.wide or (
-                image.size == (1920, 1080) and (fast_pc if platform == "PC" else fast_android)
-            )
+            if platform == "PC":
+                # Only the order reader opts into fast downsampling on full 16:9 frames.
+                fast = self.current.wide or (
+                    fast_pc and image.height > BASE[1] and not (self.current.left or self.current.top)
+                )
+            else:
+                fast = fast_android and image.size == (1920, 1080)
             result = PCFrame(image) if deferred else self.current.image(image, fast_resize=fast)
             if profiled:
                 resample = "INTER_AREA" if fast else "LANCZOS" if image.size != BASE else "none"

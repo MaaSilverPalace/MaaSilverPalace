@@ -684,19 +684,21 @@ def pc_result(amount=26, portions="13/13", *, have=206, rating=False, extra=(), 
 
 
 @pytest.mark.parametrize("claim", [False, True])
-def test_pc_peak_price_excludes_ticket_edge_and_still_checks_two_crops(claim):
-    digits = {(888, 613, 32, 21): "86", (885, 613, 26, 22): "86"}
+@pytest.mark.parametrize("amount,portions,price,score", [(4, "1/1", 4, None), (86, "43/43", 2, 21924)])
+def test_pc_price_excludes_ticket_edge_and_checks_two_crops(claim, amount, portions, price, score):
+    digits = {(886, 613, 32, 21): str(amount), (885, 613, 26, 22): str(amount)}
 
-    def receipt():
-        return pc_result(86, "43/43", have=93, read=digits.get)
+    def settle():
+        view = pc_result(amount, portions, have=93, rating=score is None, read=digits.get)
+        return coffee.settlement(view, price, score=score, claim=claim)
 
-    end, point = coffee.settlement(receipt(), 2, score=21924, claim=claim)
-    assert end == {"have": 93, "rewardCost": 86}
+    end, point = settle()
+    assert end == {"have": 93, "rewardCost": amount}
     assert point == ((865, 657) if claim else (412, 658))
-    for other in ("", "6", "88", "786"):
+    for other in ("", "6", "74", "88", "786"):
         digits[885, 613, 26, 22] = other
         with pytest.raises(Manual):
-            coffee.settlement(receipt(), 2, score=21924, claim=claim)
+            settle()
 
 
 def test_pc_peak_reads_separate_score_and_completed_count():
