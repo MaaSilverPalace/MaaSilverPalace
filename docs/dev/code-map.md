@@ -53,7 +53,9 @@
 
 ```powershell
 .\tools\pc_probe.ps1 status
+.\tools\pc_probe.ps1 launch
 .\tools\pc_probe.ps1 observe --frames 2
+.\tools\pc_probe.ps1 check-stages --group all
 .\tools\pc_probe.ps1 replay .\pause.png .\confirm.png .\score.png
 ```
 
@@ -64,6 +66,8 @@ $data = Join-Path $env:LOCALAPPDATA 'Programs\MaaSilverPalace-PC\user'
 .\tools\pc_probe.ps1 -Admin --data $data trial --stage 狼王的狩猎
 ```
 
+- `launch` 使用已安装的国服启动器和当前分辨率，沿用进入游戏流程，会处理每日月卡弹窗。其他实测命令只连接已启动的游戏。
+- `check-stages` 从主界面或历练目录开始，使用正式选关流程。逐项核实关卡、标价和「前往」，点击后核对同名地图或难度页并返回。不传送、不挑战。地图显示「前往」时仍需靠近沙漏或解锁快速移动。可指定 `--group equipment`，也可逐项指定 `--stage 逃犯的计谋 --stage 亡者的谕示`。中途停止时先核对所在页面，再选择未完成的关卡。
 - `trial` 沿用当前队伍，默认打 1 局最高已解锁难度。上例选择「行装整顿」首个副本。进本前仍需核实至少 30 精力和计划余量。战后核对奖励页，放弃奖励并退出，不领奖、不补充精力。
 - 默认读取 `settings.json` 的战斗模式、时限、按键间隔和长短按时长。当前设备已启用的计划若单独指定该关卡模式，以关卡设置为准。两者都未设置时默认「技能轮换」。单局不支持「实战普攻」。末尾加 `--mode adaptive` 可仅本次使用「角色适配」，不改保存的设置。实测与正式流程共用角色手法，见 `tools/pc_probe_battle.py`、`tests/test_pc_probe_battle.py`。
 - `.\tools\pc_probe.ps1 -Admin --data $data peak --points 500` 从「峰值营业」开始制作页开一局。首次达到或超过目标后核实营收，依次点暂停、退出经营、确认和评分页。客户端确认框可能写「日常营业关卡」。到领奖页停下，失败时只退出，不重开。要按单数测试，把 `--points 500` 换成 `--orders 1`。

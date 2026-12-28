@@ -1,4 +1,4 @@
-"""Recover Android training controls from the current card, never its list index."""
+"""Recover training controls from the current card, never its list index."""
 
 import re
 
@@ -66,16 +66,24 @@ def _recover_titles(view, group, read):
         view.hits.append(title)
 
 
+def pc_control_boxes(x, y):
+    # The PC energy icon is left of both digits. A crop based on the
+    # Android button offset cuts the second digit off even at 99% confidence.
+    return (x - 57, y + 80, 29, 23), (x - 5, y + 79, 49, 25)
+
+
 def _recover_controls(view, title, read):
     x, y = title.point
-    cx, cy, bx, by = card_controls(view, "grid", x, y)
+    layout = GROUPS[GROUP_BY_NAME[title.text]]["layout"]
+    cx, cy, bx, by = card_controls(view, layout, x, y)
     if by > 630 or len(titles_near(view, title.point)) != 1:
         return
     row = [h for h in view.hits if not h.icon and abs(h.point[1] - by) < 22]
-    costs = [h for h in row if h.text.isdecimal() and abs(h.point[0] - cx) < 36]
+    costs = [h for h in view.hits if not h.icon and h.text.isdecimal()
+             and abs(h.point[0] - cx) < 36 and abs(h.point[1] - cy) < 22]
     buttons = [h for h in row if h.text in ("前往", *LOCKED)
                and abs(h.point[0] - bx) < 45]
-    joined = merged_controls(view, cx, cy, bx)
+    joined = merged_controls(view, cx, cy, bx) if layout == "grid" else []
     if (not (costs or buttons or joined)
             or len(costs) > 1 or len(buttons) > 1 or len(joined) > 1
             or (joined and (costs or buttons))):
@@ -86,7 +94,19 @@ def _recover_controls(view, title, read):
         return
     # A merged box tracks the row more closely than a jittering title above
     # it. Only use its centre when the box spans both controls on this card.
-    if joined:
+    if layout == "vertical":
+        # PC strip cards place the digits beside the title. Full-frame
+        # detection can merge them with the animated crest (e.g. 我30).
+        # Only a fully visible price and its own travel button qualify.
+        if not view.pc or not buttons or buttons[0].score < .92 or x + 125 > 1120:
+            return
+        price_box = (x + 95, y - 11, 29, 23)
+        button_box = buttons[0].box
+    elif view.pc:
+        if joined:  # split_training_buttons already handles merged PC rows.
+            return
+        price_box, button_box = pc_control_boxes(x, y)
+    elif joined:
         _, _, w, h = joined[0].box
         if not (125 <= w <= 165 and 18 <= h <= 42):
             return
@@ -125,15 +145,16 @@ def _recover_controls(view, title, read):
 
 
 def recover(view, read):
-    """Use the measured Android 手法积累 layout for all cards in that catalogue."""
-    if view.pc or view.size != screens.BASE or view.scene != "training":
+    """Use the measured layout only within the recognized catalogue."""
+    if view.size != screens.BASE or view.scene != "training":
         return False
     group = catalogue(view).group
-    if group != "technique":
+    if not group or (not view.pc and group != "technique"):
         return False
     if view.dark or view.transition or screens.overlay(view) or screens.free_claim_blocked(view):
         return True
-    _recover_titles(view, group, read)
+    if not view.pc:
+        _recover_titles(view, group, read)
     for name in GROUPS[group]["stages"]:
         titles = [h for h in view.hits if not h.icon and h.text == name
                   and h.point[0] > 294 and 155 < h.point[1] < 575]

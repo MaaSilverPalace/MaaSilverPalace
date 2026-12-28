@@ -5,7 +5,7 @@ from unittest.mock import Mock
 import pytest
 from PIL import Image
 
-from msa import combat, combat_nav, pc_hud, screens
+from msa import combat, combat_cards, combat_nav, pc_hud, screens, training_grid
 from msa.flow import Manual
 from msa.ledger import Ledger
 from msa.practice import Practice
@@ -14,7 +14,6 @@ from msa.vision_view import Hit
 from tests.test_pc_adaptation import replay, stage
 from tests.test_pc_layout import city, hit, page, training
 from tests.test_pc_settlement import pc_offer
-
 
 NAME = "逃犯的计谋"
 GRID = "亡者的谕示"
@@ -100,6 +99,83 @@ def test_conflicting_card_blocks_travel(changed):
 
 def grid_card(dx=0, *, name=GRID, price="30", button="前往"):
     return training((name, 558 + dx, 353), (price, 525 + dx, 445), (button, 580 + dx, 445))
+
+
+def obscured(dx=0, *, name=GRID):
+    # 1080p PC, normalized. Full-frame OCR joined the energy icon to 30.
+    view = training((name, 558 + dx, 353), ("前往", 580 + dx, 445))
+    view.hits.append(Hit("魏30", (481 + dx, 434, 85, 21), .722))
+    return view
+
+
+@pytest.mark.parametrize("name", [GRID, "腐化实验", "实战锻炼"])
+def test_obscured_pc_grid_cost_uses_both_digits_and_latest_position(name):
+    first, last = obscured(name=name), obscured(3, name=name)
+    for view, dx in ((first, 0), (last, 3)):
+        crops = {(501 + dx, 433, 29, 23): "30", (499 + dx, 432, 33, 25): "30"}
+        assert training_grid.recover(view, lambda box, crops=crops: Hit(crops.pop(box), box, .984))
+        assert not crops
+    runner, taps = replay(page(), first, last)
+    combat_cards.select_stage(runner, first, name, wait_for=Mock())
+    assert taps == [(583, 445)]
+
+
+def test_pc_strip_recovers_crest_and_price_using_current_title():
+    first = listing(991)
+    last = listing(994)
+    last.hits[-2] = Hit("我30", (1067, 201, 49, 24), .76)
+    crops = {(1089, 203, 29, 23): "30", (1087, 202, 33, 25): "30"}
+    assert training_grid.recover(last, lambda box: Hit(crops.pop(box), box, .98))
+    assert not crops
+    runner, taps = replay(page(), first, last)
+    combat_cards.select_stage(runner, first, NAME, wait_for=Mock())
+    assert taps == [(1033, 557)]
+
+
+@pytest.mark.parametrize("case", ["clipped", "other", "locked", "competing", "wrong"])
+def test_pc_strip_does_not_synthesize_missing_or_conflicting_price(case):
+    view = listing(1024 if case == "clipped" else 991)
+    view.hits.pop(-2)
+    if case == "other":
+        view.hits.append(hit("60", 1089, 215))
+    if case == "locked":
+        view.hits[-1] = hit("未开放", 1030, 557)
+    if case == "competing":
+        view.hits.append(hit("飞驰的灯影", 992, 214))
+    read = Mock(side_effect=lambda box: Hit("60", box, .99))
+    training_grid.recover(view, read)
+    if case == "wrong":
+        assert read.call_count == 2
+        assert any(h.text == "60" for h in view.hits)
+    else:
+        read.assert_not_called()
+    assert not combat_nav.card(view, NAME)
+
+
+@pytest.mark.parametrize("amounts", [("30", "3"), ("3", "3"), ("60", "60")])
+def test_pc_grid_crop_never_assumes_the_expected_cost(amounts):
+    view = obscured()
+    reads = iter(amounts)
+    training_grid.recover(view, lambda box: Hit(next(reads), box, .99))
+    assert not combat_nav.card(view, GRID)
+    runner, taps = replay(*([view] * 10))
+    with pytest.raises(Manual):
+        combat_nav.select_stage(runner, grid_card(), GRID)
+    assert not taps
+
+
+@pytest.mark.parametrize("extra", [("60", 514, 445), ("60前往", 547, 445),
+                                   ("未开放", 580, 445), ("英雄的道路", 557, 352)])
+def test_pc_grid_local_read_cannot_replace_a_conflict(extra):
+    view = obscured()
+    view.hits.append(hit(*extra))
+    read = Mock()
+    training_grid.recover(view, read)
+    read.assert_not_called()
+    runner, taps = replay(view, grid_card(), grid_card())
+    with pytest.raises(Manual):
+        combat_nav.select_stage(runner, grid_card(), GRID)
+    assert not taps
 
 
 @pytest.mark.parametrize("box", [(480, 434, 121, 22), (468, 434, 133, 22)])

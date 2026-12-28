@@ -146,21 +146,30 @@ def select_stage(runner, page, name):
 def _map_action(view, name):
     # map_target validates the price under the title. A second price over
     # the map may belong to a confirmation even when both amounts agree.
-    prices = [h for h in view.hits if not h.icon and h.score >= .88
+    prices = [h for h in view.hits if not h.icon and h.score >= .78
               and re.fullmatch(r"消耗精力[:：×xX]?\d+", h.text)]
     if len(prices) > 1 or s.unexpected_charge(view):
         raise Manual("副本地图出现额外消耗或确认提示，没有点击")
+    if prices and int(re.search(r"\d+$", prices[0].text)[0]) != energy_cost(name):
+        raise Manual("副本地图标价变化，没有点击")
+    title_x, radius = (984, 44) if view.pc else (877, 45)
+    if any(not h.icon and h.score >= .78 and h.text in GROUP_BY_NAME and h.text != name
+           and abs(h.point[0] - title_x) <= radius and abs(h.point[1] - 42) <= 13
+           for h in view.hits):
+        raise Manual("副本地图目标变化，没有点击")
     return s.map_action(view, name)
 
 
 def travel_to(runner, view, name):
     def settling(v):
-        return s.map_target(v, name) and not any(
+        # Missing title, amount or reward heading invalidates this observation.
+        # _map_action has already rejected conflicting readings.
+        return v.scene in ("battle_map", "unknown") and not any(
             h.text in ("追踪", "取消追踪", "前往") for h in v.hits
         )
 
     action = _map_action(view, name)
-    if not action and not settling(view):
+    if not action and not (s.map_target(view, name) and settling(view)):
         raise Manual(f"地图未匹配「{name}」及标价，未移动")
     if action and action.text != "快速移动":
         raise Manual(f"「{name}」没有快速移动，请靠近目标沙漏或在该副本难度页重新运行")
@@ -435,7 +444,7 @@ def close_map(runner, view):
         action = _map_action(page, name)
         if page.dark or page.transition or not page.hits:
             return None
-        if not s.map_target(page, name) or page.scene not in ("battle_map", "unknown"):
+        if page.scene not in ("battle_map", "unknown"):
             raise Manual("副本地图已变化，未退出")
         if action:
             if kind and kind != action.text:

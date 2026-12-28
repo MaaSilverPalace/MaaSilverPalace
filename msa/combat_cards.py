@@ -45,7 +45,7 @@ def _read_card(view, name):
     if by > 630:
         return None, "卡片未完全显示"
     cost = energy_cost(name)
-    if not view.pc and group == "technique":
+    if GROUPS[group]["layout"] == "grid" and (view.pc or group == "technique"):
         if len(training_grid.titles_near(view, (x, y))) != 1:
             return None, "未确认唯一关卡标题"
         if training_grid.merged_controls(view, cx, cy, bx):
@@ -349,9 +349,9 @@ def select_stage(runner, page, name, *, wait_for):
             anchor = titles[0][1]
         if anchor and view.scene == "training":
             cx, cy, bx, by = card_controls(view, spec["layout"], *anchor)
-            android_grid = not view.pc and group == "technique"
-            title_radius = training_grid.TITLE_TOLERANCE if android_grid else 16
-            if android_grid and any(
+            grid = spec["layout"] == "grid" and (view.pc or group == "technique")
+            title_radius = training_grid.TITLE_TOLERANCE if grid else 16
+            if grid and any(
                 h.score >= .78 and h.text != f"{energy_cost(name)}前往"
                 for h in training_grid.merged_controls(view, cx, cy, bx)
             ):
@@ -365,13 +365,13 @@ def select_stage(runner, page, name, *, wait_for):
                         abs(h.point[0] - bx) < 45 and abs(h.point[1] - by) < 22):
                     raise Manual(f"「{name}」入口不可用，未点击")
                 price = re.fullmatch(r"(\d{1,3})(前往)?", h.text)
-                if not price or (android_grid and price[2]) or int(price[1]) == energy_cost(name):
+                if not price or (grid and price[2]) or int(price[1]) == energy_cost(name):
                     continue
                 x, tolerance = ((cx + bx) // 2, 17) if price[2] else (cx, 36)
                 if abs(h.point[0] - x) < tolerance and abs(h.point[1] - cy) < 18:
                     raise Manual(f"「{name}」标价变化，未点击")
         button, issue = _read_card(view, name)
-        if issue and not view.pc and group == "technique" and issue not in reported:
+        if issue and (view.pc or group == "technique") and issue not in reported:
             runner.log(f"{name} · {issue}")
             reported.add(issue)
         return button

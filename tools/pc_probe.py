@@ -18,7 +18,7 @@ def positive(value):
 
 def parser():
     from msa.combat_modes import SINGLE_MODES
-    from msa.dungeons import GROUPS
+    from msa.dungeons import GROUP_BY_NAME, GROUPS
     from tools.pc_probe_battle import TRIAL_ROUNDS, TRIAL_STAGES
 
     cli = argparse.ArgumentParser(description="PC 国服实测与截图回放，F10 急停")
@@ -26,6 +26,11 @@ def parser():
     cli.add_argument("--data", type=Path, help="与桌面端共用的 user 目录")
     commands = cli.add_subparsers(dest="command", required=True)
     commands.add_parser("status", help="只读检查窗口、分辨率、权限，无需 OCR")
+    commands.add_parser("launch", help="从官方启动器进入游戏，沿用登录和月卡流程，不修改分辨率")
+    check = commands.add_parser("check-stages", help="逐个点击历练卡片，核实地图或难度后返回，不传送、不挑战")
+    targets = check.add_mutually_exclusive_group(required=True)
+    targets.add_argument("--stage", action="append", choices=tuple(GROUP_BY_NAME))
+    targets.add_argument("--group", choices=(*GROUPS, "all"))
     trial = commands.add_parser("trial", help="最高已解锁难度，逐局放弃奖励并退出，不补充精力")
     trial.add_argument("--stage", default=TRIAL_STAGES[0], choices=TRIAL_STAGES)
     trial.add_argument("--rounds", type=int, choices=TRIAL_ROUNDS, default=1)
@@ -73,16 +78,16 @@ def describe(view):
     state = identify(view)
     text = f"{view.scene} · {state.summary}"
     # The pause and exit dialogs are not normal task scenes.
-    if view.scene.startswith("coffee_") or any(
+    if (view.scene.startswith("coffee_") or any(
         h.text in ("暂停中", "结束经营") for h in view.hits
-    ):
-        if step := exit_page(view):
-            text += f" · {step.action} {step.values}"
+    )) and (step := exit_page(view)):
+        text += f" · {step.action} {step.values}"
     return text
 
 
 def replay(files, log):
     from PIL import Image
+
     from msa.viewport import Viewport
     from msa.vision import Vision
 
@@ -181,9 +186,10 @@ def run(args, log):
         if not args.execute:
             log("只预览，未执行")
             return
-    if not window:
+    if not window and args.command != "launch":
         raise RuntimeError("请先打开 PC 国服")
-    pc.require_input(desktop, window, "PC 国服")
+    if window:
+        pc.require_input(desktop, window, "PC 国服")
     from msa import __main__ as worker
     from msa.flow import Runner
     from msa.ledger import control
@@ -216,9 +222,18 @@ def run(args, log):
             device = pc.PCDevice(serial, worker.wait, emit)
             try:
                 vision = Vision(pc=True)
-                device.prepare(vision, False)
+                device.prepare(vision, args.command == "launch")
                 runner = Runner(ScreenDevice(device), vision, emit, wait=worker.wait,
                                 serial=serial, auto_launch=False)
+                if args.command == "launch":
+                    runner.task = "enter"
+                    log(runner.enter("battle")[1])
+                    return
+                if args.command == "check-stages":
+                    from tools.pc_probe_stages import check_stages
+
+                    check_stages(runner, args.stage, args.group)
+                    return
                 if args.command == "find-card":
                     find_card(runner, args.stage, args.mode)
                     return

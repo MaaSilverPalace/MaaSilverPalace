@@ -556,7 +556,10 @@ class Vision:
                 if len(rows) == 1 and rows[0].score >= 0.94:
                     return Hit(rows[0].text.strip(), rect, rows[0].score)
 
-            if not training_grid.recover(result, read_control):
+            if result.pc:
+                split_training_buttons(result, read_control)
+                training_grid.recover(result, read_control)
+            elif not training_grid.recover(result, read_control):
                 split_training_buttons(result, read_control)
                 vision_fields.recover_training_costs(result, scale, raw, read_control, read_lines)
         if not pc and screen.size == screens.BASE and (

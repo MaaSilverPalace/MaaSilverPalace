@@ -9,6 +9,7 @@ from PIL import Image
 
 from . import screens
 from .dungeons import GROUP_BY_NAME, GROUPS, card_controls, energy_cost
+from .training_grid import pc_control_boxes
 from .vision_data import EVENT_NAMES, RULES
 from .vision_view import Hit
 
@@ -290,7 +291,7 @@ def _pc_grid_controls(view, joined, read):
         return None
 
     controls = []
-    for expected, rect in ((price, (x - 57, y + 80, 29, 23)), ("前往", (x - 5, y + 79, 49, 25))):
+    for expected, rect in zip((price, "前往"), pc_control_boxes(x, y), strict=True):
         left, top, w, h = rect
         hit = read(rect)
         if not hit or hit.text != expected:
