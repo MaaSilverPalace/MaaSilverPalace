@@ -659,8 +659,10 @@ def test_pc_failed_receipt_closes_once_without_retry():
     r, taps = replay(view, view, menu())
     pc_coffee.dismiss_failure(r, view)
     assert taps == [(469, 658)]
-    row = dict(state="pending", replay=True, task=coffee.REPLAY, options={"stage": "intro"},
-               before=coffee.info(menu(), "intro")[0])
+    row = {
+        "state": "pending", "replay": True, "task": coffee.REPLAY,
+        "options": {"stage": "intro"}, "before": coffee.info(menu(), "intro")[0],
+    }
     book = Mock()
     returned = compact_daily(("入门指南", 88, 153), balance="117/300+")
     shifted = compact_daily(("入门指南", 91, 154), balance="117/300+")
@@ -669,6 +671,13 @@ def test_pc_failed_receipt_closes_once_without_retry():
     assert taps == [(469, 658), (91, 154)]
     assert book.save.call_args.args[:2] == (row, "failed")
     assert book.save.call_args.kwargs["settlementSeen"]
+    book.reset_mock()
+    row["before"]["have"] += 1
+    r, taps = replay(menu(), menu(), menu(), menu())
+    with pytest.raises(Manual, match="未提交领奖但行程减少"):
+        jobs.check_coffee(r, book, row)
+    book.save.assert_not_called()
+    assert not taps
     view.hits.append(hit("领取奖励", 865, 657))
     assert not pc_coffee.failure_exit(view)
 

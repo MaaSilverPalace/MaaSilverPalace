@@ -9,6 +9,7 @@ import re
 import unicodedata
 
 from . import pc_ui, screens
+from .pc_anchors import locate
 from .vision_view import Hit
 
 
@@ -87,9 +88,19 @@ def recover_navigation_labels(view, screen, raw, read_lines, rules):
         # full-screen detector often returns only "LI", "C" and "K".
         roi = pc_ui.START_ROI
         prompt = read_lines(roi, 0.89)
-        if (len(prompt) == 1 and not pc_ui.title_prompts(view.find("start")) and not screens.overlay(view)
-                and re.sub(r"\s+", "", prompt[0].text).upper() == "CLICKTOSTART"):
+        if pc_ui.title_prompts(view.find("start")) or screens.overlay(view):
+            return
+        if len(prompt) == 1 and re.sub(r"\s+", "", prompt[0].text).upper() == "CLICKTOSTART":
             hits.append(Hit("CLICKTOSTART", roi, prompt[0].score, "start"))
+        elif box := locate(screen, "title_logo", threshold=.90):
+            # The animated wordmark often reads as 门银城. Replace only its
+            # own large OCR box. title_start still checks the rail and footer.
+            hits[:] = [h for h in hits if not (
+                not h.icon and h.box[2] >= 180 and h.box[3] >= 50
+                and abs(h.point[0] - 640) <= 27 and abs(h.point[1] - 330) <= 22
+                and len(set(h.text) & set("白银之城")) >= 2
+            )]
+            hits.append(Hit("白银之城", box, .90, template_match=True))
     elif view.on_title and not view.single("start") and screen.width >= 820:
         x, y, w, h = rules["title"]["start_roi"]
         roi = (x + (screen.width - 1280) // 2, y, w, h)

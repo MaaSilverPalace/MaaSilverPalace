@@ -19,6 +19,7 @@ from msa import (
     rewards,
     roam,
     screens,
+    vision_fields,
     warrant,
 )
 from msa.flow import Runner
@@ -250,6 +251,21 @@ def test_pc_title_logo_needs_the_complete_sidebar_and_unobstructed_title():
     opened = replace(title, hits=title.hits + [prompt])
     assert not pc_ui.is_title_logo(opened)
     assert opened.single("start") is prompt
+
+    # The same animated logo was read three different ways on a cold launch.
+    from msa.capabilities import resolve_template
+
+    path, (x, y, *_), _ = resolve_template("title_logo", pc=True)
+    image = Image.new("RGB", title.size)
+    with Image.open(path) as logo:
+        image.paste(logo, (x + 3, y - 2))
+    for text in ("白银之城", "门银之城", "门银城"):
+        noisy = replace(title, hits=[Hit(text, (500, 281, 280, 98), .68), *title.hits[1:]])
+        assert not pc_ui.is_title_logo(noisy)
+        vision_fields.recover_navigation_labels(noisy, image, tuple, lambda *_: [], {})
+        assert pc_ui.is_title_logo(noisy) and noisy.single("start").point == (643, 328)
+        noisy.hits.append(hit("确认", 640, 450))
+        assert not noisy.single("start")
 
 
 def test_pc_monthly_card_distinguishes_claim_from_dismiss():
