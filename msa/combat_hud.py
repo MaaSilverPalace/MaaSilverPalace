@@ -344,13 +344,21 @@ def _quench_gold(bar):
     return gold
 
 
+def _pc_fuel_trough(bar, start):
+    r, g, b = bar[40:45, start:232].transpose(2, 0, 1)
+    return ((r < 125) & (r - g > 30) & (r - b > 30)).mean() >= .75
+
+
 def _pc_fuel_strip(bar):
-    # The fuel drains from the right while E shakes. Its continuous left
-    # half and asymmetric guards can still corroborate a shifted, lit glyph.
+    # A draining bar can identify the shifted E glyph. A shorter gold
+    # segment also needs a dark red tail. Skill readiness is checked separately.
     r, g, b = bar[40:45].transpose(2, 0, 1)
     fuel = (r > 176) & (g > 103) & (r - b > 65)
-    return (fuel[:, 51:141].mean() > .95 and fuel[:, 20:40].mean() > .65
-            and fuel[:, 233:246].mean() < .55)
+    if fuel[:, 20:40].mean() <= .65 or fuel[:, 233:246].mean() >= .55:
+        return False
+    return fuel[:, 51:141].mean() > .95 or (
+        fuel[:, 51:94].mean() > .85 and _pc_fuel_trough(bar, 141)
+    )
 
 
 def _pc_smoke(bar):
@@ -494,8 +502,7 @@ def _pc_empty_pistol(image, bar):
 def _pc_spent_sweep(image, bar):
     # By the time E darkens the first fifth can already be refilling. The
     # rest must still show the dark red trough, not a black mask or a gap.
-    r, g, b = bar[40:45, 88:232].transpose(2, 0, 1)
-    if ((r < 125) & (r - g > 30) & (r - b > 30)).mean() < .75:
+    if not _pc_fuel_trough(bar, 88):
         return False
     shift = _pc_dim_skill_shift(image, _SPENT_SWEEP)
     # Two cold readings also re-arm the sword. Never hide a lit sword by

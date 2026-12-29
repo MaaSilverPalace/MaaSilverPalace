@@ -262,6 +262,27 @@ def test_dim_e_requires_a_separate_sword_and_hollow_hold_arrow():
     assert not read(a).attack_prompt
 
 
+@pytest.mark.parametrize("dx", [-3, 2, 3])
+def test_partial_fuel_confirms_shifted_glyph_without_granting_a_sweep(dx):
+    a = frame(CINDER, shift=40)
+    icon = a[570:602, 1228:1260].copy()
+    a[570:602, 1228:1260] = 0
+    a[570:602, 1228+dx:1260+dx] = icon
+    a[650:655, 535:605] = (235, 157, 67)
+    assert not read(a).role
+    a[650:655, 605:747] = (72, 23, 19)
+    partial = read(a)
+    assert partial.role == CINDER and not partial.fuel_ready
+    a[650:655, 605:623] = (235, 157, 67)
+    assert read(a).role == CINDER and read(a).fuel_ready
+    for left, right, color in ((535, 555, 0), (656, 747, 0), (748, 761, (235, 157, 67))):
+        bad = a.copy()
+        bad[650:655, left:right] = color
+        assert not read(bad).role
+    a[570:602, 1228+dx:1260+dx] //= 2
+    assert not read(a).role
+
+
 @pytest.mark.parametrize("end", [746, 682])
 def test_draining_fuel_can_confirm_shifted_sweep_but_not_without_a_glyph(end):
     a = frame(CINDER, shift=40)
