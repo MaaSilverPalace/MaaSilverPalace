@@ -32,9 +32,12 @@ def balance(view, *, popup=False, strict=False):
         raise Manual("空闲行程读数异常，未点击")
 
 
-def check_change(previous, have):
-    if previous is not None and have not in (previous, previous + 1):
+def check_change(allowed, have):
+    """At most one natural tick during a single short stability check."""
+    if allowed is not None and have not in allowed:
         raise Manual("空闲行程读数变化，未点击")
+    values = {have, have + 1}
+    return values if allowed is None else allowed & values
 
 
 def anchor(view):
@@ -71,23 +74,21 @@ def cancel_point(view):
 
 def read_clock(runner):
     origin = None
-    last = None
+    allowed = None
 
     def blocked(view):
         return (view.size != screens.BASE or (origin and view.pc != origin[1])
                 or screens.overlay(view) or screens.free_claim_blocked(view))
 
     def same_page(view):
-        nonlocal origin, last
+        nonlocal origin, allowed
         if origin is None:
             origin = view.scene, view.pc
         elif (view.scene, view.pc) != origin:
             raise Manual("空闲行程页面已变化，未点击")
         reading = anchor(view)
         if reading:
-            have = reading[0][1]
-            check_change(last, have)
-            last = have
+            allowed = check_change(allowed, reading[0][1])
         return reading
 
     (scene, have), icon = stable(runner, same_page, same=lambda a, b: a == b, blocked=blocked)
@@ -105,9 +106,9 @@ def report(runner) -> bool:
     try:
         runner.wait(0)
         first = runner.observe(accepted_entrances={"battle_stage"})
-        runner.task = "activity"
         if first.scene in {"unknown", "black", "world_loading"}:
             first = runner.until(entry.RETURN_PAGES | {"battle_stage"}, 3, "未确认空闲行程入口")
+        runner.task = "activity"
         if first.scene == "battle_stage":
             from .combat_nav import close_difficulty
 

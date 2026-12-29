@@ -61,13 +61,15 @@ def _regenerated(before, after):
 def _stable_schedule(runner, read, *, result=False, reserve=0, previous=None, max_have=None):
     """A tick starts a new pair. Keep the previous spending terms across gaps."""
     from .jobs import stable
+    from .leisure import check_change
 
     last = None
+    allowed = None
     seen = {}
     stale = False
 
     def blocked(view):
-        nonlocal stale
+        nonlocal stale, allowed
         terms = settlement_terms(view, reserve=reserve, max_have=max_have)
         if terms is None:
             return True
@@ -77,13 +79,15 @@ def _stable_schedule(runner, read, *, result=False, reserve=0, previous=None, ma
         if stale:
             return False
         for key, value in terms.items():
-            if key in seen and seen[key] != value and not (key == "have" and _regenerated(seen[key], value)):
+            if key == "have":
+                allowed = check_change(allowed, value)
+            elif key in seen and seen[key] != value:
                 raise Manual("结算标价、份数或行程读数冲突，已停止操作")
         seen.update(terms)
         return False
 
     def observe(view):
-        nonlocal last
+        nonlocal last, allowed
         if stale or (result and settlement_pending(view)):
             return None
         reading = read(view)
@@ -92,6 +96,8 @@ def _stable_schedule(runner, read, *, result=False, reserve=0, previous=None, ma
         current, point = reading
         if last is not None and last != current and not _regenerated(last, current):
             raise Manual("关卡、标价或行程读数冲突，已停止操作")
+        if not result:
+            allowed = check_change(allowed, current if isinstance(current, int) else current["have"])
         last = current
         return current, point
 

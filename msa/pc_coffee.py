@@ -76,7 +76,8 @@ def scene(view):
 
 def title(view, stage):
     return screens.at(
-        view, re.escape(stage.name).replace("？", "[?？]"), 740, 192, 350, 68, 0.92
+        view, re.escape(stage.name).replace("？", "[?？]"), 740, 192, 350, 68,
+        .90 if stage.id == "peak" else .92,
     )
 
 
@@ -287,18 +288,22 @@ def _result_cost(view, read, claim):
         return Hit(text, box, .87)
 
 
+def _balance_labels(view):
+    return [
+        (h, m[1]) for h in view.hits
+        if not h.icon and h.score >= .80
+        and abs(h.point[0] - 1090) <= 140 and abs(h.point[1] - 40) <= 20
+        and (m := re.fullmatch(r"-?(\d{1,3}/300)[+＋]?", h.text))
+    ]
+
+
 def _balance(view, read):
     """The compact ticket icon can look like a minus or a leading zero."""
     from .vision import Hit
 
     if view.size != screens.BASE or view.dark or view.guard:
         return None
-    labels = [
-        (h, m[1]) for h in view.hits
-        if not h.icon and h.score >= .80
-        and abs(h.point[0] - 1090) <= 140 and abs(h.point[1] - 40) <= 20
-        and (m := re.fullmatch(r"-?(\d{1,3}/300)[+＋]?", h.text))
-    ]
+    labels = _balance_labels(view)
     if len(labels) != 1:
         return None
     label, raw = labels[0]
@@ -355,7 +360,6 @@ def fields(view, read, stages, screen=None):
             screens.at(view, "开始制作|开始营业", 1074, 625, 135, 48, 0.94),
         )
         if stage.id == "peak":
-            price = screens.at(view, r"\d{1,2}", 1095, 238, 114, 56, 0.94)
             # The ticket icon is often joined to the price as a single word.
             if (
                 screens.at(view, "峰值营业", 905, 163, 25, 10)
@@ -374,6 +378,7 @@ def fields(view, read, stages, screen=None):
                 elif number == other == str(stage.reward):
                     view.hits.append(Hit(number, box, .87, "coffee_cost"))
                 return
+            price = screens.at(view, r"\d{1,2}", 1095, 238, 114, 56, 0.94)
         else:
             x, y = current.point
             if label := _unlocked(view, screen, stage):
@@ -426,6 +431,15 @@ def info(view, stage, allow_first):
     best = field("coffee_best").replace(".PT", "PT")
     start = view.single("coffee_start")
     cost = field("coffee_cost")
+    if stage.id == "peak":
+        # A non-unique raw label produces no derived field. Conflicting
+        # values must not look like a field that is still fading in.
+        amounts = {int(raw.split("/")[0]) for _, raw in _balance_labels(view)}
+        prices = {h.text for h in view.hits if not h.icon and h.score >= .94
+                  and re.fullmatch(r"\d{1,2}", h.text)
+                  and abs(h.point[0] - 1095) <= 114 and abs(h.point[1] - 238) <= 56}
+        if len(amounts) > 1 or prices - {str(stage.reward)}:
+            raise Manual("峰值营业行程或标价冲突，未开始营业")
     if (
         view.guard or view.transition or view.find("coffee_cost_conflict")
         or any(re.search("充值|晶体|消耗|购买|兑换", h.text)

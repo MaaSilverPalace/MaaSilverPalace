@@ -421,6 +421,8 @@ def other_stage(runner, view, target, *, from_repeat=False):
             # two complete, matching views of this exact stage and tier.
             runner.wait(.35)
         elif not s.entrance(view, level, name):
+            if view.pc and level:
+                return close_difficulty(runner, first=view)
             return None
         runner.log(f"从「{name}」难度页退出，按计划定位「{target}」")
         return close_difficulty(runner, name, level)

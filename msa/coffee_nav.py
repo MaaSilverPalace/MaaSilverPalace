@@ -58,10 +58,10 @@ def route_to_shop(runner, first, *, city_only=False, peak_reserve=None):
             return first
         if first.scene != scene:
             continue
-        last_have = None
+        allowed = None
 
         def item(f, scene=scene, label=label, x=x, y=y, size=first.size):
-            nonlocal last_have
+            nonlocal allowed
             if f.pc != pc or f.size != size or f.scene != scene or (scene == "home" and not f.in_menu):
                 raise Manual("工坊入口已变化，没有继续点击")
             if any(not h.icon and h.score >= threshold and inside(h, (x, y), 24, 14)
@@ -73,10 +73,10 @@ def route_to_shop(runner, first, *, city_only=False, peak_reserve=None):
                 from .leisure import balance, check_change
 
                 have = balance(f)
-                if have is None and last_have is not None:
+                if have is None and allowed is not None:
                     return None
-                check_change(last_have, have)
-                last_have = have
+                if have is not None:
+                    allowed = check_change(allowed, have)
             return have, button(f, label, x, y, 24, 14, threshold=threshold)
 
         # A natural tick starts a fresh pair before we evaluate the reserve.
@@ -101,7 +101,12 @@ def prepare(runner, stage, *, peak_reserve=None):
     """Reach the selected stage without starting a round."""
     from .jobs import button, stable
 
-    first = route_to_shop(runner, runner.observe(), peak_reserve=peak_reserve)
+    first = runner.observe()
+    if first.scene in {"unknown", "black", "world_loading"}:
+        first = runner.until({"home", "city_events", "city_tasks", "coffee_map",
+                              "coffee_menu", "coffee_peak", *warrant.PAGES},
+                             3, "未确认咖啡工坊入口")
+    first = route_to_shop(runner, first, peak_reserve=peak_reserve)
     if first.scene == "coffee_map":
 
         def travel(f):

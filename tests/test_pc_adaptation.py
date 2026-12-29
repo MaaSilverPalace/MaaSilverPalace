@@ -505,6 +505,16 @@ def test_pc_peak_rechecks_schedule_after_a_gap_before_travel(after):
         assert not taps
 
 
+def test_pc_peak_rejects_two_ticks_during_one_short_check():
+    city, events, cafe = cafe_pages()
+    tick, jump = [replace(city, hits=[*city.hits[:-1], hit(f"{n}/300", 1090, 40)])
+                  for n in (169, 170)]
+    r, taps = replay(city, tick, jump, jump, events, events, events, cafe)
+    with pytest.raises(Manual, match="行程"):
+        coffee.route_to_shop(r, city, peak_reserve=167)
+    assert not taps
+
+
 @pytest.mark.parametrize("recover", [True, False])
 def test_pc_schedule_report_waits_for_a_late_page_without_blind_input(recover):
     city = replace(overview(), hits=[*overview().hits[:-1], hit("300/300", 1098, 40)])
@@ -520,6 +530,23 @@ def test_pc_schedule_report_waits_after_leaving_training():
     r.return_home = Mock()
     assert leisure.report(r)
     assert r.return_home.call_count == 2 and taps == [(300, 398)]
+
+
+def test_pc_schedule_report_waits_for_difficulty_after_a_blank():
+    city = replace(overview(), hits=[*overview().hits[:-1], hit("300/300", 1098, 40)])
+    r, taps = replay(page(), stage(), stage(), menu(), menu(), menu(), city, city, city, city)
+    r.return_home = Mock()
+    assert leisure.report(r)
+    assert taps == ["Esc", (300, 398)] and r.task == "activity"
+
+
+def test_previous_stage_without_a_button_waits_for_the_same_difficulty():
+    old = stage()
+    faded = replace(old, hits=[h for h in old.hits if h.text != "进入历练"])
+    r, taps = replay(page(), stage(), stage(), training())
+    r.expected_name = "狼王的狩猎"
+    assert combat_nav.other_stage(r, faded, r.expected_name).scene == "training"
+    assert taps == ["Esc"]
 
 
 def test_pc_uses_companion_shortcut_and_independent_names():

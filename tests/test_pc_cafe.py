@@ -361,6 +361,27 @@ def test_pc_compact_peak_rejects_conflicting_prices_or_partial_story():
             coffee.info(v, "peak")
 
 
+@pytest.mark.parametrize("extra", [("4", 1159, 233), ("98/300", 1098, 40)])
+def test_pc_peak_does_not_retry_a_conflicting_price_or_balance(extra):
+    ready = menu(True)
+    conflict = replace(ready, hits=[h for h in ready.hits if not h.icon] + [hit(*extra)])
+    coffee.add_fields(conflict, lambda _: "2")
+    runner, taps = replay(ready, conflict, ready, ready)
+    with pytest.raises(Manual, match="行程|标价"):
+        coffee._stable_schedule(runner, lambda f: coffee.info(f, "peak"))
+    assert not taps
+
+
+def test_pc_peak_waits_for_shop_and_tolerates_title_score_on_the_active_tab():
+    ready = compact_peak()
+    weak = replace(ready, hits=[replace(h, score=.91) if h.point == (905, 163) else h
+                                for h in ready.hits])
+    assert weak.scene == "coffee_peak"
+    runner, taps = replay(page(), weak, ready, ready)
+    coffee.prepare(runner, coffee.STAGES["peak"])
+    assert not taps and runner.clock() < 4
+
+
 def test_cpu_cafe_story_missing_one_glyph_never_exempts_an_actual_purchase():
     scene = compact_peak()
     scene.hits = [
@@ -727,6 +748,29 @@ def pc_result(amount=26, portions="13/13", *, have=206, rating=False, extra=(), 
     image.paste("white", (524, 349, 537, 352))
     coffee.add_fields(view, read or (lambda _: str(amount)), image)
     return view
+
+
+@pytest.mark.parametrize("result", [True, False])
+def test_peak_keeps_one_regeneration_limit_during_a_short_read(result):
+    def frame(have):
+        if result:
+            return pc_result(have=have)
+        view = menu(True)
+        view.hits = [replace(h, text=f"{have}/300") if "/300" in h.text else h for h in view.hits]
+        return view
+
+    def read(view):
+        if result:
+            return coffee.settlement(view, 2, claim=True, score=6905)
+        return coffee.info(view, "peak")
+
+    runner, taps = replay(frame(168), frame(169), frame(169))
+    assert coffee._stable_schedule(runner, read, result=result)[0]["have"] == 169
+    assert not taps
+    runner, taps = replay(frame(168), frame(169), frame(170), frame(170))
+    with pytest.raises(Manual, match="行程"):
+        coffee._stable_schedule(runner, read, result=result)
+    assert not taps
 
 
 @pytest.mark.parametrize("claim", [False, True])
