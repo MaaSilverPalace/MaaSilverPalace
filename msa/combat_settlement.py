@@ -82,9 +82,9 @@ def reconcile(runner, book, row, first=None):
         stale = energy.balance(before)
         now = energy.balance(have)
         if now > stale + 1:
-            if not same:
+            if not same and not pc:
                 raise Manual("精力读数不稳定，未更新记录")
-            return True
+            return same
         return same and now < stale and (weekly is None or weekly == left + 1)
 
     pair = stable_pair(runner.wait, check, settled, attempts=attempts, interval=.28)

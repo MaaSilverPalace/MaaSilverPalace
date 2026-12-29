@@ -204,19 +204,36 @@ def test_refill_receipt_during_loading_is_single_use(change):
         assert taps == [(640, 660)]
 
 
-def test_fading_world_hud_between_claim_and_success_never_repeats_claim(tmp_path):
+@pytest.mark.parametrize("case", ["clear", "确认", "消耗x80获取奖励", "weekly", "weekly_gap", "stuck"])
+def test_fading_world_hud_between_claim_and_success_never_repeats_claim(tmp_path, case):
     world = city()
     pc_hud.enrich(world)
+    marker = city()
+    marker.hits.extend([hit("F", 629, 374), hit("领取奖励", 731, 374)])
+    if case in ("确认", "消耗x80获取奖励"):
+        marker.hits.append(hit(case, 640, 308))
+    pc_hud.enrich(marker)
+    if case.startswith("weekly"):
+        marker = pc_offer(weekly=True)
+        if case == "weekly":
+            marker.hits.append(hit("94/240+", 1193, 38))
     win = page(("历练成功", 639, 159), ("获得", 639, 189),
                ("退出历练", 469, 658), ("再来一次", 809, 657))
-    r, taps = replay(world, world, win, win)
+    r, taps = replay(world, *[marker] * (10 if case == "stuck" else 1), win, win)
     book = Ledger(r.serial, r.emit, tmp_path)
     pending = book.save({
         "kind": "battle", "id": "result", "task": screens.battle_task("四阶", "凶手的执意"),
         "before": {"cost": 30, "have": "94/240"},
     }, "pending", "单倍领奖", claim="single")
-    assert rewards.finish(r, book, pending)["receipt"]
-    assert taps == [(469, 658)]
+    if case == "clear":
+        assert rewards.finish(r, book, pending)["receipt"]
+        with pytest.raises(Manual):
+            rewards.finish(r, book, pending)
+        assert taps == [(469, 658)]
+    else:
+        with pytest.raises(Manual):
+            rewards.finish(r, book, pending)
+        assert not taps and book.latest("battle") == pending
 
 
 def _scrolling_receipt(columns=(416, 514, 612, 711, 809, 909), dx=0):
@@ -327,13 +344,17 @@ def test_pc_double_indicator_refuses_both_selected():
         (False, 0, 60, True),
         (False, 0, 61, True),
         (False, 0, 90, False),
+        (False, 0, 180, False),
     ],
 )
+@pytest.mark.parametrize("outlier", [False, True])
 def test_receipt_checks_both_counters_without_resubmitting(
-    tmp_path, weekly, left, after, valid
+    tmp_path, weekly, left, after, valid, outlier
 ):
     v = stage(after, weekly=weekly, left=left)
-    runner, taps = replay(*[v] * 8)
+    # Initial stale reading, one high OCR outlier, then fresh evidence.
+    prefix = [stage(120, weekly=weekly), stage(180, weekly=weekly)] if outlier else []
+    runner, taps = replay(*prefix, *[v] * 8)
     runner.task = "battle_balance"
     runner.battle_name = "永恒与瞬息" if weekly else "实战锻炼"
     book = Ledger(runner.serial, runner.emit, tmp_path)

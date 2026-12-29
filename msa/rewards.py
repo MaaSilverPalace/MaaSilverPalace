@@ -414,6 +414,7 @@ def finish(runner, book, pending, *, review=False):
     started = runner.clock()
     deadline = started + 22
     double = pending["claim"] == "double"
+    weekly = pending["claim"] == "weekly"
     timeout = "等待结算超时，本次已停止"
 
     def observe(_):
@@ -428,7 +429,7 @@ def finish(runner, book, pending, *, review=False):
         if _blank(view):
             return None
         button = s.victory(view) if state.key == "battle_success" else None
-        if view.pc and pending["claim"] == "weekly" and not review:
+        if view.pc and weekly and not review:
             from . import pc_weekly
 
             # Only this submitted weekly transaction may accept a result
@@ -442,16 +443,22 @@ def finish(runner, book, pending, *, review=False):
                 raise Manual("核对时结算画面发生变化，未退出历练")
             # The PC world HUD briefly fades back in between claiming at
             # the marker and the victory panel. Wait without sending input.
-            arena = pending["claim"] == "weekly" and state.key in {"weekly_arrived", "weekly_complete"}
+            arena = (state.key in {"weekly_arrived", "weekly_complete"}
+                     if weekly else state.key == "battle_arrived")
             if (view.pc and (state.key == "home" or arena) and not view.in_menu
-                    and not view.guard and not s.overlay(view)
+                    and not s.overlay(view) and not s.unexpected_charge(view)
                     and runner.clock() - started <= 4):
                 return None
+            if view.pc and state.key == "unknown":
+                if not weekly and s.pc_weekly_layout(view):
+                    raise Manual("结算档位与选择不一致，未操作")
+                if ((view.guard or s.unexpected_charge(view, allow_cost=True))
+                        and not s.pc_offer_layout(view, weekly=weekly, partial=True)):
+                    raise Manual("结算页出现额外消耗或提示，未退出历练")
             if state.key not in (
                 "unknown",
                 "black",
-                "battle_claim",
-                "weekly_claim",
+                "weekly_claim" if weekly else "battle_claim",
                 "world_loading",
             ):
                 raise Manual("结算画面发生变化，未退出历练")
