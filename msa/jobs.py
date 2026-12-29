@@ -141,10 +141,17 @@ def check_coffee(runner, book, row):
 
     task = row["task"]
     pending = row["state"] == "pending"
+    replay = pending and task == coffee.REPLAY and row.get("replay")
     now = runner.observe()
+    if replay and not row.get("claimSent") and now.scene == "coffee_score":
+        stage = coffee.STAGES["peak"]
+        if row["options"].get("claimReward") is not False:
+            raise Manual("领奖模式请手动核对峰值营业成绩和奖励")
+        if row["before"]["item"] != stage.name or row["before"]["cost"] != stage.reward:
+            raise Manual("记录中的工坊关卡或标价不一致")
+        row, now = coffee.advance_peak(runner, book, row)
     at_menu = now.scene in {"coffee_menu", "coffee_peak"}
-    if (pending and task == coffee.REPLAY and row.get("replay")
-            and now.scene in {"home", *warrant.PAGES, "city_events", "city_tasks", "coffee_map"}):
+    if replay and now.scene in {"home", *warrant.PAGES, "city_events", "city_tasks", "coffee_map"}:
         stage, _ = coffee.config(row["options"])
         if row["before"]["item"] != stage.name or row["before"]["cost"] != stage.reward:
             raise Manual("记录中的工坊关卡或标价不一致")
@@ -153,8 +160,7 @@ def check_coffee(runner, book, row):
         at_menu = True
     if pending and row.get("claimSent"):
         coffee.finish_claim(runner, book, row)
-    elif pending and row.get("replay") and task == coffee.REPLAY and (
-            at_menu or (now.pc and now.scene == "coffee_failed")):
+    elif replay and (at_menu or (now.pc and now.scene == "coffee_failed")):
         coffee.reconcile_menu(runner, book, row, now)
         return
     elif now.scene == "coffee_result":

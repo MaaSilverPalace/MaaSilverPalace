@@ -7,6 +7,7 @@ from PIL import Image
 
 from msa import orders, pc_orders
 from msa.flow import Manual
+from msa.ui_stability import reset_observations
 from tests.test_pc_adaptation import replay
 
 
@@ -148,6 +149,36 @@ def test_pc_unconfirmed_ingredients_never_submit(monkeypatch, other):
         pc_orders.confirm(runner, True, {0, 4}, "coffee_mix", [0, 4])
     assert not taps
     runner.device.coffee_space.assert_not_called()
+
+
+@pytest.mark.parametrize("scene,seconds,expected", [
+    ("coffee_score", 12, 0), ("unknown", 6, 0), ("coffee_mix", 6, None),
+    ("coffee_exit", 6, None), ("unknown", 42, None), ("ready", 6, 0),
+])
+def test_pc_order_interrupted_during_mix_drops_expired_submission(monkeypatch, scene, seconds, expected):
+    runner, taps = replay()
+    runner.device.coffee_space = Mock()
+    runner.observe = Mock(return_value=Mock(scene=scene))
+    monkeypatch.setattr(pc_orders, "read", Mock(return_value=ticket()))
+    monkeypatch.setattr(pc_orders, "_next_ticket", Mock(return_value=(None, (222, 1))))
+
+    def interrupted(*_):
+        reset_observations()
+        runner.wait(7.3)
+        if scene == "ready":
+            return "木香型", False
+        raise Manual("未连续确认所选材料")
+
+    monkeypatch.setattr(pc_orders, "prepare_ticket", interrupted)
+    submitted = Mock()
+    if expected is None:
+        with pytest.raises(Manual, match="未连续确认"):
+            pc_orders.serve(runner, submitted, 0, seconds=seconds)
+    else:
+        assert pc_orders.serve(runner, submitted, 0, seconds=seconds) == expected
+    submitted.assert_not_called()
+    runner.device.coffee_space.assert_not_called()
+    assert not taps
 
 
 def counter():

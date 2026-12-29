@@ -9,7 +9,7 @@ from . import orders, pc_coffee, screens
 from .flow import Manual
 from .pc_ultrawide import coffee_gauge, field_crop, wide_field
 from .states import State
-from .ui_stability import stable_pair
+from .ui_stability import observation_epoch, stable_pair
 
 COLUMNS = (1004, 1100, 1197)
 ROWS = (178, 329, 480)
@@ -387,7 +387,22 @@ def serve(runner, submitted, goal, *, heat=False, seconds):
             continue
         icons, ticket = found
         empty_since = None
-        recipe, milk = prepare_ticket(runner, icons, ticket)
+        epoch = observation_epoch()
+        try:
+            recipe, milk = prepare_ticket(runner, icons, ticket)
+        except Manual:
+            if epoch == observation_epoch():
+                raise
+            # The timer runs in the background. Re-read the whole screen
+            # before treating a missing recipe as the end of the round.
+            scene = runner.observe().scene
+            fading = scene in {"black", "unknown"} and runner.clock() >= end - margin
+            if not fading and scene not in {"coffee_score", "coffee_failed", "coffee_result"}:
+                raise
+            runner.log("窗口恢复后配单已结束或即将到时，停止配单，核对结果")
+            break
+        if epoch != observation_epoch() and runner.clock() >= end:
+            break
         runner.wait(0)
         runner.device.coffee_space()
         count += 1

@@ -52,6 +52,36 @@ def test_peak_summary_requires_stable_score_and_button():
         coffee.stable_peak_summary(runner)
 
 
+@pytest.mark.parametrize("change", [None, "score", "cost", "stage", "claim"])
+def test_peak_check_resumes_only_the_recorded_skip_round(tmp_path, change):
+    book = Ledger("test", lambda *a, **kw: None, tmp_path)
+    before = {"item": "峰值营业", "have": 7, "cost": 4 if change == "cost" else 2}
+    options = {"stage": "intro" if change == "stage" else "peak", "claimReward": change == "claim"}
+    plan = book.preview("coffee", coffee.REPLAY, before, "preview", options, replay=True)
+    fields = {"score": 12100} if change == "score" else {}
+    row = book.save(plan, "pending", "配单中", orders=44, **fields)
+    taps = []
+    score = peak_card(score=12594, count=43)
+    receipt = peak_result("3/25", 6, have=7)
+    after = menu(coffee.STAGES["intro"], have=7)
+    pages = [score, receipt, after]
+    runner = SimpleNamespace(
+        wait=lambda _: None, last_state=SimpleNamespace(mode="ready"),
+        device=SimpleNamespace(tap=lambda *point: taps.append(point)),
+        observe=lambda: pages[len(taps)], until=lambda *_: pages[len(taps)],
+    )
+    if change:
+        with pytest.raises(Manual):
+            jobs.check_coffee(runner, book, row)
+        assert not taps and book.latest("coffee") == row
+        return
+    jobs.check_coffee(runner, book, row)
+    assert taps == [(640, 675), (357, 663)]
+    saved = book.latest("coffee")
+    assert saved["state"] == "complete" and saved["rewardClaimed"] is False
+    assert saved["score"] == 12594 and saved["completedOrders"] == 43
+
+
 def test_peak_score_and_claim_have_distinct_layouts():
     summary = peak_card(score=960)
     assert coffee.peak_score(summary) == (960, (640, 675))

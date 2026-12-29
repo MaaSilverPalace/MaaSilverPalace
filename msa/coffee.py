@@ -123,6 +123,24 @@ def stable_peak_summary(runner):
     return (score, completed), point
 
 
+def advance_peak(runner, book, pending):
+    """Record a confirmed score before leaving the card, including on recovery."""
+    if pending["options"].get("stage") != "peak":
+        raise Manual("当前成绩页与所选营业模式不一致")
+    (score, completed), point = stable_peak_summary(runner)
+    if pending.get("score", score) != score:
+        raise Manual("当前成绩与已记录的峰值营业评分不一致")
+    summary = f"峰值营业 · 经营评分 {score}"
+    fields = {"score": score}
+    if completed is not None and completed <= pending.get("orders", 0):
+        summary += f" · 完成 {completed} 单"
+        fields["completedOrders"] = completed
+    pending = book.save(pending, "pending", summary, **fields)
+    runner.wait(0)
+    runner.device.tap(*point)
+    return pending, runner.until({"coffee_result", "coffee_failed"}, 15, "未确认峰值营业领奖页面")
+
+
 def play(runner, book, pending, *, inspect_items=True):
     from .orders import serve
 
@@ -165,18 +183,7 @@ def play(runner, book, pending, *, inspect_items=True):
         "未识别到营业结果，不会再次挑战",
     )
     if result.scene == "coffee_score":
-        if pending["options"].get("stage") != "peak":
-            raise Manual("当前成绩页与所选营业模式不一致")
-        (score, completed), point = stable_peak_summary(runner)
-        summary = f"峰值营业 · 经营评分 {score}"
-        fields = {"score": score}
-        if completed is not None and completed <= served:
-            summary += f" · 完成 {completed} 单"
-            fields["completedOrders"] = completed
-        pending = book.save(pending, "pending", summary, **fields)
-        runner.wait(0)
-        runner.device.tap(*point)
-        result = runner.until({"coffee_result", "coffee_failed"}, 15, "未确认峰值营业领奖页面")
+        pending, result = advance_peak(runner, book, pending)
     if result.scene == "coffee_failed":
         book.save(pending, "failed", "营业未达标，未消耗行程")
         if result.pc:
@@ -277,6 +284,7 @@ __all__ = [
     "_peak_selection",
     "_peak_total",
     "add_fields",
+    "advance_peak",
     "claim_reward",
     "clear_cards",
     "config",
