@@ -209,14 +209,17 @@ def _compact_cards(screen):
     if not xs.size:
         return []
     cards = []
-    # A white slash in the selected count obscures two pixels of the base.
-    for group in np.split(xs, np.flatnonzero(np.diff(xs) > 3) + 1):
+    # The quantity slash can split the same 49-pixel bar. Allow up to
+    # five missing columns only inside a highlighted card (14 between cards).
+    for group in np.split(xs, np.flatnonzero(np.diff(xs) > 6) + 1):
         if len(group) < 44:
             continue
         if not 46 <= group[-1] - group[0] + 1 <= 53:
             return []
         cx = round(73 + 63.2 * len(cards))
         if abs(cx - (int(group[0]) + int(group[-1])) / 2) > 2:
+            return []
+        if np.any(np.diff(group) > 3) and not outline[cx - 20 : cx + 20].all():
             return []
         rim = strip[:, cx - 20 : cx + 20]
         if (np.median(rim[1]) - np.median(rim[2]) < 15

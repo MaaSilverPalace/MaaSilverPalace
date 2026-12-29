@@ -512,7 +512,7 @@ def test_compact_inventory_reads_both_rows_below_the_dim_upper_edge(shade):
             gifting.candidate(view)
 
 
-def _highlighted_gift(index, *, change="", offset=0):
+def _highlighted_gift(index, *, change="", offset=0, slash=0):
     """Compact PC strip. Selection clips the centre of the purple gradient to white."""
     view = page(
         ("赠送礼物", 99, 42), ("默契等级", 1191, 109), (WHO, 1037, 154),
@@ -535,6 +535,8 @@ def _highlighted_gift(index, *, change="", offset=0):
         draw.rectangle((x - 24, 618, x - 20, 619), fill=(213, 165, 250))
     if change == "gold":
         draw.rectangle((x - 24, 618, x + 24, 619), fill=(255, 210, 96))
+    if slash:
+        draw.rectangle((x + 8, 618, x + 7 + slash, 619), fill="white")
     if change != "no_outline":
         draw.line((x - 25, 621, x + 25, 621), fill=(190, 189, 168))
         draw.line((x - 25, 622, x + 25, 622), fill=(255, 255, 226))
@@ -558,6 +560,17 @@ def test_pc_highlighted_card_keeps_the_row_after_a_gap(index):
         runner, 0, "purple", WHO, None, known={"slot": x, "quality": "gift_purple"})
     assert (before["slot"], before["have"], before["gain"], point) == (x, 5, "+100", (1171, 658))
     assert not taps
+
+
+def test_pc_selected_quantity_slash_can_split_the_colour_bar():
+    # In the settled PC frame the white slash masks columns 650–652.
+    for width in range(1, 6):
+        view = _highlighted_gift(9, slash=width)
+        before, _ = gifting.selected(view, rarity="purple")
+        assert (before["slot"], before["have"]) == (642, 5)
+    for change, width in (("", 6), ("no_outline", 3), ("no_badge", 4), ("hole", 3), ("stock", 3)):
+        with pytest.raises(Manual):
+            gifting.selected(_highlighted_gift(9, slash=width, change=change), rarity="purple")
 
 
 @pytest.mark.parametrize("change", ["hole", "no_outline", "no_badge", "no_edge", "gold", "stock"])
