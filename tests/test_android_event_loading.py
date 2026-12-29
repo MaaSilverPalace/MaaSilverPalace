@@ -17,7 +17,8 @@ from tests.pipeline_daily_replay import (
 
 
 def _clipped(edge="bottom", *, dy=0, last="私人委托", partial="搭档演", title="拾星入夜",
-             header="城中大事", cropped="城中大事", short=None, second="悬赏令"):
+             header="城中大事", cropped="城中大事", short=None, second="悬赏令",
+             fragment="悬赏", second_score=.91):
     # MuMu shows either the top or the bottom of a seven-card sidebar.
     frame = Image.new("RGB", screens.BASE)
     draw = ImageDraw.Draw(frame)
@@ -30,14 +31,14 @@ def _clipped(edge="bottom", *, dy=0, last="私人委托", partial="搭档演", t
     hits += [hit(text, 132, y + dy) for text, y in zip(labels, ys)]
     if not top:
         if short is not None:
-            hits[5] = hit("悬赏", 118, 360 + dy, score=short)
+            hits[5] = hit(fragment, 118, 360 + dy, score=short)
         hits.append(hit(last, 134, 627 + dy))
     page = View(screens.BASE, hits)
 
     def read(box, threshold):
         if box[:2] == (119, 30):
             return cropped
-        if box == (95, 349, 80, 22) and threshold <= .91:
+        if box == (95, 349, 80, 22) and threshold <= second_score:
             return second
         return {(96, 155): "拾星入夜", (96, 243): "搭档首演", (95, 242): "搭档首演",
                 (96, 350): "悬赏令"}.get(box[:2], "")
@@ -104,6 +105,49 @@ def test_scrolled_short_label_must_agree_with_both_crops_and_the_previous_list()
     with pytest.raises(Manual):
         runner.next_sign(first, ["opening", "fortnight"], [])
     assert dev.inputs == [("gesture", 213, 540, 213, 375, 530)]
+
+
+@pytest.mark.parametrize("fragment,score", [("赏", .719), ("最赏", .50)])
+def test_weak_sidebar_fragment_needs_a_matching_high_confidence_crop(fragment, score):
+    page = _clipped("top", short=score, fragment=fragment, second_score=.99)
+    assert page.event_rows[2].text == "悬赏令"
+    assert not _clipped("top", short=score, fragment=fragment).event_rows
+    assert not _clipped("top", short=score, fragment=fragment, second="悬赏会", second_score=.99).event_rows
+
+
+def test_sidebar_conflict_keeps_original_text_and_blocks_completion():
+    for text in ("别", "签到"):
+        assert not _clipped("top", short=.71, fragment=text, second_score=.99).event_rows
+    first = _clipped()
+    other = _clipped("top", short=.99, fragment="最赏", second_score=.99)
+    assert other.event_rows[2].text == "最赏"
+    runner, dev, _, _ = _make_runner([first, first, other])
+    with pytest.raises(Manual):
+        runner.next_sign(first, ["opening", "fortnight"], [])
+    assert dev.inputs == [("gesture", 213, 540, 213, 375, 530)]
+
+
+def test_android_event_close_restarts_pair_only_on_same_clipped_list():
+    first = _clipped("top")
+    gap = _clipped("top", short=.71, fragment="赏")
+    gap.hits.append(hit("返回", 1123, 41, icon="inner_home"))
+    assert gap.scene == "inner_page"
+    last = _clipped("top", dy=1)
+    last.hits[1] = hit("关闭", 1188, 41, icon="close")
+    runner, dev, _, _ = _make_runner([gap, first, last])
+    assert runner.press(first, "close", "关闭城中大事") is last
+    assert dev.inputs == [(1188, 41)] and dev.captures == 3
+
+    for problem in ("unreadable", "other_page", "overlay"):
+        if problem == "other_page":
+            gap.event_clip = ""
+        elif problem == "overlay":
+            gap.event_clip = "top"
+            gap.hits.append(hit("确认购买", 720, 450))
+        runner, dev, _, _ = _make_runner([gap] if problem == "unreadable" else [gap, first, last])
+        with pytest.raises(Manual):
+            runner.press(first, "close", "关闭城中大事")
+        assert not dev.inputs
 
 
 def test_android_sign_event_on_last_card_is_not_skipped():

@@ -57,16 +57,19 @@ def recover_event_sidebar(view, screen, read):
         # The highlighted artwork can hide a glyph. Require the independent
         # detail title or a second local read, never infer a label by its slot.
         title = screens.at(view, text, 1158, 139, 68, 14)
-        # Include the tops of the strokes after a scroll. A partial full-page
-        # hit also has to agree below, so both local reads can use the row floor.
-        floor = .85 if labels or title else .92
+        old = labels[0] if labels else None
+        partial = old and any(text[:i] + text[i+1:] == old.text for i in range(len(text)))
+        if old:
+            if old in view.find("sign") or re.search("签到|开幕|十四|四日|推演", old.text + text):
+                continue
+            # The highlight can leave only one usable glyph. A weak fragment
+            # must overlap the crop, but does not count as corroboration.
+            if not partial and not (old.score < .85 and len(old.text) <= 2 and set(old.text) & set(text)):
+                continue
+        floor = .85 if partial or title else .92
         if not title and read((95, y - 12, 80, 22), floor) != text:
             continue
-        if labels:
-            old = labels[0]
-            if (old in view.find("sign") or re.search("签到|开幕|十四|四日|推演", old.text + text)
-                    or not any(text[:i] + text[i+1:] == old.text for i in range(len(text)))):
-                continue
+        if old:
             view.hits.remove(old)
         view.hits.append(Hit(text, box, floor))
 

@@ -321,6 +321,11 @@ class Runner(EnterTasks, RewardTasks):
             if (origin.scene == "signin" and fresh.scene == "event_list"
                     and not fresh.event_name):
                 return None
+            # A clipped Android sidebar loses its scene when a single row
+            # fades. Drop the pair until both frames show the list again.
+            if (not origin.pc and origin.scene == "event_list" and fresh.scene == "inner_page"
+                    and origin.event_clip and fresh.event_clip == origin.event_clip):
+                return None
             if fresh.scene not in (origin.scene, "unknown"):
                 raise Manual(error)
             verify = button(fresh)
