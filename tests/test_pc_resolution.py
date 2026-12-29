@@ -145,6 +145,42 @@ def test_queue_restore_keeps_original_through_restart_and_other_changes(ini, tmp
     assert len(list((folder / "backups").glob("*.ini"))) == 4
 
 
+@pytest.mark.parametrize("relaunch", [False, True])
+def test_restore_after_game_normalizes_fullscreen_to_borderless(ini, tmp_path, monkeypatch, relaunch):
+    monkeypatch.setattr(pc, "check_stopped", lambda: None)
+    folder = tmp_path / "queue"
+    original = ORIGINAL.replace(b"3440", b"2560").replace(b"LastConfirmedFullscreenMode=1", b"LastConfirmedFullscreenMode=2")
+    ini.write_bytes(original)
+    plan = DisplayPlan(start="wide-full", exit="restore")
+    for _ in range(2 if relaunch else 1):
+        plan.apply(ini, folder, closing=False)
+        # Seen at PC shutdown. The two confirmed dimensions and mode did not change.
+        ini.write_bytes(ini.read_bytes().replace(b"FullscreenMode = 0 ", b"FullscreenMode = 1 "))
+    plan.apply(ini, folder, closing=True)
+    assert ini.read_bytes() == original
+    assert not (folder / "restore.json").exists()
+
+
+@pytest.mark.parametrize("change", [
+    {"FullscreenMode": 1, "LastConfirmedFullscreenMode": 1},
+    {"FullscreenMode": 1, "LastUserConfirmedResolutionSizeX": 2560},
+    {"FullscreenMode": 1, "ResolutionSizeY": 1080},
+    {"FullscreenMode": 2},
+])
+def test_restore_still_blocks_unrelated_fullscreen_changes(ini, tmp_path, monkeypatch, change):
+    monkeypatch.setattr(pc, "check_stopped", lambda: None)
+    folder = tmp_path / "queue"
+    ini.write_bytes(ORIGINAL.replace(b"3440", b"2560"))
+    plan = DisplayPlan(start="wide-full", exit="restore")
+    plan.apply(ini, folder, closing=False)
+    settings, _ = pc.display_settings(ini.read_bytes())
+    _, changed = pc.display_settings(ini.read_bytes(), settings | change)
+    ini.write_bytes(changed)
+    with pytest.raises(ValueError, match="另行修改"):
+        plan.apply(ini, folder, closing=True)
+    assert ini.read_bytes() == changed and (folder / "restore.json").exists()
+
+
 def test_close_preset_requires_stopped_process(ini, tmp_path, monkeypatch):
     folder = tmp_path / "queue"
     plan = DisplayPlan(exit="1440-full")

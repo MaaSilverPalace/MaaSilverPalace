@@ -71,6 +71,14 @@ def _label(values):
     return f'{values["ResolutionSizeX"]} × {values["ResolutionSizeY"]} {mode}'
 
 
+def _matches_preset(current, applied):
+    # The client can reopen exclusive fullscreen as borderless on exit.
+    # Both dimensions and the last confirmed mode must still match our preset.
+    return current == applied or (
+        applied["FullscreenMode"] == 0 and current == dict(applied, FullscreenMode=1)
+    )
+
+
 @dataclass(frozen=True)
 class DisplayPlan:
     start: str = "keep"
@@ -99,7 +107,7 @@ class DisplayPlan:
             if saved is None:
                 return "无待恢复的启动设置，保持当前分辨率"
             target = saved["original"]
-            if current != target and current != saved["applied"]:
+            if current != target and not _matches_preset(current, saved["applied"]):
                 raise ValueError("游戏显示设置已另行修改，已保留当前值和恢复记录")
         else:
             target = (EXIT if closing else START)[choice]
@@ -107,7 +115,7 @@ class DisplayPlan:
         if changing:
             # Write the recovery record first. A relaunch or another queue must
             # not replace the original resolution with our temporary preset.
-            original = saved["original"] if saved and current == saved["applied"] else current
+            original = saved["original"] if saved and _matches_preset(current, saved["applied"]) else current
             _save(record, original, target)
         try:
             result, _ = config.update(path, target, backups=folder / "backups", expected=raw)
