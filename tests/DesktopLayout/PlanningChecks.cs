@@ -149,6 +149,73 @@ internal static class PlanningChecks
         }
     }
 
+    public static void CheckSharedTimer()
+    {
+        const string serial="pc-cn-0000000000000000";
+        static Workspace Open() => new() {Online=true, DeviceAddress=serial};
+        var old=Open();
+        old.SaveStartup(old.Startup with {Platform=1});
+        old.Hour=9;
+        old.Minute=15;
+        old.TimerEnabled=true;
+        foreach(var day in old.Days) day.Selected=true;
+        foreach(var row in old.QueueRows) row.Selected=row.Id!="exit";
+        old.StabilizerMode=0;
+        old.BattleCapIndex=12;
+        old.CoffeeReserve=100;
+        var due=DateTime.Today.AddDays(1).AddHours(9).AddMinutes(15);
+        Check(old.SaveTimer(due.AddMinutes(-2)),old.TimerInfo);
+        var latest=Open();
+        latest.BattleCapIndex=3;
+        latest.Tasks.Single(t=>t.Id=="gift").Selected=false;
+        Check(old.TakeDue(due)==null && !old.SaveSettings() &&
+              latest.TakeDue(due) is {Battle.Maximum:30} run && !run.Tasks.Contains("gift") &&
+              Open().TakeDue(due)==null, "An older window claimed the slot or restored the larger spending limit.");
+        var stale=Open();
+        latest.CoffeeReserve=200;
+        stale.CoffeeReserve=40;
+        stale.GiftCount=1;
+        var next=due.AddDays(1);
+        Check(stale.TakeDue(next)==null && Open() is {CoffeeReserve:200,GiftCount:1} &&
+              latest.TakeDue(next)!=null, "An unrelated gift edit replaced a newer reserve, or stale coffee settings ran.");
+        latest.Tasks.Single(t=>t.Id=="gift").Selected=true;
+        var beforeGift=Open();
+        var current=Open();
+        Check(beforeGift.TakeDue(next)==null && current.TakeDue(next)==null,"A reopened timer repeated the prior slot.");
+        current.GiftRecipient="红蔷薇";
+        next=next.AddDays(1);
+        Check(beforeGift.TakeDue(next)==null && current.TakeDue(next) is {Tasks.Length:10} &&
+              current.TakeDue(next.AddSeconds(2))==null, "A stale recipient ran or blocked the current queue.");
+        var appearance=Open();
+        appearance.SidebarCollapsed=!appearance.SidebarCollapsed;
+        appearance.Animations=!appearance.Animations;
+        appearance.ShowDebugTools=!appearance.ShowDebugTools;
+        next=next.AddDays(1);
+        Check(appearance.SaveSettings() && current.TakeDue(next)!=null,"UI preferences blocked a current queue.");
+        var failed=Open();
+        var valid=Open();
+        Check(failed.TakeDue(next)==null && valid.TakeDue(next)==null,"A prior slot ran twice.");
+        next=next.AddDays(1);
+        using (File.Open(Path.Combine(Worker.UserFolder,"schedule.lock"),FileMode.Open,FileAccess.ReadWrite,FileShare.None))
+        {
+            failed.BattleCapIndex=12;
+            failed.CoffeeReserve=0;
+            Check(!failed.SaveSettings() && failed.CoffeeReserve==200 && valid.TakeDue(next)==null,
+                "A denied save changed resource settings or bypassed the reservation lock.");
+        }
+        Check(failed.TakeDue(next)==null && valid.TakeDue(next.AddSeconds(1)) is {Battle.Maximum:30},
+            "An unsaved cap ran or a transient lock consumed the slot.");
+        failed.Online=false;
+        failed.CoffeeReserve=20;
+        var draft=Open();
+        draft.Online=false;
+        draft.CoffeeReserve=40;
+        failed.DeviceConnected();
+        Check(failed.CoffeeReserve==200 && Open().CoffeeReserve==200,"An obsolete offline draft was applied.");
+        draft.DeviceConnected();
+        Check(Open().CoffeeReserve==40,"The current draft was lost.");
+    }
+
     public static void CheckLegacyPreview()
     {
         var baseline=new Workspace();

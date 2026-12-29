@@ -41,6 +41,7 @@ internal static class Program
             FarmChecks.Run(Worker.UserFolder);
             PlanningChecks.CheckLegacyPreview();
             PlanningChecks.CheckBattleProfiles();
+            PlanningChecks.CheckSharedTimer();
             Console.WriteLine("Queue checks passed.");
             return;
         }
@@ -1602,9 +1603,10 @@ internal static class Program
         if (upgradedQueue.TaskOrder is not ["gift","mail","sign","estate","battle","warrant","roam","coffee"] ||
             upgradedQueue.SelectedQueue is not ["enter","gift","mail"])
             throw new InvalidOperationException("Upgrading an existing order lost selections or duplicated tasks.");
-        migrated.BattleTask.Selected=true;
-        migrated.BattleCapIndex=9;
-        if (!migrated.SaveSettings() || new Workspace() is not { BattleTask.Selected: true, Practice.Rounds: 3, BattleReward: "auto" })
+        upgradedQueue.BattleTask.Selected=true;
+        upgradedQueue.BattleCapIndex=9;
+        if (!upgradedQueue.SaveSettings() || migrated.SaveSettings() ||
+            new Workspace() is not { BattleTask.Selected: true, Practice.Rounds: 3, BattleReward: "auto" })
             throw new InvalidOperationException("Queue combat settings did not survive a restart.");
         if (Environment.GetEnvironmentVariable("MSA_LAYOUT_REPLAY") is string from)
         {

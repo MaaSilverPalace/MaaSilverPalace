@@ -283,7 +283,27 @@ public sealed partial class Workspace : Bindable
     // Serialize all snapshots for the same settings file, including saves on close.
     private static readonly object SettingsGate = new();
     private static Task<bool> settingsWriter = Task.FromResult(true);
-    private static Settings? pendingSettings;
+    private Settings? pendingSettings, storedSettings;
+    private string? savedQueue;
+    private Task<bool> pendingWrite = Task.FromResult(true);
+    private static void WaitForSettings()
+    {
+        Task<bool> pending;
+        lock (SettingsGate) pending = settingsWriter;
+        pending.GetAwaiter().GetResult();
+    }
+    // Ignore presentation preferences and compare array contents, not references.
+    private static string? QueueKey(Settings? s) => s==null ? null : JsonSerializer.Serialize(new {
+        s.AutoLaunch, s.Selected, s.Options, s.Practice, s.TaskOrder, s.CloseAfterRun,
+        s.RestartAfterUpdate, s.StabilizerMode, s.StabilizerCount, s.TimeoutIndex, s.Timing
+    });
+    private bool QueueCurrent()
+    {
+        var disk=QueueKey(LocalStore.Load<Settings>(SettingsFile));
+        // A failed local save must not enable a new spending permission. A
+        // legacy profile may differ from its normalized in-memory defaults.
+        return savedQueue==QueueKey(SettingsSnapshot()) && (disk==savedQueue || disk==QueueKey(storedSettings));
+    }
     internal const int LiveLogLimit = 200;
     public ObservableCollection<Entry> Logs { get; } = [];
     public LogView LiveView { get; } = new();
@@ -493,10 +513,9 @@ public sealed partial class Workspace : Bindable
         try
         {
             // A second workspace must see the last click even if the user reopened immediately.
-            Task<bool> pending;
-            lock (SettingsGate) pending = settingsWriter;
-            pending.GetAwaiter().GetResult();
-            if (LocalStore.Load<Settings>(SettingsFile) is { Selected: not null } s)
+            WaitForSettings();
+            storedSettings = LocalStore.Load<Settings>(SettingsFile);
+            if (storedSettings is { Selected: not null } s)
             {
                 FastCapture = s.FastCapture ?? true;
                 if (s.Practice is { } p)
@@ -546,23 +565,26 @@ public sealed partial class Workspace : Bindable
         if (!deferHistory) RefreshActivities();
         LoadStartup();
         UpdateStartupTasks();
+        savedQueue=QueueKey(SettingsSnapshot());
         LoadTimer(DateTime.Now);
         UpdateTodayRows();
     }
+    private Settings SettingsSnapshot() => new(AutoLaunch, TimeoutIndex,
+        QueueRows.Where(t=>t.SavedSelection).Select(t=>t.Id).ToArray(), SidebarCollapsed, Timing with {}, Options, Practice,
+        FastCapture, Animations, 1, RestartAfterUpdate, daily, ShowDebugTools, TaskOrder, CloseAfterRun, AutoCheckUpdates, StabilizerMode, StabilizerCount);
+
     internal Task<bool> QueueSettingsWrite()
     {
         // Snapshot UI state here. The background writer never reads UI properties.
-        var snapshot = new Settings(AutoLaunch, TimeoutIndex,
-            QueueRows.Where(t=>t.SavedSelection).Select(t=>t.Id).ToArray(), SidebarCollapsed, Timing, Options, Practice,
-            FastCapture, Animations, 1, RestartAfterUpdate, daily, ShowDebugTools, TaskOrder, CloseAfterRun, AutoCheckUpdates, StabilizerMode, StabilizerCount);
+        var snapshot = SettingsSnapshot();
         lock (SettingsGate)
         {
             // Edits that arrive before the writer starts share its actual
             // result. A superseded snapshot must not report success early.
             bool scheduled = pendingSettings != null;
             pendingSettings = snapshot;
-            if (scheduled) return settingsWriter;
-            return settingsWriter = settingsWriter.ContinueWith(_ =>
+            if (scheduled) return pendingWrite;
+            return pendingWrite = settingsWriter = settingsWriter.ContinueWith(_ =>
             {
                 Settings next;
                 lock (SettingsGate)
@@ -572,7 +594,13 @@ public sealed partial class Workspace : Bindable
                 }
                 try
                 {
+                    // In particular, closing a stale window must not undo a newer queue.
+                    using var locked = ScheduleLock(writingSettings:true);
+                    if (JsonSerializer.Serialize(storedSettings)!=JsonSerializer.Serialize(LocalStore.Load<Settings>(SettingsFile)))
+                        return false;
                     LocalStore.Save(SettingsFile, next);
+                    storedSettings = next;
+                    savedQueue = QueueKey(next);
                     return true;
                 }
                 catch (Exception ex) when (LocalStore.StorageError(ex)) { return false; }

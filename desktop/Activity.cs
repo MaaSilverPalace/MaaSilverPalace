@@ -253,6 +253,42 @@ public sealed partial class Workspace
         return serial.Length>0 ? settings.GetValueOrDefault(serial+suffix,fallback) : fallback;
     }
 
+    private bool ActivitySettingsCurrent(string[] tasks)
+    {
+        if (!tasks.Contains("gift") && !tasks.Contains("coffee")) return true;
+        var counts = LocalStore.Load<Dictionary<string,int>>(ActivityFile) ?? [];
+        if (tasks.Contains("coffee") && CoffeeReserve != DeviceSetting(counts,"|coffee",0)) return false;
+        if (!tasks.Contains("gift")) return true;
+        var people = LocalStore.Load<Dictionary<string,string>>(GiftFile) ?? [];
+        var rarities = LocalStore.Load<Dictionary<string,string>>(GiftRarityFile) ?? [];
+        return GiftCount == DeviceSetting(counts,"|gift_count",3)
+            && GiftRecipient == GiftCharacter(DeviceSetting(people,"","厄什栗"))
+            && GiftRarity == DeviceSetting(rarities,"","purple");
+    }
+
+    // Persist only the edited key. A stale copy of the shared dictionary may
+    // contain another device's settings or an older coffee reserve.
+    private void SaveActivitySetting<T>(string file, Dictionary<string,T> settings, string suffix, T value, bool applyDraft=false)
+    {
+        using var locked = ScheduleLock();
+        var current = LocalStore.Load<Dictionary<string,T>>(file) ?? [];
+        bool Unchanged(string key) =>
+            current.TryGetValue(key,out var saved)==settings.TryGetValue(key,out var known) &&
+            (file==GiftFile && saved is string name ? Equals(GiftCharacter(name),known) : Equals(saved,known));
+        var key=ActivityKey+suffix;
+        if (!Unchanged(key)) throw new IOException("设备任务设置已变化");
+        if (applyDraft)
+        {
+            if (!Unchanged(ActivityDraftKey+suffix) || !Unchanged(NextActivityKey+suffix))
+                throw new IOException("任务草稿已变化");
+            current.Remove(ActivityDraftKey+suffix);
+            current.Remove(NextActivityKey+suffix);
+        }
+        current[key] = value;
+        LocalStore.Save(file,current);
+        settings[key] = value;
+    }
+
     public RunBinding CaptureRun(string[] tasks, string? requiredSerial=null)
     {
         var activities=OrderedTasks.Where(t=>t.IsActivity && tasks.Contains(t.Id))
@@ -291,15 +327,14 @@ public sealed partial class Workspace
         Online=true;
         void ApplyDraft<T>(Dictionary<string,T> settings,string suffix,string file)
         {
-            bool changed=settings.Remove(NextActivityKey+suffix,out var value);
-            if(ActivityDraftKey!=NextActivityKey && settings.Remove(ActivityDraftKey+suffix,out var specific))
+            if (!settings.TryGetValue(ActivityDraftKey+suffix,out var value) &&
+                !settings.TryGetValue(NextActivityKey+suffix,out value)) return;
+            try
             {
-                changed=true;
-                value=specific;
+                SaveActivitySetting(file,settings,suffix,value,applyDraft:true);
+                settings.Remove(ActivityDraftKey+suffix);
+                settings.Remove(NextActivityKey+suffix);
             }
-            if(!changed) return;
-            settings[DeviceAddress+suffix]=value!;
-            try { LocalStore.Save(file,settings); }
             catch(Exception ex) when(LocalStore.StorageError(ex)) { Log("未能保存设备的任务设置","warning"); }
         }
         ApplyDraft(recipients,"",GiftFile);
@@ -315,9 +350,8 @@ public sealed partial class Workspace
             if(value==null || !GiftPanel || !Idle) return;
             value=GiftCharacter(value);
             if(value==GiftRecipient || !GiftChoices.Any(c=>c.Id==value)) return;
-            recipients[ActivityKey]=value;
-            try { LocalStore.Save(GiftFile,recipients); }
-            catch(Exception ex) when(LocalStore.StorageError(ex)) { Log("收礼人仅在本次运行有效","warning"); }
+            try { SaveActivitySetting(GiftFile,recipients,"",value); }
+            catch(Exception ex) when(LocalStore.StorageError(ex)) { Log("收礼人未能保存，保留原设置","warning"); }
             Changed(nameof(GiftRecipient));
         }
     }
@@ -327,9 +361,8 @@ public sealed partial class Workspace
         set
         {
             if(!GiftPanel || !Idle || value==GiftCount || !GiftCounts.Contains(value)) return;
-            reserves[ActivityKey+"|gift_count"]=value;
-            try { LocalStore.Save(ActivityFile,reserves); }
-            catch(Exception ex) when(LocalStore.StorageError(ex)) { Log("赠送数量仅在本次运行有效","warning"); }
+            try { SaveActivitySetting(ActivityFile,reserves,"|gift_count",value); }
+            catch(Exception ex) when(LocalStore.StorageError(ex)) { Log("赠送数量未能保存，保留原设置","warning"); }
             Changed(nameof(GiftCount));
         }
     }
@@ -340,9 +373,8 @@ public sealed partial class Workspace
         {
             if(value==null || !GiftPanel || !Idle || value==GiftRarity ||
                !GiftRarityChoices.Any(c=>c.Id==value)) return;
-            giftRarities[ActivityKey]=value;
-            try { LocalStore.Save(GiftRarityFile,giftRarities); }
-            catch(Exception ex) when(LocalStore.StorageError(ex)) { Log("选礼顺序仅在本次运行有效","warning"); }
+            try { SaveActivitySetting(GiftRarityFile,giftRarities,"",value); }
+            catch(Exception ex) when(LocalStore.StorageError(ex)) { Log("选礼顺序未能保存，保留原设置","warning"); }
             Changed(nameof(GiftRarity));
             Changed(nameof(GiftOrderHint));
         }
@@ -360,9 +392,8 @@ public sealed partial class Workspace
         set
         {
             if(!Idle || value==CoffeeReserve || !CoffeeReserves.Contains(value)) return;
-            reserves[ActivityKey+"|coffee"]=value;
-            try { LocalStore.Save(ActivityFile,reserves); }
-            catch(Exception ex) when(LocalStore.StorageError(ex)) { Log("行程预留未能保存","warning"); }
+            try { SaveActivitySetting(ActivityFile,reserves,"|coffee",value); }
+            catch(Exception ex) when(LocalStore.StorageError(ex)) { Log("行程预留未能保存，保留原设置","warning"); }
             Changed(nameof(CoffeeReserve));
         }
     }

@@ -209,8 +209,10 @@ public sealed partial class Workspace
         }
     }
 
-    private static FileStream ScheduleLock()
+    // Serialize queue edits and slot reservation across desktop instances.
+    private static FileStream ScheduleLock(bool writingSettings=false)
     {
+        if (!writingSettings) WaitForSettings();
         Directory.CreateDirectory(Worker.UserFolder);
         return File.Open(Path.Combine(Worker.UserFolder, "schedule.lock"), FileMode.OpenOrCreate,
             FileAccess.ReadWrite, FileShare.None);
@@ -240,6 +242,13 @@ public sealed partial class Workspace
             {
                 using var locked = ScheduleLock();
                 var current = LoadSchedule();
+                if (current is {Valid:true} && current.Revision!=schedule?.Revision ||
+                    TimerEnabled && (!QueueCurrent() || !ActivitySettingsCurrent(QueueTasks)))
+                {
+                    TimerInfo = "任务或定时设置未同步，请重新打开助手后再保存";
+                    Changed(nameof(TimerInfo));
+                    return false;
+                }
                 if (current != null && current.Serial == next.Serial)
                     next = next with { LastSlot = current.LastSlot, LastNote = current.LastNote };
                 else if (current != null) next = next with { LastSlot = null, LastNote = "" };
@@ -289,6 +298,15 @@ public sealed partial class Workspace
                 : string.IsNullOrEmpty(schedule.Instance) || IsPlayer && PlayerChoice?.Key==schedule.Instance);
             bool reconnect=match && !string.IsNullOrEmpty(schedule.Instance) && BoundPlayer(schedule.Serial);
             var tasks = schedule.FollowsQueue ? QueueTasks : schedule.LegacyTasks(SelectedQueue);
+            // Leave the slot unclaimed for the window holding the latest permissions.
+            if (!QueueCurrent() || !ActivitySettingsCurrent(tasks))
+            {
+                nextSlot = schedule.After(now);
+                TimerInfo = "任务设置未同步，本窗口未触发，请检查保存结果或重新打开助手";
+                Log(TimerInfo, "warning");
+                Changed();
+                return null;
+            }
             var reason = now >= due.AddMinutes(1) ? "已错过运行时间" :
                 Busy ? "有任务正在运行" :
                 !match || (!Online || DeviceAddress != schedule.Serial) && !reconnect ? "绑定设备未连接" :
@@ -308,11 +326,16 @@ public sealed partial class Workspace
                 : new(marked, tasks, marked.RunOptions(Options), marked.Battle,
                     marked.AutoLaunch ?? AutoLaunch, marked.CloseAfterRun);
         }
+        catch (IOException ex) when ((ex.HResult & 0xffff)==32)
+        {
+            // Another window may be checking an outdated queue. Retry on the next tick.
+            return null;
+        }
         catch (Exception ex) when (LocalStore.StorageError(ex))
         {
             // Failing closed is safer than running without a durable deduplication marker.
             nextSlot = schedule?.After(now);
-            TimerInfo = "定时记录写入失败，本次跳过";
+            TimerInfo = "定时设置核对或记录写入失败，本次跳过";
             Log(TimerInfo, "warning");
             Changed();
             return null;
