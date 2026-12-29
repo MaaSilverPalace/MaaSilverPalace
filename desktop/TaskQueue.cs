@@ -23,6 +23,32 @@ public sealed partial class Workspace
     // Shutdown runs only on success, through the worker's closeAfterRun flag.
     public string[] QueueTasks => HasQueue ? ["enter", .. QueueJobs.Where(row=>row.Selected).Select(row=>row.Id)] : [];
 
+    internal string? SavedQueueError(string scan, string? serial)
+    {
+        if (scan != "done" || Busy || !PcReady || serial == null || !MatchesDevice(serial) || GameVersion == "未安装")
+            return "PC 检测未完成或设备不匹配";
+        try
+        {
+            using var locked = ScheduleLock();
+            if (LoadSchedule() is { Enabled:true }) return "已有启用的定时计划";
+            // QueueCurrent alone also accepts a new workspace's in-memory defaults.
+            if (LocalStore.Load<StartupSettings>(StartupFile) != Startup ||
+                storedSettings is not { Selected.Length:>0, Options:not null } saved ||
+                !HasQueue || !saved.Selected.SequenceEqual(SelectedQueue) ||
+                !QueueCurrent() || QueueKey(saved) != QueueKey(SettingsSnapshot()) ||
+                !ActivitySettingsCurrent(QueueTasks))
+                return "保存的设备或任务设置缺失、无效或已改变";
+            if (BattleTask.Selected && (!NextBattle.Valid || farmError != "" || NeedsFarmChoice ||
+                LocalPlan(ReadFarms())?.Revision != CurrentFarm?.Revision))
+                return "刷本计划无效或已改变";
+            return null;
+        }
+        catch (Exception ex) when (LocalStore.StorageError(ex))
+        {
+            return "无法核对已保存的任务配置";
+        }
+    }
+
     public string[] TaskOrder => OrderedTasks.Select(row=>row.Id).ToArray();
     public TaskRow[] RowsFor(IEnumerable<string> ids) =>
         ids.Select(id=>AllTasks.Single(row=>row.Id==id)).ToArray();

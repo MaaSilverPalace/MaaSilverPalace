@@ -32,6 +32,7 @@ public partial class MainWindow : Window
     private DateTime? liveSince;
     private string livePrefix = "";
     private bool closing;
+    private bool savedQueuePending;
     private bool exportingDiagnostics;
     private bool logScrollPending;
 
@@ -42,7 +43,8 @@ public partial class MainWindow : Window
         PracticeTools.Expanded += (_, _) => PreferencesScroll.ScrollToEnd();
         PracticeTools.Collapsed += (_, _) => PreferencesScroll.ScrollToTop();
         AutomationTab.Checked += (_, _) => PreferencesScroll.ScrollToTop();
-        if (Environment.GetCommandLineArgs().Contains("--pc")) vm.UsePcForSession();
+        var args = Environment.GetCommandLineArgs();
+        if (args.Contains("--pc") && !args.Contains(DesktopEntry.RunSaved)) vm.UsePcForSession();
         DataContext = vm;
         Motion.Connect(this);
         WarrantPage.ClaimRequested += async () =>
@@ -70,15 +72,39 @@ public partial class MainWindow : Window
     private async void OnLoaded(object sender, RoutedEventArgs e)
     {
         Loaded -= OnLoaded;
+        savedQueuePending = DesktopEntry.TakeSavedQueue();
         var updated = UpdateInstaller.OnWindowLoaded();
         var checkUpdatesOnStartup = vm.AutoCheckUpdates && !updated;
         vm.Log("MaaSilverPalace 已启动，正在检测运行平台");
         if (vm.IsPc) vm.Log(vm.PcPermission);
+        if (savedQueuePending && (updated || !vm.IsPc || !vm.IsAdministrator))
+        {
+            Environment.ExitCode = 2;
+            Fail("命令行未运行队列 · 请核对更新状态、保存的 PC 国服配置和运行权限");
+            return;
+        }
         // Load the large files alongside discovery. Perform awaits the result
         // before the UI becomes idle or the scheduler can submit a task.
         vm.RequestActivityRefresh(includeHistory:true);
-        await Scan(opening:!updated);
+        var scan = await Scan(opening:!updated && !savedQueuePending);
         if (HistoryNav.IsChecked == true && RunHistory.SelectedIndex < 0) SelectRecord(vm.Records.FirstOrDefault());
+        if (savedQueuePending)
+        {
+            // The one-shot session owns neither a timer slot nor an update restart.
+            if (closing) return;
+            var reason = active != null || executingQueue || DesktopEntry.AnotherInstance() ? "已有助手或任务运行中" :
+                updateHandoff || vm.Updates.IsInstalling || !UpdateInstaller.CanStart([]) ? "当前程序正在更新" :
+                vm.SavedQueueError(scan, device?.Serial);
+            if (reason != null)
+            {
+                Environment.ExitCode = 2;
+                Fail("命令行未运行队列 · " + reason);
+                return;
+            }
+            savedQueuePending = false;
+            await RunQueue(DesktopEntry.QueueSource);
+            return;
+        }
         if (vm.IsPc && vm.PcReady &&
             Environment.GetCommandLineArgs().Contains("--pc-probe") && !closing)
             await ProbePc();
@@ -635,7 +661,8 @@ public partial class MainWindow : Window
         worker.Shutdown(500);
         vm.HistoryWrite.GetAwaiter().GetResult();
         SaveWindowSize();
-        vm.SaveSettings();
+        // Do not turn fallback defaults into a saved queue after a rejected launch.
+        if (!savedQueuePending) vm.SaveSettings();
         timer.Stop();
         liveTimer.Stop();
     }

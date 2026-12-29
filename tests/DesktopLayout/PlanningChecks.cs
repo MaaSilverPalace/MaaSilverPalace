@@ -17,6 +17,64 @@ internal static class PlanningChecks
         CheckSchedule(vm);
     }
 
+    // Run with a fresh MSA_DATA directory. No window, worker or timer is started.
+    internal static void CheckSavedQueue()
+    {
+        const string flag="--run-saved-queue", serial="pc-cn-0123456789abcdef";
+        const System.Reflection.BindingFlags stat=System.Reflection.BindingFlags.NonPublic |
+                                                  System.Reflection.BindingFlags.Static;
+        var entry=typeof(App).Assembly.GetType("MSA.DesktopEntry")!;
+        var error=entry.GetMethod("QueueCommandError",stat)!.CreateDelegate<Func<string[],bool,bool,string?>>();
+        var take=entry.GetMethod("TakeSavedQueue",stat)!.CreateDelegate<Func<bool>>();
+        Check(error([flag],false,false)==null && error(["--pc",flag],false,false)==null &&
+              error([flag],true,false)!=null && error([flag],false,true)!=null, "Busy or updating queue command.");
+        foreach(var other in new[]{"--after-update","--pc-probe","--apply-update","--smoke",flag,"--unknown"})
+            Check(error([flag,other],false,false)!=null,"Unexpected command combination: " + other);
+        Check(!take(), "Default invocation requested a queue.");
+        entry.GetField("pendingQueue",stat)!.SetValue(null,1);
+        Check(take() && !take(), "Queue request survived a second load.");
+
+        var validate=typeof(Workspace).GetMethod("SavedQueueError",System.Reflection.BindingFlags.NonPublic |
+            System.Reflection.BindingFlags.Instance)!.CreateDelegate<Func<Workspace,string,string?,string?>>();
+        Directory.CreateDirectory(Worker.UserFolder);
+        static void Save(string name, object value) =>
+            File.WriteAllText(Path.Combine(Worker.UserFolder,name+".json"),JsonSerializer.Serialize(value));
+        static Workspace Open() => new() { Online=true, DeviceAddress=serial, GameVersion="PC 国服" };
+        Save("startup",new StartupSettings(Platform:1));
+        Check(validate(Open(),"done",serial)!=null,"Missing settings accepted defaults.");
+        string[] order=["mail","sign","estate","battle","gift","coffee","roam","warrant"];
+        var settings=new Settings(true,2,["enter",..order,"resources"], Timing:new(), Options:new Workspace().Options,
+            Practice:new(Seconds:300,Rounds:8), TaskOrder:order, Version:1,StabilizerCount:1);
+        Save("settings",settings with { Practice=null });
+        Check(validate(Open(),"done",serial)!=null,"An invalid saved battle silently dropped from the queue.");
+        Save("settings",settings);
+        var plan=new FarmPlan(Guid.NewGuid(),true,true,new DateTime(2026,1,1),[new("行装整顿","狼王的狩猎",2,[])]);
+        void StorePlan(FarmPlan value) => Save("battle-plans",new Dictionary<string,FarmPlan>{{"$local",value}});
+        StorePlan(plan);
+        var vm=Open();
+        Check(validate(vm,"done",serial)==null && vm.QueueTasks.SequenceEqual(settings.Selected) &&
+              vm.EffectiveBattle(vm.NextBattle) is { Rounds:2, Maximum:120, Refill:false },
+              "Valid saved PC queue was not restored. " + validate(vm,"done",serial));
+        foreach(var status in new[]{"stopped","manual","failed","busy"})
+            Check(validate(vm,status,serial)!=null,"An incomplete PC scan armed the queue.");
+        Check(validate(vm,"done",null)!=null && validate(vm,"done","pc-cn-other")!=null,"Unmatched device.");
+        vm.Busy=true;
+        Check(validate(vm,"done",serial)!=null,"Busy workspace was allowed to stop a running task.");
+        vm.Busy=false;
+        StorePlan(plan with {Revision=Guid.NewGuid()});
+        Check(validate(vm,"done",serial)!=null,"A changed battle plan was accepted.");
+        StorePlan(plan);
+        Save("settings",settings with {CloseAfterRun=true});
+        Check(validate(vm,"done",serial)!=null,"A stale queue was accepted.");
+        Save("settings",settings);
+        Save("startup",new StartupSettings(Platform:0));
+        Check(validate(vm,"done",serial)!=null,"Changed platform was ignored.");
+        Save("startup",new StartupSettings(Platform:1));
+        Save("schedule",new TimerPlan(Guid.NewGuid(),serial,true,4,0,[DayOfWeek.Sunday],[],false,Version:TimerPlan.QueueVersion));
+        Check(validate(vm,"done",serial)!=null && !File.Exists(Path.Combine(Worker.UserFolder,"history.json")),
+              "The command conflicted with a timer or persisted a phantom run.");
+    }
+
     public static void CheckOutcomes()
     {
         var enter=new TaskRow("enter","进入游戏","");

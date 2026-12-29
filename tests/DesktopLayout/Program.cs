@@ -31,6 +31,12 @@ internal static class Program
         var app = new App();
         Application.LoadComponent(app, new Uri("/MaaSilverPalace;component/App.xaml", UriKind.Relative));
         if (app.StartupUri != null) throw new InvalidOperationException("Unexpected startup window.");
+        if (Environment.GetCommandLineArgs().Contains("--saved-queue-checks"))
+        {
+            PlanningChecks.CheckSavedQueue();
+            Console.WriteLine("Saved PC queue checks passed.");
+            return;
+        }
         if (Environment.GetCommandLineArgs().Contains("--queue-checks"))
         {
             PlanningChecks.CheckOptions(new Workspace());
@@ -1629,9 +1635,9 @@ internal static class Program
         vm.DeviceAddress=vm.IsPc ? "pc-cn-0123456789abcdef" : "offline-warrant";
         vm.ClaimWarrant=vm.ClaimLevels=false;
         foreach(var row in vm.QueueRows) row.Selected=row.Id is "enter" or "warrant" or "exit";
-        var runInactive=typeof(MainWindow).GetMethod("RunQueue",flags)!.CreateDelegate<Func<Task>>(window);
+        var runInactive=typeof(MainWindow).GetMethod("RunQueue",flags)!.CreateDelegate<Func<string,Task>>(window);
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(window.Dispatcher));
-        UiLoadChecks.Drain(runInactive());
+        UiLoadChecks.Drain(runInactive(""));
         if(vm.Records[0] is not {Outcome:"已跳过",Steps:[{Key:"enter",Unstarted:true},
             {Key:"warrant",Skipped:true},{Key:"exit",Unstarted:true}]} ||
             vm.Records[0].Serial!=vm.DeviceAddress || !vm.Phase.Contains("未开启行令领取"))

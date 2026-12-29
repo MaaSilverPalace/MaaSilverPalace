@@ -29,12 +29,12 @@ public partial class MainWindow : Window
         vm.ToggleAllTasks();
     }
 
-    private async Task RunQueue()
+    private async Task RunQueue(string source = "")
     {
         if (active != null) { active.Cancel(); return; }
         if ((vm.IsPc && !vm.PcReady) || (!vm.Online && !vm.CanPrepare)) { ShowConnection(); return; }
         HomeNav.IsChecked = true;
-        await Execute(vm.QueueTasks,autoLaunch:vm.AutoLaunch,closeAfterRun:vm.CloseAfterRun);
+        await Execute(vm.QueueTasks,source:source,autoLaunch:vm.AutoLaunch,closeAfterRun:vm.CloseAfterRun);
     }
 
     private async void StartStop(object sender, RoutedEventArgs e) => await RunQueue();
@@ -229,6 +229,8 @@ public partial class MainWindow : Window
             timeout = vm.TimeoutSeconds, timing = vm.Timing, options,
             practice, battle, intent, fastCapture = vm.FastCapture
         };
+        if (source == DesktopEntry.QueueSource)
+            vm.Log($"下发队列 · {string.Join(",", runTasks)} · 资源检查 {reportSchedule} · 关闭游戏 {close}");
         await Perform("正在初始化识别引擎…",
             ct => worker.Request(request, Handle, ct), 7200, foregroundGame: vm.IsPc, onFinished: result =>
             {
