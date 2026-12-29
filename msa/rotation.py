@@ -73,8 +73,22 @@ class Rotation:
         self.last_wait = ""
         if self.feedback is not None and self.kills != kills:
             self.interrupt()
+        prev, flicker = self.previous, self.memo.pop("flicker", None)
         self.kills = kills
         move = self._choose(c, now, seconds, switch, urgent)
+        # Alternating ready/unknown icons can otherwise wait forever. Preserve
+        # only this streak across role rechecks, never across a lost HUD.
+        if (move == WAIT and self.mode == "adaptive" and c.pc and prev and prev.pc
+                and kills is not None and seconds > 0 and c.health and prev.health
+                and c.health[1] == prev.health[1] and bool(c.role) != bool(prev.role)
+                and (c.role or prev.role) in roles.PC_ADAPTIVE):
+            key = c.role or prev.role, kills
+            _, since, changes = flicker if flicker and flicker[0] == key else (key, now, 0)
+            self.memo["flicker"] = key, since, changes + 1
+            # Leave two seconds for a charge to resolve. A visible role
+            # always gets its next frame to confirm the actual move.
+            if not c.role and changes >= 3 and now - since >= 2:
+                move = BASIC
         self._record(move, c, now, seconds, switch, urgent)
         return move
 

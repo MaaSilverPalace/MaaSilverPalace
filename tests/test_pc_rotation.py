@@ -272,6 +272,49 @@ def test_adaptive_fight_uses_current_character_and_configured_durations(monkeypa
     ]
 
 
+@pytest.mark.parametrize("mode", ["adaptive", "basic"])
+def test_unrecognized_pc_frames_keep_their_platform_during_fallback(mode):
+    active = combat.Hud(0, 174, (640, 360), "8200/9028", 1)
+    image = Image.new("RGB", (1280, 720))
+    trace = []
+    rotation = Rotation(mode, trace=trace)
+    moves = []
+    for t in (0., .5):
+        sample = combat._CombatFrame(t, t, image, active, None, None)
+        controls = combat._battle_controls(sample, mode, pc=True)
+        moves.append(play(rotation, controls, t))
+    assert moves == [WAIT if mode == "adaptive" else BASIC, BASIC]
+    assert [entry["platform"] for entry in trace] == ["pc", "pc"]
+
+
+@pytest.mark.parametrize("step, fallback", [(.2, WAIT), (1, BASIC)])
+@pytest.mark.parametrize("ready, hold", [
+    (Controls(DETECTIVE, pc=True, skill=True, gravity_full=True), "技能长按"),
+    (Controls(CINDER, pc=True, heat_full=True, attack_prompt=True), "普攻长按"),
+])
+def test_live_pc_role_flicker_falls_back_then_recovers_on_a_fresh_pair(ready, hold, step, fallback):
+    # bat26 082–089: the timer kept counting down through alternating role reads.
+    rotation = Rotation("adaptive")
+    missing = Controls(pc=True)
+    moves = [
+        play(rotation, replace(c, health=(8400 - i, 9085)), i * step, 164 - int(i * step), kills=0)
+        for i, c in enumerate([missing, ready] * 4 + [ready])
+    ]
+    assert moves[:8] == [WAIT] * 4 + [fallback, WAIT] * 2
+    assert moves[8].name == hold
+
+
+def test_pc_flicker_must_not_bridge_an_interruption_or_two_different_roles():
+    rotation = Rotation("adaptive")
+    blank = Controls(pc=True, health=(8400, 9085))
+    sword = replace(blank, role=CINDER, heat_full=True, attack_prompt=True)
+    pistol = replace(blank, role=DETECTIVE, skill=True, gravity_full=True)
+    for i, c in enumerate([blank, sword, blank, sword, blank, sword, blank, pistol, blank]):
+        if i == 4:
+            rotation.interrupt()
+        assert play(rotation, c, i, 164 - i, kills=0) == WAIT
+
+
 def test_adaptive_fight_lost_role_rechecks_then_uses_only_left_click_until_recovered(monkeypatch):
     # Run real icon matching and PC key dispatch. Only the arena HUD and the
     # device channel are simulated. A bright effect is not a ready E glyph.

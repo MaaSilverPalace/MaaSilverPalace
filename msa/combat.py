@@ -197,7 +197,7 @@ def _capture_battle_frame(runner, progress, inputs):
 
 def _battle_controls(frame, mode, pc):
     if mode == "basic":
-        return Controls()
+        return Controls(pc=pc)
     if frame.sampled is not None:
         # The same capture has now passed the full HUD checks.
         controls = frame.sampled
@@ -208,7 +208,7 @@ def _battle_controls(frame, mode, pc):
     else:
         controls = read_controls(frame.image)
     if pc:
-        controls = replace(controls, health=s.health(frame.hud.hp))
+        controls = replace(controls, pc=True, health=s.health(frame.hud.hp))
     return controls
 
 
