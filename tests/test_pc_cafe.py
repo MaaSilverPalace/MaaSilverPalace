@@ -767,7 +767,7 @@ def test_pc_peak_coin_conflict_vetoes_even_a_partial_frame(duplicate):
         conflict.hits = [h for h in conflict.hits if h.icon != "coffee_cost"]
     runner, taps = replay(clean, conflict, clean, clean)
     with pytest.raises(Manual, match="奖励金额"):
-        coffee._peak_selection(runner, {"score": 25158, "before": {"have": 112}, "options": {"reserve": 106}})
+        coffee._peak_selection(runner, {"score": 25158, "before": {"have": 112}, "options": {"reserve": 12}})
     assert not taps
 
 
@@ -919,7 +919,14 @@ def test_pc_next_peak_round_starts_at_affordable_quantity(tmp_path, have, reserv
     frames = []
     initial = min(50, have // 2)
     for selected in range(initial, portions - 1, -1):
-        if selected == 48:
+        if selected == 11:
+            # The full-page OCR dropped the leading 2 of 22000. A verified
+            # 22-point price can authorize only a decrement above the target.
+            frame = pc_result(22, "11/50", have=have, extra=(("2000", 644, 490),))
+            assert coffee.settlement(frame, 2, score=25050, portions=11, claim=True,
+                                     auto_peak=True, reserve=reserve)[1] is None
+            frames.extend([frame, frame])
+        elif selected == 48:
             # Recorded 21:9 price caption score 0.830. One crop drops out.
             frame = pc_result(96, "48/50", have=have, extra=(("96000", 640, 490),),
                               read={(885, 613, 26, 22): "96"}.get, confidence=.83)

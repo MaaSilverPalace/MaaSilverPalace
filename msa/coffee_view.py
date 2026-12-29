@@ -357,7 +357,7 @@ def peak_summary(view):
     return (score, int(count.text) if count else None), point
 
 
-def settlement_terms(view):
+def settlement_terms(view, *, reserve=0):
     """Visible terms can veto a claim even on a frame too incomplete to authorize it."""
     if view.guard or screens.unexpected_charge(view, allow_cost=True):
         return None
@@ -408,7 +408,10 @@ def settlement_terms(view):
         terms["portions"] = portions.pop()
         if view.pc and (coins := pc_coffee.peak_coin_amounts(view)) and pc_coffee.result_layout(view) == "peak":
             total = int(terms["portions"].split("/")[0]) * STAGES["peak"].reward
-            if coins != {total * 1000}:
+            # During a reduction the coin preview can lag or lose a digit.
+            # It never authorizes spending. Verify it on the payable selection.
+            reducing = reserve and "have" in terms and total > terms["have"] - reserve
+            if len(coins) > 1 or (not reducing and coins != {total * 1000}):
                 raise Manual("峰值营业奖励金额与所选份数不符，未领奖")
     return terms
 
@@ -423,7 +426,7 @@ def settlement_pending(view):
     )
 
 
-def settlement(view, price=4, *, claim=False, score=None, portions=None, auto_peak=False):
+def settlement(view, price=4, *, claim=False, score=None, portions=None, auto_peak=False, reserve=0):
     from .jobs import button
     from .mission import coffee_buttons, peak_portions
 
@@ -455,8 +458,11 @@ def settlement(view, price=4, *, claim=False, score=None, portions=None, auto_pe
         if auto_peak and price > have:
             raise Manual("所选奖励超过当前行程，未领奖")
     cost = unique(h.text for h in view.hits if h.icon == "coffee_cost")
-    if cost != str(price) or have > 300 or settlement_terms(view) is None:
+    if cost != str(price) or have > 300 or settlement_terms(view, reserve=reserve) is None:
         raise Manual("结算标价或行程不明，请核对")
+    if auto_peak and price > have - reserve:
+        # A selection above budget has no claim coordinate.
+        return {"have": have, "rewardCost": price}, None
     if view.pc:
         label = "领取奖励" if claim else "跳过" if layout == "skip" else "跳过并退出"
         target = pc_coffee.result_button(view, label)

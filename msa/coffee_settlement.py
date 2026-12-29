@@ -58,7 +58,7 @@ def _regenerated(before, after):
     return after == {**before, "have": before["have"] + 1}
 
 
-def _stable_schedule(runner, read, *, result=False):
+def _stable_schedule(runner, read, *, result=False, reserve=0):
     """A tick starts a new pair. Keep the previous spending terms across gaps."""
     from .jobs import stable
 
@@ -66,7 +66,7 @@ def _stable_schedule(runner, read, *, result=False):
     seen = {}
 
     def blocked(view):
-        terms = settlement_terms(view)
+        terms = settlement_terms(view, reserve=reserve)
         if terms is None:
             return True
         for key, value in terms.items():
@@ -105,11 +105,13 @@ def _peak_selection(runner, row):
         raise Manual("可用行程不足一份")
     expected = None
     minimum = row["before"]["have"]
+    reserve = row["options"].get("reserve", 0)
     while True:
         def read(view, expected=expected, minimum=minimum):
             # Android keeps the selected count even if the balance regenerates
             # while the result is open. Cross-check it against the price.
-            end, point = settlement(view, 2, claim=True, score=row["score"], portions=expected, auto_peak=True)
+            end, point = settlement(view, 2, claim=True, score=row["score"], portions=expected,
+                                    auto_peak=True, reserve=reserve)
             selected = end["rewardCost"] // 2
             # A long round can straddle a recovery tick. Never fund a new
             # spending budget from an unexplained extra digit in the header.
@@ -128,7 +130,7 @@ def _peak_selection(runner, row):
                 raise Manual("未识别到峰值营业减少份数按钮")
             return end, minus.point
 
-        end, point = _stable_schedule(runner, read, result=True)
+        end, point = _stable_schedule(runner, read, result=True, reserve=reserve)
         minimum = end["have"]
         if end["rewardCost"] <= _peak_total(row, minimum):
             return end, point
