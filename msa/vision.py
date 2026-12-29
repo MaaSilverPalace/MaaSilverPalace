@@ -503,24 +503,28 @@ class Vision:
         def raw(box):
             return tuple(round(n * scale) for n in box)
 
-        def read_lines(box, threshold):
+        def read_lines(box, threshold, *, source=data):
             return self.recognize(
-                JRecognitionType.OCR, JOCR(roi=box, only_rec=True, threshold=threshold), data
+                JRecognitionType.OCR, JOCR(roi=box, only_rec=True, threshold=threshold), source
             )
 
-        def read_field(box, threshold=0.94):
-            rows = read_lines(box, threshold)
+        def read_field(box, threshold=0.94, *, source=data):
+            rows = read_lines(box, threshold, source=source)
             return re.sub(r"\s+", "", rows[0].text) if len(rows) == 1 else ""
 
-        def detect(region=(0, 0, 0, 0), *, line=False):
+        def detect(region=(0, 0, 0, 0), *, line=False, source=data):
             if line:
-                texts = read_lines(region, .90)
+                texts = read_lines(region, .90, source=source)
             else:
-                texts = self.recognize(JRecognitionType.OCR, JOCR(roi=region, threshold=0.5), data)
+                texts = self.recognize(JRecognitionType.OCR, JOCR(roi=region, threshold=0.5), source)
             return [Hit(re.sub(r"\s+", "", t.text), raw(t.box), t.score) for t in texts]
 
         hits = detect()
         view = View(image.size, hits, pc=pc)
+        if pc and "msa_wide_bgr" in screen.info and any(h.text in ("侧写", "赠送礼物") for h in hits):
+            from .pc_gift import recover_panel
+
+            recover_panel(view, screen, detect)
         vision_fields.recover_scene_cues(view, screen, read_lines)
         vision_fields.recover_navigation_labels(view, screen, raw, read_lines, RULES)
         if not pc and view.size == screens.BASE:
@@ -729,8 +733,8 @@ class Vision:
             "coffee_clear",
         ):
 
-            def digits(rect):
-                results = read_lines(rect, 0.87)
+            def digits(rect, **kwargs):
+                results = read_lines(rect, 0.87, **kwargs)
                 return results[0].text.strip() if len(results) == 1 else ""
 
             if result.scene in ("coffee_menu", "coffee_peak", "coffee_result", "coffee_clear"):

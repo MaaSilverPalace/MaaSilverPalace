@@ -3,6 +3,21 @@
 import re
 
 from . import screens
+from .pc_ultrawide import left_panel, left_reader, refresh_left
+
+
+def recover_panel(view, screen, detect):
+    if screens.overlay(view):
+        return
+    if screens.at(view, "侧写", 85, 32, 16, 10):
+        # Preserve the actual text boxes for the level and the moving gift label.
+        refresh_left(view, screen, detect, (305, 110, 310, 125),
+                     re.compile(r"默契等级|.?赠礼|赠|礼").fullmatch)
+    elif scene(view) == "gift_selected":
+        # The inventory spans several HUD regions. Associate quantities only
+        # with cards at their original positions, never a neighbouring slot.
+        refresh_left(view, screen, detect, (24, 550, 940, 90),
+                     re.compile(r"\d+/\d+").fullmatch)
 
 
 def office_action(view):
@@ -309,6 +324,9 @@ def add_fields(view, screen, read):
         add("trust", trust)
         add("gain", gain)
 
+    # The recipient and quotas above are on the right. The item strip and
+    # its selected quantities start at the left edge, even past the HUD.
+    screen, read = left_panel(screen), left_reader(screen, read)
     cards = _cards(screen)
     if not cards:
         return

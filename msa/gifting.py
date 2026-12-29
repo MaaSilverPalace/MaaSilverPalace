@@ -30,6 +30,7 @@ from .gifting_view import (
     visitor,
     visitor_prompt,
 )
+from .pc_ultrawide import tap_left
 from .ui_stability import near, stable_pair
 
 
@@ -263,7 +264,7 @@ def _open_bag(runner, target):
             return (who, control.point) if control else None
 
         name, pt = stable(runner, profile, attempts=10, tolerance=8, blocked=_gift_blocked)
-        runner.device.tap(*pt)
+        tap_left(runner.device, pt)
         first = runner.until(
             {"gift_visit", "gift_talk", "gift_bag"}, 12, "请进入事务所的赠礼页"
         )
@@ -404,7 +405,7 @@ def prepare(runner, target="", slot=0, *, select=True, rarity=""):
         name = who
         if select:
             runner.wait(0)
-            runner.device.tap(*pt)
+            tap_left(runner.device, pt)
             runner.until({"gift_selected"}, 8, "未确认礼物选择，只选取一次")
     return name
 

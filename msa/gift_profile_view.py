@@ -5,6 +5,7 @@ import re
 import numpy as np
 
 from . import screens
+from .pc_ultrawide import left_panel, left_reader
 from .ui_stability import near
 from .warrant import inside
 
@@ -112,8 +113,14 @@ def _pc_profile(view, read):
             view.hits[view.hits.index(body)] = Hit(title, body.box)
     if not screens.at(view, "赠礼", 557, 162, 18, 12):
         labels = [h for h in view.hits if not h.icon and inside(h, (557, 162), 18, 12)]
-        if (all(h.text in {"赠", "礼"} for h in labels) and len(labels) <= 1
-                and read((542, 150, 43, 25)) == read((544, 151, 39, 23)) == "赠礼"):
+        # An ornament to the left can be joined to the two glyphs by OCR.
+        if len(labels) > 1:
+            return
+        if labels and labels[0].text not in {"赠", "礼"}:
+            label = labels[0]
+            if label.box[0] >= 538 or not re.fullmatch(r"[^已不]赠礼", label.text):
+                return
+        if read((542, 150, 43, 25)) == read((544, 151, 39, 23)) == "赠礼":
             view.hits.append(Hit("赠礼", (542, 150, 43, 25)))
 
 
@@ -129,18 +136,18 @@ def enrich_page(view, screen, read, known_names) -> tuple[np.ndarray, bool] | No
     ) or screens.overlay(view):
         return
 
+    if view.pc and grid(view):
+        return np.asarray(left_panel(screen).convert("RGB")), False
     rgb = np.asarray(screen.convert("RGB"))
 
     def brightness(x, y):
         return rgb[y - 2 : y + 2, x - 2 : x + 2].min(2).mean()
 
     if view.pc:
-        if grid(view):
-            return rgb, False
         if role_grid(view):
             return
         if screens.at(view, "侧写", 85, 32, 16, 10):
-            _pc_profile(view, read)
+            _pc_profile(view, left_reader(screen, read))
         # Three solid squares, a hollow fourth one, and the dark centre seam.
         x = 1120 if identity(view) else 1073
         if (min(brightness(x - 4, 37), brightness(x + 4, 37), brightness(x - 4, 45)) > 145

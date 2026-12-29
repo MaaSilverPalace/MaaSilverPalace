@@ -34,6 +34,7 @@ from .gift_profile_view import (
     pc_gift_entry,
     role_grid,
 )
+from .pc_ultrawide import tap_left
 from .ui_stability import near, stable_pair
 from .warrant import inside
 
@@ -664,7 +665,7 @@ def choose(runner, first, target):
         if portrait is None:
             (previous_cell, expected_cell), pt = stable(runner, card, blocked=profile_blocked)
             if previous_cell != expected_cell:
-                runner.device.tap(*pt)
+                tap_left(runner.device, pt)
                 if not first.pc:
                     runner.wait(0.7)
 

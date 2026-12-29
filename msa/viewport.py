@@ -298,16 +298,18 @@ class ScreenDevice:
             return result
         return image
 
-    def point(self, x, y):
+    def point(self, x, y, *, left_panel=False):
         from .adb import DeviceError
 
         if not self.current:
             raise DeviceError("未确认支持的横屏游戏区域，已停止输入")
         self.bound = self.current
+        if left_panel and self.current.wide:
+            return self.current.point(x, y, left_panel=True)
         return self.current.point(x, y)
 
-    def tap(self, x, y):
-        target = self.point(x, y)
+    def tap(self, x, y, *, left_panel=False):
+        target = self.point(x, y, left_panel=left_panel)
         self.invalidate()
         self._timed("tap", self.raw.tap, *target)
 

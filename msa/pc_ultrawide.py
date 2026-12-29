@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import partial
 
 from PIL import Image
 
@@ -12,6 +13,41 @@ from .viewport import BASE, Viewport
 
 def wide_field(image):
     return getattr(image, "info", {}).get("msa_field_bgr")
+
+
+def left_panel(image):
+    """Return continuous pixels in coordinates measured from the left edge."""
+    source = image.info.get("msa_wide_bgr")
+    if source is None:
+        return image
+    return Image.frombytes("RGB", BASE, source[:, :BASE[0]].copy(), "raw", "BGR")
+
+
+def left_reader(image, read):
+    """Read only the requested region of that same panel, without copying a frame."""
+    source = image.info.get("msa_wide_bgr")
+    return read if source is None else partial(read, source=source)
+
+
+def refresh_left(view, image, detect, box, matches):
+    """Replace only a panel's own OCR fields, keeping unrelated warnings intact."""
+    source = image.info.get("msa_wide_bgr")
+    if source is None:
+        return
+    x, y, w, h = box
+    observed = detect(box, source=source)
+    view.hits[:] = [hit for hit in view.hits if hit.icon or not (
+        x <= hit.point[0] < x + w and y <= hit.point[1] < y + h and matches(hit.text)
+    )]
+    # Newly visible warnings must reach the normal overlay and cost guards.
+    view.hits.extend(hit for hit in observed if hit not in view.hits)
+
+
+def tap_left(device, point):
+    """Resolve controls measured from the left edge, including those outside the HUD."""
+    if isinstance(getattr(device, "current", None), WideViewport):
+        return device.tap(*point, left_panel=True)
+    return device.tap(*point)
 
 
 def field_image(image):
@@ -119,6 +155,9 @@ class WideViewport(Viewport):
             data[top:bottom, x:end] = wide[top:bottom, x + offset:end + offset]
         result = Image.frombytes("RGB", BASE, data, "raw", "BGR")
         result.info["msa_bgr"] = data
+        # The panel source is independent of HUD detection. Both keys share
+        # one array, but a centred page must not enable field steering.
+        result.info["msa_wide_bgr"] = wide
         if self.sides:
             # The reward pin moves across the whole scene, including the
             # columns omitted when we align the edge controls for OCR.
@@ -132,10 +171,11 @@ class WideViewport(Viewport):
                 return offset
         return self.extra // 2
 
-    def point(self, x, y):
+    def point(self, x, y, *, left_panel=False):
         if not 0 <= x < BASE[0] or not 0 <= y < BASE[1]:
             raise ValueError("输入坐标超出游戏画面")
-        return (min(round((x + self._offset(x, y)) * self.width / (BASE[0] + self.extra)), self.width - 1),
+        offset = 0 if left_panel else self._offset(x, y)
+        return (min(round((x + offset) * self.width / (BASE[0] + self.extra)), self.width - 1),
                 min(round(y * self.height / BASE[1]), self.height - 1))
 
     def rect(self, box):
