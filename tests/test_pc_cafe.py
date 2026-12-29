@@ -125,11 +125,12 @@ def test_pc_machine_allows_one_walk_but_never_substitutes_for_the_counter(arrive
         assert dev.inputs == [(0, -100, 430)]
 
 
-def test_pc_counter_recovers_only_with_the_full_label_after_a_dropped_glyph():
+@pytest.mark.parametrize("text", ["咖工坊", "咖工", "啡坊"])
+def test_pc_counter_recovers_only_with_the_full_label_after_dropped_glyphs(text):
     from tests.test_pc_gate_arrival import arrival, world
 
     def prompt(dx):
-        return world(("F", 630, 375), ("咖工坊", 733 + dx, 376))
+        return world(("F", 630, 375), (text, 733 + dx, 376))
 
     full = prompt(0)
     crops = {(705, 365), (706, 367)}
@@ -140,6 +141,17 @@ def test_pc_counter_recovers_only_with_the_full_label_after_a_dropped_glyph():
     runner, actions = arrival(full, full, partial, full, full, menu())
     coffee.prepare(runner, coffee.STAGES["intro"])
     assert actions == [(5, "F")]
+
+
+@pytest.mark.parametrize("text,x", [("工咖", 733), ("咖啡机", 733), ("咖工", 775)])
+def test_pc_counter_does_not_ignore_another_caption(text, x):
+    from tests.test_pc_gate_arrival import arrival, world
+
+    shop = world(("F", 630, 375), ("咖啡工坊", 735, 375), (text, x, 375))
+    runner, actions = arrival(shop, shop, shop, menu())
+    with pytest.raises(Manual, match="交互目标已变化"):
+        coffee.prepare(runner, coffee.STAGES["intro"])
+    assert not actions
 
 
 def test_pc_shop_navigation_accepts_the_same_score_as_the_menu():
