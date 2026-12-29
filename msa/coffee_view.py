@@ -357,7 +357,7 @@ def peak_summary(view):
     return (score, int(count.text) if count else None), point
 
 
-def settlement_terms(view, *, reserve=0):
+def settlement_terms(view, *, reserve=0, max_have=None):
     """Visible terms can veto a claim even on a frame too incomplete to authorize it."""
     if view.guard or screens.unexpected_charge(view, allow_cost=True):
         return None
@@ -410,7 +410,10 @@ def settlement_terms(view, *, reserve=0):
             total = int(terms["portions"].split("/")[0]) * STAGES["peak"].reward
             # During a reduction the coin preview can lag or lose a digit.
             # It never authorizes spending. Verify it on the payable selection.
-            reducing = reserve and "have" in terms and total > terms["have"] - reserve
+            # A missing balance is never actionable. Only ignore preview lag
+            # when even the highest possible balance would require a reduction.
+            have = terms.get("have", max_have)
+            reducing = reserve and have is not None and total > have - reserve
             if len(coins) > 1 or (not reducing and coins != {total * 1000}):
                 raise Manual("峰值营业奖励金额与所选份数不符，未领奖")
     return terms

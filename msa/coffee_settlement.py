@@ -58,17 +58,24 @@ def _regenerated(before, after):
     return after == {**before, "have": before["have"] + 1}
 
 
-def _stable_schedule(runner, read, *, result=False, reserve=0):
+def _stable_schedule(runner, read, *, result=False, reserve=0, previous=None, max_have=None):
     """A tick starts a new pair. Keep the previous spending terms across gaps."""
     from .jobs import stable
 
     last = None
     seen = {}
+    stale = False
 
     def blocked(view):
-        terms = settlement_terms(view, reserve=reserve)
+        nonlocal stale
+        terms = settlement_terms(view, reserve=reserve, max_have=max_have)
         if terms is None:
             return True
+        # PC may still be painting the last verified selection after a minus
+        # tap. Wait for the change; never repeat the tap on the old frame.
+        stale = view.pc and not seen and previous == terms and view.scene == "coffee_result"
+        if stale:
+            return False
         for key, value in terms.items():
             if key in seen and seen[key] != value and not (key == "have" and _regenerated(seen[key], value)):
                 raise Manual("结算标价、份数或行程读数冲突，已停止操作")
@@ -77,7 +84,7 @@ def _stable_schedule(runner, read, *, result=False, reserve=0):
 
     def observe(view):
         nonlocal last
-        if result and settlement_pending(view):
+        if stale or (result and settlement_pending(view)):
             return None
         reading = read(view)
         if reading is None:
@@ -104,10 +111,13 @@ def _peak_selection(runner, row):
     if _peak_total(row) < 2:
         raise Manual("可用行程不足一份")
     expected = None
+    previous = None
     minimum = row["before"]["have"]
     reserve = row["options"].get("reserve", 0)
     while True:
-        def read(view, expected=expected, minimum=minimum):
+        max_have = row["before"]["have"] + SCHEDULE.maximum_gain(row.get("entered_at", row.get("at")))
+
+        def read(view, expected=expected, minimum=minimum, max_have=max_have):
             # Android keeps the selected count even if the balance regenerates
             # while the result is open. Cross-check it against the price.
             end, point = settlement(view, 2, claim=True, score=row["score"], portions=expected,
@@ -115,8 +125,7 @@ def _peak_selection(runner, row):
             selected = end["rewardCost"] // 2
             # A long round can straddle a recovery tick. Never fund a new
             # spending budget from an unexplained extra digit in the header.
-            gain = SCHEDULE.maximum_gain(row.get("entered_at", row.get("at")))
-            if not minimum <= end["have"] <= row["before"]["have"] + gain:
+            if not minimum <= end["have"] <= max_have:
                 raise Manual("行程余额与本局开始时不符，未提交")
             target = _peak_total(row, end["have"]) // 2
             if view.pc and selected < _peak_total(row) // 2:
@@ -130,13 +139,17 @@ def _peak_selection(runner, row):
                 raise Manual("未识别到峰值营业减少份数按钮")
             return end, minus.point
 
-        end, point = _stable_schedule(runner, read, result=True, reserve=reserve)
+        end, point = _stable_schedule(runner, read, result=True, reserve=reserve,
+                                     previous=previous, max_have=max_have)
         minimum = end["have"]
         if end["rewardCost"] <= _peak_total(row, minimum):
             return end, point
         runner.wait(0)
         runner.device.tap(*point)
-        expected = end["rewardCost"] // 2 - 1
+        selected = end["rewardCost"] // 2
+        previous = {"have": minimum, "cost": str(end["rewardCost"]),
+                    "portions": f"{selected}/{min(50, row['score'] // 500)}"}
+        expected = selected - 1
         runner.wait(.35)
 
 
@@ -173,7 +186,7 @@ def claim_reward(runner, book, row):
 
 def finish_claim(runner, book, row):
     """A submitted claim can only close its receipt and check the debit."""
-    from .free_rewards import close_button
+    from .free_rewards import close_button, dismissal_blocked
     from .jobs import button, stable
 
     stage, reserve = config(row["options"])
@@ -212,8 +225,11 @@ def finish_claim(runner, book, row):
                 ):
                     raise Manual("峰值营业奖励与扣减不符，未重复提交")
                 return f.scene, button(f, "退出", 427, 664, 24, 14)
-            if f.scene == expected == "item_received" and (close := close_button(f)):
-                return f.scene, close.point
+            if f.scene == expected == "item_received":
+                if close := close_button(f):
+                    return f.scene, close.point
+                if f.pc and not dismissal_blocked(f):
+                    return None
             raise Manual("营业回执变化，未继续操作")
         _, pt = stable(runner, exit_receipt)
         runner.wait(0)

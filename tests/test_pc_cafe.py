@@ -757,12 +757,14 @@ def test_pc_peak_faint_price_needs_independent_evidence():
         coffee_view.settlement_terms(result("98000"))
 
 
-@pytest.mark.parametrize("duplicate", [False, True])
-def test_pc_peak_coin_conflict_vetoes_even_a_partial_frame(duplicate):
+@pytest.mark.parametrize("problem", ["duplicate", "cost_missing", "balance_missing"])
+def test_pc_peak_coin_conflict_vetoes_even_a_partial_frame(problem):
     clean = pc_result(100, "50/50", have=112, extra=(("100000", 640, 490),))
     conflict = pc_result(100, "50/50", have=112, extra=(("98000", 640, 490),))
-    if duplicate:
+    if problem == "duplicate":
         conflict.hits.append(hit("100000", 641, 490))
+    elif problem == "balance_missing":
+        conflict.hits = [h for h in conflict.hits if "/300" not in h.text]
     else:
         conflict.hits = [h for h in conflict.hits if h.icon != "coffee_cost"]
     runner, taps = replay(clean, conflict, clean, clean)
@@ -847,7 +849,8 @@ def test_pc_peak_partial_claim_changes_one_portion_and_checks_balance(tmp_path):
     assert not pc_coffee.clear_exit(receipt, peak_amount=26000)
     back = menu(True)
     back.hits = [h for h in back.hits if h.icon != "schedule"] + [hit("182/300", 1200, 40, "schedule")]
-    r, taps = replay(view, view, reduced, reduced, receipt, receipt, receipt, back, back, back)
+    # The game still shows 13/13 for two captures after the single minus tap.
+    r, taps = replay(view, view, view, view, reduced, reduced, receipt, receipt, receipt, back, back, back)
     book = Ledger(r.serial, r.emit, tmp_path)
     row = book.preview("coffee", coffee.REPLAY, {"item": "峰值营业", "cost": 2, "have": 206},
                        "preview", {"stage": "peak", "autoPeak": True, "reserve": 182, "claimReward": True},
@@ -858,6 +861,23 @@ def test_pc_peak_partial_claim_changes_one_portion_and_checks_balance(tmp_path):
     assert book.latest("coffee")["after"]["have"] == 182
     with pytest.raises(Manual):
         coffee.claim_reward(r, book, row)
+
+
+@pytest.mark.parametrize("gap", ["stalled", "price", "count", "balance", "returned"])
+def test_pc_peak_stale_selection_does_not_cover_real_changes(gap):
+    first = pc_result()
+    next_page = pc_result(24, "12/13")
+    frames = {
+        "stalled": [first] * 6,
+        "price": [pc_result(24, "13/13")],
+        "count": [pc_result(22, "11/13")],
+        "balance": [pc_result(26, "13/13", have=205)],
+        "returned": [next_page, first],
+    }
+    runner, taps = replay(first, first, *frames[gap], next_page, next_page)
+    with pytest.raises(Manual):
+        coffee._peak_selection(runner, {"before": {"have": 206}, "options": {"reserve": 182}, "score": 6905})
+    assert taps == [(530, 350)]
 
 
 @pytest.mark.parametrize("regen,after_tick", [(0, 0), (1, 0), (0, 1), (0, 2)])
@@ -925,7 +945,8 @@ def test_pc_next_peak_round_starts_at_affordable_quantity(tmp_path, have, reserv
             frame = pc_result(22, "11/50", have=have, extra=(("2000", 644, 490),))
             assert coffee.settlement(frame, 2, score=25050, portions=11, claim=True,
                                      auto_peak=True, reserve=reserve)[1] is None
-            frames.extend([frame, frame])
+            gap = replace(frame, hits=[h for h in frame.hits if "/300" not in h.text])
+            frames.extend([frame, gap, frame, frame])
         elif selected == 48:
             # Recorded 21:9 price caption score 0.830. One crop drops out.
             frame = pc_result(96, "48/50", have=have, extra=(("96000", 640, 490),),
@@ -970,19 +991,26 @@ def test_pc_peak_rejects_unexplained_default_or_changed_balance(amount, counter,
     assert not taps
 
 
-def test_pc_daily_claim_verifies_the_real_menu_debit_once(tmp_path):
+@pytest.mark.parametrize("popup", [False, True])
+def test_pc_daily_claim_verifies_the_real_menu_debit_once(tmp_path, popup):
     view = pc_result(4, "1/1", rating=True)
     receipt = page(("营业完成", 639, 132), ("经营评分", 573, 165), ("获得道具", 640, 281),
                    ("4000", 639, 398), ("重新挑战", 809, 658), ("退出", 469, 658))
     back = menu()
     back.hits = [h for h in back.hits if h.icon != "schedule"] + [hit("202/300", 1124, 40, "schedule")]
-    r, taps = replay(view, view, receipt, receipt, receipt, back, back, back)
+    frames = [receipt, receipt, receipt]
+    if popup:
+        item = page(("已获得", 639, 156), ("点击空白区域关闭", 640, 664))
+        faint = replace(item, hits=[item.hits[0], replace(item.hits[1], score=.90)])
+        latest = page(("已获得", 639, 156), ("点击空白区域关闭", 642, 664))
+        frames = [item, item, faint, item, latest, *frames]
+    r, taps = replay(view, view, *frames, back, back, back)
     book = Ledger(r.serial, r.emit, tmp_path)
     row = book.preview("coffee", coffee.REPLAY, {"item": "入门指南", "cost": 4, "have": 206},
                        "preview", {"stage": "intro", "claimReward": True}, replay=True)
     row = book.save(row, "pending", "run")
     coffee.claim_reward(r, book, row)
-    assert taps == [(865, 657), (469, 658)]
+    assert taps == ([(865, 657), (642, 664), (469, 658)] if popup else [(865, 657), (469, 658)])
     saved = book.latest("coffee")
     assert saved["claimSent"] and saved["rewardClaimed"] and saved["claimCost"] == 4
     assert saved["after"]["have"] == 202
