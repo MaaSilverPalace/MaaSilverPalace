@@ -136,6 +136,17 @@ def _nav_state_eval(
 def nav_wait_step(session: PipelineSession, prefix: str) -> bool:
     runner = session.runner
     view, state = session.cache.observe(runner, raise_manual=False)
+    # After the daily reset the mailbox can hide the login reward until exit.
+    returning = session.scratch.get("nav.return")
+    if (returning is not None and session.op == "run" and state.mode == "ready"
+            and view.scene in {"monthly_card", "monthly_card_reward"}
+            and runner.monthly_action(view.scene)):
+        if runner.battle_pending or (runner.claim_started and not returning.get("monthly")):
+            raise Manual("上一笔操作待核实，未操作月卡")
+        session.cache.invalidate()
+        runner.handle_monthly(view)
+        returning["monthly"] = True
+        return True
     if state.key == "login_pending":
         if session.scratch.get(f"{prefix}login_since") is None:
             session.scratch[f"{prefix}login_since"] = runner.clock()
@@ -392,6 +403,10 @@ def return_home_done(
     argv: CustomAction.RunArg,
 ) -> bool:
     guard(session)
+    if (session.scratch.get("nav.return") or {}).get("monthly") and session.runner.claim_started:
+        home, _ = session.cache.observe(session.runner)
+        session.runner.settle_monthly(home)
+        session.cache.invalidate()
     session.subgraph_result.update(status="done", scene="home", node=argv.node_name)
     return True
 

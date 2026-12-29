@@ -26,6 +26,58 @@ def outcomes(events):
     return [(e["task"], e["status"]) for k, e in events if k == "task" and e["status"] != "running"]
 
 
+@pytest.mark.parametrize("fault", ["", "disabled", "days", "unstable", "no_receipt", "purchase"])
+def test_monthly_card_after_closing_pc_mailbox(tmp_path, fault):
+    """The reset popup can be hidden by the mailbox until the next task."""
+    from msa.vision import Hit, View
+    from tests.pipeline_enter_replay import _monthly_card_claim, _monthly_card_reward
+    from tests.test_pc_event_availability import listing
+
+    menu, mail = pc_esc_menu_view(), mail_view(empty=True, pc=True)
+    mail.hits.append(Hit("关闭", (1220, 30, 20, 20), 1, "close"))
+    claim = _monthly_card_claim("17", pc=True)
+    reward = _monthly_card_reward("17", pc=True)
+    gap = View((1280, 720), [], pc=True)
+    next_claim = _monthly_card_claim("16" if fault == "days" else "17", pc=True, dx=3)
+    if fault == "purchase":
+        next_claim.hits.append(hit("购买", 500, 420))
+
+    def on_input(action, dev):
+        key = dev.inputs[-1]
+        assert dev.inputs.count(key) == 1
+        if key == menu.single("mail").point:
+            dev.frames = [mail]
+        elif key == (1230, 40):
+            dev.frames = [gap, claim, gap, claim, next_claim]
+            if fault == "unstable":
+                dev.frames = [gap, claim] * 6
+        elif key == (641, 566):
+            dev.frames = ([menu] if fault == "no_receipt" else
+                          [claim, gap, reward, gap, reward, _monthly_card_reward("17", pc=True, dx=-3)])
+        elif key == (636, 566):
+            dev.frames = [reward, gap, menu]
+        else:
+            assert key == menu.single("events").point
+            dev.frames = [listing()]
+
+    runner, dev, events, _ = _make_runner(
+        [menu], is_pc=True, serial="pc-cn-1", on_input=on_input,
+        options=TaskOptions(claim_monthly=fault != "disabled"),
+    )
+    result = run_pipeline(runner, {"op": "run", "tasks": ["mail", "sign"]}, root=tmp_path)
+    assert outcomes(events)[:2] == [("enter", "done"), ("mail", "empty")]
+    assert dev.inputs[:2] == [menu.single("mail").point, (1230, 40)]
+    if fault == "no_receipt":
+        assert runner.monthly_unconfirmed and result != "done"
+        assert dev.inputs[2:] == [(641, 566), menu.single("events").point]
+    elif fault:
+        assert result == "manual" and len(dev.inputs) == 2
+    else:
+        assert result == "done" and outcomes(events)[-1] == ("sign", "empty")
+        assert dev.inputs[2:] == [(641, 566), (636, 566), menu.single("events").point]
+        assert not runner.claim_started and not runner.monthly_unconfirmed
+
+
 @pytest.mark.parametrize("pc", [False, True])
 def test_entry_timeout_preserves_manual_but_continues_from_same_menu(tmp_path, pc):
     menu = pc_esc_menu_view() if pc else _android_home(in_menu=True)
