@@ -451,6 +451,8 @@ def test_pc_estate_cross_checks_the_leading_digit_of_six_digit_totals(clipped):
     def read(box):
         seen.add(box)
         x, y, w, _ = box
+        if y > 80:
+            return "866"
         if x < 1040:
             return "198,523" if x <= 970 and x + w >= 1028 else "98,523"
         if clipped and y > 28:
@@ -458,7 +460,7 @@ def test_pc_estate_cross_checks_the_leading_digit_of_six_digit_totals(clipped):
         return "131,360" if x <= 1076 and x + w >= 1133 else "31,360"
 
     pc_ui.estate_fields(view, read)
-    assert len(seen) == 4
+    assert len([box for box in seen if box[1] < 40]) == 4
     if clipped:
         assert not screens.income(view)
     else:

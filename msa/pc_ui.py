@@ -624,7 +624,7 @@ def _estate_assistance_fields(view, read):
 _ESTATE_BONDS = (1002, 40, 29)
 
 
-def estate_fields(view, read, image=None):
+def estate_fields(view, read, image=None, *, read_amount=None):
     """A separator can be misread as a decimal point, the small badge can be missed."""
     from .vision import Hit
 
@@ -645,6 +645,15 @@ def estate_fields(view, read, image=None):
     ready = screens.at(view, r"当前可领取[*★]?", 242, 75, 20, 8, .8)
     if ready and ready.score < .92 and read((209, 64, 73, 22)) == "当前可领取":
         view.hits[view.hits.index(ready)] = Hit("当前可领取", ready.box)
+    _estate_amount_fields(view, read_amount or read)
+
+
+def _estate_amount_fields(view, read):
+    from .vision import Hit
+
+    def number(text):
+        return text.replace(".", ",").replace("，", ",")
+
     for x, y, dx, box in (
         (122, 103, 26, (57, 89, 93, 28)), (265, 103, 19, (222, 89, 65, 28)),
         # Six-digit balances start just right of the currency icons. Both
@@ -656,21 +665,23 @@ def estate_fields(view, read, image=None):
         left, top, w, h = box
         if len(hits) == 1:
             old = hits[0]
-            text = old.text.replace(".", ",").replace("，", ",")
+            text = number(old.text)
             # Whole-frame OCR sometimes retains just the final three digits
-            # at high confidence. Check the full wallet, including its prefix.
-            tail = y == 40 and len(text) == 3 and text.isdigit()
+            # at high confidence, both in the wallet and in uncollected income.
+            tail = len(text) == 3 and text.isdigit()
             grouped = r"[1-9]\d{0,2}(?:,\d{3})+"
             if not tail and not re.fullmatch(grouped, text):
                 continue
             if not tail and old.text == text and old.score >= (.94 if y == 40 else .87):
                 continue
-            label = read((left + 1, top, w - 2, h - 3))
+            # Crop inside the translucent income panel to exclude scenery.
+            inset = 0 if y == 40 else 3
+            label = number(read((left + 1, top + inset, w - 2, h - 3 - inset)))
             if not re.fullmatch(grouped, label):
                 continue
             compatible = (label == text or (tail and label.endswith("," + text))
                           or (old.score < .94 and label[1:] == text[1:]))
-            if compatible and label == read((left + 2, top + 1, w - 2, h - 4)):
+            if compatible and label == number(read((left + 2, top + 1, w - 2, h - 4))):
                 view.hits[view.hits.index(old)] = Hit(label, old.box)
             elif label != text:
                 view.hits.remove(old)
@@ -678,7 +689,7 @@ def estate_fields(view, read, image=None):
             # A short wallet balance may be undetected. Keep the leading edge
             # of the number in both crops, changing only the vertical margin.
             label = read(box)
-            if re.fullmatch(r"0|[1-9][0-9]{0,2}", label) and label == read((left, top - 2, w, h + 3)):
+            if re.fullmatch(r"0|[1-9][0-9]{0,2}", label) and label == read((left, top + 2, w, h - 5)):
                 view.hits.append(Hit(label, box))
 
 

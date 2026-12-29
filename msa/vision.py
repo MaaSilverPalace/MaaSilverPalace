@@ -695,7 +695,8 @@ class Vision:
             from .roam import mark_chests
             mark_chests(result, screen)
         if result.pc:
-            pc_ui.estate_fields(result, read_field, screen)
+            # Only amounts have two matching local reads at screens.amount's threshold.
+            pc_ui.estate_fields(result, read_field, screen, read_amount=lambda box: read_field(box, .87))
             if result.scene in ("gift_talk", "gift_bag", "gift_selected"):
                 from . import pc_gift
 

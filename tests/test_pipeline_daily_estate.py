@@ -246,6 +246,28 @@ def test_pc_estate_rechecks_faint_grouped_balance(raw, score, second, valid):
     assert (info.coins if info else None) == (8674 if valid else None)
 
 
+@pytest.mark.parametrize("raw,second,valid", [
+    ("5.724", "5,724", True), ("724", "5，724", True),
+    ("724", "", False), ("4.724", "5,724", False), ("724", "5,728", False),
+])
+def test_pc_estate_uses_inside_crops_on_a_translucent_board(raw, second, valid):
+    view = pc_estate_board(bonds=5, coins=8674)
+    view.hits[7] = Hit(raw, (236, 97, 42, 14), .98)
+    del view.hits[3]
+
+    def read(box):
+        x, y, w, h = box
+        if x > 960:
+            return "5" if y >= 28 and y + h <= 53 and w >= 66 else ""
+        if y < 90 or y + h > 115:
+            return ""
+        return "5.724" if y > 90 else second
+
+    pc_ui.estate_fields(view, read)
+    info = screens.income(view)
+    assert (info.production if info else None) == ((10171, 5724) if valid else None)
+
+
 def test_pc_estate_wide_wallet_shifts_left_without_merging_or_reusing_readings():
     def board(x, amount):
         view = pc_estate_board(coins=244_548)
