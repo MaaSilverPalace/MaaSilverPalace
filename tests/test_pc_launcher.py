@@ -293,31 +293,56 @@ def test_start_progress_distinguishes_process_from_window(monkeypatch):
     assert not taps
 
 
-@pytest.mark.parametrize("arrives", [True, False])
-def test_confirmed_game_process_credits_launcher_time_only_once(monkeypatch, arrives):
+@pytest.mark.parametrize("clicked,process,window", [
+    (67, 68, 101), (67, 82, 101), (82, 83, 86), (82, 83, 111), (67, 68, None),
+])
+def test_confirmed_game_process_credits_launcher_time_only_once(monkeypatch, clicked, process, window):
     device, _, taps = setup_launcher(monkeypatch)
-    clock = [67.]
+    clock = [clicked]
     monkeypatch.setattr(pc.time, "monotonic", lambda: clock[0])
     device.startup_timeout = 90
     device.startup_deadline = 90
-    pc.check_stopped.side_effect = pc.ClientRunning("loading")
+
+    def check():
+        if clock[0] >= process:
+            raise pc.ClientRunning("loading")
+        return frozenset()
 
     def wait(seconds):
         clock[0] += seconds
-        if arrives and clock[0] >= 101:
+        if window and clock[0] >= window:
             device.desktop.game = MOVED
-        assert clock[0] <= 158
+        assert clock[0] <= clicked + 90
 
+    pc.check_stopped.side_effect = check
     device.wait = wait
     launch = WINDOW, SimpleNamespace(read=lambda _: PLAY)
-    if arrives:
+    if window:
         assert device._wait_for_client(launch) == MOVED
     else:
         with pytest.raises(DeviceError, match="超时"):
             device._wait_for_client(launch)
-        assert clock[0] == pytest.approx(157)
-    assert device.startup_deadline == pytest.approx(157)
+        assert clock[0] == pytest.approx(clicked + 90)
+    assert device.startup_deadline == pytest.approx(clicked + 90)
     assert not taps
+
+
+def test_late_process_check_cannot_revive_expired_start(monkeypatch):
+    device, _, taps = setup_launcher(monkeypatch)
+    clock = [82.]
+    monkeypatch.setattr(pc.time, "monotonic", lambda: clock[0])
+    device.startup_timeout = device.startup_deadline = 90
+    device.wait = lambda delay: clock.__setitem__(0, clock[0] + delay)
+
+    def slow_check():
+        clock[0] += 3
+        raise pc.ClientRunning("loading")
+
+    pc.check_stopped.side_effect = slow_check
+    with pytest.raises(DeviceError, match="超时"):
+        device._wait_for_client((WINDOW, SimpleNamespace(read=lambda _: PLAY)))
+    pc.check_stopped.assert_called_once()
+    assert device.startup_deadline == 90 and not taps
 
 
 def test_slow_cold_launcher_and_window_share_the_configured_time(monkeypatch):

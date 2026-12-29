@@ -510,7 +510,20 @@ class PCDevice:
     def _wait_for_client(self, launch):
         started = time.monotonic()
         deadline = self.startup_deadline or started + self.startup_timeout
+        click_deadline = started + self.startup_timeout if launch and self.startup_deadline is not None else deadline
         next_status = 12
+        final_checked = False
+
+        def confirm_client():
+            # A verified game process or stable window can credit launcher
+            # time once. Never move the cutoff with each subsequent poll.
+            nonlocal deadline
+            if deadline >= click_deadline:
+                return False
+            self._check_start_deadline()
+            deadline = self.startup_deadline = click_deadline
+            return True
+
         while time.monotonic() < deadline:
             self.wait(max(0, min(.6, deadline - time.monotonic())))
             window = self.desktop.locate(self.game)
@@ -518,23 +531,23 @@ class PCDevice:
                 self.wait(max(0, min(1.2, deadline - time.monotonic())))
                 self._check_start_deadline()
                 if window == self.desktop.locate(self.game):
+                    confirm_client()
                     return window
                 continue
             if launch:
                 self._check_launcher_dialog(*launch)
-            elapsed = int(time.monotonic() - started)
-            if elapsed >= next_status:
+            now = time.monotonic()
+            elapsed = int(now - started)
+            # A late Play click may leave less time than the first status poll.
+            final_probe = not final_checked and deadline < click_deadline and 0 < deadline - now <= 2
+            if elapsed >= next_status or final_probe:
+                final_checked |= final_probe
                 next_status = elapsed + 20
                 try:
                     check_stopped()
                 except ClientRunning:
                     status_text = "游戏进程已启动，等待窗口"
-                    # Only a verified game process after our single Play click
-                    # proves progress. Anchor to that click, never to each poll.
-                    if (launch and self.startup_deadline is not None
-                            and deadline < started + self.startup_timeout):
-                        self._check_start_deadline()
-                        deadline = self.startup_deadline = started + self.startup_timeout
+                    if confirm_client():
                         status_text += "，从点击开始游戏起计时"
                 except (ValueError, OSError, subprocess.TimeoutExpired):
                     status_text = "等待游戏窗口，请查看官方启动器"
