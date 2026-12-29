@@ -94,6 +94,34 @@ def run(runner, book, task, mode, options, row):
         raise
 
 
+def resume_peak(runner, book, options, scene):
+    """Continue the original scored PC round, never start or replay a round."""
+    from datetime import datetime
+
+    from . import game_day
+
+    row = book.review_row(runner, "coffee", REPLAY)
+    try:
+        entered = datetime.fromisoformat(row["entered_at"])
+        last = datetime.fromisoformat(row["at"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise Manual("缺少原局营业时间，未操作") from exc
+    if (not getattr(runner.device, "is_pc", False) or row["state"] != "pending"
+            or row.get("replay") is not True or row.get("options") != options
+            or options.get("autoPeak") is not True or not game_day.start() <= entered <= last
+            or type(row.get("score")) is not int or row["score"] < 500
+            or "after" in row or "rewardClaimed" in row):
+        raise Manual("本次设置、成绩或日期与原局不符，未操作")
+    if row.get("claimSent") is True and scene == "coffee_clear":
+        runner.log("继续核对已提交的营业回执，不重复领取")
+        finish_claim(runner, book, row)
+    elif scene == "coffee_result" and not ({"claimSent", "claimBalance", "claimCost", "submitted_at"} & row.keys()):
+        runner.log("继续核对原局峰值营业结算，未重新开局")
+        claim_reward(runner, book, row, resume=True)
+    else:
+        raise Manual("当前结算页与原局领奖状态不符，不重复领取")
+
+
 def interrupted(book, token):
     row = book.latest("coffee")
     if not row or row["id"] != token or row["state"] not in {"pending", "verified"}:

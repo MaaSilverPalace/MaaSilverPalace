@@ -183,6 +183,57 @@ def test_partial_activity_keeps_its_count_when_next_round_fails(tmp_path, monkey
     assert dev.inputs == [(500, 550)]
 
 
+@pytest.mark.parametrize("fault", [
+    "", "sent", "options", "score", "day", "device", "price", "balance", "missing", "coins",
+    "receipt", "sent_receipt", "unpaid_receipt", "moved",
+])
+def test_pc_first_peak_resumes_only_matching_unpaid_result(tmp_path, fault):
+    from tests.test_pc_cafe import menu, pc_result
+    from tests.test_pc_layout import page
+
+    cost = 98 if fault == "price" else 100
+    coins = "98000" if fault == "coins" else "100000"
+    view = pc_result(cost, "50/50", have=98 if fault == "balance" else 100,
+                     extra=() if fault == "missing" else ((coins, 640, 490),))
+    receipt = page(("营业完成", 639, 132), ("获得道具", 640, 275),
+                   ("98000" if fault == "receipt" else "100000", 640, 403),
+                   ("重新挑战", 809, 658), ("退出", 469, 658))
+    after = menu(True)
+    after.hits = [replace(h, text="0/300") if "/300" in h.text else h for h in after.hits]
+    paths = {(865, 657): receipt, (469, 658): after}
+
+    def on_input(action, dev):
+        dev.frames = [paths.pop(dev.inputs[-1])]
+
+    frames = [receipt] if fault in {"sent_receipt", "unpaid_receipt"} else [view]
+    if fault == "moved":
+        frames.append(menu(True))
+    runner, dev, events, _ = _make_runner(frames, is_pc=True, serial="pc-cn-1", on_input=on_input)
+    options = {"stage": "peak", "autoPeak": True, "reserve": 0, "claimReward": True, "allowFirst": False}
+    book = Ledger("pc-cn-2" if fault == "device" else runner.serial, runner.emit, tmp_path)
+    row = book.preview("coffee", coffee.REPLAY, {"item": "峰值营业", "cost": 2, "have": 100},
+                       "preview", options, replay=True)
+    extra = {"entered_at": "2020-01-01T05:00:00"} if fault == "day" else {}
+    if fault in {"sent", "sent_receipt"}:
+        extra.update(claimSent=True, claimCost=100, claimBalance=100)
+    original = book.save(row, "pending", "score", score=24500 if fault == "score" else 25350,
+                         completedOrders=88, orders=88, **extra)
+    if fault == "options":
+        options = dict(options, reserve=2)
+    data = {"op": "run", "tasks": ["coffee"], "activities": {"coffee": options}}
+    result = run_pipeline(runner, data, root=tmp_path)
+    final = book.latest("coffee")
+    assert final["id"] == original["id"]
+    if fault in {"", "sent_receipt"}:
+        assert result == "done" and outcomes(events) == [("enter", "done"), ("coffee", "done")]
+        assert final["state"] == "complete" and final["after"] == {"have": 0, "rewardCost": 100}
+        assert dev.inputs == ([(469, 658)] if fault else [(865, 657), (469, 658)])
+    elif fault == "receipt":
+        assert result == "manual" and final["claimSent"] and dev.inputs == [(865, 657)]
+    else:
+        assert result == "manual" and not dev.inputs and final == original
+
+
 @pytest.mark.parametrize("fault", ["", "gift", "coffee", "balance"])
 def test_pc_queue_from_selected_gift_requires_each_receipt(tmp_path, monkeypatch, fault):
     """Start at a selected card. Only the timed order itself is simulated."""

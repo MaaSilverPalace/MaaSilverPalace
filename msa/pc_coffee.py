@@ -231,6 +231,27 @@ def _unlocked(view, screen, stage):
         return label
 
 
+def recover_coin_amount(view, read):
+    """A thin leading digit can fall outside the detected reward label."""
+    if (not view.pc or view.guard or view.transition
+            or not screens.at(view, "营业完成", 640, 132, 24, 10)
+            or not screens.at(view, "获得道具", 640, 276, 22, 18)):
+        return
+    for i, hit in enumerate(view.hits):
+        x, y = hit.point
+        if hit.icon or abs(x - 640) > 20 or not re.fullmatch(r"0{4,5}", hit.text):
+            continue
+        center = 490 if abs(y - 490) <= 15 else 406
+        if abs(y - center) > 15:
+            continue
+        # Read the complete label twice. Never derive it from price or portions.
+        amount = read((612, center - 8, 56, 17))
+        if (re.fullmatch(r"[1-9]" + hit.text, amount or "")
+                and int(amount) <= 100000 and int(amount) % 2000 == 0
+                and read((614, center - 7, 52, 17)) == amount):
+            view.hits[i] = replace(hit, text=amount)
+
+
 def peak_coin_amounts(view):
     return {
         int(h.text) for h in view.hits if not h.icon and h.score >= .92

@@ -116,7 +116,7 @@ def _peak_total(row, balance=None):
     return 2 * min(50, row["score"] // 500, usable // 2)
 
 
-def _peak_selection(runner, row):
+def _peak_selection(runner, row, *, resume=False):
     if _peak_total(row) < 2:
         raise Manual("可用行程不足一份")
     expected = None
@@ -127,6 +127,8 @@ def _peak_selection(runner, row):
         max_have = row["before"]["have"] + SCHEDULE.maximum_gain(row.get("entered_at", row.get("at")))
 
         def read(view, expected=expected, minimum=minimum, max_have=max_have):
+            if resume and (not view.pc or not pc_coffee.peak_coin_amounts(view)):
+                return None
             # Android keeps the selected count even if the balance regenerates
             # while the result is open. Cross-check it against the price.
             end, point = settlement(view, 2, claim=True, score=row["score"], portions=expected,
@@ -162,8 +164,8 @@ def _peak_selection(runner, row):
         runner.wait(.35)
 
 
-def claim_reward(runner, book, row):
-    """Only the running round may issue the paid input. Review never replays it."""
+def claim_reward(runner, book, row, *, resume=False):
+    """An unpaid round can submit once. Review never replays a claim."""
     stage, reserve = config(row["options"])
     if (row["options"].get("claimReward") is not True or row["state"] != "pending"
             or row.get("claimSent") or row["before"]["item"] != stage.name
@@ -171,7 +173,7 @@ def claim_reward(runner, book, row):
         raise Manual("本局领奖记录不匹配，不会重复领取")
     auto = row["options"].get("autoPeak")
     if auto:
-        end, point = _peak_selection(runner, row)
+        end, point = _peak_selection(runner, row, resume=resume)
     else:
         end, point = _stable_schedule(
             runner, lambda f: settlement(f, stage.reward, claim=True, score=row.get("score")), result=True

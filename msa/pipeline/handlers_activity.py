@@ -310,7 +310,12 @@ def _execute_once(session, kind, task, options):
             if kind != "gift" and task != _STANDALONE[kind] and runner.observe().scene in {"home", *warrant.PAGES}:
                 mission.locate(runner, task)
                 runner.task = "activity"
-            execute(runner, book, task, "run", options, None)
+            if kind == "coffee" and (scene := session.scratch.pop("enter.coffee_resume", None)):
+                # Read the last record for this device only on a live result page.
+                book = Ledger(runner.serial, runner.emit, session.root)
+                coffee.resume_peak(runner, book, options, scene)
+            else:
+                execute(runner, book, task, "run", options, None)
             row = book.latest(kind)
             if not row or row["task"] != task or row["state"] != "verified":
                 raise Manual("未识别到操作结果，已停止")

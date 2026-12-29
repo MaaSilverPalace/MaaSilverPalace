@@ -634,6 +634,10 @@ class Vision:
 
             pc_ui.enrich(result, screen, read_field)
             enrich(result)
+            if any(h.text == "营业完成" for h in hits):
+                from .pc_coffee import recover_coin_amount
+
+                recover_coin_amount(result, read_field)
             if any(h.text == "领取奖励" for h in hits):
                 verify_pc_reward_energy(result, read_field)
         else:

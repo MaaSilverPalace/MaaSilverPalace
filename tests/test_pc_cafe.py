@@ -846,6 +846,21 @@ def test_pc_peak_faint_price_needs_independent_evidence():
         coffee_view.settlement_terms(result("98000"))
 
 
+@pytest.mark.parametrize("center", [490, 406])
+def test_peak_rechecks_only_a_truncated_zero_suffix(center):
+    def recover(label, crops):
+        view = pc_result(100, "50/50", have=142, extra=((label, 644, center),))
+        read = Mock(side_effect=crops)
+        pc_coffee.recover_coin_amount(view, read)
+        return next(h.text for h in view.hits if h.point == (644, center)), read.call_count
+
+    assert recover("00000", ["100000", "100000"]) == ("100000", 2)
+    assert recover("0000", ["40000", "40000"]) == ("40000", 2)
+    assert recover("00000", ["100000", "98000"]) == ("00000", 2)
+    assert recover("00000", ["100000", ""]) == ("00000", 2)
+    assert recover("98000", []) == ("98000", 0)
+
+
 @pytest.mark.parametrize("problem", ["duplicate", "cost_missing", "balance_missing"])
 def test_pc_peak_coin_conflict_vetoes_even_a_partial_frame(problem):
     clean = pc_result(100, "50/50", have=112, extra=(("100000", 640, 490),))

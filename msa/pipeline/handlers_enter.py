@@ -118,6 +118,9 @@ def return_home(
 
 def _enter_valid_scenes(session: PipelineSession, next_task: str | None) -> set[str]:
     valid = entrances(next_task, pc=session.is_pc)
+    if (session.is_pc and session.op == "run" and next_task == "coffee" and session.queue[1:2] == ["coffee"]
+            and session.request.get("activities", {}).get("coffee", {}).get("autoPeak") is True):
+        valid.update({"coffee_result", "coffee_clear"})
     if not next_task and session.request.get("reportSchedule") is True:
         valid.add("battle_stage")
     return valid
@@ -420,6 +423,11 @@ def _enter_cleanup(
         )
         session.cache.invalidate()
 
+    if next_task == "coffee" and screen.scene in {"coffee_result", "coffee_clear"}:
+        # Leave the page intact. Only the locked activity may reconcile it.
+        session.scratch["enter.coffee_resume"] = screen.scene
+        session.scratch["enter.result"] = ("done", runner.entry_message(attempt))
+        return True
     if next_task:
         screen = unwind(runner, screen, TASK_PAGES[next_task])
         session.cache.invalidate()
