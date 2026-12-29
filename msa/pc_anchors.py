@@ -22,7 +22,7 @@ def _anchor(key):
         return x, y, np.asarray(icon.convert("L"))
 
 
-def locate(frame, key, *, centered=False, threshold=.85):
+def locate(frame, key, *, centered=False, threshold=.85, vertical_margin=6):
     """Return the observed box in normalized coordinates, or None."""
     import cv2
     import numpy as np
@@ -35,11 +35,11 @@ def locate(frame, key, *, centered=False, threshold=.85):
     left = (x - 8) * scale
     if centered:
         left += (frame.width - BASE[0] * scale) / 2
-    top = (y - 6) * scale
-    w, h = icon.shape[1] + 16, icon.shape[0] + 12
+    top = (y - vertical_margin) * scale
+    w, h = icon.shape[1] + 16, icon.shape[0] + 2 * vertical_margin
     box = (left, top, left + w * scale, top + h * scale)
     patch = frame.resize((w, h), Image.Resampling.BOX, box=box).convert("L")
     scores = cv2.matchTemplate(np.asarray(patch), icon, cv2.TM_CCOEFF_NORMED)
     _, score, _, (dx, dy) = cv2.minMaxLoc(scores)
     if score >= threshold:
-        return x + dx - 8, y + dy - 6, icon.shape[1], icon.shape[0]
+        return x + dx - 8, y + dy - vertical_margin, icon.shape[1], icon.shape[0]

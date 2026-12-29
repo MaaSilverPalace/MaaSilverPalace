@@ -99,6 +99,25 @@ def test_pc_shop_uses_the_paired_crop_only_after_a_fresh_pair(other):
         assert actions == [(5, "F")]
 
 
+@pytest.mark.parametrize("dy", [0, 9, -12, 36])
+def test_pc_machine_camera_height_keeps_the_observed_box(monkeypatch, dy):
+    from msa import party, pc_anchors
+    from tests.test_pc_gate_arrival import world
+
+    x, y, pixels = pc_anchors._anchor("coffee_machine")
+    frame = Image.new("RGB", (1280, 720))
+    frame.paste(Image.fromarray(pixels), (x, y + dy))
+    monkeypatch.setattr(pc_ui, "_compass", lambda _: True)
+    monkeypatch.setattr(party, "pc_reserves", lambda _: [1, 2])
+    view = world()
+    pc_ui._world_icons(view, frame)
+    machine = coffee_view.shop_machine(view)
+    if dy == 36:
+        assert not machine
+    else:
+        assert machine.box == (x, y + dy, pixels.shape[1], pixels.shape[0])
+
+
 @pytest.mark.parametrize("arrived", [False, True])
 def test_pc_machine_allows_one_walk_but_never_substitutes_for_the_counter(arrived):
     from msa import coffee_view

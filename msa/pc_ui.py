@@ -428,7 +428,8 @@ def _world_icons(view, image):
         from .pc_anchors import locate
 
         view.hits.append(Hit("小地图", (64, 33, 126, 125), icon="world_map"))
-        if box := locate(image, "coffee_machine", threshold=.88):
+        # Fast travel can put the machine 9 px lower with a different camera height.
+        if box := locate(image, "coffee_machine", threshold=.88, vertical_margin=18):
             view.hits.append(Hit("咖啡机", box, icon="coffee_machine"))
     # A selected interaction is not a settlement button. Check its own
     # outline and lettering, independently of the key legend and OCR.
