@@ -230,8 +230,12 @@ def _unlocked(view, screen, stage):
         return label
 
 
-def peak_coins(view):
-    return screens.at(view, r"\d{4,6}", 640, 490, 20, 15, .92)
+def peak_coin_amounts(view):
+    return {
+        int(h.text) for h in view.hits if not h.icon and h.score >= .92
+        and abs(h.point[0] - 640) <= 20 and abs(h.point[1] - 490) <= 15
+        and re.fullmatch(r"\d{4,6}", h.text)
+    }
 
 
 def _result_cost(view, read, claim):
@@ -277,8 +281,7 @@ def _result_cost(view, read, claim):
     # The ticket can lower the caption score or obscure a crop. Require
     # both independent peak fields before relaxing either check.
     if ((readings or price.score >= .94) and (parts := peak_portions(view))
-            and (coins := peak_coins(view)) and text == str(parts[0] * 2)
-            and int(coins.text) == int(text) * 1000):
+            and text == str(parts[0] * 2) and peak_coin_amounts(view) == {int(text) * 1000}):
         return Hit(text, box, .87)
 
 

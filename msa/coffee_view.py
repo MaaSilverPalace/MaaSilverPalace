@@ -380,7 +380,8 @@ def settlement_terms(view):
         # A weak reading of the printed price is still in the price area.
         # Only the independently verified coffee_cost can authorize a claim.
         x, y = hit.point
-        near_cost = any(abs(x - cx) <= 94 and abs(y - cy) <= 24 for cx, cy in anchors)
+        near_cost = (any(abs(x - cx) <= 94 and abs(y - cy) <= 24 for cx, cy in anchors)
+                     if view.pc else any(inside(hit, anchor, 94, 24) for anchor in anchors))
         if match := re.fullmatch(r"消耗[:：x×X]?(\d*)", hit.text):
             if not near_cost:
                 return None
@@ -405,6 +406,10 @@ def settlement_terms(view):
         terms["have"] = int(balances.pop().split("/")[0])
     if portions:
         terms["portions"] = portions.pop()
+        if view.pc and (coins := pc_coffee.peak_coin_amounts(view)) and pc_coffee.result_layout(view) == "peak":
+            total = int(terms["portions"].split("/")[0]) * STAGES["peak"].reward
+            if coins != {total * 1000}:
+                raise Manual("峰值营业奖励金额与所选份数不符，未领奖")
     return terms
 
 
@@ -447,8 +452,6 @@ def settlement(view, price=4, *, claim=False, score=None, portions=None, auto_pe
         if (portions is not None and selected_count != portions) or (available > 1 and score is None):
             raise Manual("未确认峰值营业奖励份数，未领奖")
         price *= selected_count
-        if view.pc and (coins := pc_coffee.peak_coins(view)) and int(coins.text) != price * 1000:
-            raise Manual("峰值营业奖励金额与所选份数不符，未领奖")
         if auto_peak and price > have:
             raise Manual("所选奖励超过当前行程，未领奖")
     cost = unique(h.text for h in view.hits if h.icon == "coffee_cost")

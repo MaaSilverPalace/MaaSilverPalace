@@ -737,17 +737,34 @@ def test_pc_peak_faint_price_needs_independent_evidence():
 
     for view in (result(), result(crop="", confidence=.98)):
         assert coffee.settlement(view, 2, claim=True, score=25158, portions=48)[0]["rewardCost"] == 96
-    for view in (result(""), result("98000"), result(crop=""), result(crop="98")):
+    for view in (result(""), result(crop=""), result(crop="98")):
         assert coffee_view.settlement_terms(view)["cost"] == "96"
         assert coffee_view.settlement_pending(view)
     view = result()
     view.hits.append(replace(hit("消耗：8", 488, 404), score=.83))
     assert coffee_view.settlement_terms(view) is None
+    with pytest.raises(Manual, match="奖励金额"):
+        coffee_view.settlement_terms(result("98000"))
+
+
+@pytest.mark.parametrize("duplicate", [False, True])
+def test_pc_peak_coin_conflict_vetoes_even_a_partial_frame(duplicate):
+    clean = pc_result(100, "50/50", have=112, extra=(("100000", 640, 490),))
     conflict = pc_result(100, "50/50", have=112, extra=(("98000", 640, 490),))
-    runner, taps = replay(conflict, conflict)
+    if duplicate:
+        conflict.hits.append(hit("100000", 641, 490))
+    else:
+        conflict.hits = [h for h in conflict.hits if h.icon != "coffee_cost"]
+    runner, taps = replay(clean, conflict, clean, clean)
     with pytest.raises(Manual, match="奖励金额"):
         coffee._peak_selection(runner, {"score": 25158, "before": {"have": 112}, "options": {"reserve": 106}})
     assert not taps
+
+
+def test_pc_faint_caption_tolerance_does_not_apply_to_android():
+    view = pc_result(8, "4/4", confidence=.83)
+    assert coffee_view.settlement_terms(view)["cost"] == "8"
+    assert coffee_view.settlement_terms(replace(view, pc=False)) is None
 
 
 def test_pc_peak_reads_separate_score_and_completed_count():
