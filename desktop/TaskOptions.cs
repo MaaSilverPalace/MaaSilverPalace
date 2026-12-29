@@ -94,9 +94,13 @@ public sealed record TaskOptions(
     [property: JsonPropertyName("claim_warrant")] bool ClaimWarrant = false,
     [property: JsonPropertyName("claim_levels")] bool ClaimLevels = false)
 {
+    // Keep the worker's default for regular queues and older records.
+    [JsonPropertyName("claim_monthly"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? ClaimMonthly { get; init; }
+
     public TaskOptions WithoutClaims() => this with
     {
-        ClaimMail=false, ClaimSign=false,
+        ClaimMail=false, ClaimSign=false, ClaimMonthly=false,
         ClaimEstate=false, ClaimWarrant=false, ClaimLevels=false, WarrantTabs=[]
     };
     // "enter" is implicit for a job, but can also be the whole requested queue.

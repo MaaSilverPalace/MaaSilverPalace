@@ -75,6 +75,12 @@ internal static class PlanningChecks
         Check(all.WithoutClaims() is {ClaimMail:false,ClaimSign:false,ClaimWarrant:false,ClaimLevels:false,ClaimEstate:false},
             "Check-only options must exclude all claims");
         var disabled=all.WithoutClaims().ForRun();
+        var legacy=JsonSerializer.Deserialize<TaskOptions>("""{"claim_mail":true,"claim_sign":true,"events":["opening"]}""")!;
+        Check(!JsonSerializer.SerializeToElement(all.ForRun()).TryGetProperty("claim_monthly",out _) &&
+              !JsonSerializer.SerializeToElement(legacy.ForRun()).TryGetProperty("claim_monthly",out _) &&
+              JsonSerializer.SerializeToElement(disabled).GetProperty("claim_monthly").ValueKind==JsonValueKind.False &&
+              legacy.WithoutClaims().ForRun().ClaimMonthly==false,
+              "Only check-only requests should override the worker's monthly reward default.");
         Check(disabled.SkipWarrantOnly(["enter","warrant"]) &&
               !disabled.SkipWarrantOnly(["enter"]) &&
               !disabled.SkipWarrantOnly(["enter","warrant","resources"]) &&
