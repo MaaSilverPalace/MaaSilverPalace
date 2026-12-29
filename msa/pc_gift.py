@@ -162,6 +162,20 @@ def recipient(view):
         return screens.at(view, re.escape(names.pop()) + "今日可接受", 1110, 456, 129, 80, .93)
 
 
+def _recover_recipient(view, read):
+    """The compact limit caption fades over the scene. Never infer a name from its suffix."""
+    from .vision import Hit
+
+    names, labels = recipient_names(view)
+    if len(names) != 1 or labels:
+        return
+    who = names.pop()
+    faint = screens.at(view, re.escape(who) + r"(今日|今|日)可接受", 1187, 481, 16, 6, .80)
+    if faint and read((1124, 470, 126, 21)) == read((1122, 468, 130, 25)) == who + "今日可接受":
+        view.hits[view.hits.index(faint)] = Hit(who + "今日可接受", faint.box, .93)
+        return recipient(view)
+
+
 def daily(view):
     hit = screens.at(view, r"[！!]?今日可赠送[:：]\d{1,2}", 1119, 513, 130, 64, 0.93)
     return re.split("[:：]", hit.text)[-1] if hit else ""
@@ -302,14 +316,18 @@ def add_fields(view, screen, read):
         if hit:
             view.hits.append(Hit(hit.text, hit.box, hit.score, key))
 
-    label = recipient(view)
+    label = recipient(view) or _recover_recipient(view, read)
     if label:
         x, y = label.point
         limit = screens.at(view, "[0-3]", x, y + 27, 49, 13, 0.94)
         if abs(x - 1187) <= 16 and abs(y - 481) <= 6:
             # The compact layout shows remaining / 3 and a separate (+0).
             # The denominator or the preview delta must never become the quota.
-            value = read((1157, 492, 48, 32))
+            # A tight vertical crop can turn the slash into a 7. A wider
+            # margin preserves it while still excluding the preview delta.
+            value = read((1154, 492, 52, 38))
+            if "/" not in value:
+                value = read((1157, 492, 48, 32))
             if re.fullmatch("[0-3]/3", value) and read((1156, 491, 22, 34)) == value[0]:
                 limit = Hit(value[0], (1156, 491, 22, 34))
             else:

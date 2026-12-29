@@ -197,6 +197,7 @@ def test_pc_open_with_shortcut_and_check_only_converges_at_warrant_ready(tmp_pat
     status, message = session.task_results["warrant"]
     assert status == "done"
     assert "仅检查，未领奖" in message
+    assert "已检查 0 项纪事" not in message
     warrant_events = [data for kind, data in events if kind == "warrant"]
     assert len(warrant_events) == 1
     assert warrant_events[0]["level"] == "5"

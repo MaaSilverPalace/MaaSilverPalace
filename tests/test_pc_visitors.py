@@ -561,7 +561,8 @@ def test_pc_inventory_timeout_explains_what_was_not_verified(missing, message):
     assert not taps
 
 
-@pytest.mark.parametrize("change", ["ok", "missing", "gray", "quota", "gain", "stock"])
+@pytest.mark.parametrize("change", ["ok", "missing", "gray", "quota", "gain", "stock",
+                                    "dim", "partial", "different", "denominator", "delta"])
 def test_compact_inventory_requires_slot_quota_and_both_counter_crops(change):
     view = page(
         ("赠送礼物", 99, 42), ("默契等级", 1191, 109), (WHO, 1037, 154),
@@ -587,8 +588,17 @@ def test_compact_inventory_requires_slot_quota_and_both_counter_crops(change):
         (1163, 185): "780/1800", (1164, 187): "780/1800",
         (68, 598): "1/8", (67, 597): "1/3" if change == "stock" else "1/8",
     }
+    if change in {"dim", "partial", "different", "denominator", "delta"}:
+        # The 3440×1440 captures lost the slash in the tighter box. The
+        # separate left digit still read 3, with (+0) visible on the right.
+        crops[1157, 492] = "373"
+        crops[1154, 492] = {"denominator": "3/2", "delta": "(+0)"}.get(change, "3/3")
+        text = WHO + ("今可接受" if change == "partial" else "今日可接受")
+        view.hits[3] = replace(view.hits[3], text=text, score=.91)
+        crops[1124, 470] = WHO + "今日可接受"
+        crops[1122, 468] = ("尔阁" if change == "different" else WHO) + "今日可接受"
     gifting.add_fields(view, image, lambda rect: crops.get(rect[:2], ""))
-    if change != "ok":
+    if change not in {"ok", "dim", "partial"}:
         with pytest.raises(Manual):
             gifting.selected(view, 1)
         return

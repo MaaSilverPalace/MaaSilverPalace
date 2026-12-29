@@ -685,7 +685,9 @@ def outcome(
     if bulk or (not found and claim_levels):
         summary = "侦探行令"
     else:
-        summary = f"行录 {info['level']} 级 · 本周 {info['weekly']} · 已检查 {len(found)} 项纪事"
+        summary = f"行录 {info['level']} 级 · 本周 {info['weekly']}"
+        if found or claim:
+            summary += f" · 已检查 {len(found)} 项纪事"
     if runner.daily_stage:
         from .daily import verdict
 
