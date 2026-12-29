@@ -545,15 +545,23 @@ class PCDevice:
         window = prepare_window(self.desktop, window, self.wait, self.emit)
         # A visible client can precede its first capturable frame. Only the
         # initial connection is retryable, never a capture or an input job.
-        for attempt in range(3):
+        attempts = 0
+        while True:
             try:
                 self.channel = Channel(self.desktop, window, self.wait)
                 break
             except CaptureNotReady:
-                if attempt == 2:
+                # A cold start shares the launcher's deadline. An already
+                # running game has no startup timer, so limit attachment.
+                if self.startup_deadline is None and attempts >= 2:
                     raise
-                self.emit("log", message="PC 截图通道尚未就绪，重新核对游戏窗口")
-                self.wait(.6)
+                if not attempts:
+                    self.emit("log", message="PC 截图通道尚未就绪，等待并重新核对游戏窗口")
+                attempts += 1
+                delay = min(.6 * attempts, 2)
+                if self.startup_deadline is not None:
+                    delay = max(0, min(delay, self.startup_deadline - time.monotonic()))
+                self.wait(delay)
                 self._check_start_deadline()
                 current = self.desktop.locate(self.game)
                 if not current or current.pid != window.pid or current.hwnd != window.hwnd:

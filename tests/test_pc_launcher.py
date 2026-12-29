@@ -255,6 +255,43 @@ def test_slow_cold_launcher_and_window_share_the_configured_time(monkeypatch):
     assert clock[0] == pytest.approx(45) and len(taps) == 1
 
 
+@pytest.mark.parametrize("ready_at", [7, 30])
+def test_cold_capture_uses_remaining_startup_time_without_relaunch(monkeypatch, ready_at):
+    device, _, taps = setup_launcher(monkeypatch)
+    clock = [0.]
+    monkeypatch.setattr(pc.time, "monotonic", lambda: clock[0])
+    device.wait = lambda delay: clock.__setitem__(0, clock[0] + delay)
+    device.startup_timeout = 12
+    device.root = "root"
+    monkeypatch.setattr(pc, "install", lambda: (device.root, None))
+    client = replace(WINDOW, size=(3440, 1440))
+    device.desktop.window = client
+    device.desktop.watch_client = Mock()
+    device.desktop.guard = Mock()
+    device._start = Mock(side_effect=lambda v: setattr(device.desktop, "game", client))
+    attempts = []
+
+    def connect(_desktop, window, _wait):
+        attempts.append(clock[0])
+        assert window == client
+        if clock[0] < ready_at:
+            raise pc.CaptureNotReady("窗口刚出现")
+        return SimpleNamespace(window=window)
+
+    monkeypatch.setattr(pc, "Channel", connect)
+    if ready_at < device.startup_timeout:
+        device.prepare(None, True)
+        assert ready_at <= clock[0] < device.startup_timeout
+        device.desktop.watch_client.assert_called_once_with(client)
+    else:
+        with pytest.raises(DeviceError, match="超时"):
+            device.prepare(None, True)
+        assert clock[0] == pytest.approx(device.startup_timeout)
+        device.desktop.watch_client.assert_not_called()
+    assert len(attempts) > 3 and not taps
+    device._start.assert_called_once()
+
+
 def test_launcher_ocr_that_outlives_the_deadline_never_clicks(monkeypatch):
     device, _, taps = setup_launcher(monkeypatch)
     clock = [0.]
