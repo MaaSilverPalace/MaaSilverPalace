@@ -25,6 +25,28 @@ def collect_position(hit):
             and abs(x - COLLECT[0]) <= 12 and abs(y - COLLECT[1]) < 10)
 
 
+def _confirmed_collect(hit, read):
+    # The detector may omit the leading horizontal stroke of 一. Read the
+    # entire caption twice, preserving the position of this frame's label.
+    if hit.text not in ("一键收取", "键收取") or hit.score < .58:
+        return None
+    full = replace(hit, text="一键收取", score=1)
+    x, y = COLLECT
+    if (collect_position(full) and read((x - 41, y - 15, 82, 30))
+            == read((x - 36, y - 12, 72, 24)) == full.text):
+        return full
+
+
+def read_collect(view, read):
+    x, y = COLLECT
+    labels = [(i, h) for i, h in enumerate(view.hits) if not h.icon
+              and abs(h.point[0] - x) <= 18 and abs(h.point[1] - y) <= 12]
+    if len(labels) == 1:
+        i, hit = labels[0]
+        if not collect_position(hit) and (full := _confirmed_collect(hit, read)):
+            view.hits[i] = full
+
+
 def rail(view, image, read):
     """The PC level tab is the leftmost of the three top icons."""
     import numpy as np
@@ -52,15 +74,11 @@ def rail(view, image, read):
         return
     if not 18 <= dots <= 160 or len(labels) != 1:
         return
-    hit = labels[0]
-    if not collect_position(hit):
+    hit = _confirmed_collect(labels[0], read)
+    if not hit:
         return
-    # The horizontal stroke of 一 can be outside the OCR bounding box.
-    # Anchor both fresh reads and the two black edges to the button centre.
     x, y = COLLECT
-    if read((x - 41, y - 15, 82, 30)) == read(
-        (x - 36, y - 12, 72, 24)
-    ) == "一键收取" and all(
+    if all(
         (
             np.asarray(image.crop((edge, y - 9, edge + 16, y + 9))).max(axis=2) < 55
         ).mean()
@@ -226,6 +244,7 @@ def enrich(view, image, recognize):
 
     if view.scene != "warrant_log":
         return
+    read_collect(view, recognize)
     read_day(view, recognize)
     if not all(view.single("warrant_" + k) for k in TABS):
         return

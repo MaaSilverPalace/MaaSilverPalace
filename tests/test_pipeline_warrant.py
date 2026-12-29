@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from msa import warrant
+from msa import pc_warrant, warrant
 from msa import warrant_rewards as rail
 from msa.flow import Manual
 from msa.pipeline import (
@@ -261,6 +261,32 @@ def test_single_tab_option_collects_authorized_row_only(tmp_path, pc):
     with pytest.raises(Manual, match="未授权全部纪事"):
         warrant.collect_all(runner, page)
     assert device.inputs == [point]
+
+
+def test_pc_bulk_recovers_missing_leading_stroke_before_clicking_once():
+    first = _pc_warrant_log()
+    first.hits.append(hit("一键收取", 942, 658, .965))
+    latest = _pc_warrant_log()
+    latest.hits.append(hit("键收取", 943, 658, .999))
+    crops = {(896, 643, 82, 30): "一键收取", (901, 646, 72, 24): "一键收取"}
+    pc_warrant.read_collect(latest, crops.get)
+    device = Replay(_pc_warrant_log(), first, latest, _pc_warrant_log())
+    device.is_pc = True
+    runner, _ = _make_runner(device, options={"warrant_tabs": list(warrant.TABS), "claim_warrant": True})
+    runner.task = "warrant"
+    assert warrant.collect_all(runner, first).claimed == 1
+    assert device.inputs == [(943, 658)]
+
+
+@pytest.mark.parametrize("issue", ["duplicate", "misplaced", "purchase", "missing"])
+def test_pc_partial_collect_needs_a_unique_label_and_two_complete_crops(issue):
+    page = _pc_warrant_log()
+    page.hits.append(hit("键收取", 1144 if issue == "misplaced" else 943, 658))
+    if issue == "duplicate":
+        page.hits.append(hit("键收取", 942, 658))
+    second = {"purchase": "一键购买", "missing": ""}.get(issue, "一键收取")
+    pc_warrant.read_collect(page, {(896, 643, 82, 30): "一键收取", (901, 646, 72, 24): second}.get)
+    assert not any(h.text == "一键收取" for h in page.hits)
 
 
 @pytest.mark.parametrize("pc", [False, True])
