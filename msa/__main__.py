@@ -140,10 +140,23 @@ def track(device, data):
             # Use the user's launch gesture before loading the OCR models.
             # A cold launcher may need vision before the game appears.
             device.startup_timeout = max(10, min(120, int(data.get("timeout", 90))))
-            device.prepare(
-                load_vision,
-                auto_launch and data["op"] in ("run", "pc_probe", "activity"),
-            )
+            try:
+                device.prepare(
+                    load_vision,
+                    auto_launch and data["op"] in ("run", "pc_probe", "activity"),
+                )
+            except (DeviceError, Stopped) as exc:
+                if data["op"] != "run":
+                    raise
+                # Enter_Start has not fired yet. Report only a terminal event
+                # here so successful launches still have one normal start.
+                stopped = is_stopped(exc)
+                status = "stopped" if stopped else "failed"
+                reason = "准备 PC 游戏时已停止" if stopped else str(exc)
+                if not stopped:
+                    diagnostics.exception(exc, "PC 游戏启动失败")
+                emit("task", task="enter", status=status, message=reason)
+                return status
         vision = load_vision()
         if (pc and data["op"] == "run" and "battle" in data.get("tasks", ())
                 and "battle_prize" not in vision.templates):

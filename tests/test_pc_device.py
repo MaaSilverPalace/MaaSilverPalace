@@ -358,6 +358,40 @@ def test_focus_denied_is_bounded_and_cancellation_works():
     assert len(desktop.actions) == 4
 
 
+@pytest.mark.parametrize("outcome", ["delayed", "replaced", "denied", "stopped"])
+def test_attach_to_running_client_uses_startup_budget(monkeypatch, outcome):
+    clock = [0.]
+    monkeypatch.setattr(pc.time, "monotonic", lambda: clock[0])
+    device = pc.PCDevice.__new__(pc.PCDevice)
+    device.desktop = desktop = FakeDesktop()
+    device.game, device.emit, device.startup_timeout = "game", Mock(), 10
+    desktop.watch_client = Mock()
+    desktop.focused = lambda _: outcome == "delayed" and clock[0] >= 3.4
+    channel = Mock()
+    monkeypatch.setattr(pc, "Channel", channel)
+
+    def wait(delay):
+        clock[0] += delay
+        if clock[0] >= 3.4:
+            if outcome == "replaced":
+                desktop.window = replace(READY, pid=900)
+            if outcome == "stopped":
+                raise DeviceError("停止")
+
+    device.wait = wait
+    if outcome == "delayed":
+        device.prepare(None, False)
+        channel.assert_called_once_with(desktop, READY, wait)
+        assert 3.4 <= clock[0] < 5
+    else:
+        message = {"replaced": "窗口已变化", "denied": "激活", "stopped": "停止"}[outcome]
+        with pytest.raises(DeviceError, match=message):
+            device.prepare(None, False)
+        channel.assert_not_called()
+        if outcome == "denied":
+            assert clock[0] == pytest.approx(10)
+
+
 def test_minimized_window_is_restored_asynchronously():
     desktop = Desktop.__new__(Desktop)
     desktop.u = Mock()
@@ -646,6 +680,42 @@ def test_pc_hud_requires_independent_anchors():
     for hit in hud:
         assert not pc_hud.battle(View(page.size, [h for h in hud if h != hit]))
     assert not pc_hud.battle(View(page.size, hud + [label("确认", 640, 350)]))
+
+
+@pytest.mark.parametrize("problem, expected", [
+    (FocusLost("未能激活国服启动器"), "failed"),
+    (DeviceError("启动超时"), "failed"),
+    (DeviceError("已按 F10，停止 PC 输入"), "stopped"),
+    (None, "stopped"),
+])
+def test_pc_preparation_failure_belongs_to_enter_only(monkeypatch, tmp_path, problem, expected):
+    from msa import __main__ as engine
+    from msa.states import Journal
+
+    problem = problem or engine.Stopped()
+    device = Mock(is_pc=True)
+    device.prepare.side_effect = problem
+    events = []
+    monkeypatch.setattr(engine, "emit", lambda kind, **kw: events.append((kind, kw)))
+    monkeypatch.setattr(engine, "pc_status", lambda _: {"battleReady": True})
+    monkeypatch.setattr(engine, "Journal", lambda s, name: Journal(s, name, tmp_path / "test.jsonl"))
+    monkeypatch.setattr(engine.diagnostics, "exception", Mock())
+    # The worker prepends enter even when a caller only names a daily task.
+    tasks = ["mail"] if isinstance(problem, FocusLost) else ["enter", "mail", "gift"]
+    request = {"serial": "pc-cn-test", "op": "run", "tasks": tasks}
+    assert engine.track(device, request) == expected
+    assert [data for kind, data in events if kind == "task"] == [{
+        "task": "enter", "status": expected,
+        "message": str(problem) if expected == "failed" else "准备 PC 游戏时已停止",
+    }]
+    device.close_focus_reader.assert_called_once()
+    events.clear()
+    if isinstance(problem, engine.Stopped):
+        assert engine.track(device, dict(request, op="pc_probe")) == "stopped"
+    else:
+        with pytest.raises(type(problem)):
+            engine.track(device, dict(request, op="pc_probe"))
+    assert not any(kind == "task" for kind, _ in events)
 
 
 def test_pc_probe_detects_window_and_never_enters_game(monkeypatch, tmp_path):

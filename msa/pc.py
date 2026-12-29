@@ -122,17 +122,30 @@ def _request_activation(desktop, window, emit):
     desktop.activate(window)
 
 
-def activate_window(desktop, window, wait, label, emit=None):
+def activate_window(desktop, window, wait, label, emit=None, *, deadline=None):
     """Only during startup. Never regain focus in the middle of a run."""
     require_input(desktop, window, label)
-    for tick in range(31):
-        wait(0.1 if tick else 0)
+    # Keep the quick initial attempts. A slow foreground hand-off can use the
+    # remaining startup budget, polling more gently after the first 3 seconds.
+    extra = max(0, deadline - time.monotonic()) if deadline is not None else 0
+    for tick in range(31 + int(extra * 2)):
+        delay = .5 if tick > 30 else .1 if tick else 0
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            delay = min(delay, remaining)
+        wait(delay)
         current = desktop.read(window.hwnd)
         if not current or current.pid != window.pid or current.hwnd != window.hwnd:
             raise FocusLost(label + "窗口已变化，已停止激活")
+        if deadline is not None and time.monotonic() >= deadline:
+            break
         if tick and desktop.focused(current):
             return current
-        if tick in (0, 3, 9, 18):
+        if tick == 31 and emit:
+            emit("log", message=f"等待{label}切到前台，确认前不会点击")
+        if tick in (0, 3, 9, 18) or tick > 30 and (tick - 31) % 4 == 0:
             _request_activation(desktop, current, emit)
     raise FocusLost(f"未能激活{label}，请将其切到前台后重试")
 
@@ -143,14 +156,16 @@ def require_resolution(window):
         raise DeviceError(resolution_message(window.size))
 
 
-def prepare_window(desktop, window, wait, emit=None):
+def prepare_window(desktop, window, wait, emit=None, *, deadline=None):
     """Attach to a supported client without changing its display mode."""
     require_resolution(window)
-    current = activate_window(desktop, window, wait, "PC 国服", emit)
+    current = activate_window(desktop, window, wait, "PC 国服", emit, deadline=deadline)
     if current.size == (0, 0):
         raise FocusLost("游戏已最小化，请恢复游戏窗口后重试")
     require_resolution(current)
-    wait(.25)
+    wait(.25 if deadline is None else max(0, min(.25, deadline - time.monotonic())))
+    if deadline is not None and time.monotonic() >= deadline:
+        raise DeviceError("启动超时，未连接游戏窗口")
     desktop.guard(current)
     return current
 
@@ -551,7 +566,8 @@ class PCDevice:
                 raise FocusLost("初始化识别时 PC 客户端已变化，请重新检测")
             window = current
         self._check_start_deadline()
-        window = prepare_window(self.desktop, window, self.wait, self.emit)
+        deadline = self.startup_deadline or time.monotonic() + self.startup_timeout
+        window = prepare_window(self.desktop, window, self.wait, self.emit, deadline=deadline)
         # A visible client can precede its first capturable frame. Only the
         # initial connection is retryable, never a capture or an input job.
         attempts = 0
