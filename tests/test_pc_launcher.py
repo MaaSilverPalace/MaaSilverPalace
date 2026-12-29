@@ -129,6 +129,55 @@ def test_user_moved_away_no_forced_focus_or_input(monkeypatch):
     assert not taps
 
 
+@pytest.mark.parametrize("outcome", ["focus", "client", "timeout", "cancel", "dialog"])
+def test_first_launcher_focus_uses_remaining_startup_time(monkeypatch, outcome):
+    device, bindings, taps = setup_launcher(monkeypatch)
+    desk = device.desktop
+    desk.active = False
+    now = 0.
+    device.startup_deadline = 12.
+    monkeypatch.setattr(pc.time, "monotonic", lambda: now)
+
+    def wait(seconds):
+        nonlocal now
+        now += seconds
+        if now >= 6:
+            if outcome == "cancel":
+                raise DeviceError("F10")
+            if outcome == "client":
+                desk.game = MOVED
+            if outcome == "focus":
+                desk.window = MOVED
+
+    def activate(window):
+        assert window == desk.window and now < device.startup_deadline
+        if outcome == "focus" and now >= 6:
+            desk.active = True
+
+    device.wait = wait
+    desk.activate.side_effect = activate
+    if outcome == "dialog":
+        desk.foreground_dialog = lambda _: DIALOG
+    vision = Mock()
+    vision.read.return_value = PLAY
+    if outcome in ("timeout", "cancel", "dialog"):
+        with pytest.raises(DeviceError, match="F10" if outcome == "cancel" else "超时"):
+            device._launch_when_ready("launcher", vision)
+        if outcome != "cancel":
+            assert now == pytest.approx(device.startup_deadline)
+    else:
+        device._launch_when_ready("launcher", vision)
+    if outcome == "dialog":
+        desk.activate.assert_not_called()
+    else:
+        assert any(c.args == ("pc_focus",) for c in device.emit.call_args_list)
+    if outcome == "focus":
+        assert bindings == [MOVED] and vision.read.call_count == 2
+        assert taps == [(MOVED, (1134, 588))]
+    else:
+        assert not taps and not any(w != DIALOG for w in bindings)
+
+
 def test_launcher_waiting_is_diagnosed_and_never_clicked(monkeypatch):
     device, _, taps = setup_launcher(monkeypatch)
     waiting = replace(PLAY, hits=[replace(PLAY.hits[0], text="等待中...")])

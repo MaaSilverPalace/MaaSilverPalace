@@ -116,6 +116,12 @@ def scan(emit, wait):
     return "done"
 
 
+def _request_activation(desktop, window, emit):
+    if emit and not desktop.focused(window):
+        emit("pc_focus")
+    desktop.activate(window)
+
+
 def activate_window(desktop, window, wait, label, emit=None):
     """Only during startup. Never regain focus in the middle of a run."""
     require_input(desktop, window, label)
@@ -127,9 +133,7 @@ def activate_window(desktop, window, wait, label, emit=None):
         if tick and desktop.focused(current):
             return current
         if tick in (0, 3, 9, 18):
-            if emit and not desktop.focused(current):
-                emit("pc_focus")
-            desktop.activate(current)
+            _request_activation(desktop, current, emit)
     raise FocusLost(f"未能激活{label}，请将其切到前台后重试")
 
 
@@ -331,9 +335,10 @@ class PCDevice:
         raise DeviceError("原启动器未退出，请检查启动器提示或从托盘退出后重试")
 
     def _check_launcher_dialog(self, window, vision):
+        """A foreground prompt blocks activation even when its contents are unknown."""
         dialog = self.desktop.foreground_dialog(window)
         if not dialog:
-            return
+            return False
         # Only examine the known small, centred configuration error. Do not
         # activate, dismiss or log arbitrary dialogs (e.g. account prompts).
         w, h = dialog.size
@@ -341,13 +346,14 @@ class PCDevice:
             abs(2 * (dialog.origin[i] - window.origin[i]) + dialog.size[i] - window.size[i]) > 24
             for i in (0, 1)
         ):
-            return
+            return True
         try:
             view = vision.read(Channel(self.desktop, dialog, self.wait).image())
         except FocusLost:
-            return
+            return True
         if launcher_config_error(view) and self.desktop.foreground_dialog(window) == dialog:
             raise DeviceError("官方启动器获取配置异常（-25），请稍后重试或退出并重开启动器")
+        return True
 
     def _launch_when_ready(self, launcher, vision, *, previous_pids=()):
         """Bind only to the current launcher. Never retry a dispatched click."""
@@ -358,6 +364,7 @@ class PCDevice:
         io = None
         previous = None
         activated = False
+        next_activation = 0
         last_reason = ""
         waiting = False
         idle_since = None
@@ -376,7 +383,7 @@ class PCDevice:
                 idle_since = None
                 idle_frames = 0
             waiting = False
-            self.wait(0.4)
+            self.wait(max(0, min(.4, deadline - time.monotonic())))
             self._check_start_deadline()
             if self.desktop.locate(self.game):
                 return
@@ -386,23 +393,25 @@ class PCDevice:
                 note("正在等待国服启动器主窗口")
                 continue
             if not activated:
-                self._check_launcher_dialog(window, vision)
-                try:
-                    window = activate_window(
-                        self.desktop, window, self.wait, "国服启动器", self.emit
-                    )
-                except FocusLost:
-                    if self.desktop.read(window.hwnd) == window:
-                        raise
-                    note("国服启动器正在更换窗口，等待重新识别")
+                if self._check_launcher_dialog(window, vision):
+                    note("国服启动器有前台弹窗，等待提示关闭")
                     continue
-                activated = True
+                # Keep polling for the game while Windows grants foreground access.
+                # Only request focus before the first successful acquisition.
+                if time.monotonic() >= next_activation:
+                    require_input(self.desktop, window, "国服启动器")
+                    if self.desktop.read(window.hwnd) != window:
+                        note("国服启动器正在更换窗口，等待重新识别")
+                        continue
+                    self._check_start_deadline()
+                    _request_activation(self.desktop, window, self.emit)
+                    next_activation = time.monotonic() + (2 if next_activation else .4)
             if not self.desktop.focused(window):
-                # Once foreground activation succeeded the user may have
-                # switched apps. Wait for them, without stealing focus again.
                 bound = io = previous = None
-                note("国服启动器不在前台，请切回「白银之城」启动器，正在等待")
+                note("国服启动器不在前台，请切回「白银之城」启动器，正在等待" if activated
+                     else "正在尝试将国服启动器切到前台，确认前不会点击")
                 continue
+            activated = True
             if window != bound:
                 require_input(self.desktop, window, "国服启动器")
                 previous = None
