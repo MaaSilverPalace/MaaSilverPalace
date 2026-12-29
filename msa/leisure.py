@@ -111,19 +111,14 @@ def report(runner) -> bool:
         if first.scene == "battle_stage":
             from .combat_nav import close_difficulty
 
-            name, tier = screens.stage_name(first), screens.tier(first)
-            if not name or not tier or not screens.entrance(first, tier, name):
-                return False
-            first = close_difficulty(runner, name, tier)
+            first = close_difficulty(runner, first=first)
         navigate = first.scene not in PAGES or (first.pc and first.scene != "city_events")
         if navigate:
             if first.scene not in entry.RETURN_PAGES:
                 return False
             if first.scene != "home":
                 runner.return_home(first)
-                first = runner.observe()
-            if first.scene != "home":
-                return False
+                first = runner.until({"home"}, 3, "未确认返回空闲行程入口")
             coffee.route_to_shop(runner, first, city_only=True)
         message = read_clock(runner)
         if navigate:

@@ -510,13 +510,11 @@ def verify(runner, book, row):
     pages = {"gift_talk", "gift_bag"}
     hint = "未识别到赠礼结果，不会再次赠送"
     f = runner.until(pages | {"item_received"}, 30 if pc else 25, hint)
-    for _ in range(3):
-        if f.scene != "item_received":
-            break
-        runner.dismiss_award(f, "赠礼后获得物品", "gift", book=book)
-        f = runner.until(pages | {"item_received"}, 18, hint)
     if f.scene == "item_received":
-        raise Manual(hint)
+        # A fading popup belongs to this gift. Only a new ledger action can
+        # have a new receipt, even when the two awards look identical.
+        runner.dismiss_award(f, "赠礼后获得物品", "gift", book=book, action_id=row["id"])
+        f = runner.until(pages, 18, hint)
     previous = before["today"], before["limit"]
     expected = before["today"] - sent, before["limit"] - sent
 

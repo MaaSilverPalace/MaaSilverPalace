@@ -273,11 +273,7 @@ class EnterTasks:
         if screen.scene == "battle_stage" and next_task != "battle":
             from .combat_nav import close_difficulty
 
-            stage, tier = screens.stage_name(screen), screens.tier(screen)
-            if not stage or not tier or not screens.entrance(screen, tier, stage):
-                raise Manual("未核实当前副本难度页，请手动返回主界面")
-            self.log(f"日常任务从「{stage}·{tier}」开始，核对后关闭难度页")
-            screen = close_difficulty(self, stage, tier)
+            screen = close_difficulty(self, first=screen)
         if (
             next_task
             and screen.scene != "home"

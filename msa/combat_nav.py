@@ -607,10 +607,18 @@ def locate(runner, tier=0, *, settings=None):
     return f"已定位{target}{name} · {s.energy(view)} · 尚未进入"
 
 
-def close_difficulty(runner, stage=None, tier=None):
+def close_difficulty(runner, stage=None, tier=None, *, first=None):
+    if first is not None:
+        # A landing frame can identify the stage before the entrance fades in.
+        # Keep that identity and validate even the partial frame below.
+        stage, tier = s.stage_name(first), s.tier(first)
+        if not stage or not tier:
+            raise Manual("未核实当前副本难度页，请手动返回主界面")
+        runner.log(f"正在核对「{stage}·{tier}」，确认后关闭难度页")
+    else:
+        first = read(runner)
     name = stage or runner.battle_name
     selected = tier or runner.battle_tier
-    first = read(runner)
 
     def exit_control(index):
         page = read(runner) if index else first

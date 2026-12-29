@@ -364,13 +364,14 @@ def fields(view, read, stages, screen=None):
             ):
                 box = (1189, 199, 20, 20)
                 number = read(box)
-                if (
-                    number == str(stage.reward) == read((1191, 198, 17, 22))
-                    and not any(h.text != number and h.score >= .85
-                                and re.fullmatch(r"\d+", h.text)
-                                and abs(h.point[0] - 1198) < 40
-                                and abs(h.point[1] - 209) < 19 for h in view.hits)
-                ):
+                other = read((1191, 198, 17, 22))
+                prices = {h.text for h in view.hits if not h.icon and h.score >= .85
+                          and h.text.isdecimal() and abs(h.point[0] - 1198) < 40
+                          and abs(h.point[1] - 209) < 19}
+                prices.update(n for n in (number, other) if n and n.isdecimal())
+                if prices - {str(stage.reward)}:
+                    view.hits.append(Hit("标价冲突", box, .87, "coffee_cost_conflict"))
+                elif number == other == str(stage.reward):
                     view.hits.append(Hit(number, box, .87, "coffee_cost"))
                 return
         else:
@@ -383,8 +384,11 @@ def fields(view, read, stages, screen=None):
     if price:
         x, y, w, h = price.box
         rect = (x - 2, y - 2, w + 4, h + 4)
-        if read(rect) == price.text:
+        value = read(rect)
+        if value == price.text:
             add("coffee_cost", price)
+        elif price.text != str(stage.reward) or (value and value.isdecimal()):
+            add("coffee_cost_conflict", price)
 
 
 def _peak_description(view):
@@ -421,16 +425,22 @@ def info(view, stage, allow_first):
     balance = field("schedule")
     best = field("coffee_best").replace(".PT", "PT")
     start = view.single("coffee_start")
+    cost = field("coffee_cost")
     if (
-        not start or view.guard or view.transition
+        view.guard or view.transition or view.find("coffee_cost_conflict")
         or any(re.search("充值|晶体|消耗|购买|兑换", h.text)
                for h in view.hits if h not in narrative and h.score > .7)
-        or not re.fullmatch(r"\d{1,3}/300", balance)
-        or int(balance.split("/")[0]) > 300
-        or field("coffee_cost") != str(stage.reward)
+        or (view.find("schedule") and (not re.fullmatch(r"\d{1,3}/300", balance)
+                                      or int(balance.split("/")[0]) > 300))
+        or (view.find("coffee_cost") and cost != str(stage.reward))
+        or (not start and view.find("coffee_start"))
         or screens.overlay(view)
     ):
         raise Manual("未核实 PC 营业按钮、历史营收、行程或标价")
+    if not start or not cost or not balance:
+        if stage.id == "peak":
+            return None
+        raise Manual("未核实 PC 营业按钮、行程或标价")
     if not re.fullmatch(r"\d{1,6}PT|暂无记录", best):
         # Peak history can fade in after the tab, price and start button.
         if stage.id == "peak" and not any(h.icon == "coffee_best" for h in view.hits):

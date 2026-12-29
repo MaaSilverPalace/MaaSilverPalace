@@ -514,6 +514,14 @@ def test_pc_schedule_report_waits_for_a_late_page_without_blind_input(recover):
     assert not taps and r.task == "activity" and 0 < r.clock() < 6
 
 
+def test_pc_schedule_report_waits_after_leaving_training():
+    city = replace(overview(), hits=[*overview().hits[:-1], hit("300/300", 1098, 40)])
+    r, taps = replay(training(), page(), menu(), menu(), menu(), city, city, city, city)
+    r.return_home = Mock()
+    assert leisure.report(r)
+    assert r.return_home.call_count == 2 and taps == [(300, 398)]
+
+
 def test_pc_uses_companion_shortcut_and_independent_names():
     profile = page(
         ("侧写", 85, 32),
@@ -820,6 +828,29 @@ def test_pc_difficulty_escape_rechecks_after_gap_and_stops_on_change():
     with pytest.raises(Manual):
         combat_nav.close_difficulty(runner, "实战锻炼", "三阶")
     assert not taps
+
+
+@pytest.mark.parametrize("change", ["fade", "price", "stage", "missing"])
+def test_daily_cleanup_rechecks_a_fading_difficulty_page(change):
+    from msa.pipeline.handlers_enter import _enter_cleanup
+
+    first = stage()
+    first.hits = [h for h in first.hits if h.text != "进入历练"]
+    if change == "price":
+        first.hits[4] = hit("消耗：60", 1113, 621)
+    assert first.scene == "battle_stage"
+    frames = [first] * 6 if change == "missing" else [page(), stage(), stage(weekly=change == "stage"), menu()]
+    runner, taps = replay(*frames)
+    runner.task = "enter"
+    session = PipelineSession(runner=runner, request={"op": "run", "tasks": ["mail"]})
+    session.scratch.update({"enter.landed_view": first, "enter.next_task": "mail", "enter.valid": {"home"}})
+    if change == "fade":
+        assert _enter_cleanup(session, None, None, {})
+        assert taps == ["Esc"]
+    else:
+        with pytest.raises(Manual):
+            _enter_cleanup(session, None, None, {})
+        assert not taps
 
 
 @pytest.mark.parametrize("problem", ["motion", "price", "balance"])

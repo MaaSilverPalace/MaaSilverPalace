@@ -331,9 +331,10 @@ def test_pc_compact_peak_reads_balance_and_distinguishes_story_from_prompt():
             coffee.info(compact_peak((message, 640, 360)), "peak")
 
 
-def test_peak_history_fade_drops_stale_start_but_keeps_the_price_guard():
+@pytest.mark.parametrize("field", ["coffee_best", "coffee_start", "coffee_cost", "schedule"])
+def test_peak_history_fade_drops_stale_start_but_keeps_the_price_guard(field):
     ready = compact_peak()
-    missing = replace(ready, hits=[h for h in ready.hits if h.icon != "coffee_best"])
+    missing = replace(ready, hits=[h for h in ready.hits if h.icon != field])
     moved = replace(ready, hits=[hit(h.text, 1110, 635, h.icon) if h.icon == "coffee_start"
                                 else h for h in ready.hits])
 

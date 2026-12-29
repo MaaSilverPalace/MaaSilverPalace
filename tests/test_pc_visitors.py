@@ -394,6 +394,28 @@ def test_gift_waits_for_delayed_counter_animation_without_resubmitting(tmp_path)
     assert not taps
 
 
+@pytest.mark.parametrize("linger", [0, 2, 40])
+def test_each_verified_gift_can_dismiss_its_own_receipt_once(tmp_path, linger):
+    award = page(("已获得", 640, 156), ("10000", 640, 437), ("点击空白区域关闭", 640, 660))
+    runner, taps = replay(*([award] * (2 + linger)), *([inventory(today=9, quota=1)] * 2),
+                          award, award, *([inventory(today=8, quota=0)] * 2))
+    book = Ledger(runner.serial, runner.emit, tmp_path)
+    with exclusive(tmp_path):
+        for i in range(2):
+            row = {
+                "kind": "gift", "id": str(i), "task": {"tab": "gift"}, "replay": True,
+                "before": {"person": WHO, "today": 10 - i, "limit": 2 - i}, "state": "pending",
+            }
+            if linger == 40:
+                with pytest.raises(Manual, match="未识别到赠礼结果"):
+                    gifting.verify(runner, book, row)
+                assert taps == [(640, 660)] and book.latest("gift") is None
+                return
+            gifting.verify(runner, book, row)
+            assert book.latest("gift")["after"]["limit"] == 1 - i
+            assert taps == [(640, 660)] * (i + 1)
+
+
 @pytest.mark.parametrize("change", ["", "unsafe", "quota", "account", "overspend", "recipient"])
 def test_gift_level_up_only_closes_a_free_receipt_then_checks_both_limits(tmp_path, change):
     award = page(("已获得", 640, 156), ("10000", 640, 437), ("点击空白区域关闭", 640, 660))

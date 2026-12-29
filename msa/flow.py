@@ -576,7 +576,7 @@ class Runner(EnterTasks, RewardTasks):
         return screen
 
 
-    def dismiss_award(self, view, name, scope, *, book=None):
+    def dismiss_award(self, view, name, scope, *, book=None, action_id=None):
         from .free_rewards import (
             close_button,
             confirmed_counts,
@@ -598,7 +598,7 @@ class Runner(EnterTasks, RewardTasks):
         )
         counts = confirmed_counts(view, fresh)
         icon = confirmed_icon(view, fresh)
-        token = (self.task, self.round_number, self.recovered, scope, "dismiss")
+        token = (self.task, self.round_number, self.recovered, scope, "dismiss", action_id)
         if self.sent[token]:
             raise Manual("已关闭过此物品结果，不重复点击")
         self.sent[token] += 1

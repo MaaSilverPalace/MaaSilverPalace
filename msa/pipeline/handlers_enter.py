@@ -9,7 +9,7 @@ from maa.context import Context
 from maa.custom_action import CustomAction
 from maa.custom_recognition import CustomRecognition
 
-from .. import pc_ui, screens
+from .. import pc_ui
 from ..entry import entrances, unwind
 from ..flow import TASK_PAGES, Manual
 from ..flow_enter import LaunchBudget
@@ -426,11 +426,7 @@ def _enter_cleanup(
     if screen.scene == "battle_stage" and next_task and next_task != "battle":
         from ..combat_nav import close_difficulty
 
-        stage, tier = screens.stage_name(screen), screens.tier(screen)
-        if not stage or not tier or not screens.entrance(screen, tier, stage):
-            raise Manual("未核实当前副本难度页，请手动返回主界面")
-        runner.log(f"日常任务从「{stage}·{tier}」开始，核对后关闭难度页")
-        screen = close_difficulty(runner, stage, tier)
+        screen = close_difficulty(runner, first=screen)
         session.cache.invalidate()
 
     if (
