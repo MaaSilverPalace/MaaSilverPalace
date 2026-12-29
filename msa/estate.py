@@ -54,10 +54,11 @@ def leave(runner, screen):
             return None
         if view.scene != "estate":
             raise Manual("已离开地产，未点击关闭")
+        # PC returns with Esc. A moving wallet is unrelated to this input.
+        if pc:
+            return ("esc", ()) if screens.estate_header(view) else None
         if not income(view):
             return None
-        if pc:
-            return "esc", ()
         # Without a close template the three board anchors and wallet identify
         # the fixed Android layout. Never replace a missing detection with it.
         hits = view.find("close")

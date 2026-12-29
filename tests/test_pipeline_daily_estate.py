@@ -233,6 +233,17 @@ def test_pc_estate_recovers_short_wallet_only_with_matching_crops(wallet):
     assert not dev.inputs
 
 
+@pytest.mark.parametrize("score,second,valid", [
+    (.82, "8,674", True), (.82, "3,674", False), (.95, "8,674", False),
+])
+def test_pc_estate_rechecks_faint_grouped_balance(score, second, valid):
+    view = pc_estate_board(bonds=5)
+    view.hits[4] = Hit("3.674", (1094, 35, 28, 11), score)
+    pc_ui.estate_fields(view, lambda box: ("8,674" if box[1] == 28 else second) if box[1] < 32 else "")
+    info = screens.income(view)
+    assert (info.coins if info else None) == (8674 if valid else None)
+
+
 def test_pc_estate_wide_wallet_shifts_left_without_merging_or_reusing_readings():
     def board(x, amount):
         view = pc_estate_board(coins=244_548)
@@ -274,6 +285,15 @@ def test_estate_exit_waits_for_balance_without_leaving_a_changed_page(blocked):
     else:
         estate_mod.leave(runner, board)
         assert dev.inputs == [(1185, 42)]
+
+
+def test_pc_estate_can_leave_a_verified_board_without_reading_money():
+    partial = pc_estate_board()
+    del partial.hits[3:5]
+    assert partial.scene == "estate" and screens.income(partial) is None
+    runner, dev, _, _ = _make_runner([partial, pc_city_view()], is_pc=True)
+    estate_mod.leave(runner, partial)
+    assert dev.inputs == ["back"]
 
 
 @pytest.mark.parametrize("pc", [False, True])

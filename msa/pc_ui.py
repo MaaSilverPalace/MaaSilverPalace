@@ -1,5 +1,6 @@
 """PC keyboard/mouse menus. Coordinates are in the 720p recognition frame."""
 
+import re
 from itertools import pairwise
 
 from . import pc_events, screens
@@ -652,21 +653,23 @@ def estate_fields(view, read, image=None):
     ):
         if screens.amount(view, x, y, dx) is not None:
             continue
-        old = screens.at(view, r"[1-9]\d{0,2}(?:[.，]\d{3})+", x, y, dx, 9, .87)
+        hits = [hit for hit in view.hits if not hit.icon
+                and abs(hit.point[0] - x) <= dx and abs(hit.point[1] - y) <= 9]
         left, top, w, h = box
-        if old:
-            label = old.text.replace(".", ",").replace("，", ",")
-            if read(box) == read((left + 2, top + 1, w - 3, h - 2)) == label:
+        if len(hits) == 1 and re.fullmatch(r"[1-9]\d{0,2}(?:[.，,]\d{3})+", hits[0].text):
+            old = hits[0]
+            # Faint first digits can read as 3 rather than 8. Only replace a
+            # weak reading when two full-length, comma-grouped crops agree.
+            label = read((left + 1, top, w - 2, h - 3))
+            if (len(label) == len(old.text) and re.fullmatch(r"[1-9]\d{0,2}(?:,\d{3})+", label)
+                    and (old.score < .87 or label == old.text.replace(".", ",").replace("，", ","))
+                    and label == read((left + 2, top + 1, w - 2, h - 4))):
                 view.hits[view.hits.index(old)] = Hit(label, old.box)
-        elif y == 40 and not any(
-            not hit.icon and abs(hit.point[0] - x) <= dx and abs(hit.point[1] - y) <= 9
-            for hit in view.hits
-        ):
+        elif y == 40 and not hits:
             # A short wallet balance may be undetected. Keep the leading edge
             # of the number in both crops, changing only the vertical margin.
             label = read(box)
-            if (len(label) <= 3 and label.isascii() and label.isdigit()
-                    and label == read((left, top - 2, w, h + 3))):
+            if re.fullmatch(r"0|[1-9][0-9]{0,2}", label) and label == read((left, top - 2, w, h + 3)):
                 view.hits.append(Hit(label, box))
 
 
