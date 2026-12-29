@@ -145,6 +145,35 @@ def test_pc_pin_lost_in_glare_needs_new_orbit_evidence(monkeypatch):
         assert _glow_route(monkeypatch, frames, marker + [None] * count) == expected
 
 
+@pytest.mark.parametrize("feedback", ["pan", "still", "opposite", "both_faint", "few_pixels", "missing"])
+def test_pc_reflected_orbit_needs_two_compass_edges_for_a_small_pan(monkeypatch, feedback):
+    from PIL import ImageDraw
+
+    from msa.combat_reward_view import _pc_compass, _pc_pan_direction, pc_reward_glow
+    from tests.test_pc_gate_arrival import world
+
+    before, after = _orbit(632), _orbit(583)
+    # A small reflection about 55 px below the actual orbit must not make it vertical.
+    ImageDraw.Draw(after).rectangle((580, 343, 586, 347), fill=(204, 218, 252))
+    assert pc_reward_glow(after, world()) == (583, 290)
+    first, last = (after, before) if feedback == "opposite" else (before, after)
+    if feedback != "still":
+        pixels = 4 if feedback == "few_pixels" else 8
+        for i in range(pixels):
+            v = 42 if pixels == 4 else 24
+            first.putpixel((136 + i, 95), (29 + v, 41 + v, 66 + v))
+        if feedback != "missing":
+            v = 24 if feedback == "both_faint" else 56
+            for i in range(8):
+                last.putpixel((127, 104 + i), (29 + v, 41 + v, 66 + v))
+    assert not _pc_pan_direction(_pc_compass(before), _pc_compass(after))
+    actions = _glow_route(monkeypatch, [before] * 4 + [after] * 4)
+    expected = [("turn", 776, 0, 400)]
+    if feedback == "pan":
+        expected.append(("walk", 0, -110, 230))
+    assert actions == expected
+
+
 def test_pc_centered_orbit_requires_progress_for_each_extra_step(monkeypatch):
     from PIL import ImageChops
 

@@ -192,14 +192,14 @@ def pc_reward_glow(image, view):
     y, x = np.nonzero(halo)
     if not 90 <= len(x) <= 11000:
         return None
-    # Blue skylights can be in the same column. Drop distant rows while
-    # retaining competing lights in the same horizontal band.
-    band = np.abs(y - np.median(y)) <= 58
+    # Keep the full 90 px orbit but not its reflection 55 px below the core.
+    # Competing lights in the same band must still invalidate the target.
+    band = np.abs(y - np.median(y)) <= 48
     if band.mean() < .55 or band.sum() < 90:
         return None
     x, y = x[band], y[band]
-    left, cx, right = np.percentile(x, (6, 50, 94))
-    top, cy, bottom = np.percentile(y, (6, 50, 94))
+    left, cx, right = np.percentile(x, (5, 50, 95))
+    top, cy, bottom = np.percentile(y, (5, 50, 95))
     width, height = right - left, bottom - top
     if not (23 <= width <= 275 and 6 <= height <= 90 and width >= 1.65 * height
             and .09 <= len(x) / (width * height) <= .75):
@@ -269,7 +269,7 @@ def _pc_compass(image):
     return np.asarray(image.crop((87, 55, 167, 135)).convert("L"), dtype=np.float32)
 
 
-def _pc_pan_direction(before, after):
+def _pc_pan_direction(before, after, *, moving_target=False):
     """Read the moving view cone, not the stationary player arrow. Zero is unknown."""
     if before is None or after is None:
         return 0
@@ -284,12 +284,20 @@ def _pc_pan_direction(before, after):
     ring = (radius >= 9) & (radius < 17)
     rays = np.array([x[ring], y[ring]]) / radius[ring]
     edges = []
+    faint = False
     for sign in (-1, 1):
         weight = np.clip(sign * delta[ring] - 10, 0, 60)
         strength = weight.sum()
         vector = rays @ weight
         length = np.linalg.norm(vector)
-        if strength < 180 or length < .8 * strength:
+        # A small pan can leave one faint edge. Only a tracked world target
+        # allows it, with tightly aligned pixels and a strong opposite edge.
+        if strength < 180:
+            if (not moving_target or faint or strength < 100 or length < .95 * strength
+                    or np.count_nonzero(weight) < 6):
+                return 0
+            faint = True
+        if length < .8 * strength:
             return 0
         edges.append(vector / length)
     # The receding and advancing edges subtend about 90 degrees. The

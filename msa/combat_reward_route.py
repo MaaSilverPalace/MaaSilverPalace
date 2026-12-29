@@ -254,11 +254,13 @@ class _GlowGuide:
         if self.pan:
             old, amount, compass, background = self.pan
             dx = x - old[0]
-            pan = _pc_pan_direction(compass, _pc_compass(image))
             # A world target moves against the pan. Reject fixed lights,
             # backward motion and an unrelated orbit at a different height.
-            if (dx * amount >= 0 or abs(dx) < 12 or abs(y - old[1]) > 40 or pan * amount < 0
-                    or not (pan or _background_changed(background, _turn_background(image), low_contrast=True))):
+            if dx * amount >= 0 or abs(dx) < 12 or abs(y - old[1]) > 40:
+                return None
+            pan = _pc_pan_direction(compass, _pc_compass(image), moving_target=True)
+            if pan * amount < 0 or not (pan or _background_changed(
+                    background, _turn_background(image), low_contrast=True)):
                 return None
         elif self.terrain is not None and not _minimap_shift(self.terrain, _reward_minimap(image, pc=True)):
             return None
