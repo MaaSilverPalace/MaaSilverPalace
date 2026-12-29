@@ -74,7 +74,7 @@ def validate(before, options):
 
 
 def stable(runner, read, *, attempts=6, timeout_message=None, same=None,
-           blocked=None, tolerance=4):
+           blocked=None, tolerance=4, left_panel=False):
     origin = None
     known = None
     missing = None
@@ -125,7 +125,7 @@ def stable(runner, read, *, attempts=6, timeout_message=None, same=None,
         if same is not None and not same(previous[0], current[0]):
             return False
         return (near(previous[1], current[1], tolerance)
-                and control_visible(getattr(runner, "device", None), current[1]))
+                and control_visible(getattr(runner, "device", None), current[1], left_panel=left_panel))
 
     pair = stable_pair(runner.wait, observe, matches, attempts=attempts, interval=.3)
     if pair:

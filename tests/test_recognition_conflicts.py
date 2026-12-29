@@ -84,6 +84,56 @@ def test_normal_spending_uses_latest_position_and_allows_own_price(tmp_path, pc,
     assert runner.claim_started
 
 
+@pytest.mark.parametrize("pc", [False, True], ids=["android", "pc"])
+@pytest.mark.parametrize("change", ["quota", "daily", "slot", "quality", "recipient", "label_only", "drift"])
+def test_single_gift_carries_bag_terms_through_selection(tmp_path, pc, change):
+    start = inventory() if pc else bag(GUEST)
+    good = _screen(pc, "gift")
+    chosen = replace(good, hits=list(good.hits))
+    if change == "quality":
+        if not pc:
+            for frame in (start, good):
+                choice = next(h for h in frame.hits if h.icon == "gift_choice")
+                frame.hits.append(replace(choice, icon="gift_purple"))
+        chosen.hits = [replace(h, icon="gift_gold") if h.icon == "gift_purple" else h
+                       for h in good.hits if h.icon != "gift_choice"]
+    elif change in {"recipient", "label_only"}:
+        if change == "label_only":
+            chosen.hits = [h for h in chosen.hits if h.text not in {WHO, GUEST}
+                           and not h.text.endswith("今日可接受") and h.icon != "gift_limit"]
+        chosen.hits.append(hit("尔阁今日可接受", 1120, 455 if pc else 440))
+    elif change in {"slot", "drift"}:
+        dx = 3 if change == "drift" else (64 if pc else 79)
+        chosen.hits = [
+            replace(h, box=(h.box[0] + dx, *h.box[1:]))
+            if h.icon in {"gift_mark", "gift_choice", "gift_amount", "gift_purple"} else h
+            for h in chosen.hits
+        ]
+    else:
+        for i, h in enumerate(chosen.hits):
+            if change == "daily" and "今日可赠送" in h.text:
+                chosen.hits[i] = replace(h, text="今日可赠送：7")
+            if change == "quota" and h.icon == "gift_limit":
+                chosen.hits[i] = replace(h, text="1")
+    # A readable conflict on the first selected frame must survive later clean frames.
+    frames = [start] * 3 + [chosen, good, good]
+    runner = replay(*frames)[0] if pc else client(Replay(*frames))
+    runner.device.tap = Mock()
+    book = Ledger(runner.serial, runner.emit, tmp_path)
+    opts = {"recipient": WHO if pc else GUEST, "reserve": 1}
+    if change == "quality":
+        opts["rarity"] = "purple"
+    if change == "drift":
+        gifting.run(runner, book, jobs.GIFT_TASK, "preview", opts, None)
+        assert book.latest("gift")["before"]["slot"] == (86 if pc else 123)
+    else:
+        with pytest.raises(Manual):
+            gifting.run(runner, book, jobs.GIFT_TASK, "preview", opts, None)
+        assert not book.latest("gift")
+    runner.device.tap.assert_called_once_with(86 if pc else 123, 583)
+    assert not runner.claim_started
+
+
 def _visit_frame(pc):
     if pc:
         return page(

@@ -663,7 +663,8 @@ def choose(runner, first, target):
     elif first.scene == "gift_grid":
         portrait = _select_portrait(runner, first, target)
         if portrait is None:
-            (previous_cell, expected_cell), pt = stable(runner, card, blocked=profile_blocked)
+            (previous_cell, expected_cell), pt = stable(runner, card, blocked=profile_blocked,
+                                                        left_panel=True)
             if previous_cell != expected_cell:
                 tap_left(runner.device, pt)
                 if not first.pc:

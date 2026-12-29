@@ -37,13 +37,13 @@ class StaleFrame(Exception):
     """Interrupted or stale combat decision. Reacquire the HUD before a new action."""
 
 
-def control_visible(device, point):
+def control_visible(device, point, *, left_panel=False):
     """Check the client pixel before accepting a pair, never replay a covered tap."""
     if not isinstance(device, ScreenDevice) or not point or point == (0, 0):
         return True
     check = getattr(device.raw, "ensure_visible", None)
     # Batch gift observations prefix the tap coordinates with the carousel origin.
-    return check is None or check(*device.point(*point[-2:]))
+    return check is None or check(*device.point(*point[-2:], left_panel=left_panel))
 
 
 def check_combat_frame():

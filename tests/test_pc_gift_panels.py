@@ -1,18 +1,19 @@
 """Replay the wide profile at the real desktop input boundary, without game input."""
 
 from dataclasses import replace
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 from PIL import Image, ImageDraw
 
 from msa import gift_profile, gifting, pc_gift
 from msa.flow import Manual
+from msa.ui_stability import reset_observations
 from msa.viewport import ScreenDevice
 from msa.vision import Hit
 from tests.test_pc_adaptation import replay
 from tests.test_pc_layout import hit, page
-from tests.test_pc_visitors import WHO, inventory
+from tests.test_pc_visitors import WHO, _profile_frame, inventory
 
 
 def client(image, scale=1):
@@ -54,11 +55,37 @@ def test_profile_uses_latest_left_panel_position_after_gap(width, scale):
     start, bag = profile(560), inventory()
     runner = bind(device, start, profile(553), page(), profile(557), profile(561), bag)
     assert gifting._open_bag(runner, WHO) == (bag, WHO)
+    device.raw.ensure_visible.assert_called_once_with(551 * scale, 191 * scale)
     device.raw.tap.assert_called_once_with(551 * scale, 191 * scale)
     device.raw.tap.reset_mock()
     with pytest.raises(Manual):
         gifting._open_bag(bind(device, start, start, profile(560, "法索")), WHO)
     device.raw.tap.assert_not_called()
+
+
+@pytest.mark.parametrize("recovers", [True, False])
+def test_covered_gift_requires_a_new_pair_at_the_actual_tap(recovers):
+    image = Image.new("RGB", (1720, 720))
+    image.paste("white", (45, 150, 112, 389))
+    device = client(image, 2)
+
+    def visible(x, y):
+        if not recovers or x == 1094:
+            reset_observations()
+            return False
+        return True
+
+    device.raw.ensure_visible.side_effect = visible
+    frames = [_profile_frame()] * 3 + [_profile_frame(2)] * 9
+    if recovers:
+        runner = bind(device, *frames[:4], _profile_frame(4), inventory())
+        gifting._open_bag(runner, WHO)
+        assert device.raw.ensure_visible.call_args_list == [call(1094, 382), call(1102, 382)]
+        device.raw.tap.assert_called_once_with(1102, 382)
+    else:
+        with pytest.raises(Manual):
+            gifting._open_bag(bind(device, *frames, _profile_frame()), WHO)
+        device.raw.tap.assert_not_called()
 
 
 @pytest.mark.parametrize("text,second,valid", [
@@ -100,6 +127,7 @@ def test_fourth_portrait_is_read_and_tapped_in_the_same_panel():
                 ("默契等级", 454, 183), ("赠礼", 560, 162))
     runner = bind(device, before, before, before, grid, grid, done)
     assert gift_profile.choose(runner, before, WHO) is done
+    assert call(712, 236) in device.raw.ensure_visible.call_args_list
     device.raw.tap.assert_called_once_with(712, 236)
     device.raw.back.assert_called_once()
 
@@ -117,6 +145,7 @@ def test_inventory_row_remains_contiguous_and_submit_stays_right_anchored():
     assert gifting.candidate(bag, 14) == (WHO, (918, 583))
     runner = bind(device, bag, bag, bag, inventory(selected=True))
     assert gifting.prepare(runner, WHO, 14) == WHO
+    device.raw.ensure_visible.assert_called_once_with(1836, 1166)
     device.raw.tap.assert_called_once_with(1836, 1166)
     assert device.point(1147, 655) == (3174, 1310)
 

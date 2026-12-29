@@ -380,7 +380,9 @@ def test_pc_gifting_from_visitor_to_verified_change(tmp_path, panel):
 
 def test_gift_waits_for_delayed_counter_animation_without_resubmitting(tmp_path):
     old, after = inventory(today=10, quota=1), inventory(today=9, quota=0)
-    runner, taps = replay(*([old] * 10), after, old, after, after)
+    # The daily and personal counters repaint separately, even after the first good frame.
+    runner, taps = replay(*([old] * 10), inventory(today=10, quota=0), after,
+                          inventory(today=9, quota=1), old, after, after)
     book = Ledger(runner.serial, runner.emit, tmp_path)
     row = {
         "kind": "gift", "id": "late", "task": {"tab": "gift"}, "replay": True,
@@ -392,12 +394,17 @@ def test_gift_waits_for_delayed_counter_animation_without_resubmitting(tmp_path)
     assert not taps
 
 
-@pytest.mark.parametrize("change", ["", "unsafe", "quota", "account"])
+@pytest.mark.parametrize("change", ["", "unsafe", "quota", "account", "overspend", "recipient"])
 def test_gift_level_up_only_closes_a_free_receipt_then_checks_both_limits(tmp_path, change):
     award = page(("已获得", 640, 156), ("10000", 640, 437), ("点击空白区域关闭", 640, 660))
     fresh = replace(award, hits=award.hits + [hit("购买", 640, 512)]) if change == "unsafe" else award
     after = inventory(today=10 if change == "account" else 9, quota=1 if change == "quota" else 0)
-    runner, taps = replay(award, fresh, after, after)
+    if change == "recipient":
+        after.hits.append(hit("尔阁今日可接受", 1120, 455))
+    if change == "overspend":
+        after = inventory(today=8, quota=0)
+    # A half-updated read that persists must time out without a second gift.
+    runner, taps = replay(award, fresh, *([after] * (100 if change in {"quota", "account"} else 2)))
     book = Ledger(runner.serial, runner.emit, tmp_path)
     row = {
         "kind": "gift", "id": "last", "task": {"tab": "gift"}, "replay": True,

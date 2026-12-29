@@ -360,13 +360,13 @@ def _check_gift_readings(view):
 
     if screens.free_claim_blocked(view):
         raise Manual("赠礼页有其他弹窗或费用，未赠送")
-    if not view.pc:
-        names, labels = _recipient_names(view)
-        if len(names | labels) > 1:
-            raise Manual("收礼人读数冲突，未赠送")
+    names, labels = _recipient_names(view)
+    if len(names | labels) > 1:
+        raise Manual("收礼人读数冲突，未赠送")
     for h in view.hits:
         if h.icon == "gift_conflict":
             raise Manual(f"{h.text}，未赠送")
+    return next(iter(names | labels), "")
 
 
 def person(view):
@@ -377,6 +377,8 @@ def person(view):
 
 def _recipient_names(view):
     """Keep conflicting readings distinct from an absent title or label."""
+    if view.pc:
+        return pc_gift.recipient_names(view)
     names, labels = set(), set()
     for h in view.hits:
         if h.icon or h.score < 0.90:
@@ -501,10 +503,9 @@ def selected(view, slot=0, rarity="", *, known=None):
     from .jobs import button, ensure
 
     ensure(view)
-    _check_gift_readings(view)
+    who = _check_gift_readings(view)
     if screens.overlay(view) or view.scene != "gift_selected":
         raise Manual("请核对角色与赠送界面")
-    who = visitor(view)
     marks = [h.point for h in view.hits if h.icon == "gift_mark"]
     amount, gain = icon(view, "gift_amount"), icon(view, "gain")
     today, limit = daily(view), icon(view, "gift_limit")
@@ -529,6 +530,11 @@ def selected(view, slot=0, rarity="", *, known=None):
         "trust": icon(view, "trust"), "gain": gain,
     }
     if known is not None:
+        if marks and known.get("quality") and any(
+            h.icon in {"gift_purple", "gift_gold"} and h.icon != known["quality"]
+            and near(h.point, marks[0], 4) for h in view.hits
+        ):
+            raise Manual("所选礼物品质已变化，未赠送")
         for key, value in before.items():
             if value is None or value == "":
                 continue

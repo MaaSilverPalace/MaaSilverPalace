@@ -134,26 +134,32 @@ def verify_name(view, read):
         view.hits[view.hits.index(label)] = Hit(label.text, label.box, .94)
 
 
-def person(view):
+def recipient_names(view):
     from .gift_profile import PORTRAITS
 
-    matches = [
-        h.text
-        for h in view.hits
-        if not h.icon
-        and h.score >= 0.94
-        and h.text in PORTRAITS
-        and 820 <= h.point[0] <= 1220
-        and 92 <= h.point[1] <= 285
-    ]
-    return matches[0] if len(matches) == 1 else ""
+    names, labels = set(), set()
+    for h in view.hits:
+        if h.icon or h.score < .93:
+            continue
+        x, y = h.point
+        if 820 <= x <= 1220 and 92 <= y <= 285 and h.score >= .94 and h.text in PORTRAITS:
+            names.add(h.text)
+        elif abs(x - 1110) <= 129 and abs(y - 456) <= 80 and h.text.endswith("今日可接受"):
+            who = h.text.removesuffix("今日可接受")
+            if who in PORTRAITS:
+                labels.add(who)
+    return names, labels
+
+
+def person(view):
+    names, _ = recipient_names(view)
+    return names.pop() if len(names) == 1 else ""
 
 
 def recipient(view):
-    who = person(view)
-    return who and screens.at(
-        view, re.escape(who) + "今日可接受", 1110, 456, 129, 80, 0.93
-    )
+    names, labels = recipient_names(view)
+    if len(names) == 1 and names == labels:
+        return screens.at(view, re.escape(names.pop()) + "今日可接受", 1110, 456, 129, 80, .93)
 
 
 def daily(view):
