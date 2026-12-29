@@ -17,7 +17,7 @@ from tests.pipeline_daily_replay import (
 
 
 def _clipped(edge="bottom", *, dy=0, last="私人委托", partial="搭档演", title="拾星入夜",
-             header="城中大事", cropped="城中大事"):
+             header="城中大事", cropped="城中大事", short=None, second="悬赏令"):
     # MuMu shows either the top or the bottom of a seven-card sidebar.
     frame = Image.new("RGB", screens.BASE)
     draw = ImageDraw.Draw(frame)
@@ -29,13 +29,18 @@ def _clipped(edge="bottom", *, dy=0, last="私人委托", partial="搭档演", t
     hits = [hit(header, 162, 44), hit("关闭", 1185, 42, icon="close"), hit(title, 1158, 139)]
     hits += [hit(text, 132, y + dy) for text, y in zip(labels, ys)]
     if not top:
+        if short is not None:
+            hits[5] = hit("悬赏", 118, 360 + dy, score=short)
         hits.append(hit(last, 134, 627 + dy))
     page = View(screens.BASE, hits)
 
     def read(box, threshold):
         if box[:2] == (119, 30):
             return cropped
-        return {(96, 155): "拾星入夜", (96, 243): "搭档首演", (95, 244): "搭档首演"}.get(box[:2], "")
+        if box == (95, 349, 80, 22) and threshold <= .91:
+            return second
+        return {(96, 155): "拾星入夜", (96, 243): "搭档首演", (95, 242): "搭档首演",
+                (96, 350): "悬赏令"}.get(box[:2], "")
 
     vision_fields.recover_event_sidebar(page, frame, read)
     return page
@@ -86,6 +91,19 @@ def test_android_event_scroll_does_not_skip_uncertain_list(problem):
         runner.next_sign(first, ["opening", "fortnight"], [])
     assert len(dev.inputs) == (0 if problem == "missing_close" else 1)
     assert all(action[0] == "gesture" for action in dev.inputs)
+
+
+def test_scrolled_short_label_must_agree_with_both_crops_and_the_previous_list():
+    first = _clipped()
+    last = [_clipped("top", short=score, dy=dy) for score, dy in ((.83, -1), (.84, 1), (.99, 0))]
+    runner, dev, _, _ = _make_runner([first, first, *last])
+    assert runner.next_sign(first, ["opening", "fortnight"], []) == (None, last[-1])
+    assert dev.inputs == [("gesture", 213, 540, 213, 375, 530)]
+    conflict = _clipped("top", short=.99, second="悬赏会")
+    runner, dev, _, _ = _make_runner([first, first, conflict])
+    with pytest.raises(Manual):
+        runner.next_sign(first, ["opening", "fortnight"], [])
+    assert dev.inputs == [("gesture", 213, 540, 213, 375, 530)]
 
 
 def test_android_sign_event_on_last_card_is_not_skipped():

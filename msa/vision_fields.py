@@ -57,7 +57,10 @@ def recover_event_sidebar(view, screen, read):
         # The highlighted artwork can hide a glyph. Require the independent
         # detail title or a second local read, never infer a label by its slot.
         title = screens.at(view, text, 1158, 139, 68, 14)
-        if not title and read((95, y - 10, 80, 20), .92) != text:
+        # Include the tops of the strokes after a scroll. A partial full-page
+        # hit also has to agree below, so both local reads can use the row floor.
+        floor = .85 if labels or title else .92
+        if not title and read((95, y - 12, 80, 22), floor) != text:
             continue
         if labels:
             old = labels[0]
@@ -65,7 +68,7 @@ def recover_event_sidebar(view, screen, read):
                     or not any(text[:i] + text[i+1:] == old.text for i in range(len(text)))):
                 continue
             view.hits.remove(old)
-        view.hits.append(Hit(text, box, .85 if title else .92))
+        view.hits.append(Hit(text, box, floor))
 
 
 def recover_refill_stock(view, screen, read_lines):
