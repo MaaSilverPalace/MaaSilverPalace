@@ -8,7 +8,17 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from msa import coffee, mission, orders, pc, pc_coffee, pc_hud, pc_orders, pc_ui
+from msa import (
+    coffee,
+    coffee_view,
+    mission,
+    orders,
+    pc,
+    pc_coffee,
+    pc_hud,
+    pc_orders,
+    pc_ui,
+)
 from msa.adb import DeviceError
 from msa.flow import Manual
 from msa.ledger import Ledger
@@ -668,7 +678,7 @@ def test_wide_heat_ocr_reads_the_central_gauge_and_keeps_the_right_button():
     assert not as_bgr(hud)[298, 924].any()
 
 
-def pc_result(amount=26, portions="13/13", *, have=206, rating=False, extra=(), read=None):
+def pc_result(amount=26, portions="13/13", *, have=206, rating=False, extra=(), read=None, confidence=1):
     view = page(
         ("营业完成", 639, 132), ("获得道具", 640, 270),
         ("跳过并退出", 412, 658), ("重新挑战", 639, 658), ("领取奖励", 865, 657),
@@ -677,6 +687,7 @@ def pc_result(amount=26, portions="13/13", *, have=206, rating=False, extra=(), 
     )
     if rating:
         view.hits.append(hit("经营评分", 573, 166))
+    view.hits = [replace(h, score=confidence) if h.text.startswith("消耗") else h for h in view.hits]
     image = Image.new("RGB", (1280, 720))
     image.paste("white", (524, 349, 537, 352))
     coffee.add_fields(view, read or (lambda _: str(amount)), image)
@@ -717,6 +728,26 @@ def test_pc_missing_price_crop_requires_a_clear_matching_caption():
     for weak in (replace(caption, score=.88), replace(caption, text="消耗：12"), None):
         view.hits[:] = [weak] if weak else []
         assert pc_coffee._result_cost(view, read, claim) is None
+
+
+def test_pc_peak_faint_price_needs_independent_evidence():
+    def result(coins="96000", crop="96", confidence=.83):
+        return pc_result(96, "48/50", have=112, extra=((coins, 640, 490),),
+                         read={(885, 613, 26, 22): crop}.get, confidence=confidence)
+
+    for view in (result(), result(crop="", confidence=.98)):
+        assert coffee.settlement(view, 2, claim=True, score=25158, portions=48)[0]["rewardCost"] == 96
+    for view in (result(""), result("98000"), result(crop=""), result(crop="98")):
+        assert coffee_view.settlement_terms(view)["cost"] == "96"
+        assert coffee_view.settlement_pending(view)
+    view = result()
+    view.hits.append(replace(hit("消耗：8", 488, 404), score=.83))
+    assert coffee_view.settlement_terms(view) is None
+    conflict = pc_result(100, "50/50", have=112, extra=(("98000", 640, 490),))
+    runner, taps = replay(conflict, conflict)
+    with pytest.raises(Manual, match="奖励金额"):
+        coffee._peak_selection(runner, {"score": 25158, "before": {"have": 112}, "options": {"reserve": 106}})
+    assert not taps
 
 
 def test_pc_peak_reads_separate_score_and_completed_count():
@@ -854,29 +885,37 @@ def test_pc_peak_queue_rechecks_receipts_before_starting_another_round(
     assert Ledger(runner.serial, runner.emit, tmp_path).latest("coffee")["state"] == "complete"
 
 
-@pytest.mark.parametrize("reserve,portions", [(37, 2), (0, 20)])
-def test_pc_next_peak_round_starts_at_affordable_quantity(tmp_path, reserve, portions):
+@pytest.mark.parametrize("have,reserve,portions", [(41, 37, 2), (41, 0, 20), (112, 106, 3)])
+def test_pc_next_peak_round_starts_at_affordable_quantity(tmp_path, have, reserve, portions):
     # After the first full 100-point redemption the client shows 20/50,
     # even though 25,050 PT earns 50 portions.
     frames = []
-    for selected in range(20, portions - 1, -1):
-        frames.extend([pc_result(selected * 2, f"{selected}/50", have=41)] * 2)
+    initial = min(50, have // 2)
+    for selected in range(initial, portions - 1, -1):
+        if selected == 48:
+            # Recorded 21:9 price caption score 0.830. One crop drops out.
+            frame = pc_result(96, "48/50", have=have, extra=(("96000", 640, 490),),
+                              read={(885, 613, 26, 22): "96"}.get, confidence=.83)
+            gap = pc_result(96, "48/50", have=have, read=lambda _: "", confidence=.83)
+            frames.extend([frame, gap, frame, frame])
+        else:
+            frames.extend([pc_result(selected * 2, f"{selected}/50", have=have)] * 2)
     assert coffee.settlement(frames[0], 2, score=25050)[1] == (412, 658)
     receipt = page(
         ("营业完成", 639, 132), ("获得道具", 640, 275), (str(portions * 2000), 640, 403),
         ("重新挑战", 809, 658), ("退出", 469, 658),
     )
     back = menu(True)
-    left = 41 - 2 * portions
+    left = have - 2 * portions
     back.hits = [h for h in back.hits if h.icon != "schedule"] + [hit(f"{left}/300", 1200, 40, "schedule")]
     r, taps = replay(*frames, receipt, receipt, receipt, back, back, back)
     book = Ledger(r.serial, r.emit, tmp_path)
-    row = book.preview("coffee", coffee.REPLAY, {"item": "峰值营业", "cost": 2, "have": 41},
+    row = book.preview("coffee", coffee.REPLAY, {"item": "峰值营业", "cost": 2, "have": have},
                        "preview", {"stage": "peak", "autoPeak": True, "reserve": reserve, "claimReward": True},
                        replay=True)
     row = book.save(row, "pending", "run", score=25050)
     coffee.claim_reward(r, book, row)
-    assert taps == [(530, 350)] * (20 - portions) + [(865, 657), (469, 658)]
+    assert taps == [(530, 350)] * (initial - portions) + [(865, 657), (469, 658)]
     saved = book.latest("coffee")
     assert saved["rewardClaimed"] and saved["claimCost"] == 2 * portions
     assert saved["after"]["have"] == left

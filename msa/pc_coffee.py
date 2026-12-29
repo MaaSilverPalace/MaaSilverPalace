@@ -230,14 +230,19 @@ def _unlocked(view, screen, stage):
         return label
 
 
+def peak_coins(view):
+    return screens.at(view, r"\d{4,6}", 640, 490, 20, 15, .92)
+
+
 def _result_cost(view, read, claim):
     """OCR can join the ticket icon and the price to the 消耗 caption."""
+    from .mission import peak_portions
     from .vision import Hit
 
     x, y = claim.point
     labels = [
         (h, m[1]) for h in view.hits
-        if not h.icon and h.score >= .85 and abs(h.point[0] - x) <= 94
+        if not h.icon and h.score >= (.80 if h.text.startswith("消耗") else .85) and abs(h.point[0] - x) <= 94
         and abs(h.point[1] - y + 42) <= 24
         and (m := re.fullmatch(r"(?:消耗[:：]?)?(\d{1,3})", h.text))
     ]
@@ -261,10 +266,20 @@ def _result_cost(view, read, claim):
     # matching crops separately so settlement_terms can veto a conflicting
     # caption even during a gap in the rest of the UI.
     readings = [s for rect in (box, check) if (s := read(rect))]
-    if len(readings) == 1 and labels and price.score >= .94 and price.text.startswith("消耗"):
-        readings.append(text)
-    if len(readings) == 2 and readings[0] == readings[1] and re.fullmatch(r"[1-9]\d?|100", readings[0]):
-        return Hit(readings[0], box, .87)
+    if len(readings) == 2:
+        if readings[0] == readings[1] and re.fullmatch(r"[1-9]\d?|100", readings[0]):
+            return Hit(readings[0], box, .87)
+        return None
+    if not labels or not price.text.startswith("消耗") or (readings and readings[0] != text):
+        return None
+    if readings and price.score >= .94:
+        return Hit(text, box, .87)
+    # The ticket can lower the caption score or obscure a crop. Require
+    # both independent peak fields before relaxing either check.
+    if ((readings or price.score >= .94) and (parts := peak_portions(view))
+            and (coins := peak_coins(view)) and text == str(parts[0] * 2)
+            and int(coins.text) == int(text) * 1000):
+        return Hit(text, box, .87)
 
 
 def _balance(view, read):
