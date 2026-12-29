@@ -15,6 +15,7 @@ from .adb import DeviceError, FocusLost
 from .ledger import control
 from .pc_display import DisplayPlan
 from .pc_window import (
+    CaptureNotReady,
     Channel,
     Desktop,
     WindowPaused,
@@ -542,7 +543,24 @@ class PCDevice:
             window = current
         self._check_start_deadline()
         window = prepare_window(self.desktop, window, self.wait, self.emit)
-        self.channel = Channel(self.desktop, window, self.wait)
+        # A visible client can precede its first capturable frame. Only the
+        # initial connection is retryable, never a capture or an input job.
+        for attempt in range(3):
+            try:
+                self.channel = Channel(self.desktop, window, self.wait)
+                break
+            except CaptureNotReady:
+                if attempt == 2:
+                    raise
+                self.emit("log", message="PC 截图通道尚未就绪，重新核对游戏窗口")
+                self.wait(.6)
+                self._check_start_deadline()
+                current = self.desktop.locate(self.game)
+                if not current or current.pid != window.pid or current.hwnd != window.hwnd:
+                    raise FocusLost("截图连接时游戏窗口已变化，已停止") from None
+                require_resolution(current)
+                self.desktop.guard(current)
+                window = current
         self._client = self.desktop.watch_client(window)
         self._startup_until = time.monotonic() + 120
         self.emit("info", **self.info())

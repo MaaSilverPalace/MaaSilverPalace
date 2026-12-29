@@ -104,6 +104,44 @@ class FakeDesktop:
             raise FocusLost("失焦")
 
 
+@pytest.mark.parametrize("failure", ["recover", "permanent", "replaced", "focus", "other", "deadline"])
+def test_only_initial_frame_pool_connection_can_retry(monkeypatch, failure):
+    device = pc.PCDevice.__new__(pc.PCDevice)
+    device.desktop = desktop = FakeDesktop()
+    device.game, device.emit, device.wait = "game", Mock(), Mock()
+    desktop.watch_client = Mock()
+    moved = replace(READY, size=(3440, 1440), origin=(0, 0), framed=False)
+    channel = Mock()
+    calls = []
+
+    def connect(_desktop, window, _wait):
+        calls.append(window)
+        if failure == "other":
+            raise DeviceError("权限")
+        if failure == "permanent" or len(calls) == 1:
+            desktop.window = replace(moved, pid=99) if failure == "replaced" else moved
+            if failure == "focus":
+                desktop.focused = lambda _: False
+            if failure == "deadline":
+                device.startup_deadline = pc.time.monotonic() - 1
+            raise pc.CaptureNotReady("截图通道")
+        return channel
+
+    monkeypatch.setattr(pc, "Channel", connect)
+    if failure == "recover":
+        device.prepare(None, False)
+        assert device.channel is channel and calls == [READY, moved]
+        desktop.watch_client.assert_called_once_with(moved)
+    else:
+        error = {"permanent": "截图通道", "replaced": "窗口已变化", "focus": "失焦",
+                 "other": "权限", "deadline": "超时"}[failure]
+        with pytest.raises(DeviceError, match=error):
+            device.prepare(None, False)
+        assert len(calls) == (3 if failure == "permanent" else 1)
+        desktop.watch_client.assert_not_called()
+    assert not channel.mock_calls and desktop.actions == ["activate"]
+
+
 @pytest.mark.parametrize("framed", [True, False])
 @pytest.mark.parametrize("size", [(1600, 1000), (1280, 960), (5120, 1440), (1920, 1040)])
 def test_wrong_size_is_reported_before_activation_or_input(monkeypatch, framed, size):

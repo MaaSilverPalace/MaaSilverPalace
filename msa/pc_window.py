@@ -47,6 +47,10 @@ class Window:
     framed: bool
 
 
+class CaptureNotReady(DeviceError):
+    """Initial FramePool connection failed before this channel sent any input."""
+
+
 class WindowPaused(FocusLost):
     """Only a verified, still-bound client can wait for visibility to return."""
 
@@ -359,7 +363,8 @@ class Channel:
         self.io = Win32Controller(window.hwnd, Capture.FramePool)
         if not self.io.set_screenshot_use_raw_size(True):
             raise DeviceError("无法使用原始窗口尺寸")
-        checked(self.io.post_connection())
+        if not self.io.post_connection().wait().succeeded:
+            raise CaptureNotReady("无法连接 PC 窗口截图通道，请检查窗口状态和运行权限")
 
     def guard(self, point=None):
         self.wait(0)
