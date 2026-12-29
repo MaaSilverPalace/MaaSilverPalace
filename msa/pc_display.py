@@ -71,6 +71,13 @@ def _label(values):
     return f'{values["ResolutionSizeX"]} × {values["ResolutionSizeY"]} {mode}'
 
 
+def _display_unchanged(path, before):
+    try:
+        return config.display_settings(path.read_bytes())[0] == before
+    except (OSError, ValueError):
+        return False
+
+
 def _matches_preset(current, applied):
     # The client can reopen exclusive fullscreen as borderless on exit.
     # Both dimensions and the last confirmed mode must still match our preset.
@@ -120,8 +127,9 @@ class DisplayPlan:
         try:
             result, _ = config.update(path, target, backups=folder / "backups", expected=raw)
         except (OSError, ValueError, subprocess.SubprocessError):
-            # A blocked preset change must not orphan an older recovery record.
-            if changing and path.read_bytes() == raw:
+            # A background save may touch unrelated INI fields. Roll back only
+            # the recovery marker when all six display values are unchanged.
+            if changing and _display_unchanged(path, current):
                 if saved:
                     _save(record, saved["original"], saved["applied"])
                 else:

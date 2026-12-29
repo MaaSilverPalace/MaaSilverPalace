@@ -130,6 +130,29 @@ def test_queue_keeps_game_settings_by_default(ini, tmp_path, monkeypatch):
     assert not folder.exists() and ini.read_bytes() == ORIGINAL
 
 
+@pytest.mark.parametrize("pending", [False, True])
+def test_rejected_start_preserves_recovery_after_unrelated_ini_edit(ini, tmp_path, monkeypatch, pending):
+    monkeypatch.setattr(pc, "check_stopped", lambda: None)
+    folder = tmp_path / "queue"
+    if pending:
+        DisplayPlan(start="wide-full").apply(ini, folder, closing=False)
+    changed = ini.read_bytes().replace(b"DesiredScreenWidth=1280", b"DesiredScreenWidth=1600")
+    update = pc.update
+
+    def concurrent_save(path, *args, **kwargs):
+        path.write_bytes(changed)
+        return update(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(pc, "update", concurrent_save)
+        with pytest.raises(ValueError, match="发生变化"):
+            DisplayPlan(start="1080-window").apply(ini, folder, closing=False)
+    assert ini.read_bytes() == changed
+    assert (folder / "restore.json").exists() == pending
+    DisplayPlan(exit="restore").apply(ini, folder, closing=True)
+    assert ini.read_bytes() == ORIGINAL.replace(b"DesiredScreenWidth=1280", b"DesiredScreenWidth=1600")
+
+
 def test_queue_restore_keeps_original_through_restart_and_other_changes(ini, tmp_path, monkeypatch):
     monkeypatch.setattr(pc, "check_stopped", lambda: None)
     folder = tmp_path / "queue"
