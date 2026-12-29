@@ -209,7 +209,7 @@ def _run_selection(session, kind, task, options):
             return message
         count += receipt["before"].get("cost", 1) if fill else 1
         after = receipt["after"]
-        runner.log(message)
+        # The desktop already displays the complete action for this receipt.
         if fill:
             person = receipt["before"]["person"]
             message = f"{person} · 已送 {count} 件，今日全账号还可送 {after['today']} 件，角色还可收 {after['limit']} 件"

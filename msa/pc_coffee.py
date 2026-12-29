@@ -103,8 +103,9 @@ def result_button(view, label):
 def clear_exit(view, *, peak_amount=None):
     """Return the PC receipt's exit only after the reward choice is gone."""
     if not view.pc or view.guard or view.transition or any(
-        re.search("购买|支付|充值|领取|补充|消耗|取消|是否|跳过|营业失败|兑换|确认", h.text)
-        for h in view.hits if not h.icon and h.score >= .6
+        h.icon in ("coffee_coin_pending", "coffee_coin_conflict")
+        or (not h.icon and h.score >= .6 and re.search("购买|支付|充值|领取|补充|消耗|取消|是否|跳过|营业失败|兑换|确认", h.text))
+        for h in view.hits
     ):
         return None
     if not (
@@ -245,11 +246,15 @@ def recover_coin_amount(view, read):
         if abs(y - center) > 15:
             continue
         # Read the complete label twice. Never derive it from price or portions.
-        amount = read((612, center - 8, 56, 17))
-        if (re.fullmatch(r"[1-9]" + hit.text, amount or "")
-                and int(amount) <= 100000 and int(amount) % 2000 == 0
-                and read((614, center - 7, 52, 17)) == amount):
-            view.hits[i] = replace(hit, text=amount)
+        amount, check = read((612, center - 8, 56, 17)), read((614, center - 7, 52, 17))
+        if not all(re.fullmatch(r"[1-9]\d{3,5}", s or "") and int(s) <= 100000
+                   and int(s) % 2000 == 0 for s in (amount, check)):
+            view.hits[i] = replace(hit, icon="coffee_coin_pending")
+        elif amount != check or amount[1:] != hit.text:
+            # The independent crops are reliable even if the original hit was weak.
+            view.hits[i] = replace(hit, icon="coffee_coin_conflict")
+        else:
+            view.hits[i] = replace(hit, text=amount, score=.94)
 
 
 def peak_coin_amounts(view):

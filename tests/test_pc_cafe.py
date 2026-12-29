@@ -861,6 +861,39 @@ def test_peak_rechecks_only_a_truncated_zero_suffix(center):
     assert recover("98000", []) == ("98000", 0)
 
 
+@pytest.mark.parametrize("score", [.90, .99])
+def test_partial_peak_reread_drops_the_old_pair_and_waits_for_two_frames(score):
+    clean = pc_result(100, "50/50", have=142, extra=(("100000", 640, 490),))
+    partial = pc_result(100, "50/50", have=142)
+    partial.hits.append(replace(hit("00000", 644, 490), score=score))
+    pc_coffee.recover_coin_amount(partial, Mock(side_effect=["100000", ""]))
+    row = {"score": 25350, "before": {"have": 142}, "options": {"reserve": 0}}
+    runner, taps = replay(clean, partial, clean, clean)
+    assert coffee._peak_selection(runner, row)[0]["rewardCost"] == 100
+    assert not taps
+    runner, taps = replay(clean, partial, clean, partial, partial, partial)
+    with pytest.raises(Manual):
+        coffee._peak_selection(runner, row)
+    assert not taps
+
+
+@pytest.mark.parametrize("values", [("100000", "98000"), ("98000", "100000")])
+@pytest.mark.parametrize("other_hit", [True, False])
+def test_conflicting_peak_crops_survive_weak_original_ocr(values, other_hit):
+    clean = pc_result(100, "50/50", have=142, extra=(("100000", 640, 490),))
+    bad = pc_result(100, "50/50", have=142, extra=(("100000", 640, 490),) if other_hit else ())
+    receipt = page(("营业完成", 639, 132), ("获得道具", 640, 275), ("100000", 640, 403),
+                   ("重新挑战", 809, 658), ("退出", 469, 658))
+    for view, y in ((bad, 490), (receipt, 406)):
+        view.hits.append(replace(hit("00000", 644, y), score=.90))
+        pc_coffee.recover_coin_amount(view, Mock(side_effect=values))
+    assert pc_coffee.clear_exit(receipt, peak_amount=100000) is None
+    runner, taps = replay(clean, bad, clean, clean)
+    with pytest.raises(Manual, match="奖励金额读数冲突"):
+        coffee._peak_selection(runner, {"score": 25350, "before": {"have": 142}, "options": {"reserve": 0}})
+    assert not taps
+
+
 @pytest.mark.parametrize("problem", ["duplicate", "cost_missing", "balance_missing"])
 def test_pc_peak_coin_conflict_vetoes_even_a_partial_frame(problem):
     clean = pc_result(100, "50/50", have=112, extra=(("100000", 640, 490),))

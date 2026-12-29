@@ -228,6 +228,8 @@ def test_pc_first_peak_resumes_only_matching_unpaid_result(tmp_path, fault):
         assert result == "done" and outcomes(events) == [("enter", "done"), ("coffee", "done")]
         assert final["state"] == "complete" and final["after"] == {"have": 0, "rewardCost": 100}
         assert dev.inputs == ([(469, 658)] if fault else [(865, 657), (469, 658)])
+        assert not any(k == "log" and e["message"] == final["message"] for k, e in events)
+        assert sum(k == "action" and e["item"]["state"] == "complete" for k, e in events) == 1
     elif fault == "receipt":
         assert result == "manual" and final["claimSent"] and dev.inputs == [(865, 657)]
     else:

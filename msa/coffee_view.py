@@ -359,6 +359,8 @@ def peak_summary(view):
 
 def settlement_terms(view, *, reserve=0, max_have=None):
     """Visible terms can veto a claim even on a frame too incomplete to authorize it."""
+    if view.pc and view.find("coffee_coin_conflict"):
+        raise Manual("峰值营业奖励金额读数冲突，未领奖")
     if view.guard or screens.unexpected_charge(view, allow_cost=True):
         return None
     # The exit and claim captions are mirrored. Use the opposite caption only
@@ -421,6 +423,8 @@ def settlement_terms(view, *, reserve=0, max_have=None):
 
 def settlement_pending(view):
     """Incomplete frames may shed the result classification along with a caption."""
+    if view.pc and view.find("coffee_coin_pending"):
+        return True
     prompt = any("需要耗费空闲行程领取" in h.text and h.score >= .9 for h in view.hits)
     if view.scene in ("reward", "unknown"):
         return prompt or any(h.text == "营业完成" for h in view.hits)
@@ -433,7 +437,7 @@ def settlement(view, price=4, *, claim=False, score=None, portions=None, auto_pe
     from .jobs import button
     from .mission import coffee_buttons, peak_portions
 
-    if view.scene != "coffee_result" or not any(
+    if view.scene != "coffee_result" or view.find("coffee_coin_pending") or not any(
         "需要耗费空闲行程领取" in h.text and h.score >= 0.9 for h in view.hits
     ):
         raise Manual("未核对到营业结算与行程提示")
