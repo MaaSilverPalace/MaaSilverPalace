@@ -651,20 +651,29 @@ def estate_fields(view, read, image=None):
         # crops must include the leading digit without clipping its left edge.
         (*_ESTATE_BONDS, (966, 28, 68, 25)), (1105, 40, 23, (1071, 28, 69, 25)),
     ):
-        if screens.amount(view, x, y, dx) is not None:
-            continue
         hits = [hit for hit in view.hits if not hit.icon
                 and abs(hit.point[0] - x) <= dx and abs(hit.point[1] - y) <= 9]
         left, top, w, h = box
-        if len(hits) == 1 and re.fullmatch(r"[1-9]\d{0,2}(?:[.，,]\d{3})+", hits[0].text):
+        if len(hits) == 1:
             old = hits[0]
-            # Faint first digits can read as 3 rather than 8. Only replace a
-            # weak reading when two full-length, comma-grouped crops agree.
+            text = old.text.replace(".", ",").replace("，", ",")
+            # Whole-frame OCR sometimes retains just the final three digits
+            # at high confidence. Check the full wallet, including its prefix.
+            tail = y == 40 and len(text) == 3 and text.isdigit()
+            grouped = r"[1-9]\d{0,2}(?:,\d{3})+"
+            if not tail and not re.fullmatch(grouped, text):
+                continue
+            if not tail and old.text == text and old.score >= (.94 if y == 40 else .87):
+                continue
             label = read((left + 1, top, w - 2, h - 3))
-            if (len(label) == len(old.text) and re.fullmatch(r"[1-9]\d{0,2}(?:,\d{3})+", label)
-                    and (old.score < .87 or label == old.text.replace(".", ",").replace("，", ","))
-                    and label == read((left + 2, top + 1, w - 2, h - 4))):
+            if not re.fullmatch(grouped, label):
+                continue
+            compatible = (label == text or (tail and label.endswith("," + text))
+                          or (old.score < .94 and label[1:] == text[1:]))
+            if compatible and label == read((left + 2, top + 1, w - 2, h - 4)):
                 view.hits[view.hits.index(old)] = Hit(label, old.box)
+            elif label != text:
+                view.hits.remove(old)
         elif y == 40 and not hits:
             # A short wallet balance may be undetected. Keep the leading edge
             # of the number in both crops, changing only the vertical margin.

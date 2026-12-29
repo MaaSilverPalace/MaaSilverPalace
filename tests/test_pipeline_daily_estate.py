@@ -233,12 +233,14 @@ def test_pc_estate_recovers_short_wallet_only_with_matching_crops(wallet):
     assert not dev.inputs
 
 
-@pytest.mark.parametrize("score,second,valid", [
-    (.82, "8,674", True), (.82, "3,674", False), (.95, "8,674", False),
+@pytest.mark.parametrize("raw,score,second,valid", [
+    ("3.674", .89, "8,674", True), ("3.674", .82, "3,674", False),
+    ("3.674", .95, "8,674", False), ("674", .99, "8,674", True),
+    ("674", .99, "", False), ("675", .99, "8,674", False),
 ])
-def test_pc_estate_rechecks_faint_grouped_balance(score, second, valid):
+def test_pc_estate_rechecks_faint_grouped_balance(raw, score, second, valid):
     view = pc_estate_board(bonds=5)
-    view.hits[4] = Hit("3.674", (1094, 35, 28, 11), score)
+    view.hits[4] = Hit(raw, (1094, 35, 28, 11), score)
     pc_ui.estate_fields(view, lambda box: ("8,674" if box[1] == 28 else second) if box[1] < 32 else "")
     info = screens.income(view)
     assert (info.coins if info else None) == (8674 if valid else None)
