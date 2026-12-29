@@ -89,6 +89,30 @@ def test_stale_device_input_is_discarded_without_advancing_rotation(monkeypatch,
     check_combat_frame()
 
 
+@pytest.mark.parametrize("after", [(177, 177), (173, 173), (177, 176)])
+def test_pc_countdown_rechecks_an_impossible_drop_without_poisoning_the_clock(monkeypatch, after):
+    # Knight trial at 21:9. 02:58.92 was read as 02:53.92 for a single frame.
+    live = replace(LIVE, seconds=178)
+    bad = replace(live, seconds=173)
+    device = Replay(live, bad, *(replace(live, seconds=s) for s in after), END, END)
+    device.is_pc = True
+    samples, attacks = [], []
+
+    def scan(_, frame, **kw):
+        samples.append(frame)
+        return frame
+
+    device.combat_action = lambda *_: attacks.append(len(samples))
+    monkeypatch.setattr(combat, "scan", scan)
+    if after[0] == 173:
+        with pytest.raises(Manual, match="倒计时变化异常"):
+            combat.fight(device.runner(), Practice(mode="basic"))
+        assert attacks == [1]
+    else:
+        combat.fight(device.runner(), Practice(mode="basic"))
+        assert attacks == [1, 4]
+
+
 @pytest.mark.parametrize("pause", [1, 26])
 def test_pc_pause_discards_pre_pause_finish_and_reacquires_the_same_fight(monkeypatch, pause):
     from msa.ui_stability import reset_observations

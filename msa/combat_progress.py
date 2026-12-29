@@ -100,14 +100,18 @@ class FightProgress:
 
     def observe(self, hud: Hud, now: float) -> HudUpdate:
         """Only ACTIVE and RECOVERED commit a new kill count and countdown."""
-        if hud.kills < self.kills or hud.seconds > self.remaining + 1:
+        gap = now - self.last_seen
+        # Don't store a single misread 02:53 as the reference for a 02:58
+        # clock. Reuse the same elapsed-time bound and recovery pair below.
+        fast_drop = (self.pc and not self.weekly and self.kills >= 0 and not self.rollback
+                     and gap < 4 and self.remaining - hud.seconds > gap + 3)
+        if hud.kills < self.kills or hud.seconds > self.remaining + 1 or fast_drop:
             if self.weekly or self.rollback or not living_hud(hud):
                 raise Manual("战斗进度或倒计时回退，停止输入")
             self.rollback = True
             self.interrupt()
             return HudUpdate.ROLLBACK
 
-        gap = now - self.last_seen
         recovering = self.kills >= 0 and (
             self.resumed_at is not None or (not self.weekly and (gap >= 4 or self.rollback))
         )
