@@ -338,9 +338,14 @@ class PCDevice:
             if self.desktop.executable(window.pid) is not None:
                 continue
             try:
-                check_stopped()
+                launchers = check_stopped()
             except ClientRunning:
                 return
+            # A failed path lookup alone does not prove the tray process exited.
+            if window.pid in launchers:
+                continue
+            if launchers:
+                raise DeviceError("检测到其他国服启动器进程，未重复启动")
             if self.desktop.locate(launcher, launcher=True) is not None:
                 break
             self.wait(0)
@@ -524,6 +529,13 @@ class PCDevice:
                     check_stopped()
                 except ClientRunning:
                     status_text = "游戏进程已启动，等待窗口"
+                    # Only a verified game process after our single Play click
+                    # proves progress. Anchor to that click, never to each poll.
+                    if (launch and self.startup_deadline is not None
+                            and deadline < started + self.startup_timeout):
+                        self._check_start_deadline()
+                        deadline = self.startup_deadline = started + self.startup_timeout
+                        status_text += "，从点击开始游戏起计时"
                 except (ValueError, OSError, subprocess.TimeoutExpired):
                     status_text = "等待游戏窗口，请查看官方启动器"
                 else:
@@ -663,6 +675,8 @@ class PCDevice:
             # FramePool is bound to this HWND. Only its physical origin can
             # move between monitors, never the dimensions of the client.
             self.channel.window = current
+            if old.framed != current.framed:
+                self.emit("info", **self.info())
             self.emit("log", message="游戏窗口已恢复，重新读取当前画面")
             return
         raise FocusLost("等待游戏窗口恢复超时，已停止输入")

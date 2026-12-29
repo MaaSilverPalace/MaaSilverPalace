@@ -137,7 +137,8 @@ class DisplayPlan:
             raise
         if result != target:
             raise ValueError("无法核实写入后的游戏分辨率，已保留备份")
-        if closing:
-            record.unlink(missing_ok=True)
+        if not closing:
+            return f"已写入 PC 启动预设 · {_label(result)}，实际显示以游戏窗口为准"
+        record.unlink(missing_ok=True)
         action = "已恢复" if choice == "restore" else "已设置"
         return f"{action} PC 游戏分辨率 · {_label(result)}"

@@ -190,7 +190,8 @@ def test_launcher_waiting_is_diagnosed_and_never_clicked(monkeypatch):
     assert taps == [(WINDOW, (1134, 588))]
 
 
-@pytest.mark.parametrize("after", ["ready", "waiting", "running", "tray", "dialog", "focus", "unknown"])
+@pytest.mark.parametrize("after", ["ready", "waiting", "running", "tray", "dialog", "focus", "unknown",
+                                   "hidden_pid", "new_pid"])
 def test_only_reopen_a_preexisting_stuck_launcher_once(monkeypatch, after):
     device, _, taps = setup_launcher(monkeypatch)
     desk = device.desktop
@@ -210,6 +211,11 @@ def test_only_reopen_a_preexisting_stuck_launcher_once(monkeypatch, after):
             raise pc.ClientRunning("loading")
         if after == "focus":
             desk.active = False
+        if after == "hidden_pid":
+            return frozenset({WINDOW.pid})
+        if after == "new_pid" and desk.request_close.called:
+            return frozenset({new.pid})
+        return frozenset()
 
     monkeypatch.setattr(pc, "check_stopped", Mock(side_effect=check))
     desk.request_close = Mock(side_effect=lambda w: setattr(desk, "window", None))
@@ -226,7 +232,7 @@ def test_only_reopen_a_preexisting_stuck_launcher_once(monkeypatch, after):
         with pytest.raises(DeviceError):
             start()
     assert device._open_launcher.call_count == int(after in ("ready", "waiting"))
-    assert desk.request_close.call_count == int(after in ("ready", "waiting", "tray"))
+    assert desk.request_close.call_count == int(after in ("ready", "waiting", "tray", "hidden_pid", "new_pid"))
     assert taps == ([(new, (1134, 588))] if after == "ready" else [])
 
 
@@ -284,6 +290,33 @@ def test_start_progress_distinguishes_process_from_window(monkeypatch):
     assert device._wait_for_client(None) == MOVED
     notes = [c.kwargs["message"] for c in device.emit.call_args_list]
     assert len(notes) == 2 and "尚未检测到游戏进程" in notes[0] and "进程已启动" in notes[1]
+    assert not taps
+
+
+@pytest.mark.parametrize("arrives", [True, False])
+def test_confirmed_game_process_credits_launcher_time_only_once(monkeypatch, arrives):
+    device, _, taps = setup_launcher(monkeypatch)
+    clock = [67.]
+    monkeypatch.setattr(pc.time, "monotonic", lambda: clock[0])
+    device.startup_timeout = 90
+    device.startup_deadline = 90
+    pc.check_stopped.side_effect = pc.ClientRunning("loading")
+
+    def wait(seconds):
+        clock[0] += seconds
+        if arrives and clock[0] >= 101:
+            device.desktop.game = MOVED
+        assert clock[0] <= 158
+
+    device.wait = wait
+    launch = WINDOW, SimpleNamespace(read=lambda _: PLAY)
+    if arrives:
+        assert device._wait_for_client(launch) == MOVED
+    else:
+        with pytest.raises(DeviceError, match="超时"):
+            device._wait_for_client(launch)
+        assert clock[0] == pytest.approx(157)
+    assert device.startup_deadline == pytest.approx(157)
     assert not taps
 
 

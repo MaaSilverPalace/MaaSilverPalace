@@ -77,7 +77,7 @@ public sealed partial class Workspace
     private void UpdateStartupTasks()
     {
         ExitTask.PcExitSettings=IsPc;
-        var startup=IsPc && PcStartDisplay!="keep" ? StartDisplays.First(d=>d.Key==PcStartDisplay).Label : "自动启动";
+        var startup=IsPc && PcStartDisplay!="keep" ? "启动预设 · "+StartDisplays.First(d=>d.Key==PcStartDisplay).Label : "自动启动";
         EnterTask.Describe(AutoLaunch ? $"{startup} · 超时 {TimeoutSeconds} 秒" : "需先手动打开游戏");
         ExitTask.Describe(IsPc && PcExitDisplay!="keep"
             ? "退出后 · "+ExitDisplays.First(d=>d.Key==PcExitDisplay).Label

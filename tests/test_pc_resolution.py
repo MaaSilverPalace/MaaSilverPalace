@@ -158,7 +158,8 @@ def test_queue_restore_keeps_original_through_restart_and_other_changes(ini, tmp
     folder = tmp_path / "queue"
     for start in ("1080-window", "1080-window", "1080-full", "wide-full"):
         plan = DisplayPlan.parse({"start": start, "exit": "restore"})
-        plan.apply(ini, folder, closing=False)
+        note = plan.apply(ini, folder, closing=False)
+        assert "启动预设" in note and "游戏窗口" in note
     settings, _ = pc.display_settings(ini.read_bytes())
     assert (settings["ResolutionSizeX"], settings["ResolutionSizeY"], settings["FullscreenMode"]) == (3440, 1440, 0)
     ini.write_bytes(ini.read_bytes().replace(b"1280", b"1600"))

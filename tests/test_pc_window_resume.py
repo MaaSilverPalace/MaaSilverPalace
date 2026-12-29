@@ -31,6 +31,7 @@ def game():
     u.IsIconic.return_value = False
     u.GetAncestor.return_value = WINDOW.hwnd
     d.executable = Mock(return_value=raw.game)
+    d.locate = lambda _: state.window
     d.read = lambda hwnd: state.window if hwnd == WINDOW.hwnd else replace(WINDOW, pid=86, hwnd=hwnd)
 
     def wait(seconds):
@@ -64,6 +65,8 @@ def test_resume_needs_two_stable_observations_of_same_client(game, case):
     state.tick = settle
     assert raw.screenshot() == moved
     assert state.elapsed == 1.5
+    updates = [c.kwargs.get("mode") for c in raw.emit.call_args_list if c.args == ("info",)]
+    assert updates == (["全屏模式"] if case == "fullscreen" else [])
     assert not u.SetForegroundWindow.called and not u.ShowWindowAsync.called
     assert not raw.channel.io.mock_calls
     raw.tap(102, 115)
