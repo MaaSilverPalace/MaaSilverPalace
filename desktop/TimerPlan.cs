@@ -353,8 +353,10 @@ public sealed partial class Workspace
            record.Steps.Select(s=>s.Key).SequenceEqual(run.CloseAfterRun ? [..run.Tasks,"exit"] : run.Tasks))
         {
             var detail=record.StepSummary;
-            if(record.Outcome=="失败" && string.IsNullOrWhiteSpace(detail) && record.Steps.All(s=>s.Unstarted))
-                detail=reason;
+            // A disabled task can already be marked skipped before the first worker event.
+            if(record.Outcome=="失败" && record.Steps is [{Unstarted:true},..] &&
+                record.Steps.All(s=>s.Unstarted || s.Skipped) && !string.IsNullOrWhiteSpace(reason) && !detail.Contains(reason))
+                detail=detail.Length==0 ? reason : reason+" · "+detail;
             outcome=record.DisplayOutcome+" · "+record.Duration+(string.IsNullOrWhiteSpace(detail) ? "" : " · "+detail);
         }
         try

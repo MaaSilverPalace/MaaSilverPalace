@@ -257,8 +257,8 @@ internal static class PlanningChecks
         var skipped=new Record("test","device","已完成","00:00",[
             new("enter","进入游戏","未执行","","skip"),new("warrant","侦探行令","已跳过","未开启行令领取","quota")
         ],[],serial,run!.Options,run.Source);
-        vm.FinishTimer(run,skipped,"");
-        Check(vm.TimerResult.Contains("已跳过") && vm.TimerResult.Contains("完成 0 项，跳过 1 项") &&
+        vm.FinishTimer(run,skipped,"任务已结束");
+        Check(!vm.TimerResult.Contains("任务已结束") && vm.TimerResult.Contains("已跳过") && vm.TimerResult.Contains("完成 0 项，跳过 1 项") &&
             vm.TimerResult.Contains("未开启行令领取"),"The timer reported successful entry as completed work.");
         var early=vm.TakeDue(due.AddDays(7))!;
         var failed=skipped with {Outcome="失败",Steps=[
@@ -266,6 +266,12 @@ internal static class PlanningChecks
         vm.FinishTimer(early,failed,"绑定设备不匹配");
         Check(vm.TimerResult.Contains("绑定设备不匹配") && !vm.TimerResult.Contains("进入游戏"),
             "A failure before the first task was lost or incorrectly blamed on game startup.");
+        var preSkipped=skipped with {Outcome="失败"};
+        vm.FinishTimer(vm.TakeDue(due.AddDays(14))!,preSkipped,"绑定设备不匹配");
+        Check(vm.TimerResult.Contains("绑定设备不匹配") && vm.TimerResult.Contains("未开启行令领取"),
+            "A locally skipped task hid the failure before the worker started.");
+        vm.FinishTimer(vm.TakeDue(due.AddDays(21))!,preSkipped,"未开启行令领取");
+        Check(vm.TimerResult.Split("未开启行令领取").Length==2,"Duplicate failure detail.");
 
         var oldBattle=legacy with {Revision=Guid.NewGuid(),Tasks=["enter","warrant","battle"],Battle=baseline.SingleBattle};
         File.WriteAllText(Path.Combine(store,"schedule.json"),JsonSerializer.Serialize(oldBattle));
