@@ -161,16 +161,18 @@ internal static class PlanningChecks
         static Workspace Open() => new() {Online=true, DeviceAddress=serial};
         var old=Open();
         old.SaveStartup(old.Startup with {Platform=1});
-        old.Hour=9;
-        old.Minute=15;
+        // A reopened window computes the next daily slot from the real clock.
+        var now=DateTime.Now;
+        var due=now.Date.AddMinutes((int)now.TimeOfDay.TotalMinutes+5);
+        old.Hour=due.Hour;
+        old.Minute=due.Minute;
         old.TimerEnabled=true;
         foreach(var day in old.Days) day.Selected=true;
         foreach(var row in old.QueueRows) row.Selected=row.Id!="exit";
         old.StabilizerMode=0;
         old.BattleCapIndex=12;
         old.CoffeeReserve=100;
-        var due=DateTime.Today.AddDays(1).AddHours(9).AddMinutes(15);
-        Check(old.SaveTimer(due.AddMinutes(-2)),old.TimerInfo);
+        Check(old.SaveTimer(now),old.TimerInfo);
         var latest=Open();
         latest.BattleCapIndex=3;
         latest.Tasks.Single(t=>t.Id=="gift").Selected=false;
@@ -258,6 +260,12 @@ internal static class PlanningChecks
         vm.FinishTimer(run,skipped,"");
         Check(vm.TimerResult.Contains("已跳过") && vm.TimerResult.Contains("完成 0 项，跳过 1 项") &&
             vm.TimerResult.Contains("未开启行令领取"),"The timer reported successful entry as completed work.");
+        var early=vm.TakeDue(due.AddDays(7))!;
+        var failed=skipped with {Outcome="失败",Steps=[
+            new("enter","进入游戏","未执行","","skip"),new("warrant","侦探行令","未执行","","skip")]};
+        vm.FinishTimer(early,failed,"绑定设备不匹配");
+        Check(vm.TimerResult.Contains("绑定设备不匹配") && !vm.TimerResult.Contains("进入游戏"),
+            "A failure before the first task was lost or incorrectly blamed on game startup.");
 
         var oldBattle=legacy with {Revision=Guid.NewGuid(),Tasks=["enter","warrant","battle"],Battle=baseline.SingleBattle};
         File.WriteAllText(Path.Combine(store,"schedule.json"),JsonSerializer.Serialize(oldBattle));

@@ -353,6 +353,8 @@ public sealed partial class Workspace
            record.Steps.Select(s=>s.Key).SequenceEqual(run.CloseAfterRun ? [..run.Tasks,"exit"] : run.Tasks))
         {
             var detail=record.StepSummary;
+            if(record.Outcome=="失败" && string.IsNullOrWhiteSpace(detail) && record.Steps.All(s=>s.Unstarted))
+                detail=reason;
             outcome=record.DisplayOutcome+" · "+record.Duration+(string.IsNullOrWhiteSpace(detail) ? "" : " · "+detail);
         }
         try
