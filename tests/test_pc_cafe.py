@@ -771,6 +771,16 @@ def test_peak_keeps_one_regeneration_limit_during_a_short_read(result):
     with pytest.raises(Manual, match="行程"):
         coffee._stable_schedule(runner, read, result=result)
     assert not taps
+    if not result:
+        partial = frame(168)
+        partial.hits = [h for h in partial.hits if h.icon != "coffee_start"]
+        runner, taps = replay(partial, frame(169), frame(169))
+        assert coffee._stable_schedule(runner, read)[0]["have"] == 169
+        assert not taps
+        runner, taps = replay(partial, frame(169), frame(170), frame(170))
+        with pytest.raises(Manual, match="行程"):
+            coffee._stable_schedule(runner, read)
+        assert not taps
 
 
 @pytest.mark.parametrize("claim", [False, True])

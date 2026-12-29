@@ -14,6 +14,7 @@ from tests.pipeline_daily_replay import (
     _make_runner,
     hit,
     mail_view,
+    pc_city_view,
     pc_esc_menu_view,
     pc_estate_board,
 )
@@ -180,3 +181,102 @@ def test_partial_activity_keeps_its_count_when_next_round_fails(tmp_path, monkey
     assert outcomes(events) == [("enter", "done"), ("coffee", "manual")]
     assert "峰值营业 1 局" in events[-1][1]["message"] and "行程读数冲突" in events[-1][1]["message"]
     assert dev.inputs == [(500, 550)]
+
+
+@pytest.mark.parametrize("fault", ["", "gift", "coffee", "balance"])
+def test_pc_queue_from_selected_gift_requires_each_receipt(tmp_path, monkeypatch, fault):
+    """Start at a selected card. Only the timed order itself is simulated."""
+    from msa import orders
+    from tests.pipeline_warrant_replay import _pc_roam_guide_view, _pc_warrant_log
+    from tests.test_pc_adaptation import cafe_pages, menu
+    from tests.test_pc_cafe import menu as cafe_menu
+    from tests.test_pc_cafe import pc_result
+    from tests.test_pc_layout import hit as label
+    from tests.test_pc_layout import page, training
+    from tests.test_pc_visitors import WHO, _highlighted_gift, inventory
+
+    selected = _highlighted_gift(9)
+    confirmed = inventory(today=11, quota=1 if fault == "gift" else 2, trust="1990/2500")
+    city, panel = pc_city_view(), menu()
+    summary, places, cafe = cafe_pages()
+    energy = training()
+    energy.hits[-1] = label("240/240+", 1079, 38)
+
+    def peak(have):
+        view = cafe_menu(True)
+        view.hits = [replace(h, text=f"{have}/300") if "/300" in h.text else h for h in view.hits]
+        return view
+
+    def serve(runner, submitted, goal, **_):
+        submitted(1, "果香型、小杯", 615)
+        dev.frames = [page(("营业完成", 639, 132), ("经营评分", 638, 326), ("615", 639, 355),
+                           ("完成订单数量", 482, 433), ("1", 481, 463), ("完成时间", 789, 433),
+                           ("1:58", 791, 464), ("点击空白处继续", 639, 668))]
+        return 1
+
+    monkeypatch.setattr(orders, "serve", serve)
+    after = replace(summary, hits=[*summary.hits[:-1], label("1/300", 1090, 40)])
+    paths = {
+        (1168, 658): confirmed,
+        (640, 267): places,
+        (121, 522): cafe,
+        (1079, 657): peak(3),
+        (1107, 636): page(("咖啡豆", 984, 109), ("杯型", 976, 259), ("果香型", 1004, 228),
+                          ("木香型", 1197, 229), ("大杯", 1198, 379), ("1:02", 640, 33)),
+        (639, 668): pc_result(2, "1/1", have=3),
+        (865, 657): page(("营业完成", 639, 132), ("获得道具", 640, 275),
+                         ("6000" if fault == "coffee" else "2000", 640, 403),
+                         ("重新挑战", 809, 658), ("退出", 469, 658)),
+        (469, 658): peak(3 if fault == "balance" else 1),
+        (1028, 243): _pc_roam_guide_view(has_row=False, score="80"),
+        ("key", "L"): _pc_warrant_log(claimed=(0,)),
+        (1056, 40): page(("空闲行程补充", 386, 193), ("选择空闲行程补充方式", 440, 232),
+                         ("下次恢复00:00:10完全恢复119:12:10", 626, 462), ("1/300", 1121, 40),
+                         ("取消", 525, 508), ("确认", 754, 507)),
+        (525, 508): after,
+    }
+
+    def on_input(action, dev):
+        if action[0] == "back":
+            dev.frames = [panel if dev.frames[-1] is city else city]
+        elif action == ("key", "F2"):
+            dev.frames = [_pc_roam_guide_view(has_row=True, score="60") if runner.task == "roam" else energy]
+        elif action == ("tap", 300, 398):
+            start = replace(summary, hits=[*summary.hits[:-1], label("3/300", 1090, 40)])
+            dev.frames = [start if dev.inputs.count((300, 398)) == 1 else after]
+        else:
+            dev.frames = [paths.pop(dev.inputs[-1])]  # Any replay or extra tap fails.
+
+    runner, dev, events, _ = _make_runner(
+        [selected], is_pc=True, serial="pc-cn-1",
+        options=TaskOptions(warrant_tabs=("day",), claim_warrant=True), on_input=on_input,
+    )
+    data = {"op": "run", "tasks": ["gift", "coffee", "roam", "warrant"], "reportSchedule": True,
+            "activities": {
+                "gift": {"reserve": 0, "recipient": WHO, "rarity": "purple", "count": 1, "fillDaily": True},
+                "coffee": {"stage": "peak", "autoPeak": True, "claimReward": True, "reserve": 0},
+            }}
+    result = run_pipeline(runner, data, root=tmp_path)
+    book = Ledger(runner.serial, runner.emit, tmp_path)
+    sent, brewed = book.latest("gift"), book.latest("coffee")
+    assert dev.inputs[0] == (1168, 658) and dev.inputs.count((1168, 658)) == 1
+    assert sent["before"]["slot"] == 642 and sent["before"]["cost"] == 1
+    if fault == "gift":
+        assert result == "manual" and outcomes(events) == [("enter", "done"), ("gift", "manual")]
+        assert sent["state"] == "pending" and not brewed and len(dev.inputs) == 1
+        return
+
+    assert sent["state"] == "complete" and sent["after"]["limit"] == 2
+    assert dev.inputs.count((1107, 636)) == dev.inputs.count((865, 657)) == 1
+    expected = [("enter", "done"), ("gift", "done")]
+    if fault:
+        assert result == "manual" and outcomes(events) == expected + [("coffee", "manual")]
+        assert brewed["state"] == "pending" and ("key", "F2") not in dev.inputs
+        return
+
+    assert result == "done" and outcomes(events) == expected + [
+        ("coffee", "done"), ("roam", "done"), ("warrant", "empty"), ("resources", "done"),
+    ]
+    assert brewed["state"] == "complete" and brewed["after"] == {"have": 1, "rewardCost": 2}
+    assert not paths and dev.inputs.count(("key", "F2")) == 2
+    assert [key for key, _ in events if key in {"energy_clock", "schedule"}] == ["energy_clock", "schedule"]

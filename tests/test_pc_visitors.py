@@ -261,7 +261,7 @@ def test_office_dialogue_when_ocr_joins_caption_with_icon(key_y, action):
             assert not pc_gift.office_action(view)
 
 
-def inventory(*, selected=False, today=8, quota=2):
+def inventory(*, selected=False, today=8, quota=2, trust="60/500"):
     view = page(
         ("赠送礼物", 101, 37),
         ("默契等级", 1158, 119),
@@ -269,7 +269,7 @@ def inventory(*, selected=False, today=8, quota=2):
         (WHO + "今日可接受", 1136, 456),
         (str(quota), 1127, 483),
         (f"今日可赠送：{today}", 1140, 514),
-        ("60/500", 1168, 222),
+        (trust, 1168, 222),
     )
     if selected:
         view.hits += [
@@ -510,6 +510,94 @@ def test_compact_inventory_reads_both_rows_below_the_dim_upper_edge(shade):
     else:
         with pytest.raises(Manual):
             gifting.candidate(view)
+
+
+def _highlighted_gift(index, *, change="", offset=0):
+    """Compact PC strip. Selection clips the centre of the purple gradient to white."""
+    view = page(
+        ("赠送礼物", 99, 42), ("默契等级", 1191, 109), (WHO, 1037, 154),
+        (WHO + "今日可接受", 1187, 481), ("今日可赠送：12", 1193, 536),
+        ("1890/2500", 1189, 194), ("+100", 1144, 193), ("礼物名称", 157, 445),
+        ("可作为礼物赠送，提升与赠礼角色的默契", 237, 466),
+        ("清空选择", 992, 657), ("赠送", 1168 + offset, 658),
+    )
+    image = Image.new("RGB", view.size)
+    draw = ImageDraw.Draw(image)
+    for i in range(16):
+        if change == "hole" and i == 3:
+            continue
+        x = round(73 + 63.2 * i)
+        draw.line((x - 23, 568, x + 23, 568), fill=(54, 54, 52))
+        draw.rectangle((x - 24, 618, x + 24, 619), fill=(175, 128, 245))
+    x = round(73 + 63.2 * index)
+    draw.rectangle((x - 24, 618, x + 24, 619), fill=(228, 185, 250))
+    if change != "no_edge":
+        draw.rectangle((x - 24, 618, x - 20, 619), fill=(213, 165, 250))
+    if change == "gold":
+        draw.rectangle((x - 24, 618, x + 24, 619), fill=(255, 210, 96))
+    if change != "no_outline":
+        draw.line((x - 25, 621, x + 25, 621), fill=(190, 189, 168))
+        draw.line((x - 25, 622, x + 25, 622), fill=(255, 255, 226))
+    if change != "no_badge":
+        draw.rectangle((x + 9, 565, x + 33, 589), fill="white")
+        draw.line((x + 16, 577, x + 26, 577), fill="black")
+    crops = {(1154, 492): "3/3", (1156, 491): "3", (x - 5, 598): "1/5",
+             (x - 6, 597): "1/6" if change == "stock" else "1/5"}
+    gifting.add_fields(view, image, lambda rect: crops.get(rect[:2], ""))
+    return view
+
+
+@pytest.mark.parametrize("index", [0, 9, 15])
+def test_pc_highlighted_card_keeps_the_row_after_a_gap(index):
+    x = round(73 + 63.2 * index)
+    chosen = _highlighted_gift(index)
+    assert len([h for h in chosen.hits if h.icon == "gift_purple"]) == 16
+    runner, taps = replay(chosen, _highlighted_gift(index, change="no_outline"), chosen,
+                          _highlighted_gift(index, offset=3))
+    before, point = gifting._single_selection(
+        runner, 0, "purple", WHO, None, known={"slot": x, "quality": "gift_purple"})
+    assert (before["slot"], before["have"], before["gain"], point) == (x, 5, "+100", (1171, 658))
+    assert not taps
+
+
+@pytest.mark.parametrize("change", ["hole", "no_outline", "no_badge", "no_edge", "gold", "stock"])
+def test_pc_highlight_does_not_authorize_a_missing_or_different_card(change):
+    bad = _highlighted_gift(9, change=change)
+    runner, taps = replay(*[bad] * 6)
+    with pytest.raises(Manual):
+        gifting._single_selection(runner, 0, "purple", WHO, None,
+                                  known={"slot": 642, "quality": "gift_purple"})
+    assert not taps
+
+
+@pytest.mark.parametrize("change", ["quality", "slot", "person", "item", "limit", "daily", "amount", "unstable"])
+def test_pc_start_on_selected_gift_keeps_visible_terms_across_a_gap(tmp_path, change):
+    first = _highlighted_gift(9)
+    gap = _highlighted_gift(9, change="no_outline")
+    changed = _highlighted_gift(10 if change == "slot" else 9, change="gold" if change == "quality" else "")
+    if change in {"person", "item", "limit", "daily", "amount"}:
+        altered = {
+            "person": (WHO, "馨西亚二世"), "item": ("礼物名称", "其他礼物"),
+            "limit": ("3", "2"), "daily": ("今日可赠送：12", "今日可赠送：11"), "amount": ("1/5", "1/4"),
+        }
+        old, new = altered[change]
+        changed.hits = [replace(h, text=new) if h.text == old else h for h in changed.hits]
+    frames = [gap, first] * 4 if change == "unstable" else [gap, changed, first, first]
+    runner, taps = replay(first, *frames)
+    book = Ledger(runner.serial, runner.emit, tmp_path)
+    with pytest.raises(Manual):
+        gifting.run(runner, book, {"tab": "gift"}, "run", {"recipient": WHO, "rarity": "purple"}, None)
+    assert not taps and not book.latest("gift")
+
+
+def test_pc_selected_card_rechecks_missing_quality_without_selecting_again(tmp_path):
+    first = _highlighted_gift(9)
+    after = inventory(today=11, quota=2, trust="1990/2500")
+    runner, taps = replay(first, _highlighted_gift(9, change="no_edge"), first,
+                          _highlighted_gift(9, offset=3), after, after)
+    book = Ledger(runner.serial, runner.emit, tmp_path)
+    gifting.run(runner, book, {"tab": "gift"}, "run", {"recipient": WHO, "rarity": "purple"}, None)
+    assert taps == [(1171, 658)] and book.latest("gift")["state"] == "verified"
 
 
 @pytest.mark.parametrize("strategy, preferred", [("favorite", 150), ("purple", 86), ("gold", 150)])

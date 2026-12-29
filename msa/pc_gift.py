@@ -197,9 +197,14 @@ def _compact_cards(screen):
     """
     import numpy as np
 
-    strip = np.asarray(screen.crop((0, 567, 1280, 622)).convert("RGB"), dtype=int)
+    strip = np.asarray(screen.crop((0, 567, 1280, 623)).convert("RGB"), dtype=int)
     bottom = strip[51:53]
-    vivid = (bottom.max(axis=2) > 190) & (np.ptp(bottom, axis=2) > 75)
+    bright, chroma = bottom.max(axis=2), np.ptp(bottom, axis=2)
+    vivid = (bright > 190) & (chroma > 75)
+    # The two-row selection outline lifts the fill towards white. Require
+    # the outline directly below the bar before accepting its paler pixels.
+    outline = (strip[54].min(axis=1) > 145) & (strip[55].min(axis=1) > 200)
+    vivid |= outline & (bright > 230) & (chroma > 50)
     xs = np.flatnonzero(vivid.all(axis=0))
     if not xs.size:
         return []
@@ -376,6 +381,13 @@ def add_fields(view, screen, read):
                 :3
             ]
 
+        badge = (
+            all(
+                min(pixel(dx, dy)) > 225
+                for dx, dy in ((26, -29), (26, -14), (15, -21), (37, -21))
+            )
+            and max(pixel(26, -21)) < 110
+        )
         heart = [pixel(-19, -18), pixel(-11, -15), pixel(-12, -8)]
         quality = _quality([pixel(-8, 29), pixel(6, 29)])
         if not quality and (cy, w) == (594, 54):
@@ -384,18 +396,17 @@ def add_fields(view, screen, read):
             quality = _quality([
                 screen.getpixel((cx + dx, y))[:3] for y in (618, 619) for dx in (-6, 5)
             ])
+            if not quality and badge and min(screen.getpixel((cx, 622))[:3]) > 200:
+                # The darker end of the selected gradient retains its original
+                # hue even when the centre clips. Keep the same quality test.
+                quality = _quality([
+                    screen.getpixel((cx + dx, y))[:3] for y in (618, 619) for dx in (-23, -21)
+                ])
         loved = all(r > 220 and 70 < g < 155 and 70 < b < 155 for r, g, b in heart)
         if quality:
             view.hits.append(Hit("偏好" if loved else "普通", rect, 1, quality))
             if quality == "gift_purple" and loved:
                 view.hits.append(Hit("偏好礼物", rect, 1, "gift_choice"))
-        badge = (
-            all(
-                min(pixel(dx, dy)) > 225
-                for dx, dy in ((26, -29), (26, -14), (15, -21), (37, -21))
-            )
-            and max(pixel(26, -21)) < 110
-        )
         amount = screens.at(
             view, r"[1-9]\d?/[1-9]\d{0,2}", cx + 10, cy + 17, 20, 12, 0.93
         )

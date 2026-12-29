@@ -92,6 +92,9 @@ def _stable_schedule(runner, read, *, result=False, reserve=0, previous=None, ma
             return None
         reading = read(view)
         if reading is None:
+            # A fading start button does not invalidate a legible ticket count.
+            if not result and view.pc and view.scene == "coffee_peak" and (balance := _menu_balance(view)):
+                allowed = check_change(allowed, balance[0])
             return None
         current, point = reading
         if last is not None and last != current and not _regenerated(last, current):

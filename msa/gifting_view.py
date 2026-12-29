@@ -514,6 +514,9 @@ def selected(view, slot=0, rarity="", *, known=None):
         else _rarity_points(view, rarity) if rarity
         else [h.point for h in view.hits if h.icon == "gift_choice"]
     )
+    if view.pc and marks and rarity and not slot:
+        # A neighbouring card's colour says nothing about a fading selection.
+        allowed = [p for p in allowed if near(marks[0], p, 4)]
     if (len(marks) > 1
             or (marks and any(allowed) and not any(p and near(marks[0], p, 4) for p in allowed))
             or (amount and not re.fullmatch(r"1/[1-9]\d{0,2}", amount))
@@ -530,11 +533,12 @@ def selected(view, slot=0, rarity="", *, known=None):
         "trust": icon(view, "trust"), "gain": gain,
     }
     if known is not None:
-        if marks and known.get("quality") and any(
-            h.icon in {"gift_purple", "gift_gold"} and h.icon != known["quality"]
-            and near(h.point, marks[0], 4) for h in view.hits
-        ):
-            raise Manual("所选礼物品质已变化，未赠送")
+        # Starting on a preselected card skips the inventory preview.
+        if marks:
+            for h in view.hits:
+                if (h.icon in {"gift_purple", "gift_gold"} and near(h.point, marks[0], 4)
+                        and known.setdefault("quality", h.icon) != h.icon):
+                    raise Manual("所选礼物品质已变化，未赠送")
         for key, value in before.items():
             if value is None or value == "":
                 continue
