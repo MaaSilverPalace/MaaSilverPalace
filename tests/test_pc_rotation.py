@@ -377,6 +377,26 @@ def test_pc_rotation_timer_survives_only_a_same_fighter_animation(monkeypatch, g
     assert inputs.party.candidate(None, restored.hp, elapsed + .2, pc=True) == (2 if gap == "animation" else None)
 
 
+def test_pc_ammo_preview_preserves_the_combo_but_not_old_reserves(monkeypatch):
+    runner = Mock(battle_total=2)
+    runner.clock.return_value = 10.9
+    progress = combat.FightProgress(0, pc=True, weekly=False)
+    team = party.Party(maximum=9085, seen=(1,), reactor_seen=True)
+    rotation = Rotation("party")
+    inputs = combat.FightInputs(runner, Practice(mode="party"), progress, rotation, team)
+    inputs.active_since = 0
+    ready = Controls(DETECTIVE, skill=True, rounds=6, pc=True, gravity=20)
+    assert play(rotation, ready, 10) == WAIT
+    assert play(rotation, ready, 10.6).name == "技能"
+    monkeypatch.setattr(pc_hud, "visible_timer", lambda _: True)
+    monkeypatch.setattr(hud, "pc_controls", lambda _: replace(ready, rounds=5))
+    assert combat._capture_battle_frame(runner, progress, inputs) is None
+    assert rotation.feedback.first == 10.9 and not team.reactor_seen
+    monkeypatch.setattr(party, "pc_reserves", lambda _: (1,))
+    assert team.candidate(None, "2000/9085", 11.3, pc=True) is None
+    assert team.candidate(None, "2000/9085", 11.9, pc=True) == 1
+
+
 def test_pc_wheel_discards_candidates_during_a_health_recheck(monkeypatch):
     team = party.Party()
     hp = "8393/9085"
@@ -419,10 +439,25 @@ def test_pc_wheel_recognizes_lead_and_rotates_past_unknown_roles(monkeypatch):
         device.combat_action(Move("切换角色", point=(1143, 157)), 65)
 
 
-def test_pc_fourth_member_needs_a_living_portrait_and_a_stable_keycap():
+def test_pc_reserve_key_can_shift_a_pixel_but_strokes_must_move_together():
+    a = np.zeros((720, 1280, 3), dtype=np.uint8)
+    a[521:551, 117:147] = [220, 128, 50]
+    a[525:535, 120:130] = 245
+    team = party.Party(maximum=9085)
+    for i, offsets in enumerate(((0, 0, 0, 0), (0, 0, 1, 1), (1, 1, 1, 1), (0, 0, 0, 0))):
+        a[546:560, 116:132] = 0
+        for (x, y), dx in zip(((6, 3), (6, 6), (7, 8), (7, 10)), offsets):
+            a[546 + y, 116 + x + dx] = 195
+        image = Image.fromarray(a)
+        assert party.pc_reserves(image) == (() if i == 1 else (1,))
+        assert team.candidate(image, "8393/9085", 12 + i * .3, pc=True) == (1 if i == 3 else None)
+
+
+@pytest.mark.parametrize("dx", [0, 1])
+def test_pc_fourth_member_needs_a_living_portrait_and_a_stable_keycap(dx):
     a = np.zeros((720, 1280, 3), dtype=np.uint8)
     for x, y in ((7, 3), (7, 5), (8, 6), (5, 9), (8, 10)):
-        a[599 + y, 182 + x] = 198
+        a[599 + y, 182 + x + dx] = 198
     # No portrait, then a defeated portrait, then a lit dark-haired reserve.
     assert not party.pc_reserves(Image.fromarray(a))
     a[573:595, 183:213] = 216
@@ -447,7 +482,7 @@ def test_pc_fourth_member_needs_a_living_portrait_and_a_stable_keycap():
     with pytest.raises(pc.DeviceError):
         device.combat_action(replace(move, slot=5), 65)
     # An active portrait covering the keycap does not authorize a swap.
-    a[602:604, 185:193] = 200
+    a[602:604, 185 + dx:193 + dx] = 200
     assert not party.pc_reserves(Image.fromarray(a))
 
 

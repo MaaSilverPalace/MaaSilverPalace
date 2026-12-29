@@ -158,6 +158,8 @@ def _capture_battle_frame(runner, progress, inputs):
         if seen - tick <= 0.8 and pc_hud.visible_timer(image):
             sampled = pc_controls(image)
             if progress.finish_total is None and feedback.preview(sampled, seen - inputs.active_since):
+                # An ammo preview skips the roster and health checks.
+                inputs.party.interrupt()
                 inputs.next_frame = seen + 0.04
                 return None
     view_out = {} if progress.pc else None

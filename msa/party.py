@@ -43,22 +43,22 @@ def pc_reserves(image):
         (4, 198, 588, 189, 606, ((7, 3), (7, 5), (8, 6), (5, 9), (8, 10))),
     ):
         portrait = np.asarray(image.crop((x - 15, y - 15, x + 15, y + 15)))
-        cap = np.asarray(
-            image.crop((key_x - 7, key_y - 7, key_x + 8, key_y + 7)).convert("L")
-        )
-        # The right portrait can be mostly dark hair. Verify the negative
-        # space around the 4 as well, so the active portrait cannot match.
-        if slot == 4:
-            background = ((4, 3), (9, 4), (3, 7), (11, 9), (6, 11), (10, 6))
-            if sum(cap[j, i] < 90 for i, j in background) < 5:
+        color = (portrait.max(2) - portrait.min(2)).mean()
+        if color <= (13 if slot == 4 else 20) or (portrait.min(2) > 180).sum() <= 15:
+            continue
+        # The wheel can settle one pixel to the right. Move the digit and
+        # its negative space together, never mix strokes from two positions.
+        strip = np.asarray(image.crop((key_x - 7, key_y - 7, key_x + 9, key_y + 7)).convert("L"))
+        for dx in (0, 1):
+            cap = strip[:, dx:dx + 15]
+            if (cap < 82).sum() <= 82 or sum(cap[j, i] > 115 for i, j in strokes) < len(strokes) - 1:
                 continue
-        if (
-            (portrait.max(2) - portrait.min(2)).mean() > (13 if slot == 4 else 20)
-            and (portrait.min(2) > 180).sum() > 15
-            and (cap < 82).sum() > 82
-            and sum(cap[j, i] > 115 for i, j in strokes) >= len(strokes) - 1
-        ):
+            if slot == 4:
+                background = ((4, 3), (9, 4), (3, 7), (11, 9), (6, 11), (10, 6))
+                if sum(cap[j, i] < 90 for i, j in background) < 5:
+                    continue
             result.append(slot)
+            break
     return tuple(result)
 
 
