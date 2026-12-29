@@ -269,7 +269,9 @@ def _result_cost(view, read, claim):
     # Let a clear full caption replace one missing crop. Preserve two
     # matching crops separately so settlement_terms can veto a conflicting
     # caption even during a gap in the rest of the UI.
-    readings = [s for rect in (box, check) if (s := read(rect))]
+    # The ticket's slanted edge sometimes turns "56" into "'56". Discard
+    # that entire crop, never strip characters to manufacture a price.
+    readings = [s for rect in (box, check) if (s := read(rect)) and s.isdecimal()]
     if len(readings) == 2:
         if readings[0] == readings[1] and re.fullmatch(r"[1-9]\d?|100", readings[0]):
             return Hit(readings[0], box, .87)

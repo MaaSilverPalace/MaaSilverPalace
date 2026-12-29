@@ -730,6 +730,16 @@ def test_pc_missing_price_crop_requires_a_clear_matching_caption():
         assert pc_coffee._result_cost(view, read, claim) is None
 
 
+@pytest.mark.parametrize("second,verified", [("'56", True), ("", True), ("58", False), ("756", False)])
+def test_pc_peak_ticket_edge_is_not_a_second_price(second, verified):
+    digits = {(886, 613, 32, 21): "56", (885, 613, 26, 22): second}
+    view = pc_result(56, "28/50", have=113, extra=(("56000", 641, 490),), read=digits.get, confidence=.984)
+    assert coffee_view.settlement_pending(view) is not verified
+    if verified:
+        end, _ = coffee.settlement(view, 2, score=25164, portions=28, claim=True)
+        assert end == {"have": 113, "rewardCost": 56}
+
+
 def test_pc_peak_faint_price_needs_independent_evidence():
     def result(coins="96000", crop="96", confidence=.83):
         return pc_result(96, "48/50", have=112, extra=((coins, 640, 490),),
