@@ -673,6 +673,21 @@ def validate(settings, intent):
         raise ValueError("本次战斗的奖励档位尚未确认")
 
 
+def next_round_stop(runner, settings, route, number, after, start):
+    """Check the next stage before touching the current difficulty screen."""
+    current = energy.balance(after)
+    if route and energy_cost(route[number]) == 60:
+        # The weekly gate and its refill check both require 60.
+        settings = replace(settings, reward="double")
+    remaining = runner.battle_budget
+    if remaining < energy.minimum(settings):
+        return f"已完成 {number} 局 · 消耗 {start - remaining} 精力，已达预算上限"
+    if not energy.choose(settings, current, remaining) and not energy.may_restore(
+        runner, settings, current, remaining
+    ):
+        return f"已完成 {number} 局 · 预计剩余精力 {after}，已达到预留限制"
+
+
 def run_battles(runner, settings, root=USER):
     single = getattr(runner, "single_stage", None)
     try:
@@ -744,6 +759,8 @@ def run_battles(runner, settings, root=USER):
         runner.log(last)
         if number == limit:
             break
+        if stop := next_round_stop(runner, settings, route, number, after, start):
+            return "done", stop
         if (
             route
             and route[number] != runner.battle_name
@@ -753,16 +770,6 @@ def run_battles(runner, settings, root=USER):
             from .combat_nav import close_difficulty
 
             close_difficulty(runner)
-        current = energy.balance(after)
-        if runner.battle_budget < unit:
-            return (
-                "done",
-                f"已完成 {number} 局 · 消耗 {start - runner.battle_budget} 精力，已达预算上限",
-            )
-        if not energy.choose(
-            settings, current, runner.battle_budget
-        ) and not energy.may_restore(runner, settings, current, runner.battle_budget):
-            return "done", f"已完成 {number} 局 · 预计剩余精力 {after}，已达到预留限制"
     return (
         "done",
         f"已完成 {limit} 局 · 合计 {start - runner.battle_budget} 精力 · {last}",

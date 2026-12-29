@@ -185,18 +185,31 @@ def test_battle_multi_round_loop_and_stage_switch(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "balance,reserve,cap,expected",
+    "balance,reserve,cap,expected,next_stage",
     [
-        (240, 0, 0, [60, 60, 60, 60]),
-        (155, 0, 0, [60, 60, 30]),
-        (185, 30, 0, [60, 60, 30]),
-        (240, 0, 90, [60, 30]),
+        (240, 0, 0, [60, 60, 60, 60], None),
+        (155, 0, 0, [60, 60, 30], None),
+        (185, 30, 0, [60, 60, 30], None),
+        (240, 0, 90, [60, 30], None),
+        (155, 0, 0, [60, 60, 30], "燃烧实验"),
+        (240, 0, 90, [60, 30], "燃烧实验"),
+        (100, 0, 0, [60], "永恒与瞬息"),
+        (240, 0, 90, [60], "永恒与瞬息"),
     ],
 )
 def test_auto_farm_spends_usable_energy_not_theoretical_round_count(
-    tmp_path, monkeypatch, balance, reserve, cap, expected
+    tmp_path, monkeypatch, balance, reserve, cap, expected, next_stage
 ):
     runner, dev = _make_runner([_stage_view(energy_text=f"{balance}/240+")])
+    if next_stage:
+        runner.farm_revision = str(uuid4())
+        runner.farm_targets = ["实战锻炼"] * len(expected) + [next_stage]
+        runner.allow_weekly = next_stage == "永恒与瞬息"
+        category = "重案回顾" if runner.allow_weekly else "潜质探索"
+        _write_plan(tmp_path, runner.serial, runner.farm_revision, [
+            {"Name": "实战锻炼", "Category": "日常筹备", "Limit": len(expected), "Marks": []},
+            {"Name": next_stage, "Category": category, "Limit": 1, "Marks": []},
+        ])
     costs = []
 
     def finish(active, book, row, settings):
@@ -204,6 +217,7 @@ def test_auto_farm_spends_usable_energy_not_theoretical_round_count(
         assert settings.reward == ("double" if active.round_cost == 60 else "single")
         after = f"{balance - sum(costs)}/240"
         dev.frames = [_stage_view(energy_text=after + "+")]
+        active.last_state = State("battle_stage", active.battle_name, "ready")
         book.save(row, "complete", "结算", claim=settings.reward, receipt=True, matched=True)
         return "结算", after
 

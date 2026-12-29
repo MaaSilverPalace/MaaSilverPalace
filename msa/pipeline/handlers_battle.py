@@ -122,7 +122,6 @@ def _battle_plan(
                 "battle.settings": settings,
                 "battle.route": [runner.daily_stage],
                 "battle.targets": None,
-                "battle.unit": 30,
                 "battle.start_budget": 30,
                 "battle.limit": 1,
                 "battle.next_round": 1,
@@ -179,7 +178,6 @@ def _battle_plan(
             "battle.settings": settings,
             "battle.route": stage_route,
             "battle.targets": targets,
-            "battle.unit": unit,
             "battle.start_budget": start_budget,
             "battle.limit": limit,
             "battle.next_round": 1,
@@ -282,7 +280,6 @@ def _battle_check(
     outcome = session.scratch["battle.round_outcome"]
     settings = session.scratch["battle.settings"]
     stage_route = session.scratch["battle.route"]
-    unit = session.scratch["battle.unit"]
     start_budget = session.scratch["battle.start_budget"]
     limit = session.scratch["battle.limit"]
     number = session.scratch["battle.next_round"]
@@ -321,6 +318,11 @@ def _battle_check(
         set_next(context, argv.node_name, ["Battle_Done"])
         return True
 
+    if stop := combat.next_round_stop(runner, settings, stage_route, number, after, start_budget):
+        session.scratch["battle.result"] = ("done", stop)
+        set_next(context, argv.node_name, ["Battle_Done"])
+        return True
+
     if (
         stage_route
         and stage_route[number] != runner.battle_name
@@ -329,25 +331,6 @@ def _battle_check(
     ):
         combat_nav.close_difficulty(runner)
         session.cache.invalidate()
-
-    current = energy.balance(after)
-    if runner.battle_budget < unit:
-        session.scratch["battle.result"] = (
-            "done",
-            f"已完成 {number} 局 · 消耗 {start_budget - runner.battle_budget} 精力，已达预算上限",
-        )
-        set_next(context, argv.node_name, ["Battle_Done"])
-        return True
-
-    if not energy.choose(
-        settings, current, runner.battle_budget
-    ) and not energy.may_restore(runner, settings, current, runner.battle_budget):
-        session.scratch["battle.result"] = (
-            "done",
-            f"已完成 {number} 局 · 预计剩余精力 {after}，已达到预留限制",
-        )
-        set_next(context, argv.node_name, ["Battle_Done"])
-        return True
 
     session.scratch["battle.next_round"] = number + 1
     set_next(context, argv.node_name, ["Battle_Round"])
