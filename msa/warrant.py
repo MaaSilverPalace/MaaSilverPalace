@@ -554,6 +554,7 @@ class Inspection:
     rows: list[Mission]
     claimed: int
     bulk: bool = False
+    bulk_skipped: bool = False
 
 
 def bulk_authorized(runner):
@@ -569,9 +570,11 @@ def collect_all(runner, view) -> Inspection:
         raise Manual("本次未授权全部纪事收取")
 
     seen = False
+    last_ready = None
 
     def read(index):
-        nonlocal seen
+        nonlocal seen, last_ready
+        last_ready = None
         page = runner.observe() if index else view
         if (page.pc != view.pc or page.size != view.size or screens.overlay(page)
                 or screens.free_claim_blocked(page)
@@ -580,6 +583,7 @@ def collect_all(runner, view) -> Inspection:
         if (page.scene != "warrant_log" or not exit_button(page)
                 or (index and runner.last_state.mode != "ready")):
             return None
+        last_ready = page
         pos = (937, 658) if page.pc else (818, 664)
         button = screens.at(page, "一键收取", *pos, 18, 12, .92)
         if button:
@@ -593,6 +597,11 @@ def collect_all(runner, view) -> Inspection:
 
     pair = stable_pair(runner.wait, read, same, interval=.3)
     if not pair:
+        # A free shortcut can flicker while the Chronicle page stays ready.
+        # No claim was sent. Daily drills still need a confirmed task list.
+        if view.pc and seen and last_ready and not runner.daily_stage and not runner.claim_started:
+            runner.log("纪事一键收取未稳定显示，已跳过该按钮")
+            return Inspection(metadata(last_ready), [], 0, bulk=True, bulk_skipped=True)
         raise Manual("纪事一键收取位置已变化，未点击")
     fresh, other = pair[1]
     # The normal queue only wants the click. A daily drill still uses its
@@ -664,9 +673,12 @@ def outcome(
     level_done: bool,
     claim: bool,
     claim_levels: bool,
+    bulk_skipped: bool = False,
 ) -> tuple[str, str]:
     tail = f" · 已核对领取 {claimed} 项" if claimed else ""
-    if bulk:
+    if bulk_skipped:
+        tail = " · 纪事按钮显示不稳定，已跳过纪事领取"
+    elif bulk:
         tail = " · 已点击纪事一键收取" if claimed else " · 纪事未显示一键收取"
     if claim_levels:
         tail += " · 已点击等级奖励一键收取" if level_done else " · 暂无等级奖励"
@@ -684,7 +696,9 @@ def outcome(
         summary = note + f" · 行录 {info['level']} 级"
 
     ready = sum(m.status == "可领取" for m in found)
-    if ready and not bulk:
+    if bulk_skipped:
+        status, msg = "skip", summary + tail
+    elif ready and not bulk:
         status, msg = "available", f"{summary}{tail} · {ready} 项纪事待领取"
     elif level_done or (bulk and claimed):
         status, msg = "clicked", summary + tail
@@ -729,6 +743,7 @@ def run_warrant(runner, root=None):
     level_done = warrant_rewards.run(runner, root=root) if runner.options.claim_levels else False
     return outcome(
         runner, info, found, claimed=claimed, bulk=bulk,
+        bulk_skipped=claim and report.bulk_skipped,
         level_done=level_done,
         claim=claim, claim_levels=runner.options.claim_levels,
     )

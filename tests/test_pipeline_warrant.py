@@ -289,8 +289,34 @@ def test_pc_partial_collect_needs_a_unique_label_and_two_complete_crops(issue):
     assert not any(h.text == "一键收取" for h in page.hits)
 
 
-@pytest.mark.parametrize("pc", [False, True])
-@pytest.mark.parametrize("button", ["present", "missing", "duplicate", "wrong_place"])
+@pytest.mark.parametrize("reason", ["flicker", "daily", "charge", "submitted", "loading"])
+def test_only_unsubmitted_free_shortcut_can_be_skipped_on_a_ready_page(reason):
+    button, gap = _pc_warrant_log(), _pc_warrant_log()
+    button.hits.append(hit("一键收取", 942, 658))
+    last = _pc_warrant_log()
+    if reason == "charge":
+        last.hits.append(hit("购买", 640, 360))
+    if reason == "loading":
+        last = View(BASE, [], dark=True, pc=True)
+    device = Replay(gap, button, gap, button, last)
+    device.is_pc = True
+    runner, _ = _make_runner(device, options={"warrant_tabs": list(warrant.TABS), "claim_warrant": True})
+    runner.task = "warrant"
+    runner.daily_stage = "day" if reason == "daily" else None
+    runner.claim_started = reason == "submitted"
+    if reason == "flicker":
+        result = warrant.collect_all(runner, button)
+        assert result.bulk_skipped and not result.claimed
+    else:
+        with pytest.raises(Manual):
+            warrant.collect_all(runner, button)
+    assert not device.inputs
+
+
+@pytest.mark.parametrize("pc,button", [
+    *((pc, state) for pc in (False, True) for state in ("present", "missing", "duplicate", "wrong_place")),
+    (True, "flicker"),
+])
 def test_bulk_never_scans_rows_or_resubmits_a_still_visible_button(tmp_path, pc, button):
     pdir = _pipeline_dir(tmp_path)
     graph = load_pipeline_graph(pdir)
@@ -305,7 +331,7 @@ def test_bulk_never_scans_rows_or_resubmits_a_still_visible_button(tmp_path, pc,
         page.hits.append(hit("一键收取", *(point if button != "wrong_place" else (1144, 656))))
     if button == "duplicate":
         page.hits.append(hit("一键收取", *point))
-    device = Replay(page)
+    device = Replay(*([page, _pc_warrant_log()] * 8)) if button == "flicker" else Replay(page)
     device.is_pc = pc
     runner, events = _make_runner(
         device, serial="pc-cn-test" if pc else "127.0.0.1:5555",
@@ -320,7 +346,8 @@ def test_bulk_never_scans_rows_or_resubmits_a_still_visible_button(tmp_path, pc,
         _build_registry(), pipeline_dir=pdir,
     )
     assert ok and session.error is None
-    assert session.task_results["warrant"][0] == ("clicked" if button == "present" else "empty")
+    assert session.task_results["warrant"][0] == {"present": "clicked", "flicker": "skip"}.get(button, "empty")
+    assert session.overall_result == "done"
     assert device.inputs == ([point] if button == "present" else [])
     assert not any(kind in ("free_receipt", "warrant") for kind, _ in events)
 

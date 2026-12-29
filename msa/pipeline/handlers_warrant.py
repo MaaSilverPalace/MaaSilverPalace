@@ -431,6 +431,7 @@ def _warrant_init_inspect(
     session.scratch["warrant.found"] = []
     session.scratch["warrant.claimed"] = 0
     session.scratch["warrant.bulk"] = False
+    session.scratch["warrant.bulk_skipped"] = False
     session.scratch["warrant.level_done"] = False
     session.scratch["warrant.try_bulk"] = warrant.bulk_authorized(runner)
     if runner.options.claim_warrant and not session.scratch["warrant.try_bulk"]:
@@ -461,6 +462,7 @@ def _warrant_bulk_claim(
     session.scratch["warrant.found"] = report.rows
     session.scratch["warrant.claimed"] = report.claimed
     session.scratch["warrant.bulk"] = True
+    session.scratch["warrant.bulk_skipped"] = report.bulk_skipped
     session.cache.invalidate()
     return True
 
@@ -513,6 +515,7 @@ def _warrant_finalize(
         session.scratch.get("warrant.found", []),
         claimed=int(session.scratch.get("warrant.claimed", 0)),
         bulk=bool(session.scratch.get("warrant.bulk", False)),
+        bulk_skipped=bool(session.scratch.get("warrant.bulk_skipped", False)),
         level_done=bool(session.scratch.get("warrant.level_done", False)),
         claim=runner.options.claim_warrant is True,
         claim_levels=runner.options.claim_levels is True,
