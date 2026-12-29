@@ -56,7 +56,7 @@ from .party import Party
 from .practice import local_view
 from .rotation import WAIT, Rotation
 from .states import State, identify
-from .ui_stability import observation_epoch
+from .ui_stability import observation_epoch, window_interrupted_since
 from .viewport import PCFrame
 from .vision import USER, as_bgr
 
@@ -398,7 +398,7 @@ def _confirm_battle_hud(runner, progress, inputs, frame):
     hud = frame.hud
     prev = progress.kills
     gap = frame.now - progress.last_seen
-    animation = progress.pc and progress.resumed_at is None and not progress.rollback
+    animation = progress.pc and not progress.rollback and (progress.resumed_at is None or progress.layout_only)
     update = progress.observe(hud, frame.now)
     if update is HudUpdate.ROLLBACK:
         inputs.interrupt()
@@ -459,8 +459,8 @@ def fight(runner, settings):
         if progress.pc and epoch != observation_epoch():
             # A window pause can outlast the HUD timeout. Never join a combo,
             # victory or reward-marker pair across it, even after a short move.
+            progress.window_resumed(runner.clock(), layout_only=not window_interrupted_since(epoch))
             epoch = observation_epoch()
-            progress.window_resumed(runner.clock())
             inputs.interrupt()
             runner.reward_search.reset_pair()
             continue

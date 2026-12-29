@@ -31,6 +31,7 @@ class FightProgress:
         self.pending_jump: tuple[int, float] | None = None
         self.restored: tuple[Hud, float] | None = None
         self.resumed_at: float | None = None
+        self.layout_only = False
         self.rollback = False
         self.finish_total: int | None = None
         self.can_search = False
@@ -83,12 +84,14 @@ class FightProgress:
         self.pending_jump = self.restored = None
         self.boss_sample = None
 
-    def window_resumed(self, now: float):
+    def window_resumed(self, now: float, *, layout_only=False):
         self.interrupt()
         self.finish_total = None
         # Keep the real last_seen for countdown verification and the original
         # fight deadline. Time without a usable window is not a stalled attack.
         self.last_change += now - (self.resumed_at if self.resumed_at is not None else self.last_seen)
+        # A later cut-in must not hide a real window pause before recovery.
+        self.layout_only = layout_only and (self.resumed_at is None or self.layout_only)
         self.resumed_at = now
 
     def needs_full_read(self, now: float, *, has_view: bool, missing: bool) -> bool:

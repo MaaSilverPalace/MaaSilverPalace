@@ -8,15 +8,22 @@ from contextvars import ContextVar
 from . import failure_trace
 
 _epoch = ContextVar("observation_epoch", default=0)
+_last_window_change = ContextVar("last_window_change", default=0)
 
 
 def observation_epoch() -> int:
     return _epoch.get()
 
 
-def reset_observations() -> None:
-    """Do not join samples across a window interruption in this run."""
+def window_interrupted_since(epoch: int) -> bool:
+    return _last_window_change.get() > epoch
+
+
+def reset_observations(*, layout_only=False) -> None:
+    """Discard every stale sample, even if only the in-game layout changed."""
     _epoch.set(_epoch.get() + 1)
+    if not layout_only:
+        _last_window_change.set(_epoch.get())
 
 
 def near(first: Sequence[int], second: Sequence[int], tolerance: int) -> bool:

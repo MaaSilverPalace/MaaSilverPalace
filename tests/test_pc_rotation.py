@@ -349,7 +349,9 @@ def test_adaptive_fight_lost_role_rechecks_then_uses_only_left_click_until_recov
     assert received == [(1, "left", 65), (4, "left", 65), (5, "left", 65), (7, [ord("E")], 65)]
 
 
-@pytest.mark.parametrize("gap", ["animation", "window", "rollback", "other_hp", "requested", "down"])
+@pytest.mark.parametrize("gap", [
+    "animation", "layout", "window", "window-layout", "layout-window", "rollback", "other_hp", "requested", "down",
+])
 def test_pc_rotation_timer_survives_only_a_same_fighter_animation(monkeypatch, gap):
     hp = "8393/9085"
     first = combat.Hud(0, 172, (1149, 601), hp, 2)
@@ -359,8 +361,9 @@ def test_pc_rotation_timer_survives_only_a_same_fighter_animation(monkeypatch, g
     runner = Mock(battle_name="骑士的决斗", battle_tier="三阶")
     inputs = combat.FightInputs(runner, Practice(mode="party"), progress, Rotation("party"), team)
     inputs.active_since = 1
-    if gap == "window":
-        progress.window_resumed(12)
+    for i, event in enumerate(gap.split("-")):
+        if event in ("layout", "window"):
+            progress.window_resumed(12 + i * .1, layout_only=event == "layout")
     if gap == "rollback":
         progress.rollback = True
     if gap in {"requested", "down"}:
@@ -374,7 +377,33 @@ def test_pc_rotation_timer_survives_only_a_same_fighter_animation(monkeypatch, g
     monkeypatch.setattr(party, "pc_reserves", lambda _: (2,))
     elapsed = now - inputs.active_since
     assert inputs.party.candidate(None, restored.hp, elapsed, pc=True) is None
-    assert inputs.party.candidate(None, restored.hp, elapsed + .2, pc=True) == (2 if gap == "animation" else None)
+    assert inputs.party.candidate(None, restored.hp, elapsed + .2, pc=True) == (
+        2 if gap in ("animation", "layout") else None
+    )
+
+
+@pytest.mark.parametrize("width", [1280, 1680, 1720])
+def test_pc_cut_in_discards_frame_pairs_without_masking_a_real_pause(width):
+    from msa.ui_stability import (
+        observation_epoch,
+        reset_observations,
+        window_interrupted_since,
+    )
+    from msa.viewport import ScreenDevice
+
+    blank = Image.new("RGB", (width, 720))
+    field = blank.copy()
+    ImageDraw.Draw(field).rectangle((55, 180, 128, 512), fill="white")
+    device = ScreenDevice(Mock(is_pc=True))
+    device.raw.screenshot.side_effect = [field, blank, field]
+    device.screenshot()
+    before = observation_epoch()
+    device.screenshot()
+    assert (observation_epoch() != before) == (width > 1280)
+    assert not window_interrupted_since(before)
+    reset_observations()
+    device.screenshot()
+    assert window_interrupted_since(before)
 
 
 def test_pc_ammo_preview_preserves_the_combo_but_not_old_reserves(monkeypatch):

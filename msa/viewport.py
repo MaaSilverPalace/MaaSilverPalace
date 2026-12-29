@@ -268,7 +268,7 @@ class ScreenDevice:
                 and self.current.frame == self.bound.frame and self.current != self.bound):
             from .ui_stability import reset_observations
 
-            reset_observations()
+            reset_observations(layout_only=True)
             self.bound = None
         if self.current and self.bound and self.current != self.bound:
             from .adb import DeviceError
