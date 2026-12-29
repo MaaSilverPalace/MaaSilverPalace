@@ -100,6 +100,7 @@ class Party:
             return "wait"
         if self.down is not None or (self.maximum and maximum != self.maximum):
             if self.confirming != maximum:
+                self.interrupt()
                 self.confirming = maximum
                 return "wait"
             self.maximum = maximum

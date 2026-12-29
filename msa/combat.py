@@ -396,6 +396,7 @@ def _confirm_battle_hud(runner, progress, inputs, frame):
     hud = frame.hud
     prev = progress.kills
     gap = frame.now - progress.last_seen
+    animation = progress.pc and progress.resumed_at is None and not progress.rollback
     update = progress.observe(hud, frame.now)
     if update is HudUpdate.ROLLBACK:
         inputs.interrupt()
@@ -417,7 +418,8 @@ def _confirm_battle_hud(runner, progress, inputs, frame):
         runner.wait(0.08)
         return False
     if update is HudUpdate.RECOVERED:
-        inputs.resume(frame.now)
+        hp = s.health(hud.hp)
+        inputs.resume(frame.now, same_fighter=bool(animation and hp and hp[1] == inputs.party.maximum))
         runner.log(f"本局已恢复 · 核对两帧后继续 · 中断 {gap:.1f} 秒")
     if hud.kills > prev:
         runner.log(f"{runner.battle_name} · 已击败 {hud.kills}/{hud.total} · 剩余 {hud.seconds} 秒")

@@ -349,6 +349,48 @@ def test_adaptive_fight_lost_role_rechecks_then_uses_only_left_click_until_recov
     assert received == [(1, "left", 65), (4, "left", 65), (5, "left", 65), (7, [ord("E")], 65)]
 
 
+@pytest.mark.parametrize("gap", ["animation", "window", "rollback", "other_hp", "requested", "down"])
+def test_pc_rotation_timer_survives_only_a_same_fighter_animation(monkeypatch, gap):
+    hp = "8393/9085"
+    first = combat.Hud(0, 172, (1149, 601), hp, 2)
+    progress = combat.FightProgress(0, pc=True, weekly=False)
+    progress.observe(first, 8)
+    team = party.Party(maximum=9085, next_slot=2, seen=(2,))
+    runner = Mock(battle_name="骑士的决斗", battle_tier="三阶")
+    inputs = combat.FightInputs(runner, Practice(mode="party"), progress, Rotation("party"), team)
+    inputs.active_since = 1
+    if gap == "window":
+        progress.window_resumed(12)
+    if gap == "rollback":
+        progress.rollback = True
+    if gap in {"requested", "down"}:
+        setattr(team, gap, 7)
+    now = 13.25
+    restored = replace(first, hp="8500/9120" if gap == "other_hp" else hp, seconds=167)
+    for t in (13, now):
+        shot = combat._CombatFrame(t, t, None, restored, None, None)
+        assert combat._confirm_battle_hud(inputs.runner, progress, inputs, shot) == (t == now)
+    assert inputs.ready(restored, now)
+    monkeypatch.setattr(party, "pc_reserves", lambda _: (2,))
+    elapsed = now - inputs.active_since
+    assert inputs.party.candidate(None, restored.hp, elapsed, pc=True) is None
+    assert inputs.party.candidate(None, restored.hp, elapsed + .2, pc=True) == (2 if gap == "animation" else None)
+
+
+def test_pc_wheel_discards_candidates_during_a_health_recheck(monkeypatch):
+    team = party.Party()
+    hp = "8393/9085"
+    monkeypatch.setattr(party, "pc_reserves", lambda _: (1, 2, 4))
+    assert team.observe(hp, 10.7) == "ready"
+    assert team.candidate(None, hp, 10.7, pc=True, reactor=True) is None
+    assert team.observe("8393/9120", 11.3) == "wait"
+    assert not team.reactor_seen
+    assert team.observe(hp, 11.9) == "ready"
+    assert team.candidate(None, hp, 11.9, pc=True) is None
+    assert team.observe(hp, 12.5) == "ready"
+    assert team.candidate(None, hp, 12.5, pc=True) == 1
+
+
 def test_pc_wheel_recognizes_lead_and_rotates_past_unknown_roles(monkeypatch):
     a = np.zeros((720, 1280, 3), dtype=np.uint8)
     a[521:551, 117:147] = [220, 128, 50]

@@ -29,9 +29,13 @@ class FightInputs:
         self.party.interrupt()
         self.rotation.interrupt()
 
-    def resume(self, now):
-        # Retain per-character cooldowns, clear stale switch attempts and combos.
-        self.party = Party(last_switch=now - self.active_since, next_slot=self.party.next_slot)
+    def resume(self, now, *, same_fighter):
+        # An ultimate can hide the HUD for five seconds without changing the
+        # active member. Keep only the timer, never old candidate evidence.
+        team = self.party
+        keep = same_fighter and team.requested is None and team.down is None
+        last = team.last_switch if keep else now - self.active_since
+        self.party = Party(last_switch=last, next_slot=team.next_slot)
         self.rotation.interrupt()
         self.last_role = ""
 
