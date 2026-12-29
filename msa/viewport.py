@@ -43,7 +43,11 @@ def control_visible(device, point, *, left_panel=False):
         return True
     check = getattr(device.raw, "ensure_visible", None)
     # Batch gift observations prefix the tap coordinates with the carousel origin.
-    return check is None or check(*device.point(*point[-2:], left_panel=left_panel))
+    if check is None or check(*device.point(*point[-2:], left_panel=left_panel)):
+        return True
+    # Resuming a covered control requires a fresh frame in every pipeline branch.
+    device.invalidate()
+    return False
 
 
 def check_combat_frame():

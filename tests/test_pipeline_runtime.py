@@ -26,7 +26,7 @@ from msa.pipeline import (
     validate_pipeline_graph,
 )
 from msa.pipeline.runtime import build_base_registry
-from msa.viewport import ScreenDevice, upscaled_from
+from msa.viewport import ScreenDevice, control_visible, upscaled_from
 from msa.vision import Hit, View
 
 
@@ -137,6 +137,22 @@ def test_direct_hit_skips_screencap(tmp_path):
     assert ok
     assert raw.captures == 0
     assert session.terminal == ("done", "ok")
+
+
+def test_covered_pc_target_invalidates_the_shared_frame_before_retry():
+    runner, raw, _ = _make_runner([Image.new("RGB", (1920, 1080))], is_pc=True)
+    cache = PipelineSession(runner=runner, request={"op": "run", "tasks": ["mail"]}).cache
+    runner.device.set_invalidator(cache.invalidate)
+    previous = cache.capture_fresh(runner)
+    cache.preserve_once()
+    raw.ensure_visible = lambda x, y: x != 150
+    assert control_visible(runner.device, (110, 100))
+    assert cache.snapshot is previous
+    assert not control_visible(runner.device, (100, 100))
+    assert cache.snapshot is None
+    cache.begin_cycle()
+    assert cache.capture_fresh(runner).frame_id > previous.frame_id
+    assert not raw.taps
 
 
 def test_frame_cache_shares_frame_preserves_metadata_and_invalidates_on_input(tmp_path):
