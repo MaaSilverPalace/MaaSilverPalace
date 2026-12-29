@@ -650,12 +650,24 @@ def estate_fields(view, read, image=None):
         # crops must include the leading digit without clipping its left edge.
         (*_ESTATE_BONDS, (966, 28, 68, 25)), (1105, 40, 23, (1071, 28, 69, 25)),
     ):
+        if screens.amount(view, x, y, dx) is not None:
+            continue
         old = screens.at(view, r"[1-9]\d{0,2}(?:[.，]\d{3})+", x, y, dx, 9, .87)
-        if old and screens.amount(view, x, y, dx) is None:
+        left, top, w, h = box
+        if old:
             label = old.text.replace(".", ",").replace("，", ",")
-            left, top, w, h = box
             if read(box) == read((left + 2, top + 1, w - 3, h - 2)) == label:
                 view.hits[view.hits.index(old)] = Hit(label, old.box)
+        elif y == 40 and not any(
+            not hit.icon and abs(hit.point[0] - x) <= dx and abs(hit.point[1] - y) <= 9
+            for hit in view.hits
+        ):
+            # A short wallet balance may be undetected. Keep the leading edge
+            # of the number in both crops, changing only the vertical margin.
+            label = read(box)
+            if (len(label) <= 3 and label.isascii() and label.isdigit()
+                    and label == read((left, top - 2, w, h + 3))):
+                view.hits.append(Hit(label, box))
 
 
 def income(view):

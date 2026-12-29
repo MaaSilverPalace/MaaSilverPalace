@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 import pytest
 
 from msa import estate as estate_mod
-from msa import screens
+from msa import pc_ui, screens
 from msa.flow import Manual, TaskOptions
 from msa.ledger import Ledger
 from msa.pipeline import PipelineSession, execute_graph, run_pipeline
@@ -209,6 +209,28 @@ def test_estate_android_no_retry_no_archive_on_unconfirmed_tap(tmp_path):
     assert [r for r in history if r["id"] == old_row["id"]][-1] == old_row
     latest = book.latest("estate")
     assert latest["state"] == "pending" and latest["id"] != old_row["id"]
+
+
+@pytest.mark.parametrize("wallet", [3, 4])
+def test_pc_estate_recovers_short_wallet_only_with_matching_crops(wallet):
+    def board(first, second, *extra):
+        view = pc_estate_board(bonds=59, coins=8674)
+        del view.hits[wallet]
+        view.hits.extend(extra)
+        fields = iter((first, second))
+        pc_ui.estate_fields(view, lambda box: next(fields) if box[1] < 32 else "")
+        return view
+
+    x = 1008 if wallet == 3 else 1105
+    conflict = board("5", "5", hit("59", x, 40), hit("5", x + 2, 39))
+    assert screens.income(conflict) is None
+    miss = board("5", "59")
+    assert screens.income(miss) is None
+    latest = board("0", "0")
+    runner, dev, _, _ = _make_runner([miss, board("5", "5"), latest], is_pc=True)
+    status, note = estate_mod.inspect_board(runner, board("6", "6"))
+    assert status == "available" and screens.income(latest).summary in note
+    assert not dev.inputs
 
 
 def test_pc_estate_wide_wallet_shifts_left_without_merging_or_reusing_readings():

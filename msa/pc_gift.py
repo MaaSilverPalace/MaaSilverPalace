@@ -329,6 +329,14 @@ def add_fields(view, screen, read):
             if "/" not in value:
                 value = read((1157, 492, 48, 32))
             if re.fullmatch("[0-3]/3", value) and read((1156, 491, 22, 34)) == value[0]:
+                if any(
+                    not h.icon and h.score >= .94 and h.text != value
+                    and re.fullmatch("[0-3]/3", h.text)
+                    and abs(h.point[0] - 1180) <= 12 and abs(h.point[1] - 508) <= 8
+                    for h in view.hits
+                ):
+                    add("gift_conflict", Hit("个人限额读数冲突", (1154, 492, 52, 38)))
+                    return
                 limit = Hit(value[0], (1156, 491, 22, 34))
             else:
                 limit = None

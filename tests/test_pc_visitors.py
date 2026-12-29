@@ -562,7 +562,8 @@ def test_pc_inventory_timeout_explains_what_was_not_verified(missing, message):
 
 
 @pytest.mark.parametrize("change", ["ok", "missing", "gray", "quota", "gain", "stock",
-                                    "dim", "partial", "different", "denominator", "delta"])
+                                    "dim", "partial", "different", "denominator", "delta",
+                                    "full_conflict", "noise"])
 def test_compact_inventory_requires_slot_quota_and_both_counter_crops(change):
     view = page(
         ("赠送礼物", 99, 42), ("默契等级", 1191, 109), (WHO, 1037, 154),
@@ -597,8 +598,16 @@ def test_compact_inventory_requires_slot_quota_and_both_counter_crops(change):
         view.hits[3] = replace(view.hits[3], text=text, score=.91)
         crops[1124, 470] = WHO + "今日可接受"
         crops[1122, 468] = ("尔阁" if change == "different" else WHO) + "今日可接受"
+    if change in {"full_conflict", "noise"}:
+        view.hits.extend([
+            hit("3/3", 1180, 508), hit("373", 1180, 508), hit("0", 1180, 508),
+            hit("(+0)", 1227, 508), hit("0/3", 1227, 508),
+            replace(hit("0/3", 1180, 508), score=1 if change == "full_conflict" else .88),
+        ])
     gifting.add_fields(view, image, lambda rect: crops.get(rect[:2], ""))
-    if change not in {"ok", "dim", "partial"}:
+    if change == "full_conflict":
+        assert view.find("gift_conflict")
+    if change not in {"ok", "dim", "partial", "noise"}:
         with pytest.raises(Manual):
             gifting.selected(view, 1)
         return
