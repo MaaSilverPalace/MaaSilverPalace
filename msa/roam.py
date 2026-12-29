@@ -62,20 +62,27 @@ def _blocked(view):
     return screens.overlay(view) or screens.free_claim_blocked(view)
 
 
-def target(view):
+def _targets(view):
     x, y = (104, 51) if view.pc else (164, 53)
     if (
         view.scene != "guide"
         or _blocked(view)
         or not screens.at(view, "城中漫游", x, y)
     ):
-        return None
+        return {}
+    ready = {}
     bx = 1028 if view.pc else 1125
     for y in _row_centers(view):
         button = screens.at(view, "领取", bx, y)
-        if button and re.fullmatch(r"进度([1-9]\d*)/\1", _progress(view, y)):
-            return button
-    return next((h for h in view.hits if h.icon == "roam_gift"), None)
+        if button and re.fullmatch(r"进度([1-9]\d*)/\1", progress := _progress(view, y)):
+            ready[y, progress] = button
+    for chest in view.find("roam_gift"):
+        ready.setdefault(("chest", chest.text), chest)
+    return ready
+
+
+def target(view):
+    return next(iter(_targets(view).values()), None)
 
 
 def next_target(runner):
@@ -119,6 +126,10 @@ def claim_once(runner, view, button, taken):
         # Keep the original row or chest, but compare positions only between
         # consecutive samples. The list can finish sliding after the first hit.
         if current and claim_key(page, current) != key:
+            # Losing one PC label can expose an already visible reward.
+            # Reset the pair only if no new row, progress or chest appeared.
+            if view.pc and _targets(page).keys() < _targets(view).keys():
+                return None
             raise Manual("城中漫游奖励目标已变化，未领取")
         return current
 

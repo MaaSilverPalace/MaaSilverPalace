@@ -17,7 +17,7 @@ from msa.pipeline import (
     run_subgraph,
 )
 from msa.screens import BASE
-from msa.vision import View
+from msa.vision import Hit, View
 from tests.msa_replay import Replay, hit
 from tests.pipeline_warrant_replay import (
     _android_home,
@@ -68,6 +68,37 @@ def test_roam_claim_requires_same_earned_target_after_gap(change):
     with pytest.raises(Manual):
         roam.claim_once(runner, ready, roam.target(ready), taken)
     assert not device.inputs and not runner.claim_started
+
+
+@pytest.mark.parametrize("case", ["button", "progress", "missing", "new", "changed", "charge", "other_progress"])
+def test_pc_roam_waits_only_for_the_original_of_several_rewards(case):
+    first, gap, fresh, last = (_pc_roam_guide_view() for _ in range(4))
+    last.hits[-1] = hit("领取", 1031, 244)
+    gap.hits.pop(-2 if case == "progress" else -1)
+    for page in (first, gap, fresh, last):
+        if case != "button":
+            page.hits.extend([hit("进度2/2", 401, 382), hit("领取", 1028, 355)])
+        page.hits.append(Hit("20", (207, 445, 24, 24), 1, "roam_gift"))
+    if case == "new":
+        gap.hits.append(Hit("40", (207, 387, 24, 24), 1, "roam_gift"))
+    elif case == "changed":
+        gap.hits[3] = hit("进度0/1", 401, 270)
+    elif case == "other_progress":
+        gap.hits[-3] = hit("进度3/3", 401, 382)
+    elif case == "charge":
+        gap.hits.append(hit("购买60晶体", 640, 350))
+    device = Replay(gap) if case == "missing" else Replay(gap, fresh, last)
+    device.is_pc = True
+    runner, _ = _make_runner(device)
+    runner.task = "roam"
+    taken = set()
+    if case in ("button", "progress"):
+        roam.claim_once(runner, first, roam.target(first), taken)
+        assert taken == {"roam_row_0"} and device.inputs == [(1031, 244)]
+    else:
+        with pytest.raises(Manual):
+            roam.claim_once(runner, first, roam.target(first), taken)
+        assert not taken and not device.inputs and not runner.claim_started
 
 
 @pytest.mark.parametrize("second_row", [False, True])
