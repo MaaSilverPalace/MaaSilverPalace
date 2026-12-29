@@ -133,7 +133,14 @@ class Runner(EnterTasks, RewardTasks):
 
     def report(self, state):
         failure_trace.event("state", page=state.key, mode=state.mode)
+        previous = self.last_state
         self.last_state = state
+        # Cooldown appears before the estate wallet finishes animating. Keep
+        # the timer visible, but only publish a balance repeated on the next frame.
+        if state.key == "estate" and state.progress and not (
+            previous and previous.key == state.key and previous.progress and previous.amount == state.amount
+        ):
+            state = replace(state, amount="")
         if self.on_state:
             self.on_state(state)
         elif self.previous != state.key:

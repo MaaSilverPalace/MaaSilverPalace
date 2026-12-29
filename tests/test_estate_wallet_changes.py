@@ -103,6 +103,37 @@ def test_estate_submits_once_from_latest_wallet_and_only_records_stable_income(
         assert "冷却" in message and "after" not in row and row["cooldown"]
 
 
+def test_estate_cooldown_displays_only_confirmed_wallet_and_collects_once(tmp_path):
+    ready = pc_estate_board(bonds=1_003_064, coins=244_548)
+    balances = []
+    for bonds in (1_191_997, 71_191_997, 1_191_991, 1_191_991):
+        frame = pc_estate_board(ready=False)
+        frame.hits[3] = replace(frame.hits[3], text=f"{bonds:,}")
+        frame.hits[4] = replace(frame.hits[4], text="251,282")
+        balances.append(frame)
+
+    def on_input(_action, device):
+        device.frames = balances.copy()
+
+    runner, device = runner_for(True, [ready], on_input=on_input)
+    shown = []
+    runner.on_state = shown.append
+    status, message = estate.process_board(runner, ready, tmp_path)
+    assert status == "done" and device.inputs == [(156, 105)]
+    assert "+188,927" in message and "+6,734" in message
+    cooldown = [s for s in shown if s.key == "estate" and s.progress]
+    assert [s.amount for s in cooldown] == ["", "", "", screens.income(balances[-1]).summary]
+    assert Ledger(runner.serial, None, tmp_path).latest("estate")["after"] == screens.income(balances[-1]).balances()
+
+    # A real eight-digit balance remains valid, but not across a missing frame.
+    high = balances[1]
+    device.frames = [high, View(screens.BASE, [], transition=True, pc=True), high, high]
+    for _ in range(4):
+        runner.observe()
+    assert [s.amount for s in shown[-4:]] == ["", "", "", screens.income(high).summary]
+    assert len(device.inputs) == 1
+
+
 @pytest.mark.parametrize("pc", [False, True])
 @pytest.mark.parametrize("gap", [False, True])
 def test_estate_waits_for_second_currency_after_cooldown(tmp_path, monkeypatch, pc, gap):
