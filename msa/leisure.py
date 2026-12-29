@@ -32,6 +32,11 @@ def balance(view, *, popup=False, strict=False):
         raise Manual("空闲行程读数异常，未点击")
 
 
+def check_change(previous, have):
+    if previous is not None and have not in (previous, previous + 1):
+        raise Manual("空闲行程读数变化，未点击")
+
+
 def anchor(view):
     if (view.scene not in PAGES or view.size != (1280, 720) or view.dark
             or view.transition or screens.overlay(view)):
@@ -81,8 +86,7 @@ def read_clock(runner):
         reading = anchor(view)
         if reading:
             have = reading[0][1]
-            if last is not None and have not in (last, last + 1):
-                raise Manual("空闲行程读数变化，未点击")
+            check_change(last, have)
             last = have
         return reading
 
@@ -102,6 +106,8 @@ def report(runner) -> bool:
         runner.wait(0)
         first = runner.observe(accepted_entrances={"battle_stage"})
         runner.task = "activity"
+        if first.scene in {"unknown", "black", "world_loading"}:
+            first = runner.until(entry.RETURN_PAGES | {"battle_stage"}, 3, "未确认空闲行程入口")
         if first.scene == "battle_stage":
             from .combat_nav import close_difficulty
 

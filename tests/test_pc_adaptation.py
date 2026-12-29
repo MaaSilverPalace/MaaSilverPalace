@@ -489,6 +489,31 @@ def test_pc_auto_peak_checks_reserve_before_leaving_city():
         assert taps == [(640, 267), (121, 522)]
 
 
+@pytest.mark.parametrize("after", [169, 167, 171])
+def test_pc_peak_rechecks_schedule_after_a_gap_before_travel(after):
+    city, events, cafe = cafe_pages()
+    gap = replace(city, hits=city.hits[:-1])
+    tick = replace(city, hits=[*gap.hits, hit(f"{after}/300", 1090, 40)])
+    last = replace(tick, hits=[hit("万能事务", 645, 268), *tick.hits[1:]])
+    r, taps = replay(city, gap, tick, last, events, events, events, cafe)
+    if after == 169:
+        assert coffee.route_to_shop(r, city, peak_reserve=167) is cafe
+        assert taps == [(645, 268), (121, 522)]
+    else:
+        with pytest.raises(Manual, match="行程"):
+            coffee.route_to_shop(r, city, peak_reserve=167)
+        assert not taps
+
+
+@pytest.mark.parametrize("recover", [True, False])
+def test_pc_schedule_report_waits_for_a_late_page_without_blind_input(recover):
+    city = replace(overview(), hits=[*overview().hits[:-1], hit("300/300", 1098, 40)])
+    gap = page()
+    r, taps = replay(gap, replace(gap, transition=True), *([city if recover else gap] * 16))
+    assert leisure.report(r) is recover
+    assert not taps and r.task == "activity" and 0 < r.clock() < 6
+
+
 def test_pc_uses_companion_shortcut_and_independent_names():
     profile = page(
         ("侧写", 85, 32),

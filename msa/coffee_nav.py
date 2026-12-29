@@ -58,8 +58,10 @@ def route_to_shop(runner, first, *, city_only=False, peak_reserve=None):
             return first
         if first.scene != scene:
             continue
+        last_have = None
 
         def item(f, scene=scene, label=label, x=x, y=y, size=first.size):
+            nonlocal last_have
             if f.pc != pc or f.size != size or f.scene != scene or (scene == "home" and not f.in_menu):
                 raise Manual("工坊入口已变化，没有继续点击")
             if any(not h.icon and h.score >= threshold and inside(h, (x, y), 24, 14)
@@ -68,13 +70,17 @@ def route_to_shop(runner, first, *, city_only=False, peak_reserve=None):
                 raise Manual(f"「{label}」位置出现其他入口，未点击")
             have = None
             if pc and peak_reserve is not None and scene == "city_events":
-                from .leisure import balance
+                from .leisure import balance, check_change
 
                 have = balance(f)
+                if have is None and last_have is not None:
+                    return None
+                check_change(last_have, have)
+                last_have = have
             return have, button(f, label, x, y, 24, 14, threshold=threshold)
 
-        # The same wide tile can shift while the menu settles on either client.
-        have, pt = stable(runner, item, tolerance=8, blocked=_navigation_blocked)
+        # A natural tick starts a fresh pair before we evaluate the reserve.
+        have, pt = stable(runner, item, same=lambda a, b: a == b, tolerance=8, blocked=_navigation_blocked)
         if have is not None and have - peak_reserve < STAGES["peak"].reward:
             # Only skip on a stable low balance. A missing value still goes
             # through the usual shop price and balance checks before a run.
