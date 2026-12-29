@@ -154,6 +154,28 @@ def test_pc_counter_does_not_ignore_another_caption(text, x):
     assert not actions
 
 
+@pytest.mark.parametrize("score,x,review,ok", [
+    (.87, 706, "咖啡工坊", True), (.97, 706, "咖啡工坊", False),
+    (.87, 743, "咖啡工坊", False), (.87, 706, "", False), (.87, 706, "对话", False),
+])
+def test_pc_counter_checks_a_weak_overlapping_read_on_the_original_row(score, x, review, ok):
+    from msa.vision import Hit
+    from tests.test_pc_gate_arrival import arrival, world
+
+    shop = world(("F", 630, 375))
+    shop.hits.append(Hit("咖工城", (x, 370, 54, 9), score))
+    crops = {(705, 365): "咖啡工坊", (706, 367): "咖啡工坊", (704, 366): review}
+    pc_ui.enrich(shop, Image.new("RGB", shop.size), lambda box, *_: crops.get(box[:2], ""))
+    runner, actions = arrival(shop, shop, shop, menu())
+    if ok:
+        coffee.prepare(runner, coffee.STAGES["intro"])
+        assert actions == [(3, "F")]
+    else:
+        with pytest.raises(Manual, match="交互目标已变化"):
+            coffee.prepare(runner, coffee.STAGES["intro"])
+        assert not actions
+
+
 def test_pc_shop_navigation_accepts_the_same_score_as_the_menu():
     from tests.test_pc_adaptation import cafe_pages
     from tests.test_pc_adaptation import menu as game_menu

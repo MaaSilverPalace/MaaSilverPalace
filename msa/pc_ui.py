@@ -303,6 +303,14 @@ def _world_fields(view, read):
         rect = (705, 365, 60, 21)
         text = read(rect, pc_hud.PROMPT_SCORE)
         if text in labels and read((706, 367, 58, 18), pc_hud.PROMPT_SCORE) == text:
+            # A shallow full-frame box can misread the last glyph on the
+            # highlighted counter. Verify the row before replacing that box.
+            if text == "咖啡工坊":
+                weak = [h for h in view.hits if not h.icon and pc_hud.PROMPT_SCORE <= h.score < .90
+                        and abs(h.point[0] - 735) <= 10 and abs(h.point[1] - 375) <= 6
+                        and len(h.text) < len(text) and len(set(h.text) & set(text)) >= 2]
+                if len(weak) == 1 and read((704, 366, 62, 20), .94) == text:
+                    view.hits.remove(weak[0])
             view.hits.append(Hit(text, rect, pc_hud.PROMPT_SCORE))
 
 
