@@ -184,9 +184,20 @@ class RewardTasks:
             if view.scene != "mailbox":
                 raise Manual(error)
             marker = _empty_mail_marker(view)
-            if not marker and (view.find("mail_all", bottom=.42) or view.find("mail_empty")):
+            if not marker:
+                claims = view.find("mail_all", bottom=.42)
+                if view.find("mail_empty") or len(claims) > 1:
+                    raise Manual(error)
+                if not claims:
+                    return None
+                # Losing the adjacent delete label also loses the grey marker.
+                # Only wait for the same footer, never an enabled claim.
+                old = box.single("mail_empty")
+                if (view.pc and old and old.icon == "mail_empty" and near(old.point, claims[0].point, 16)
+                        and not view.single("mail_all", bottom=.42)):
+                    return None
                 raise Manual(error)
-            if marker and (not index or self.last_state.mode == "ready") and self._mailbox_ready(view):
+            if (not index or self.last_state.mode == "ready") and self._mailbox_ready(view):
                 return marker
 
         def same(a, b):

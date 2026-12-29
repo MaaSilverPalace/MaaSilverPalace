@@ -44,6 +44,35 @@ def test_mail_empty_preserves_exact_status_and_message(tmp_path, claim_mail, exp
     assert events[-1] == ("task", {"task": "mail", "status": "empty", "message": expected_msg})
 
 
+@pytest.mark.parametrize("case", ["recovered", "missing", "available", "duplicate", "charge", "moved"])
+def test_pc_empty_mail_rechecks_after_losing_delete_reference(tmp_path, case):
+    empty = mail_view(empty=True, pc=True)
+    gap = mail_view(pc=True)
+    gap.hits.pop(2)  # Missing 删除已读 also prevents the grey-button comparison.
+    gap.hits[1] = hit("领取全部", 255, 655)
+    if case == "duplicate":
+        gap.hits.append(hit("领取全部", 800, 654))
+    elif case == "charge":
+        gap.hits.append(hit("购买60晶体", 640, 350))
+    elif case == "moved":
+        gap.hits[1] = hit("领取全部", 800, 654)
+    frames = [empty, gap]
+    if case == "available":
+        frames.append(mail_view(pc=True))
+    if case != "missing":
+        frames.extend([empty, empty])
+    runner, dev, events, _ = _make_runner(frames, is_pc=True, options=TaskOptions(claim_mail=True))
+    run_pipeline(
+        runner, {"op": "run", "tasks": ["mail"]}, root=tmp_path,
+        registry=_daily_registry(), pipeline_dir=_prepare_daily_pipeline_dir(tmp_path),
+    )
+    result = [e for k, e in events if k == "task" and e["task"] == "mail"][-1]
+    assert result["status"] == ("empty" if case == "recovered" else "manual")
+    if case == "recovered":
+        assert dev.captures == 4
+    assert not dev.inputs and not runner.claim_started
+
+
 def test_mail_available_check_only_never_clicks(tmp_path):
     pdir = _prepare_daily_pipeline_dir(tmp_path)
     runner, dev, events, _ = _make_runner(

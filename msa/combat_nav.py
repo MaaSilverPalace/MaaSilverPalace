@@ -632,7 +632,8 @@ def close_difficulty(runner, stage=None, tier=None):
                 raise Manual("难度页关闭图标位置不符，未退出")
             return close.point
 
-    pair = stable_pair(runner.wait, exit_control, lambda a, b: near(a, b, 6))
+    # PC checks the entrance label as a page anchor, then exits with Esc.
+    pair = stable_pair(runner.wait, exit_control, lambda a, b: near(a, b, 8 if first.pc else 6))
     if not pair:
         raise Manual("未能再次确认副本和难度，未退出")
     runner.wait(0)

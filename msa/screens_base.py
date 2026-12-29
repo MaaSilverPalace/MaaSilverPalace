@@ -550,9 +550,14 @@ def pc_offer_layout(view, *, weekly, partial=False):
     claim = claim_button(view)
     if partial:
         # Re-read a flickering amount in place, never an extra charge or dialog.
+        # Both actions can fade together. Only the ordinary offer has two
+        # distinct price rows to corroborate its caption during that gap.
+        faded = not weekly and all(prices) and not any(
+            h.point[1] > 220 and h.text in ("领取奖励", "放弃奖励") for h in view.hits
+        )
         return charges <= len(prices) and bool(
             (any(prices) and (claim or cancel))
-            or (claim and cancel and at(view, "可消耗精力领取对应奖励[，,]请确认是否领取", 513, 249, 30, 11))
+            or ((claim and cancel or faded) and at(view, "可消耗精力领取对应奖励[，,]请确认是否领取", 513, 249, 30, 11))
         )
     return bool(charges == len(prices) and all(prices) and cancel and claim)
 
