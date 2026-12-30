@@ -1628,6 +1628,9 @@ internal static class Program
         }
         DiagnosticsChecks.Run();
         DiagnosticsChecks.RunUi(window, frame, vm, (name, w, h) => Save(name, w, h));
+        // Selection changes can asynchronously report a stale settings write to
+        // the bound log. Give them the same UI context as the queue itself.
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(window.Dispatcher));
         // The window has no live device. A disabled warrant must finish
         // locally before the normal connection check or any launch attempt.
         vm.SetPlayers([]);
@@ -1636,7 +1639,6 @@ internal static class Program
         vm.ClaimWarrant=vm.ClaimLevels=false;
         foreach(var row in vm.QueueRows) row.Selected=row.Id is "enter" or "warrant" or "exit";
         var runInactive=typeof(MainWindow).GetMethod("RunQueue",flags)!.CreateDelegate<Func<string,Task>>(window);
-        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(window.Dispatcher));
         UiLoadChecks.Drain(runInactive(""));
         if(vm.Records[0] is not {Outcome:"已跳过",Steps:[{Key:"enter",Unstarted:true},
             {Key:"warrant",Skipped:true},{Key:"exit",Unstarted:true}]} ||
